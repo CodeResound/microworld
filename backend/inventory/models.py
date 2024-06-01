@@ -13,89 +13,6 @@ class Type(models.Model):
 class Brand(models.Model):
     name = models.CharField(max_length=50, unique=True)
     image = models.ImageField(upload_to='brand/')
-
-    class Meta:
-        db_table = 'brand'
-
-
-class Category(models.Model):
-    type = models.ForeignKey(Type, on_delete=models.RESTRICT)
-    brand = models.ForeignKey(Brand, on_delete=models.RESTRICT)
-    name = models.CharField(max_length=50)
-
-    class Meta:
-        db_table = 'category'
-        unique_together = [('type','name')]
-
-
-class SubCategory(models.Model):
-    category = models.ForeignKey(Category, on_delete=models.RESTRICT, related_name='subcategory')
-    name = models.CharField(max_length=50)
-
-    class Meta:
-        db_table = 'subcategory'
-        unique_together = [{'category','name'}]
-
-
-class Attribute(models.Model):
-    name = models.CharField(max_length=100, unique=True)
-    
-    class Meta:
-        db_table = 'attribute'
-
-
-class AttributeValue(models.Model):
-    attribute = models.ForeignKey(Attribute, on_delete=models.RESTRICT, related_name='attrval')
-    value = models.CharField(max_length=100)
-
-    class Meta:
-        db_table = 'attribute_value'
-        unique_together = [{'attribute','value'}]
-
-
-class FilterGroup(models.Model):
-    type = models.OneToOneField(Type, on_delete=models.RESTRICT)
-    attribute = models.ManyToManyField(Attribute, through='FilterAttribute')
-    attribute_value = models.ManyToManyField(AttributeValue, through='FilterOption')
-
-    class Meta:
-        db_table = 'filter_group'
-
-
-class FilterAttribute(models.Model):
-    filter_group = models.ForeignKey(FilterGroup, on_delete=models.RESTRICT)
-    attribute = models.ForeignKey(Attribute, on_delete=models.RESTRICT)
-    status = models.BooleanField(default=True)
-
-    class Meta:
-        db_table = 'filter_attribute'
-
-
-class FilterOption(models.Model):
-    filter_group = models.ForeignKey(FilterGroup, on_delete=models.RESTRICT)
-    attribute_value = models.ForeignKey(AttributeValue, on_delete=models.RESTRICT)
-    priority = models.PositiveSmallIntegerField(default=0)
-    status = models.BooleanField(default=True)
-
-    class Meta:
-        db_table = 'filter_option'
-
-
-from django.db import models
-from microcentral.models import DateTimeModel
-from django.db.models import F
-
-class Type(models.Model):
-    name = models.CharField(max_length=50, unique=True)
-    image = models.ImageField(upload_to='type/')
-
-    class Meta:
-        db_table = 'type'
-
-
-class Brand(models.Model):
-    name = models.CharField(max_length=50, unique=True)
-    image = models.ImageField(upload_to='brand/')
     
     class Meta:
         db_table = "brand"
@@ -177,7 +94,7 @@ class Product(DateTimeModel):
         db_persist = True 
     )
     in_stock = models.PositiveSmallIntegerField(default=1)
-    status = models.BooleanField(default=True)
+    status = models.BooleanField(db_column='status', default=True)
     type = models.ForeignKey(Type, on_delete=models.RESTRICT)
     brand = models.ForeignKey(Brand, on_delete=models.RESTRICT)
     category = models.ForeignKey(Category, on_delete=models.RESTRICT)
