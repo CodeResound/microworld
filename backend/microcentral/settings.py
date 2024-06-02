@@ -6,6 +6,7 @@ load_dotenv()
 
 ROOT_DIR = Path(__file__).resolve().parent.parent.parent
 BACKEND_DIR = Path(__file__).resolve().parent.parent 
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 LOGS_DIR = os.path.join(ROOT_DIR, 'logs')
 if not os.path.exists(LOGS_DIR):
@@ -22,6 +23,21 @@ if ENVIRONMENT == 'production':
 else:
     from microcentral.environments.development import *
 
+TEMPLATES = [
+    {
+        'BACKEND': 'django.template.backends.django.DjangoTemplates',
+        'DIRS': [os.path.join(BASE_DIR,'templates')],
+        'APP_DIRS': True,  # Ensure this is set to True
+        'OPTIONS': {
+            'context_processors': [
+                'django.template.context_processors.debug',
+                'django.template.context_processors.request',
+            ],
+        },
+    },
+]
+
+STATIC_URL = 'static/'
 
 LOGGING = {
     'version': 1,

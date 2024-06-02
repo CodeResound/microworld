@@ -8,19 +8,23 @@ SECRET_KEY = 'django-insecure-3j#epxota*=sm%94h=%c8p65*3bi8#1gn^^w)ignd0)@31)9=w
 ALLOWED_HOSTS = ['*']
 
 INSTALLED_APPS = [
+    'django.contrib.staticfiles',
     'rest_framework',
     'corsheaders',
+    'silk',
     'authenticate',
     'company',
-    'inventory'
+    'inventory',
 ]
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
+    'django.contrib.sessions.middleware.SessionMiddleware',
     'corsheaders.middleware.CorsMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
+    'silk.middleware.SilkyMiddleware',
 ]
 
 REST_FRAMEWORK = {
@@ -38,9 +42,6 @@ REST_FRAMEWORK = {
 }
 
 ROOT_URLCONF = 'microcentral.urls'
-
-TEMPLATES = [
-]
 
 DATABASES = {
     'default': {
@@ -96,3 +97,7 @@ EMAIL_USE_TLS = True
 EMAIL_HOST_USER = 'mail@microworld.com.np'
 EMAIL_HOST_PASSWORD = 'q)N)foI5'
 DEFAULT_FROM_EMAIL = 'mail@microworld.com.np'
+
+SILKY_AUTHENTICATION = False
+SILKY_AUTHORIZATION = False
+SILKY_META = True
