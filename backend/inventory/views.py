@@ -33,7 +33,13 @@ from .serializers import (
     CategoryListSerializer,
     SubCategorySerializer,
     AttributeSerializer,
-    AttributeListSerializer
+    AttributeListSerializer,
+    AttributeValueSerializer,
+    FilterGroupSerializer,
+    FilterGroupListSerializer,
+    FilterAttributeSerializer,
+    FilterOptionSerializer,
+    FilterGroupGeneralListSerializer,
 )
 
 class TypeView(viewsets.ModelViewSet):
@@ -97,3 +103,41 @@ class AttributeView(viewsets.ModelViewSet):
         serializer = AttributeListSerializer(attributes, many=True)
         headers = self.get_success_headers(serializer.data)
         return Response(serializer.data, status=status.HTTP_200_OK, headers=headers)
+
+
+class AttributeValueView(viewsets.ModelViewSet):
+    queryset = AttributeValue.objects.all()
+    serializer_class = AttributeValueSerializer
+    parser_classes = [MultiPartParser, RequestParser]
+
+    def list(self, request, *args, **kwargs):
+        attribute_id = self.request.query_params.get('attribute_id', None)
+        if attribute_id is None:
+            raise SanitizerException()
+        self.queryset = AttributeValue.objects.filter(attribute__id=attribute_id)
+        return super().list(request, *args, **kwargs)
+
+
+class FilterGroupView(viewsets.ModelViewSet):
+    queryset = FilterGroup.objects.all()
+    serializer_class = FilterGroupSerializer
+    parser_classes = [MultiPartParser, RequestParser]
+
+    def get_serializer_class(self):
+        if self.action == 'retrieve':
+            return FilterGroupListSerializer
+        if self.action == 'list':
+            return FilterGroupGeneralListSerializer
+        return FilterGroupSerializer
+
+
+class FilterAttributeView(viewsets.ModelViewSet):
+    queryset = FilterAttribute.objects.all()
+    serializer_class = FilterAttributeSerializer
+    parser_classes = [MultiPartParser, RequestParser]
+
+
+class FilterOptionView(viewsets.ModelViewSet):
+    queryset = FilterOption.objects.all()
+    serializer_class = FilterOptionSerializer
+    parser_classes = [MultiPartParser, RequestParser]

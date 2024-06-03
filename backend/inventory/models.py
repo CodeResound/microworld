@@ -44,7 +44,7 @@ class Attribute(models.Model):
 
 
 class AttributeValue(models.Model):
-    attribute = models.ForeignKey(Attribute, on_delete=models.RESTRICT, related_name='attrval')
+    attribute = models.ForeignKey(Attribute, on_delete=models.RESTRICT, related_name='attribute_values')
     value = models.CharField(max_length=100)
     
     class Meta:
