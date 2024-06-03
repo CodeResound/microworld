@@ -4,5 +4,6 @@ from .views import home
 
 urlpatterns = [
     path('', home, name='home'),
+    path('inventory/', include('inventory.urls')),
     path('silk/', include('silk.urls', namespace='silk')),
 ]
