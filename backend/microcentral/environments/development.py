@@ -14,7 +14,9 @@ INSTALLED_APPS = [
     'silk',
     'authenticate',
     'company',
+    'customers',
     'inventory',
+    'orders'
 ]
 
 MIDDLEWARE = [

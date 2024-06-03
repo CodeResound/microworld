@@ -74,13 +74,13 @@ class Wishlist(models.Model):
     
     class Meta:
         db_table ='wishlist'
-        unique_together = [('customers','product')]
+        unique_together = [('customer','product')]
 
 
 class Comment(models.Model):
     id = models.BigAutoField(primary_key=True)
-    product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name='parent-review')
-    customer = models.ForeignKey(Customers, on_delete=models.CASCADE, related_name='parent_review_customer')
+    product = models.ForeignKey(Product, on_delete=models.CASCADE)
+    customer = models.ForeignKey(Customers, on_delete=models.CASCADE)
     review = models.TextField()
     is_edited = models.BooleanField(default=False)
     pinned = models.BooleanField(default=False)
