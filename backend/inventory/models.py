@@ -88,11 +88,7 @@ class Product(DateTimeModel):
     description = models.CharField(max_length=2047)
     price = models.DecimalField(max_digits=15, decimal_places=2)
     discount = models.DecimalField(max_digits=15, decimal_places=2, blank=True, null=True)
-    discount_percent = models.GeneratedField(
-        expression = (F("discount") / F("price")) * 100,
-        output_field = models.DecimalField(max_digits=15, decimal_places=2),
-        db_persist = True 
-    )
+    discount_percent = models.FloatField()
     in_stock = models.PositiveSmallIntegerField(default=1)
     status = models.BooleanField(db_column='status', default=True)
     type = models.ForeignKey(Type, on_delete=models.RESTRICT)
@@ -113,7 +109,7 @@ class Product(DateTimeModel):
     tags = models.JSONField()
     views = models.IntegerField(blank=True, null=True, default= 0)
     rating = models.DecimalField(max_digits=2, decimal_places=1, blank=True, null=True, default=0)
-    mark = models.BooleanField(db_column='mark', default=True)
+    mark = models.BooleanField(db_column='mark', default=False)
     attributes = models.ManyToManyField(AttributeValue, through="ProductAttribute")
     release_date = models.CharField(max_length=4)
     has_warranty = models.BooleanField()
@@ -126,6 +122,12 @@ class Product(DateTimeModel):
     
     class Meta:
         db_table = 'product'
+    
+    @property
+    def discount_percent(self):
+        if self.price and self.price != 0:
+            return round((self.discount / self.price) * 100, 1)
+        return 0
 
 
 class ProductAttribute(models.Model):
@@ -154,6 +156,7 @@ class Specification(models.Model):
     class Meta:
         db_table = "specification"
 
+
 class RelatedProduct(models.Model):
     id = models.BigAutoField(primary_key=True)
     parent_product = models.ForeignKey(Product, on_delete= models.RESTRICT, related_name="related_product")
@@ -161,3 +164,5 @@ class RelatedProduct(models.Model):
     
     class Meta:
         db_table = "related_product"
+
+              
