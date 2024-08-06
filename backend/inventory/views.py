@@ -264,7 +264,6 @@ class UpdateProductAttributeView(APIView):
         add_attribute_ids = sanitized_data.get('add_attribute_ids', [])
         remove_attribute_ids = sanitized_data.get('remove_attribute_ids', [])
         
-
         if add_attribute_ids is not []:
             attributes_to_add = AttributeValue.objects.filter(id__in=add_attribute_ids)
             product.attributes.add(*attributes_to_add)
