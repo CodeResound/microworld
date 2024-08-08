@@ -95,7 +95,7 @@ class Login(APIView):
         secure = settings.SESSION_COOKIE_SECURE
         httponly = settings.SESSION_COOKIE_HTTPONLY
         samesite = settings.SESSION_COOKIE_SAMESITE
-
+        
         response = Response({'access_token':access_token,'message':'Login Successful'}, status=status.HTTP_200_OK)
         response.set_cookie(
         key='refresh_token',
