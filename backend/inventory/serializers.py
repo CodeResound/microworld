@@ -186,18 +186,6 @@ class FilterOptionSerializer(serializers.ModelSerializer):
     class Meta:
         model = FilterOption
         fields = '__all__'
-    
-    def create(self, validated_data):
-        filter_group = validated_data.get('filter_group')
-        attribute_value = validated_data.get('attribute_value')
-        priority = validated_data.get('priority', 0)
-        obj, created = FilterOption.objects.update_or_create(
-            filter_group = filter_group,
-            attribute_value = attribute_value,
-            priority = priority,
-            defaults= {'status': True},
-        )
-        return obj
 
 #-----------------------------------------------------------------------------------
 #Filter Option List Serializer
@@ -325,17 +313,37 @@ class SpecificationRetrieveSerializer(serializers.ModelSerializer):
         model = Specification
         fields = ['id', 'template']
 
+class ChildProductSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Product
+        fields = (
+            'id',
+            'thumbnail',
+            'shortname',
+            'price',
+            'discount',
+            'in_stock',
+            'status',
+            'type',
+            'views',
+            'rating',
+        )
+
 
 class VariationRetrieveSerializer(serializers.ModelSerializer):
+    attribute = AttributeSerializer(read_only=True)
+    attribute_value = AttributeValueSerializer(read_only=True)
+    child_product = ChildProductSerializer(read_only=True)
     class Meta:
         model = Variation
         fields = ['id','attribute','attribute_value','child_product']
 
 
 class RelatedProductRetrieveSerializer(serializers.ModelSerializer):
+    child_product = ChildProductSerializer(read_only=True)
     class Meta:
         model = RelatedProduct
-        fields = ['id','related_product','child_product']
+        fields = ['id','parent_product','child_product']
 
 
 class BrandRetrieveSerializer(serializers.ModelSerializer):
@@ -550,6 +558,24 @@ class VariationSerializer(serializers.ModelSerializer):
     class Meta:
         model = Variation
         fields = "__all__"
+    
+    def create(self, validated_data):
+        second_child_attribute = validated_data.pop('second_child_attribute', None)
+        variation = super().create(validated_data)
+        if second_child_attribute:
+            child_product = variation.child_product
+            parent_product = variation.parent_product
+
+            Variation.objects.create(
+                parent_product=child_product,
+                attribute=variation.attribute,
+                attribute_value=second_child_attribute,
+                child_product=parent_product
+            )
+        
+        return variation
+
+
 
 
     

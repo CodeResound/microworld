@@ -21,7 +21,6 @@ from .models import (
     FilterAttribute,
     FilterOption,
     Product,
-    ProductAttribute,
     Variation,
     RelatedProduct,
     Specification
@@ -49,10 +48,13 @@ from .serializers import (
     ToggleStatusSerializer,
     ImageUpdateSerializer,
     RelatedProductSerializer,
-    VariationSerializer,  
+    VariationSerializer, 
+    SpecificationSerializer 
 )
 
 from .sanitizers import Sanitize
+
+from microcentral.handlers.errorHandler.api_exceptions import SanitizerException
 
 class TypeView(viewsets.ModelViewSet):
     queryset = Type.objects.all()
@@ -154,6 +156,43 @@ class FilterOptionView(viewsets.ModelViewSet):
     serializer_class = FilterOptionSerializer
     parser_classes = [MultiPartParser, RequestParser]
 
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        validated_data = serializer.validated_data
+        print(validated_data)
+        filter_group = validated_data.get('filter_group')
+        attribute_value = validated_data.get('attribute_value')
+        priority = validated_data.get('priority', 0)
+        obj, created = FilterOption.objects.update_or_create(
+            filter_group=filter_group,
+            attribute_value=attribute_value,
+            priority=priority,
+            defaults={'status': True},
+        )
+        response_serializer = self.get_serializer(obj)
+        return Response(response_serializer.data, status=status.HTTP_200_OK)
+    
+    def bulk_update(self, request, *args, **kwargs):
+        data = request.data
+        if not isinstance(data, list):
+            raise SanitizerException()
+        
+        serializer = FilterOptionSerializer(data=data, many=True)
+        serializer.is_valid(raise_exception=True)
+        ids = [item['id'] for item in data]
+        objects = FilterOption.objects.filter(id__in=ids)
+
+        updated_count = 0
+        for obj in objects:
+            item_data = next(item for item in data if item['id'] == obj.id)
+            update_serializer = FilterOptionSerializer(instance=obj, data=item_data, partial=True)
+            update_serializer.is_valid(raise_exception=True)
+            update_serializer.save()
+            updated_count += 1
+        return Response({'updated':updated_count}, status=status.HTTP_200_OK)
+
+
 
 class ProductView(viewsets.ModelViewSet):
     queryset = Product.objects.all()
@@ -216,7 +255,7 @@ class ProductView(viewsets.ModelViewSet):
         serializer.is_valid(raise_exception=True)
         self.perform_update(serializer)
         headers = self.get_success_headers(serializer.data)
-        return Response(status=status.HTTP_200_OK, headers=headers)
+        return Response(serializer.data, status=status.HTTP_200_OK, headers=headers)
     
 
     def toggle_mark(self, request, *args, **kwargs):
@@ -273,3 +312,9 @@ class UpdateProductAttributeView(APIView):
             product.attributes.remove(*attributes_to_remove)
 
         return Response(status=status.HTTP_200_OK)
+
+class SpecificationView(viewsets.ModelViewSet):
+    queryset = Specification.objects.all()
+    serializer_class = SpecificationSerializer
+    parser_classes = [MultiPartParser, RequestParser]
+    

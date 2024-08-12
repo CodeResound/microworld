@@ -112,9 +112,9 @@ class Product(DateTimeModel):
     mark = models.BooleanField(db_column='mark', default=False)
     attributes = models.ManyToManyField(AttributeValue, through="ProductAttribute")
     release_date = models.CharField(max_length=4)
-    has_warranty = models.BooleanField()
+    has_warranty = models.BooleanField(default=False)
     warranty = models.CharField(max_length=10)
-    has_guarantee = models.BooleanField()
+    has_guarantee = models.BooleanField(default=False)
     guarantee = models.CharField(max_length=10)
     total_sold = models.PositiveSmallIntegerField(default=0)
     threshold = models.PositiveIntegerField(default=5)
@@ -128,7 +128,7 @@ class Product(DateTimeModel):
         if self.price and self.price != 0:
             return round((self.discount / self.price) * 100, 1)
         return 0
-
+  
 
 class ProductAttribute(models.Model):
     product= models.ForeignKey(Product, on_delete = models.RESTRICT)
@@ -164,5 +164,9 @@ class RelatedProduct(models.Model):
     
     class Meta:
         db_table = "related_product"
+        unique_together = [('parent_product','child_product')]
+
+
+
 
               

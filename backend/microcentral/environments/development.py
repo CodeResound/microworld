@@ -16,7 +16,8 @@ INSTALLED_APPS = [
     'company',
     'customers',
     'inventory',
-    'orders'
+    'orders',
+    'website'
 ]
 
 MIDDLEWARE = [
@@ -30,6 +31,9 @@ MIDDLEWARE = [
 ]
 
 REST_FRAMEWORK = {
+    'DEFAULT_AUTHENTICATION_CLASSES':[
+        'microcentral.middlewares.auth_token.JWTAuthentication'
+    ],
     'DEFAULT_RENDERER_CLASSES': [
         'rest_framework.renderers.JSONRenderer',
     ],
@@ -80,7 +84,23 @@ CORS_ALLOW_HEADERS = [
     'user-agent',
     'x-csrftoken',
     'x-requested-with',
-    'Set-Cookie'
+    'Set-Cookie',
+    'X-Authorization'
+]
+
+CORS_ALLOW_METHODS = [
+    'GET',
+    'POST',
+    'PUT',
+    'PATCH',
+    'DELETE',
+    'OPTIONS',
+]
+
+CORS_EXPOSE_HEADERS = [
+    'XAuthorization',
+    'Authorization',
+    'Set-Cookie',
 ]
 
 CORS_ALLOW_CREDENTIALS = True
@@ -103,3 +123,7 @@ DEFAULT_FROM_EMAIL = 'mail@microworld.com.np'
 SILKY_AUTHENTICATION = False
 SILKY_AUTHORIZATION = False
 SILKY_META = True
+
+SESSION_COOKIE_SECURE=False
+SESSION_COOKIE_HTTPONLY=True
+SESSION_COOKIE_SAMESITE='None'

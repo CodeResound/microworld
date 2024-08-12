@@ -23,13 +23,14 @@ urlpatterns = [
     path("attribute/value/<int:pk>/",views.AttributeValueView.as_view({"patch": "partial_update", "delete": "destroy"}),name="attribute-value-ind",),
 
     path('filter/group/', views.FilterGroupView.as_view({'get':'list', 'post':'create'}), name='filter-group'),
-    path('filter/group/<int:pk>/', views.FilterGroupView.as_view({'get':'retrieve', 'delete':'destroy'}), name='filter-group-ind'),
+    path('filter/group/<int:pk>/', views.FilterGroupView.as_view({'get':'retrieve'}), name='filter-group-ind'),
 
     path('filter/attribute/',views.FilterAttributeView.as_view({'post':'create'}), name='filter-attribute'),
-    path('filter/attribute/<int:pk>/',views.FilterAttributeView.as_view({'patch':'partial_update'}), name='filter-attribute-ind'),
+    path('filter/attribute/<int:pk>/',views.FilterAttributeView.as_view({'patch':'partial_update','delete':'destroy'}), name='filter-attribute-ind'),
 
-    path('filter/option/', views.FilterOptionView.as_view({'post':'create'}), name='filter-option'),
+    path('filter/option/', views.FilterOptionView.as_view({'post': 'create','put':'bulk_update'}), name='filter-option'),
     path('filter/option/<int:pk>/', views.FilterOptionView.as_view({'patch':'partial_update'}), name='filter-option-ind'),
+
     path('product/',views.ProductView.as_view({'get':'list','post':'create'}), name='product'),
     path('product/<int:pk>/',views.ProductView.as_view({'get':'retrieve','patch':'partial_update'}), name='product-ind'),
     path("product/disabled/", views.ProductView.as_view({'get':'list_disabled'}),name='product-disabled'),
@@ -37,6 +38,8 @@ urlpatterns = [
     path("product/status/<int:pk>/",views.ProductView.as_view({'patch':'disable_product'}), name='product-disable'),
     path("product/mark/<int:pk>/",views.ProductView.as_view({'patch':'toggle_mark'}), name='product-mark-toggle'),
     path("product/image/<int:pk>/",views.ProductView.as_view({'patch':'update_image'}), name='update_image'),
+
+    path('product/specification/<int:pk>/', views.SpecificationView.as_view({'patch':'partial_update'}), name='specification'),
 
     path('related/product/',views.RelatedProductView.as_view({'post':'create'}), name='related-product'),
     path('related/product/<int:pk>/',views.RelatedProductView.as_view({'delete':'destroy'}), name='related-product-ind'),

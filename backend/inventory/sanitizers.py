@@ -41,7 +41,8 @@ class Sanitize:
             'has_guarantee',
             'guarantee',
             'threshold',
-            'notify_onlow'
+            'notify_onlow',
+            'specifications',
         ]
 
         filtered_data = SanitizeFields.filter(request=request, expected_fields=expected_fields)

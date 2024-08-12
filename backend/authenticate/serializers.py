@@ -23,7 +23,7 @@ class UsersSerializer(serializers.ModelSerializer):
 class UsersListSerializer(serializers.ModelSerializer):
     class Meta:
         model = Users
-        fields = ['id','name','username','email','status','status_reason']
+        fields = ['id','name','username','email','status','status_reason','mobile']
 
 
 class LoginSerializer(serializers.Serializer):
@@ -36,3 +36,4 @@ class LoginSerializer(serializers.Serializer):
             return value
         return serializers.ValidationError({'password':'Password Must Be of 1 Letter, 1 Number and 1 Special Characters'})
 
+ 
