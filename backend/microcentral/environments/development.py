@@ -51,12 +51,13 @@ ROOT_URLCONF = 'microcentral.urls'
 
 DATABASES = {
     'default': {
-        'ENGINE': 'django.db.backends.mysql',
-        'NAME': 'microworld',
-        'USER' : 'root',
-        'PASSWORD' : 'Bitpassword47487@$',
-        'HOST' : 'localhost',
-        'PORT' : '3306',
+        'ENGINE': os.getenv('DEV_DB_ENGINE'),
+        'NAME': os.getenv('DEV_DB_NAME'),
+        'USER': os.getenv('DEV_DB_USER'),
+        'PASSWORD': os.getenv('DEV_DB_PASSWORD'),
+        'HOST': os.getenv('DEV_DB_HOST'),
+        'PORT': os.getenv('DEV_DB_PORT'),
+        'CONN_MAX_AGE': 600
     },
 }
 

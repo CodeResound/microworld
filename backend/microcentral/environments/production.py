@@ -3,24 +3,37 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-DEBUG = True
-SECRET_KEY = 'django-insecure-3j#epxota*=sm%94h=%c8p65*3bi8#1gn^^w)ignd0)@31)9=w'
-ALLOWED_HOSTS = ['*']
+DEBUG = False
+SECRET_KEY = os.getenv('SECRET_KEY')
+ALLOWED_HOSTS = [
+    os.getenv("ALLOWEDHOST1"),
+    os.getenv("ALLOWEDHOST2"),
+    os.getenv("ALLOWEDHOST3"),
+    os.getenv("ALLOWEDHOST4"),
+    os.getenv("ALLOWEDHOST5"),
+]
 
 INSTALLED_APPS = [
     'rest_framework',
     'corsheaders',
+    'authenticate',
+    'company',
+    'inventory',
+    'website'
 ]
 
 MIDDLEWARE = [
-    'django.middleware.security.SecurityMiddleware',
     'corsheaders.middleware.CorsMiddleware',
+    'django.middleware.security.SecurityMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
 
 REST_FRAMEWORK = {
+    'DEFAULT_AUTHENTICATION_CLASSES':[
+        'microcentral.middlewares.auth_token.JWTAuthentication'
+    ],
     'DEFAULT_RENDERER_CLASSES': [
         'rest_framework.renderers.JSONRenderer',
     ],
@@ -41,12 +54,13 @@ TEMPLATES = [
 
 DATABASES = {
     'default': {
-        'ENGINE': 'django.db.backends.mysql',
-        'NAME': 'microworld',
-        'USER' : 'root',
-        'PASSWORD' : 'Bitpassword47487@$',
-        'HOST' : 'localhost',
-        'PORT' : '3306',
+        'ENGINE': os.getenv('PROD_DB_ENGINE'),
+        'NAME': os.getenv('PROD_DB_NAME'),
+        'USER': os.getenv('PROD_DB_USER'),
+        'PASSWORD': os.getenv('PROD_DB_PASSWORD'),
+        'HOST': os.getenv('PROD_DB_HOST'),
+        'PORT': os.getenv('PROD_DB_PORT'),
+        'CONN_MAX_AGE': 600
     },
 }
 
@@ -62,7 +76,22 @@ STATIC_URL = 'static/'
 
 DEFAULT_AUTO_FIELD = 'django.db.models.AutoField'
 
-CORS_ORIGIN_ALLOW_ALL = True
+SECURE_SSL_REDIRECT = True
+CSRF_COOKIE_SECURE = True
+SESSION_COOKIE_SECURE = True
+SECURE_HSTS_SECONDS = 31536000
+SECURE_HSTS_INCLUDE_SUBDOMAINS = True
+SECURE_HSTS_PRELOAD = True
+X_FRAME_OPTIONS = 'DENY'
+X_CONTENT_TYPE_OPTIONS = 'nosniff'
+SECURE_CONTENT_TYPE_NOSNIFF = True
+SECURE_BROWSER_XSS_FILTER = True
+
+CORS_ALLOWED_ORIGINS = [
+    'https://microworld.com.np',
+    'https://admin.microworld.com.np',
+    'https://api.microworld.com.np',
+]
 
 CORS_ALLOW_HEADERS = [
     'accept',
@@ -74,10 +103,30 @@ CORS_ALLOW_HEADERS = [
     'user-agent',
     'x-csrftoken',
     'x-requested-with',
-    'Set-Cookie'
+    'Set-Cookie',
+    'X-Authorization'
 ]
 
 CORS_ALLOW_CREDENTIALS = True
+
+CORS_ALLOW_METHODS = [
+    'GET',
+    'POST',
+    'PUT',
+    'PATCH',
+    'DELETE',
+    'OPTIONS',
+]
+
+CORS_EXPOSE_HEADERS = [
+    'XAuthorization',
+    'Authorization',
+    'Set-Cookie',
+]
+
+SESSION_COOKIE_SECURE=True
+SESSION_COOKIE_HTTPONLY=True
+SESSION_COOKIE_SAMESITE='None'
 
 AWS_ACCESS_KEY_ID = os.getenv('AWS_ACCESS_KEY_ID')
 AWS_SECRET_ACCESS_KEY = os.getenv('AWS_SECRET_ACCESS_KEY')
