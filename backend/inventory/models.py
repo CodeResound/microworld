@@ -19,8 +19,8 @@ class Brand(models.Model):
 
 
 class Category(models.Model):
-    type = models.ForeignKey(Type, on_delete=models.RESTRICT)
-    brand = models.ForeignKey(Brand, on_delete=models.RESTRICT)
+    type = models.ForeignKey(Type, on_delete=models.CASCADE)
+    brand = models.ForeignKey(Brand, on_delete=models.CASCADE)
     name = models.CharField(max_length=50)
     
     class Meta:
@@ -29,7 +29,7 @@ class Category(models.Model):
 
 
 class SubCategory(models.Model):
-    category = models.ForeignKey(Category, on_delete=models.RESTRICT, related_name='subcategory')
+    category = models.ForeignKey(Category, on_delete=models.CASCADE, related_name='subcategory')
     name = models.CharField(max_length=50)
 
     class Meta:
@@ -44,7 +44,7 @@ class Attribute(models.Model):
 
 
 class AttributeValue(models.Model):
-    attribute = models.ForeignKey(Attribute, on_delete=models.RESTRICT, related_name='attribute_values')
+    attribute = models.ForeignKey(Attribute, on_delete=models.CASCADE, related_name='attribute_values')
     value = models.CharField(max_length=100)
     
     class Meta:
@@ -53,7 +53,7 @@ class AttributeValue(models.Model):
 
 
 class FilterGroup(models.Model):
-    type = models.OneToOneField(Type, on_delete=models.RESTRICT)
+    type = models.OneToOneField(Type, on_delete=models.CASCADE)
     attribute = models.ManyToManyField(Attribute, through='FilterAttribute')
     attribute_value = models.ManyToManyField(AttributeValue, through='FilterOption')
 
@@ -62,8 +62,8 @@ class FilterGroup(models.Model):
 
 
 class FilterAttribute(models.Model):
-    filter_group = models.ForeignKey(FilterGroup, on_delete=models.RESTRICT)
-    attribute = models.ForeignKey(Attribute, on_delete=models.RESTRICT)
+    filter_group = models.ForeignKey(FilterGroup, on_delete=models.CASCADE)
+    attribute = models.ForeignKey(Attribute, on_delete=models.CASCADE)
     status = models.BooleanField(db_column='status', default=True)
 
     class Meta:
@@ -71,8 +71,8 @@ class FilterAttribute(models.Model):
 
 
 class FilterOption(models.Model):
-    filter_group = models.ForeignKey(FilterGroup, on_delete=models.RESTRICT)
-    attribute_value = models.ForeignKey(AttributeValue, on_delete=models.RESTRICT)
+    filter_group = models.ForeignKey(FilterGroup, on_delete=models.CASCADE)
+    attribute_value = models.ForeignKey(AttributeValue, on_delete=models.CASCADE)
     priority = models.PositiveSmallIntegerField(default=0)
     status = models.BooleanField(db_column='status', default=True)
 
@@ -91,10 +91,10 @@ class Product(DateTimeModel):
     discount_percent = models.FloatField()
     in_stock = models.PositiveSmallIntegerField(default=1)
     status = models.BooleanField(db_column='status', default=True)
-    type = models.ForeignKey(Type, on_delete=models.RESTRICT)
-    brand = models.ForeignKey(Brand, on_delete=models.RESTRICT)
-    category = models.ForeignKey(Category, on_delete=models.RESTRICT)
-    subcategory = models.ForeignKey(SubCategory, on_delete=models.RESTRICT)
+    type = models.ForeignKey(Type, on_delete=models.CASCADE)
+    brand = models.ForeignKey(Brand, on_delete=models.CASCADE)
+    category = models.ForeignKey(Category, on_delete=models.CASCADE)
+    subcategory = models.ForeignKey(SubCategory, on_delete=models.CASCADE)
     youtubelink = models.CharField(max_length=2083)
     thumbnail = models.ImageField(upload_to="product/")
     meta_thumbnail = models.CharField(max_length=50, blank=True, null=True)
@@ -131,17 +131,17 @@ class Product(DateTimeModel):
   
 
 class ProductAttribute(models.Model):
-    product= models.ForeignKey(Product, on_delete = models.RESTRICT)
-    attribute_value = models.ForeignKey(AttributeValue, on_delete= models.RESTRICT)
+    product= models.ForeignKey(Product, on_delete = models.CASCADE)
+    attribute_value = models.ForeignKey(AttributeValue, on_delete= models.CASCADE)
     class Meta:
         db_table = "product_attribute"
 
 
 class Variation(models.Model):
-    parent_product = models.ForeignKey(Product, on_delete=models.RESTRICT, related_name="variations")
-    attribute = models.ForeignKey(Attribute, on_delete=models.RESTRICT)
-    attribute_value = models.ForeignKey(AttributeValue, on_delete =models.RESTRICT)
-    child_product = models.ForeignKey(Product, on_delete=models.RESTRICT)
+    parent_product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name="variations")
+    attribute = models.ForeignKey(Attribute, on_delete=models.CASCADE)
+    attribute_value = models.ForeignKey(AttributeValue, on_delete =models.CASCADE)
+    child_product = models.ForeignKey(Product, on_delete=models.CASCADE)
 
     class Meta:
         db_table = "product_variation"
@@ -150,7 +150,7 @@ class Variation(models.Model):
 
 class Specification(models.Model):
     id = models.BigAutoField(primary_key=True)
-    product = models.ForeignKey(Product, on_delete=models.RESTRICT, related_name='specifications')
+    product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name='specifications')
     template = models.TextField()
 
     class Meta:
@@ -159,8 +159,8 @@ class Specification(models.Model):
 
 class RelatedProduct(models.Model):
     id = models.BigAutoField(primary_key=True)
-    parent_product = models.ForeignKey(Product, on_delete= models.RESTRICT, related_name="related_product")
-    child_product = models.ForeignKey(Product, on_delete=models.RESTRICT, related_name='related_child_product')
+    parent_product = models.ForeignKey(Product, on_delete= models.CASCADE, related_name="related_product")
+    child_product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name='related_child_product')
     
     class Meta:
         db_table = "related_product"

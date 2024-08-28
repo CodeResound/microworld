@@ -160,7 +160,6 @@ class FilterOptionView(viewsets.ModelViewSet):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         validated_data = serializer.validated_data
-        print(validated_data)
         filter_group = validated_data.get('filter_group')
         attribute_value = validated_data.get('attribute_value')
         priority = validated_data.get('priority', 0)
