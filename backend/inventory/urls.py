@@ -2,6 +2,9 @@ from django.urls import path
 from . import views
 
 urlpatterns = [
+    path('base/', views.TypeView.as_view({'get':'list','post':'create'}), name='base'),
+    path('base/<int:pk>/', views.TypeView.as_view({'patch':'partial_update', 'delete':'destroy'}), name='base-ind'),
+
     path('type/', views.TypeView.as_view({'get':'list','post':'create'}), name='type'),
     path('type/<int:pk>/', views.TypeView.as_view({'patch':'partial_update', 'delete':'destroy'}), name='type-ind'),
 
@@ -22,17 +25,8 @@ urlpatterns = [
     path("attribute/value/",views.AttributeValueView.as_view({"get": "list", "post": "create"}),name="attribute-value",),
     path("attribute/value/<int:pk>/",views.AttributeValueView.as_view({"patch": "partial_update", "delete": "destroy"}),name="attribute-value-ind",),
 
-    path('filter/group/', views.FilterGroupView.as_view({'get':'list', 'post':'create'}), name='filter-group'),
-    path('filter/group/<int:pk>/', views.FilterGroupView.as_view({'get':'retrieve'}), name='filter-group-ind'),
-
-    path('filter/attribute/',views.FilterAttributeView.as_view({'post':'create'}), name='filter-attribute'),
-    path('filter/attribute/<int:pk>/',views.FilterAttributeView.as_view({'patch':'partial_update','delete':'destroy'}), name='filter-attribute-ind'),
-
-    path('filter/option/', views.FilterOptionView.as_view({'post': 'create','put':'bulk_update'}), name='filter-option'),
-    path('filter/option/<int:pk>/', views.FilterOptionView.as_view({'patch':'partial_update'}), name='filter-option-ind'),
-
     path('product/',views.ProductView.as_view({'get':'list','post':'create'}), name='product'),
-    path('product/<int:pk>/',views.ProductView.as_view({'get':'retrieve','patch':'partial_update'}), name='product-ind'),
+    path('product/<int:pk>/',views.ProductView.as_view({'get':'retrieve','patch':'partial_update','delete':'destroy'}), name='product-ind'),
     path("product/disabled/", views.ProductView.as_view({'get':'list_disabled'}),name='product-disabled'),
     path("product/marked/", views.ProductView.as_view({'get':'list_marked'}),name='product-marked'),
     path("product/status/<int:pk>/",views.ProductView.as_view({'patch':'disable_product'}), name='product-disable'),

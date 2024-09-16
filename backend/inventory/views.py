@@ -11,15 +11,13 @@ from microcentral.handlers.errorHandler.api_exceptions import SanitizerException
 from microcentral.middlewares.pagination import CustomPagination
 
 from .models import (
+    Base,
     Type,
     Brand,
     Category,
     SubCategory,
     Attribute,
     AttributeValue,
-    FilterGroup,
-    FilterAttribute,
-    FilterOption,
     Product,
     Variation,
     RelatedProduct,
@@ -27,6 +25,7 @@ from .models import (
 )
 
 from .serializers import (
+    BaseSerializer,
     TypeSerializer,
     BrandSerializer,
     CategorySerializer,
@@ -35,11 +34,6 @@ from .serializers import (
     AttributeSerializer,
     AttributeListSerializer,
     AttributeValueSerializer,
-    FilterGroupSerializer,
-    FilterGroupListSerializer,
-    FilterAttributeSerializer,
-    FilterOptionSerializer,
-    FilterGroupGeneralListSerializer,
     ProductSerializer,
     ProductListSerializer,
     ProductRetrieveSerializer,
@@ -55,6 +49,22 @@ from .serializers import (
 from .sanitizers import Sanitize
 
 from microcentral.handlers.errorHandler.api_exceptions import SanitizerException
+
+class BaseView(viewsets.ModelViewSet):
+    queryset = Base.objects.all()
+    serializer_class = BaseSerializer
+    parser_classes = [MultiPartParser, RequestParser]
+
+    def destroy(self, request, *args, **kwargs):
+        instance = self.get_object()
+        image_instance = instance.image
+        with transaction.atomic():
+            if image_instance:
+                image_instance.delete()
+                instance.image = None
+            self.perform_destroy(instance)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
 
 class TypeView(viewsets.ModelViewSet):
     queryset = Type.objects.all()
@@ -130,67 +140,6 @@ class AttributeValueView(viewsets.ModelViewSet):
             raise SanitizerException()
         self.queryset = AttributeValue.objects.filter(attribute__id=attribute_id)
         return super().list(request, *args, **kwargs)
-
-
-class FilterGroupView(viewsets.ModelViewSet):
-    queryset = FilterGroup.objects.all()
-    serializer_class = FilterGroupSerializer
-    parser_classes = [MultiPartParser, RequestParser]
-
-    def get_serializer_class(self):
-        if self.action == 'retrieve':
-            return FilterGroupListSerializer
-        if self.action == 'list':
-            return FilterGroupGeneralListSerializer
-        return FilterGroupSerializer
-
-
-class FilterAttributeView(viewsets.ModelViewSet):
-    queryset = FilterAttribute.objects.all()
-    serializer_class = FilterAttributeSerializer
-    parser_classes = [MultiPartParser, RequestParser]
-
-
-class FilterOptionView(viewsets.ModelViewSet):
-    queryset = FilterOption.objects.all()
-    serializer_class = FilterOptionSerializer
-    parser_classes = [MultiPartParser, RequestParser]
-
-    def create(self, request, *args, **kwargs):
-        serializer = self.get_serializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        validated_data = serializer.validated_data
-        filter_group = validated_data.get('filter_group')
-        attribute_value = validated_data.get('attribute_value')
-        priority = validated_data.get('priority', 0)
-        obj, created = FilterOption.objects.update_or_create(
-            filter_group=filter_group,
-            attribute_value=attribute_value,
-            priority=priority,
-            defaults={'status': True},
-        )
-        response_serializer = self.get_serializer(obj)
-        return Response(response_serializer.data, status=status.HTTP_200_OK)
-    
-    def bulk_update(self, request, *args, **kwargs):
-        data = request.data
-        if not isinstance(data, list):
-            raise SanitizerException()
-        
-        serializer = FilterOptionSerializer(data=data, many=True)
-        serializer.is_valid(raise_exception=True)
-        ids = [item['id'] for item in data]
-        objects = FilterOption.objects.filter(id__in=ids)
-
-        updated_count = 0
-        for obj in objects:
-            item_data = next(item for item in data if item['id'] == obj.id)
-            update_serializer = FilterOptionSerializer(instance=obj, data=item_data, partial=True)
-            update_serializer.is_valid(raise_exception=True)
-            update_serializer.save()
-            updated_count += 1
-        return Response({'updated':updated_count}, status=status.HTTP_200_OK)
-
 
 
 class ProductView(viewsets.ModelViewSet):
@@ -272,6 +221,38 @@ class ProductView(viewsets.ModelViewSet):
         self.perform_update(serializer)
         headers = self.get_success_headers(serializer.data)
         return Response(status=status.HTTP_200_OK, headers=headers)
+
+    def destroy(self, request, *args, **kwargs):
+        instance = self.get_object()
+        thumbnail_instance = instance.thumbnail
+        showcase1_instance = instance.showcase1
+        showcase2_instance = instance.showcase2
+        showcase3_instance = instance.showcase3
+        showcase4_instance = instance.showcase4
+
+        with transaction.atomic():
+            if thumbnail_instance:
+                thumbnail_instance.delete()
+                instance.thumbnail = None
+            
+            if showcase1_instance:
+                showcase1_instance.delete()
+                instance.showcase1 = None
+            
+            if showcase2_instance:
+                showcase2_instance.delete()
+                instance.showcase2 = None
+
+            if showcase3_instance:
+                showcase3_instance.delete()
+                instance.showcase3 = None
+
+            if showcase4_instance:
+                showcase4_instance.delete()
+                instance.showcase4 = None
+
+            self.perform_destroy(instance)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 class RelatedProductView(viewsets.ModelViewSet):
     queryset = RelatedProduct.objects.all()

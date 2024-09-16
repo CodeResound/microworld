@@ -2,7 +2,16 @@ from django.db import models
 from microcentral.models import DateTimeModel
 from django.db.models import F
 
+class Base(models.Model):
+    name = models.CharField(max_length=50, unique=True)
+    image = models.ImageField(upload_to='base/')
+
+    class Meta:
+        db_table = 'base'
+
+
 class Type(models.Model):
+    base = models.ForeignKey(Base, on_delete=models.CASCADE)
     name = models.CharField(max_length=50, unique=True)
     image = models.ImageField(upload_to='type/')
 
@@ -38,7 +47,9 @@ class SubCategory(models.Model):
 
 
 class Attribute(models.Model):
+    type = models.ForeignKey(Type, on_delete=models.CASCADE)
     name = models.CharField(max_length=100, unique=True)
+
     class Meta:
         db_table = "attribute"
 
@@ -46,38 +57,11 @@ class Attribute(models.Model):
 class AttributeValue(models.Model):
     attribute = models.ForeignKey(Attribute, on_delete=models.CASCADE, related_name='attribute_values')
     value = models.CharField(max_length=100)
+    priority = models.IntegerField(default=0)
     
     class Meta:
         db_table = 'attribute_value'
         unique_together = [("attribute","value")]
-
-
-class FilterGroup(models.Model):
-    type = models.OneToOneField(Type, on_delete=models.CASCADE)
-    attribute = models.ManyToManyField(Attribute, through='FilterAttribute')
-    attribute_value = models.ManyToManyField(AttributeValue, through='FilterOption')
-
-    class Meta:
-        db_table = "filter_group"
-
-
-class FilterAttribute(models.Model):
-    filter_group = models.ForeignKey(FilterGroup, on_delete=models.CASCADE)
-    attribute = models.ForeignKey(Attribute, on_delete=models.CASCADE)
-    status = models.BooleanField(db_column='status', default=True)
-
-    class Meta:
-        db_table = "filter_attribute"
-
-
-class FilterOption(models.Model):
-    filter_group = models.ForeignKey(FilterGroup, on_delete=models.CASCADE)
-    attribute_value = models.ForeignKey(AttributeValue, on_delete=models.CASCADE)
-    priority = models.PositiveSmallIntegerField(default=0)
-    status = models.BooleanField(db_column='status', default=True)
-
-    class Meta:
-        db_table = "filter_option"
 
 
 class Product(DateTimeModel):
