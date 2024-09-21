@@ -31,9 +31,9 @@ MIDDLEWARE = [
 ]
 
 REST_FRAMEWORK = {
-    'DEFAULT_AUTHENTICATION_CLASSES':[
-        'microcentral.middlewares.auth_token.JWTAuthentication'
-    ],
+    # 'DEFAULT_AUTHENTICATION_CLASSES':[
+    #     'microcentral.middlewares.auth_token.JWTAuthentication'
+    # ],
     'DEFAULT_RENDERER_CLASSES': [
         'rest_framework.renderers.JSONRenderer',
     ],

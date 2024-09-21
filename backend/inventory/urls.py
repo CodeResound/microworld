@@ -2,8 +2,8 @@ from django.urls import path
 from . import views
 
 urlpatterns = [
-    path('base/', views.TypeView.as_view({'get':'list','post':'create'}), name='base'),
-    path('base/<int:pk>/', views.TypeView.as_view({'patch':'partial_update', 'delete':'destroy'}), name='base-ind'),
+    path('base/', views.BaseView.as_view({'get':'list','post':'create'}), name='base'),
+    path('base/<int:pk>/', views.BaseView.as_view({'patch':'partial_update', 'delete':'destroy'}), name='base-ind'),
 
     path('type/', views.TypeView.as_view({'get':'list','post':'create'}), name='type'),
     path('type/<int:pk>/', views.TypeView.as_view({'patch':'partial_update', 'delete':'destroy'}), name='type-ind'),
