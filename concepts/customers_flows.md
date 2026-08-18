@@ -1,0 +1,271 @@
+# FLOWS — Customers
+
+**Owner app:** `customers`
+**Updated:** 2026-08-18
+**Purpose:** The user-flow binding layer for the customers app — connects the product intent in
+`concepts/customers.txt` to the callable endpoints in `backend/customers/docs/INTEGRATION.md`.
+Authored and updated by the backend author in the same commit as any endpoint change (CLAUDE.md §36).
+
+---
+
+## Flow: Register & sign in
+
+- **Actor:** Visitor → Customer
+- **Goal:** Create an account, sign in, and hold a self-refreshing session on this device.
+- **Entry point:** Store / Auth screens
+
+**Steps:**
+
+1. **Store / Auth screens (register)** — submit email + password + name →
+   `POST /api/v1/customers/register/` (`customers.customer.register`)
+   - **Requires state:** none (public; throttled 10/hour/IP).
+   - **Side effects:** the account is live immediately (no email verification in V1); a `consent_changed` activity event records the initial consent flags.
+   - *Failure — `CUSTOMERS_EMAIL_TAKEN`:* inline field error with a "sign in instead" link.
+   - *Failure — `CUSTOMERS_PASSWORD_WEAK`:* inline field error listing the validator messages (min length 12).
+2. **Store / Auth screens (login)** — submit credentials with this device's stable `device_id` →
+   `POST /api/v1/customers/login/` (`customers.session.login`)
+   - **Requires state:** a registered, unblocked account outside its lockout window.
+   - **Side effects:** session issued (a 6th device evicts the least-recently-used one; re-login on this device replaces its session); `last_login_at` stamped; a `login` activity event appended; failure increments the lockout counter.
+   - *Failure — `CUSTOMERS_CREDENTIALS_INVALID`:* generic inline error — never reveal whether the email exists.
+   - *Failure — `CUSTOMERS_ACCOUNT_LOCKED` (429):* blocking "too many attempts, try again in a few minutes" state; disable the form.
+   - *Failure — `CUSTOMERS_ACCOUNT_BLOCKED`:* blocking state with a support contact path — retrying will not help.
+3. **(background, any screen)** — access token expired (401) →
+   `POST /api/v1/customers/refresh/` (`customers.session.refresh`)
+   - **Requires state:** the stored refresh token belongs to an unexpired, unrevoked session.
+   - **Side effects:** the old refresh token is retired and replaced — persist the new pair before retrying the failed call.
+   - *Failure — `CUSTOMERS_REFRESH_INVALID` / `CUSTOMERS_REFRESH_REUSED`:* clear stored tokens, redirect to Store / Auth screens (login).
+4. **Store / Account** — sign out →
+   `POST /api/v1/customers/logout/` (`customers.session.logout`)
+   - **Requires state:** a valid customer access token.
+   - **Side effects:** this device's session and refresh token are revoked server-side; other devices stay signed in.
+   - *Failure:* none worth surfacing — clear local tokens regardless.
+
+## Flow: Manage identity
+
+- **Actor:** Customer
+- **Goal:** Keep profile, consents, addresses, and the password current — with every consent change on the record.
+- **Entry point:** Store / Account
+
+**Steps:**
+
+1. **Store / Account (profile + preferences form)** — load →
+   `GET /api/v1/customers/me/` (`customers.customer.me`)
+   - **Requires state:** a valid customer access token.
+   - **Side effects:** none.
+2. **Store / Account (profile + preferences form)** — save edits, including newsletter/marketing toggles and preferred channel →
+   `PATCH /api/v1/customers/me/` (`customers.customer.update_me`)
+   - **Requires state:** a valid customer access token (`email` is read-only — render it disabled).
+   - **Side effects:** each actually-changed consent field appends a `consent_changed` activity event with from/to values (provable opt-in).
+   - *Failure — `VALIDATION_ERROR`:* inline field errors from `error.details`.
+3. **Store / Account (address book)** — list, add, edit, set defaults, delete →
+   `GET /api/v1/customers/me/addresses/` (`customers.address.list`),
+   `POST /api/v1/customers/me/addresses/` (`customers.address.create`),
+   `PATCH /api/v1/customers/me/addresses/<id>/` (`customers.address.update`),
+   `DELETE /api/v1/customers/me/addresses/<id>/` (`customers.address.delete`)
+   - **Requires state:** a valid customer access token; create requires < 10 addresses.
+   - **Side effects:** the first address becomes both defaults automatically; toggling a default on moves the flag off the previous holder; deleting promotes nothing (a default may end up unset — surface that in the UI).
+   - *Failure — `CUSTOMERS_ADDRESS_LIMIT_REACHED`:* blocking dialog — delete one first.
+   - *Failure — `NOT_FOUND`:* the row vanished (another tab deleted it) — refresh the list.
+4. **Store / Account (change password)** — submit current + new password →
+   `POST /api/v1/customers/me/password/` (`customers.customer.change_password`)
+   - **Requires state:** a valid customer access token; the current password.
+   - **Side effects:** **every session on every device is revoked** — clear local tokens and route to Store / Auth screens (login) on success.
+   - *Failure — `CUSTOMERS_PASSWORD_INCORRECT`:* inline error on the current-password field.
+   - *Failure — `CUSTOMERS_PASSWORD_WEAK`:* inline error on the new-password field.
+
+## Flow: Wishlist
+
+- **Actor:** Customer
+- **Goal:** Bookmark products from anywhere in the store and come back to them with live price/availability.
+- **Entry point:** Store / Product detail (owned by inventory)
+
+**Steps:**
+
+1. **Store / Product detail** — tap the wishlist heart on a published product →
+   `POST /api/v1/customers/me/wishlist/` (`customers.wishlist_item.create`)
+   - **Requires state:** logged-in customer; the product is published **(cross-app: inventory** — product id from `inventory.storefront.detail`**)**.
+   - **Side effects:** a `wishlist_added` activity event is appended.
+   - *Failure — `CUSTOMERS_WISHLIST_DUPLICATE`:* treat as success — show the filled heart.
+   - *Failure — `CUSTOMERS_WISHLIST_PRODUCT_UNAVAILABLE`:* disable the heart — the product left the storefront.
+2. **Store / Account (wishlist grid)** — load →
+   `GET /api/v1/customers/me/wishlist/` (`customers.wishlist_item.list`)
+   - **Requires state:** logged-in customer.
+   - **Side effects:** none. Each row embeds an inventory ProductCard; tap-through navigates by the card's `slug` to `inventory.storefront.detail` **(cross-app: inventory)**.
+3. **Store / Account (wishlist grid)** — remove an item →
+   `DELETE /api/v1/customers/me/wishlist/<id>/` (`customers.wishlist_item.delete`)
+   - **Requires state:** the item belongs to the caller.
+   - **Side effects:** a `wishlist_removed` activity event is appended.
+   - *Failure — `NOT_FOUND`:* already gone — refresh the grid.
+
+## Flow: Review
+
+- **Actor:** Customer (author) — moderation is the "Review moderation" flow below
+- **Goal:** Rate and review a product; see it reach the public product page once approved; edit knowing it re-enters moderation.
+- **Entry point:** Store / Product detail (owned by inventory) — the "write a review" box plugs in there
+
+**Steps:**
+
+1. **Store / Product detail (write-a-review box)** — submit rating + text →
+   `POST /api/v1/customers/me/reviews/` (`customers.review.create`)
+   - **Requires state:** logged-in customer; the product is published **(cross-app: inventory)**; no existing review by this customer for this product.
+   - **Side effects:** the review enters the moderation queue as `pending` (invisible publicly); a `review_submitted` activity event is appended. Show a "pending review" notice in place of the box.
+   - *Failure — `CUSTOMERS_REVIEW_DUPLICATE`:* open the existing review in edit mode instead (fetch it from step 2).
+   - *Failure — `CUSTOMERS_REVIEW_PRODUCT_UNAVAILABLE`:* hide the box — the product left the storefront.
+2. **Store / Account ("my reviews" list)** — check status and any rejection note →
+   `GET /api/v1/customers/me/reviews/` (`customers.review.list_own`)
+   - **Requires state:** logged-in customer.
+   - **Side effects:** none. `status` badges: `pending` / `published` / `rejected`; a rejection's `moderation_note` renders here.
+3. **Store / Account ("my reviews" list)** — edit (rework a rejection, or amend a published review) →
+   `PATCH /api/v1/customers/me/reviews/<id>/` (`customers.review.update`)
+   - **Requires state:** the review belongs to the caller.
+   - **Side effects:** **resets to `pending`** — leaves the public page if it was published; prior verdict and note cleared; `is_edited` set. Warn before saving an edit to a published review.
+   - *Failure — `VALIDATION_ERROR`:* inline field errors (rating 1–5, body ≤ 2000).
+4. **Store / Account ("my reviews" list)** — delete →
+   `DELETE /api/v1/customers/me/reviews/<id>/` (`customers.review.delete`)
+   - **Requires state:** the review belongs to the caller.
+   - **Side effects:** leaves the public list and the rating aggregate immediately; frees the one-review-per-product slot.
+5. **Store / Product detail (review list)** — any visitor reads the published reviews + star summary →
+   `GET /api/v1/customers/public/reviews/?product=<id>` (`customers.review.list_public`)
+   - **Requires state:** none (public; paginated; `meta.rating` feeds the star summary).
+   - **Side effects:** none.
+   - *Failure — `RATE_LIMIT_EXCEEDED` (429):* back off for `Retry-After` seconds.
+
+## Flow: Track & recall activity
+
+- **Actor:** Customer
+- **Goal:** Let the store remember what the shopper looked at, and show it back as "recently viewed".
+- **Entry point:** Store / Product detail (owned by inventory)
+
+**Steps:**
+
+1. **Store / Product detail** — on view, fire a beacon (logged-in shoppers only; anonymous browsing is never tracked) →
+   `POST /api/v1/customers/me/activity/` (`customers.activity_event.track`) with `event_type=product_viewed`
+   - **Requires state:** logged-in customer; the product exists **(cross-app: inventory)**.
+   - **Side effects:** one append-only activity event (also feeds the admin timeline). Fire-and-forget.
+   - *Failure — `RATE_LIMIT_EXCEEDED` (429):* drop the beacon silently — never queue or retry.
+2. **Store / Search results** — on search submit, the same beacon with `event_type=product_searched` + the query →
+   `POST /api/v1/customers/me/activity/` (`customers.activity_event.track`)
+   - **Requires state:** logged-in customer.
+   - **Side effects:** as above.
+   - *Failure — `VALIDATION_ERROR`:* a missing `search_query` — client bug, log locally.
+3. **Store / Account** (and the storefront home) — render the recently-viewed strip →
+   `GET /api/v1/customers/me/recently-viewed/` (`customers.activity_event.recently_viewed`)
+   - **Requires state:** logged-in customer with prior `product_viewed` events.
+   - **Side effects:** none. Up to 20 distinct products, newest first, as inventory ProductCards — tap-through by `slug` **(cross-app: inventory)**; render defensively (a card may reference a product no longer published).
+
+## Flow: Admin oversight
+
+- **Actor:** Admin
+- **Goal:** Find a customer, understand their account and behaviour, and block/restore with a reason on record.
+- **Entry point:** Admin / Customer list
+
+**Steps:**
+
+1. **Admin / Customer list** — search by name/email/phone, filter by status →
+   `GET /api/v1/customers/admin/?q=<term>&status=<active|blocked>` (`customers.customer.list`)
+   - **Requires state:** an administrator (`is_staff`) token.
+   - **Side effects:** none. Paginated; name search is typo-tolerant.
+2. **Admin / Customer profile** — open a row: identity card, consents, read-only address book →
+   `GET /api/v1/customers/admin/<id>/` (`customers.customer.read`)
+   - **Requires state:** an administrator token.
+   - **Side effects:** none. `blocked_reason` renders on the identity card when set.
+   - *Failure — `NOT_FOUND`:* stale row — refresh the list.
+3. **Admin / Customer profile (activity timeline)** — load the behavioural timeline →
+   `GET /api/v1/customers/admin/<id>/activity/` (`customers.activity_event.list`)
+   - **Requires state:** an administrator token.
+   - **Side effects:** none. Paginated, newest first; `metadata` carries consent from/to detail.
+4. **Admin / Customer profile (block/restore action)** — block with a reason →
+   `POST /api/v1/customers/admin/<id>/block/` (`customers.customer.block`)
+   - **Requires state:** the customer is currently active; a non-empty reason.
+   - **Side effects:** every customer session revoked (signed out everywhere within seconds); login/refresh refused with `CUSTOMERS_ACCOUNT_BLOCKED`; a central audit event is emitted **(cross-app: audit)**.
+   - *Failure — `CUSTOMERS_CUSTOMER_ALREADY_BLOCKED`:* refresh the profile — someone got there first.
+5. **Admin / Customer profile (block/restore action)** — restore →
+   `POST /api/v1/customers/admin/<id>/restore/` (`customers.customer.restore`)
+   - **Requires state:** the customer is currently blocked.
+   - **Side effects:** block reason and login-lockout state cleared (the customer logs in fresh — no sessions resurrected); audit event **(cross-app: audit)**.
+   - *Failure — `CUSTOMERS_CUSTOMER_NOT_BLOCKED`:* refresh the profile.
+
+## Flow: Review moderation
+
+- **Actor:** Admin
+- **Goal:** Work the pending-review queue so only vetted reviews reach the storefront, with reasons on record.
+- **Entry point:** Admin / Review moderation queue
+
+**Steps:**
+
+1. **Admin / Review moderation queue** — load pending reviews with product + customer context →
+   `GET /api/v1/customers/admin/reviews/` (`customers.review.moderation_queue`)
+   - **Requires state:** an administrator token.
+   - **Side effects:** none. Oldest first (work the backlog); `?status=published|rejected` revisits past verdicts.
+   - *Failure — `VALIDATION_ERROR`:* bad `?status=` value — fix the filter control.
+2. **Admin / Review moderation queue** — approve, or reject with a note →
+   `POST /api/v1/customers/admin/reviews/<id>/moderate/` (`customers.review.moderate`)
+   - **Requires state:** the review is `pending`.
+   - **Side effects:** approve → `published`, instantly visible on the product page's review list and rating aggregate; reject → `rejected`, note shown to the author in their "my reviews" list (the slot stays occupied). Audit event either way **(cross-app: audit)**.
+   - *Failure — `CUSTOMERS_REVIEW_STATUS_INVALID`:* the review was already moderated (or the author edited it back to pending under you) — refresh the queue.
+
+---
+
+## Endpoint coverage
+
+| `permission_key` | `METHOD /path` | Used by flow(s) | Notes |
+|------------------|----------------|-----------------|-------|
+| `customers.customer.register` | `POST /api/v1/customers/register/` | Register & sign in | PUBLIC; 10/hour/IP |
+| `customers.session.login` | `POST /api/v1/customers/login/` | Register & sign in | PUBLIC; 20/min/IP; lockout 5/15min |
+| `customers.session.refresh` | `POST /api/v1/customers/refresh/` | Register & sign in | PUBLIC; rotation + family revocation |
+| `customers.session.logout` | `POST /api/v1/customers/logout/` | Register & sign in | Current session only |
+| `customers.customer.me` | `GET /api/v1/customers/me/` | Manage identity | |
+| `customers.customer.update_me` | `PATCH /api/v1/customers/me/` | Manage identity | Consent changes logged |
+| `customers.customer.change_password` | `POST /api/v1/customers/me/password/` | Manage identity | Revokes every session |
+| `customers.address.list` | `GET /api/v1/customers/me/addresses/` | Manage identity | |
+| `customers.address.create` | `POST /api/v1/customers/me/addresses/` | Manage identity | Max 10; first becomes both defaults |
+| `customers.address.update` | `PATCH /api/v1/customers/me/addresses/<id>/` | Manage identity | Default flags move atomically |
+| `customers.address.delete` | `DELETE /api/v1/customers/me/addresses/<id>/` | Manage identity | Orders keep snapshots |
+| `customers.wishlist_item.list` | `GET /api/v1/customers/me/wishlist/` | Wishlist | Embeds inventory ProductCards |
+| `customers.wishlist_item.create` | `POST /api/v1/customers/me/wishlist/` | Wishlist | Published products only |
+| `customers.wishlist_item.delete` | `DELETE /api/v1/customers/me/wishlist/<id>/` | Wishlist | |
+| `customers.review.list_own` | `GET /api/v1/customers/me/reviews/` | Review | Status + rejection note |
+| `customers.review.create` | `POST /api/v1/customers/me/reviews/` | Review | One per product; enters queue as pending |
+| `customers.review.update` | `PATCH /api/v1/customers/me/reviews/<id>/` | Review | Resets to pending |
+| `customers.review.delete` | `DELETE /api/v1/customers/me/reviews/<id>/` | Review | Frees the slot |
+| `customers.activity_event.track` | `POST /api/v1/customers/me/activity/` | Track & recall activity | `product_viewed`/`product_searched` only; 120/min |
+| `customers.activity_event.recently_viewed` | `GET /api/v1/customers/me/recently-viewed/` | Track & recall activity | Max 20 distinct products |
+| `customers.review.list_public` | `GET /api/v1/customers/public/reviews/` | Review | PUBLIC; paginated; `meta.rating` star summary |
+| `customers.customer.list` | `GET /api/v1/customers/admin/` | Admin oversight | Paginated; trigram name search |
+| `customers.customer.read` | `GET /api/v1/customers/admin/<id>/` | Admin oversight | Identity + consents + addresses |
+| `customers.customer.block` | `POST /api/v1/customers/admin/<id>/block/` | Admin oversight | Revokes all sessions; audited |
+| `customers.customer.restore` | `POST /api/v1/customers/admin/<id>/restore/` | Admin oversight | Clears lockout too; audited |
+| `customers.activity_event.list` | `GET /api/v1/customers/admin/<id>/activity/` | Admin oversight | Paginated timeline |
+| `customers.review.moderation_queue` | `GET /api/v1/customers/admin/reviews/` | Review moderation | Paginated; oldest first |
+| `customers.review.moderate` | `POST /api/v1/customers/admin/reviews/<id>/moderate/` | Review moderation | Pending only; audited |
+
+## Cross-app dependencies
+
+- **This app references (outbound):** inventory's storefront endpoints supply the products these flows
+  act on — product ids/slugs come from `inventory.storefront.detail` and `inventory.storefront.browse`
+  **(cross-app: inventory)**, and wishlist/recently-viewed rows embed inventory's ProductCard shape.
+  Staff block/restore/moderation steps emit central audit events through the audit `record_event`
+  service **(cross-app: audit)** — visible in the audit app's log screen, not through a customers
+  endpoint.
+- **Referenced by other apps (inbound):** `concepts/inventory_flows.md`'s "Shop the catalogue" flow
+  gains the review plug-ins on Store / Product detail: the review list + star summary call
+  `customers.review.list_public`, and the "write a review" box calls `customers.review.create` /
+  `customers.review.update`. When `orders` ships, its placement flow will log `order_placed`
+  activity events into this app's timeline (service-level, no endpoint) and will read
+  `customers.address.list` for the checkout address picker.
+
+When an endpoint here is added, changed, or deprecated, grep `concepts/*_flows.md` for its
+`permission_key` and update every referencing flow in the same commit (the CLAUDE.md §36 ripple rule) —
+not just this file.
+
+## Open questions
+
+- Forgot-password (Store / Auth screens) is wireframed but unbuildable — no outbound email channel,
+  no reset endpoint. Deferred per `concepts/customers.txt` open questions.
+- `staff`-tier access: the concept drafts read-only customer lookup for Staff and moderation as
+  Admin-only; the interim `is_staff` gate can express neither — `staff`-tier accounts get nothing,
+  `admin`/`superadmin` get everything. Resolves when views enforce permission keys.
+- Anonymous (pre-login) activity tracking is drafted out of V1; if it ever lands, the track flow
+  gains a guest identity + merge-at-login step.
+- Whether checkout (future orders app) links or embeds the address book UI — affects only the
+  screens, not these endpoints.

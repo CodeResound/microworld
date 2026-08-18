@@ -1,0 +1,55 @@
+# Security — Customers
+
+**Owner app:** `customers`
+**Version:** 1.0.0
+**Status:** Active
+**Created:** 2026-08-18
+
+This document is required per project rulebook §19 (Documentation Requirements) because `customers` makes its own security-relevant decisions beyond the project's standard auth pattern: a second, parallel identity and token system for shoppers, its own lockout/rotation/revocation rules, and a privacy posture for behavioural data.
+
+## Change History
+
+| Version | Date | Author | Summary |
+|---------|------|--------|---------|
+| 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial security decisions for the customers rebuild |
+
+---
+
+## §1 Two identity systems, disjoint by construction
+
+Shoppers are not staff. `Customer` is a separate model from `authenticate.User` — different lifecycle (self-signup vs provisioned), different threat profile (internet-facing credential stuffing vs a small known population), different session table (`CustomerSession` vs the staff session), and a deliberately **disjoint token vocabulary**:
+
+- A customer access token carries `token_kind="customer"`, `customer_id`, and `csid` — and none of the staff claims. The staff authenticator requires its own claims and finds none here; `CustomerJWTAuthentication` requires `token_kind="customer"` and rejects staff tokens with `wrong_token_kind`. Neither surface can accept the other's tokens even though both are signed with the project's SimpleJWT key — the rejection is structural, not a lookup that could regress.
+- The customer admin-oversight endpoints additionally gate on `is_staff`. `Customer.is_staff` is a **property hardwired to `False`** (`models.py`) — not a database column that a bug or a mass-assignment could flip. A customer principal reaching a staff gate fails closed; `Customer.is_authenticated` is likewise a property (`True`) only so DRF's duck-typing treats an authenticated shopper as a user object.
+- Consequence for reviewers: adding any claim shared between the two token kinds, or giving `Customer` a writable staff flag, is an auth behavior change (§28 item 4) — do not.
+
+## §2 Credential handling
+
+- **Hashing:** Django's hasher stack with **Argon2id primary** (`PASSWORD_HASHERS` in settings) — the same stack as staff. The hash never serializes: every customer serializer declares an explicit `fields` list that omits `password`, so a new field cannot leak it by default.
+- **Strength:** registration and password change run the full `AUTH_PASSWORD_VALIDATORS` set (min length 12, common/numeric/similarity) — identical to the staff surface. Failures surface as `CUSTOMERS_PASSWORD_WEAK` (400) with the validator messages.
+- **Enumeration:** login returns one generic `CUSTOMERS_CREDENTIALS_INVALID` for unknown-email and wrong-password alike, and the unknown-email path burns a `check_password` against a throwaway hash so the two failures cost the same wall-clock time (`services.login_customer`). Registration necessarily reveals email existence (`CUSTOMERS_EMAIL_TAKEN`) — that is the trade every signup form makes; the register throttle (below) is the mitigation. The public review list does not probe products either: an unknown product id returns an empty page, not a 404.
+- **Lockout:** 5 consecutive failures lock the account for 15 minutes (`lockout_until`); the counter resets on success and on lock. During the window even the correct password is refused (`CUSTOMERS_ACCOUNT_LOCKED`, 429 — a throttle-shaped answer, since it is one). Numbers mirror the staff surface. Lockout state is cleared by a successful login after expiry and by an admin restore.
+- **Throttles:** the three public account endpoints carry scoped per-IP rates sized against credential stuffing and signup abuse — `customer_register` 10/hour, `customer_login_ip` 20/minute, `customer_refresh` 60/minute — replacing the anon default on those views. Lockout is per-account, throttling per-IP; together they cover both the one-account/many-passwords and many-accounts/one-IP shapes.
+
+## §3 Session model
+
+The design mirrors the staff surface (`authenticate`'s session-bound JWT): a valid signature alone is never enough.
+
+- **Opaque, rotated refresh:** the refresh credential is 48 random bytes, not a JWT — nothing to decode, nothing to forge offline. Only its **SHA-256** is stored (`refresh_token_hash`); a database read cannot recover a usable token. Every refresh retires the old session row and issues a new one in the same `family_id`.
+- **Reuse = compromise:** presenting an already-rotated refresh token is treated as theft evidence, not user error — every active session in the family is revoked (`rotated_reuse`) and the caller gets `CUSTOMERS_REFRESH_REUSED`. Rotation runs under a row lock so two racing refreshes with one token serialize instead of double-issuing.
+- **Per-request session check:** `CustomerJWTAuthentication` re-reads the `csid` session on every request and rejects revoked, expired (idle 12h / absolute 7d, reusing the `AUTH_SESSION_*` lifetimes), owner-mismatched, or blocked-account sessions. Logout, block, and family revocation therefore bite within one request, despite 15-minute access tokens.
+- **Device ceiling by eviction, not refusal:** at most `CUSTOMER_MAX_ACTIVE_DEVICES` (5) active sessions per customer; a 6th login evicts the least-recently-used session (`device_limit`) instead of refusing — a shopper with a new phone must never be locked out of buying. Re-login on a known `device_id` replaces that device's session (`replaced_same_device`), so devices don't accumulate. Staff, with a stricter posture, are refused; shoppers are evicted — deliberate asymmetry.
+- **Password change and block revoke everything:** both call `revoke_all_sessions` (reasons `password_change` / `blocked`). As a backstop, the authenticator also rejects any session whose `created_at` predates `password_changed_at` (`session_stale`) — even a session row a revocation somehow missed dies at the gate.
+- Sessions are never deleted, only revoked with a reason — the session table doubles as the login audit trail (`DATA_CONTRACT.md §2`).
+
+## §4 Ownership scoping
+
+Every self-service query starts from the authenticated customer, not from the id in the URL: `customer.addresses.filter(pk=…)`, `customer.wishlist_items.filter(pk=…)`, `customer.reviews.filter(pk=…)` (`selectors.py`). A record that exists but belongs to someone else is therefore **404, not 403** — the concept's no-existence-probing rule: an attacker iterating UUIDs learns nothing about which ids are live. There is no "shared" or "public" state on this surface to get wrong; the scoping is the query root, so a new endpoint that follows the selector pattern inherits it. The `/me/` profile endpoints take no id at all — the subject is always the token's session owner.
+
+## §5 Privacy of shopper data
+
+- **Public review shape masks the reviewer:** the storefront serializer exposes a display name string only — no customer id, email, or any linkable identifier, and no moderation internals. The moderation verdict trail (`moderated_by`, `moderated_at`) never leaves the staff surface; the author sees only their own `status` and `moderation_note`.
+- **The activity log is behavioural data, not telemetry exhaust:** written by customer actions (and the two client beacons), readable by exactly two parties — Admin (full per-customer timeline, `customers.activity_event.list`) and the customer themself, who sees only the recently-viewed slice (distinct products, max 20). There is no cross-customer aggregate endpoint, no anonymous tracking, and no export.
+- **Retention:** activity rows are pruned after 12 months by `prune_activity_events` (cron; refuses windows under 30 days) — the one sanctioned delete path for an otherwise append-only log. Behavioural history is a liability with a shelf life, not an asset to hoard.
+- **Consent is provable:** `newsletter_opt_in` / `marketing_opt_in` / `preferred_channel` changes append a `consent_changed` event capturing from/to values, and registration logs the initial flags — marketing can prove opt-in (who, what, when) without a separate consent ledger.
+- **Blocking is staff-attributed:** block/restore/moderation additionally emit central audit events (actor, reason) via the audit app — shopper-affecting staff power always lands in the tamper-evident log.

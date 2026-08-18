@@ -1,7 +1,7 @@
 # Integration — Microworld Backend
 
 **Owner app:** `core`
-**Version:** 1.2.0
+**Version:** 1.3.0
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** The entry point for anyone — human or AI — integrating a client against this backend from outside the repository. Read this file first, then the per-app `INTEGRATION.md` for each app you consume.
@@ -14,6 +14,7 @@
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial project-level integration entry point for the Microworld remake: platform infrastructure ported (core + policy engine) with `authenticate` and `audit`; inventory reset to those three apps. The commerce apps (`inventory`, `customers`, `orders`, `company`) are rebuilt in subsequent sessions and join this inventory as they ship |
 | 1.1.0 | 2026-08-18 | AI (Claude Fable 5) | Added `inventory` (`/api/v1/inventory/`) to the app inventory and dependency graph — the first commerce app, and **the first app with a public (unauthenticated) surface**: the storefront endpoints under `/api/v1/inventory/public/` plus two media-streaming routes. §10's "no public API surface" gap is corrected accordingly |
+| 1.3.0 | 2026-08-18 | AI (Claude Fable 5) | Added `customers` (`/api/v1/customers/`) to the inventory and dependency graph — the first app with **its own second identity surface**: customer JWTs with claims disjoint from staff tokens. §10's single-public-surface claim replaced by the three-surface rule (staff / customer / anonymous) |
 | 1.2.0 | 2026-08-18 | AI (Claude Fable 5) | Two corrections from the §19.5 consumer review of the inventory contract: **the "rate-limit state is not exposed in headers" claim was false** — every 429 in this project carries `Retry-After` (guarded by `core/tests/test_error_headers.py`); and §5 now states that a scoped throttle **replaces** the global anon/user defaults rather than stacking, resolving an irreconcilable reading of the storefront's 120/minute against the 100/hour anonymous default |
 
 ---
@@ -178,9 +179,10 @@ Project defaults: 100 requests/hour for anonymous callers, 1000/hour for authent
 | `authenticate` | `/api/v1/auth/` | Platform identity: username/password login (+ TOTP MFA), session-bound JWT, revocable device sessions (max 3), forced first-login password change, and staff account + session management (one-tier hierarchy: superadmin manages admins, admin manages staff) | `authenticate/docs/INTEGRATION.md` |
 | `audit` | `/api/v1/audit/` | Central, immutable, cross-app activity/change history. Read-only over HTTP (staff); populated by other apps via an internal service call | `audit/docs/INTEGRATION.md` |
 | `core.policy_engine` | `/api/v1/policy/` | Read-only registry of every endpoint in this backend: permission keys, risk levels, dependency edges, version history, change log | `core/policy_engine/docs/INTEGRATION.md` |
+| `customers` | `/api/v1/customers/` | The shopper: self-service accounts (register/login — session-bound customer JWT, deliberately separate from staff identity), profile + consents, address book, wishlist, reviews with staff moderation, behaviour/preference log. Three surfaces: public account endpoints, ownership-scoped customer self-service, staff admin oversight | `customers/docs/INTEGRATION.md` |
 | `inventory` | `/api/v1/inventory/` | The catalogue and stock backbone: classification (departments / category tree / brands / typed attributes), SKU-bearing variants owning price and stock, structured specifications, image galleries, an append-only stock ledger, and the **public storefront surface** (browse / filter / search / product detail / media streaming under `public/` — no auth, scoped throttles). Admin surfaces are staff-only (interim `is_staff`, §9) | `inventory/docs/INTEGRATION.md` |
 
-**Planned (concept stage, not yet built):** `customers` (customer accounts, addresses, wishlists, reviews, preferences), `orders` (order lifecycle and logs — no payment gateway), `company` (store profile and business hours). Each joins this inventory, the dependency graph, and `concepts/` as it ships.
+**Planned (concept stage, not yet built):** `orders` (order lifecycle and logs — no payment gateway), `company` (store profile and business hours). Each joins this inventory, the dependency graph, and `concepts/` as it ships.
 
 **Routes outside `/api/v1/`.** `core` exposes three, and they are deliberately outside the registry-completeness guarantee in §9 (which covers `/api/v1/` only). They have no permission key and are not client API surface:
 
@@ -197,6 +199,7 @@ Assembled from each app's `INTEGRATION.md` §2 `Requires`. Use it to determine i
 - `authenticate` → `core` (framework), `django-axes` (framework), `rest_framework_simplejwt` (framework), `argon2-cffi` (framework), `django-otp` (framework — TOTP MFA), `audit` (service call — emits auth events to the central audit log, best-effort)
 - `audit` → `core` (framework), `authenticate` (framework — supplies the request user for the `is_staff` read gate)
 - `core.policy_engine` → `core` (framework), `authenticate.User` (FK — the platform user model, since `AUTH_USER_MODEL = authenticate.User`), `rest_framework_simplejwt` (framework)
+- `customers` → `core` (framework), `authenticate` (framework — the `is_staff` gate on admin oversight; FK — `Review.moderated_by` SET_NULL; **not** the customer's own identity, which this app owns), `inventory` (FK — `WishlistItem.product` CASCADE, `Review.product` PROTECT, `ActivityEvent.product` SET_NULL; serializer reuse — wishlist/recently-viewed embed inventory's ProductCard shape), `audit` (service call — staff block/restore/moderation emit events)
 - `inventory` → `core` (framework), `authenticate` (framework — access token + the interim `is_staff` gate on admin surfaces; FK — `Product.created_by`, `StockMovement.created_by`, both `SET_NULL`), `audit` (service call — every staff mutation appends one event), `Pillow` (framework — image content validation and ImageFields). The future `orders` app will consume stock exclusively through `inventory.services.consume_stock_for_sale` / `restore_stock` (service call, recorded here when it ships)
 
 Each edge appears in **both** apps' §2 sections — the depended-on app records what would break, the depending app records why it needs it.
@@ -223,7 +226,7 @@ Generated from the endpoint registry, committed, and CI-checked for drift — th
 
 - Request/response body schemas are not machine-readable (see §8).
 - Permission-key-based authorization is not yet enforced in the request path (see §4); every endpoint has a registered permission key ready for that wiring, but no view consults one yet.
-- **The public surface is `inventory`'s storefront endpoints only** (`/api/v1/inventory/public/…` plus the two media-streaming routes). Everything else requires a staff account; customer accounts arrive with the `customers` app.
+- **Three token surfaces exist — do not mix them.** Staff JWTs (`authenticate`), customer JWTs (`customers` — disjoint claims; each surface rejects the other's tokens), and the unauthenticated public surface: inventory's storefront endpoints, the two media routes, customers' `register`/`login`/`refresh`, and the public product-reviews list.
 - **The `staff` authority tier currently has no access to any inventory admin endpoint** — the interim §9 gate is `is_staff`, which only superadmin/admin carry. Widening catalogue/stock access to the `staff` tier is an authorization change (§28 item 5) pending the owner's per-app authority design.
 - **`superadmin` is not a superset of `admin`.** A superadmin administers accounts and sessions, and reaches `core.policy_engine` and `audit` (which gate on `is_staff`). Business apps will define their own tier rules as they ship — do not build navigation that assumes tier inheritance.
 - No host is published here. Every path in this documentation set is relative to a base URL you must obtain from the deploying team (locally, `http://localhost:8000`). There is no public sandbox environment.
