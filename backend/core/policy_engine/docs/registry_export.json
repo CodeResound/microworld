@@ -1,0 +1,763 @@
+{
+  "schema_version": "1.0.0",
+  "generated_from": "registry",
+  "applications": [
+    {
+      "app_key": "audit",
+      "display_name": "Audit"
+    },
+    {
+      "app_key": "authenticate",
+      "display_name": "Authenticate"
+    },
+    {
+      "app_key": "policy_engine",
+      "display_name": "Core Policy Engine"
+    }
+  ],
+  "categories": [
+    {
+      "category_key": "account_management",
+      "display_name": "Account Management"
+    },
+    {
+      "category_key": "audit_review",
+      "display_name": "Audit Review"
+    },
+    {
+      "category_key": "authentication",
+      "display_name": "Authentication"
+    },
+    {
+      "category_key": "policy_engine_administration",
+      "display_name": "Policy Engine Administration"
+    },
+    {
+      "category_key": "session_management",
+      "display_name": "Session Management"
+    }
+  ],
+  "endpoint_count": 31,
+  "endpoints": [
+    {
+      "permission_key": "audit.event.facets",
+      "app_key": "audit",
+      "model_key": "event",
+      "endpoint_key": "event-facets",
+      "display_name": "List Audit Filter Values",
+      "description": "Return the distinct app, action, entity type, and actor type values present in the audit log, for populating the log screen's filter controls (Admin/Superadmin).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/audit/events/facets/",
+      "operation_type": "custom",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "audit_review",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "audit.event.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Filter values exist only to narrow the list; they are useless without it."
+        }
+      ]
+    },
+    {
+      "permission_key": "audit.event.list",
+      "app_key": "audit",
+      "model_key": "event",
+      "endpoint_key": "event-list",
+      "display_name": "List Audit Events",
+      "description": "List, search, and filter the central audit log (Admin/Superadmin).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/audit/events/",
+      "operation_type": "list",
+      "risk_level": "medium",
+      "version": "1.1.0",
+      "category_key": "audit_review",
+      "is_dependency_root": true,
+      "dependencies": []
+    },
+    {
+      "permission_key": "audit.event.read",
+      "app_key": "audit",
+      "model_key": "event",
+      "endpoint_key": "event-read",
+      "display_name": "View Audit Event",
+      "description": "Retrieve a single audit event by id (Admin/Superadmin).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/audit/events/<event_id>/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.1.0",
+      "category_key": "audit_review",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "audit.event.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Reading one event is meaningful only alongside list access."
+        }
+      ]
+    },
+    {
+      "permission_key": "authenticate.mfa.disable",
+      "app_key": "authenticate",
+      "model_key": "mfa",
+      "endpoint_key": "mfa-disable",
+      "display_name": "Disable MFA",
+      "description": "Disable the caller's own MFA after confirming password + a current code.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/auth/mfa/disable/",
+      "operation_type": "custom",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "authentication",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "authenticate.mfa.verify",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "MFA must be enabled (enrolled and confirmed) before it can be disabled."
+        }
+      ]
+    },
+    {
+      "permission_key": "authenticate.mfa.enroll",
+      "app_key": "authenticate",
+      "model_key": "mfa",
+      "endpoint_key": "mfa-enroll",
+      "display_name": "Begin MFA Enrollment",
+      "description": "Create a pending TOTP device and return its secret + otpauth URL.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/auth/mfa/enroll/",
+      "operation_type": "custom",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "authentication",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "authenticate.session.login",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "A session must be established by login before this endpoint is usable."
+        }
+      ]
+    },
+    {
+      "permission_key": "authenticate.mfa.verify",
+      "app_key": "authenticate",
+      "model_key": "mfa",
+      "endpoint_key": "mfa-verify",
+      "display_name": "Confirm MFA Enrollment",
+      "description": "Confirm a pending TOTP enrollment with a current code, activating MFA.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/auth/mfa/verify/",
+      "operation_type": "custom",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "authentication",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "authenticate.mfa.enroll",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Enrollment must be started before it can be confirmed."
+        }
+      ]
+    },
+    {
+      "permission_key": "authenticate.session.list",
+      "app_key": "authenticate",
+      "model_key": "session",
+      "endpoint_key": "session-list",
+      "display_name": "List Own Sessions",
+      "description": "List the caller's own active sessions.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/auth/sessions/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "session_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "authenticate.session.login",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "A session must be established by login before this endpoint is usable."
+        }
+      ]
+    },
+    {
+      "permission_key": "authenticate.session.login",
+      "app_key": "authenticate",
+      "model_key": "session",
+      "endpoint_key": "session-login",
+      "display_name": "Login",
+      "description": "Authenticate with username + password (+ device_id) and open a revocable session.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/auth/login/",
+      "operation_type": "custom",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "authentication",
+      "is_dependency_root": true,
+      "dependencies": []
+    },
+    {
+      "permission_key": "authenticate.session.logout",
+      "app_key": "authenticate",
+      "model_key": "session",
+      "endpoint_key": "session-logout",
+      "display_name": "Logout",
+      "description": "Revoke the caller's current session (logout of this device).",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/auth/logout/",
+      "operation_type": "custom",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "authentication",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "authenticate.session.login",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "A session must be established by login before this endpoint is usable."
+        }
+      ]
+    },
+    {
+      "permission_key": "authenticate.session.refresh",
+      "app_key": "authenticate",
+      "model_key": "session",
+      "endpoint_key": "session-refresh",
+      "display_name": "Refresh Session",
+      "description": "Rotate the refresh session, issuing a new access + refresh credential.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/auth/refresh/",
+      "operation_type": "custom",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "authentication",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "authenticate.session.login",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "A session must be established by login before this endpoint is usable."
+        }
+      ]
+    },
+    {
+      "permission_key": "authenticate.session.revoke",
+      "app_key": "authenticate",
+      "model_key": "session",
+      "endpoint_key": "session-revoke",
+      "display_name": "Revoke Own Sessions",
+      "description": "Revoke one, all-but-current, or all of the caller's own sessions.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/auth/sessions/revoke/",
+      "operation_type": "custom",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "session_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "authenticate.session.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Revoking own sessions requires the ability to list them."
+        }
+      ]
+    },
+    {
+      "permission_key": "authenticate.user.block",
+      "app_key": "authenticate",
+      "model_key": "user",
+      "endpoint_key": "user-block",
+      "display_name": "Block Account",
+      "description": "Deactivate a managed account and revoke its sessions.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/auth/users/<user_id>/block/",
+      "operation_type": "custom",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "account_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "authenticate.user.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Blocking requires read access to the account."
+        }
+      ]
+    },
+    {
+      "permission_key": "authenticate.user.change_password",
+      "app_key": "authenticate",
+      "model_key": "user",
+      "endpoint_key": "user-change-password",
+      "display_name": "Change Password",
+      "description": "Change the caller's own password after confirming the current one.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/auth/password/change/",
+      "operation_type": "custom",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "authentication",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "authenticate.session.login",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "A session must be established by login before this endpoint is usable."
+        }
+      ]
+    },
+    {
+      "permission_key": "authenticate.user.create",
+      "app_key": "authenticate",
+      "model_key": "user",
+      "endpoint_key": "user-create",
+      "display_name": "Create Account",
+      "description": "Create a subordinate account (superadmin→admin, admin→lead manager).",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/auth/users/",
+      "operation_type": "create",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "account_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "authenticate.user.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Managing accounts requires the ability to list them."
+        }
+      ]
+    },
+    {
+      "permission_key": "authenticate.user.list",
+      "app_key": "authenticate",
+      "model_key": "user",
+      "endpoint_key": "user-list",
+      "display_name": "List Accounts",
+      "description": "List accounts within the caller's managed authority tier.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/auth/users/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "account_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "authenticate.session.login",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "A session must be established by login before this endpoint is usable."
+        }
+      ]
+    },
+    {
+      "permission_key": "authenticate.user.list_events",
+      "app_key": "authenticate",
+      "model_key": "user",
+      "endpoint_key": "user-events",
+      "display_name": "Review Account Auth Activity",
+      "description": "List authentication audit events for a managed account.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/auth/users/<user_id>/events/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "account_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "authenticate.user.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Reviewing activity requires read access to the account."
+        }
+      ]
+    },
+    {
+      "permission_key": "authenticate.user.list_sessions",
+      "app_key": "authenticate",
+      "model_key": "user",
+      "endpoint_key": "user-session-list",
+      "display_name": "List Account Sessions",
+      "description": "List a managed account's active sessions.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/auth/users/<user_id>/sessions/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "account_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "authenticate.user.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Viewing sessions requires read access to the account."
+        }
+      ]
+    },
+    {
+      "permission_key": "authenticate.user.me",
+      "app_key": "authenticate",
+      "model_key": "user",
+      "endpoint_key": "user-me",
+      "display_name": "Current User",
+      "description": "Return the currently authenticated user and forced-password-change state.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/auth/me/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "authentication",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "authenticate.session.login",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "A session must be established by login before this endpoint is usable."
+        }
+      ]
+    },
+    {
+      "permission_key": "authenticate.user.read",
+      "app_key": "authenticate",
+      "model_key": "user",
+      "endpoint_key": "user-read",
+      "display_name": "View Account",
+      "description": "Retrieve a single managed account.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/auth/users/<user_id>/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "account_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "authenticate.user.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Reading an account requires list access to its tier."
+        }
+      ]
+    },
+    {
+      "permission_key": "authenticate.user.reset_mfa",
+      "app_key": "authenticate",
+      "model_key": "user",
+      "endpoint_key": "user-reset-mfa",
+      "display_name": "Reset Account MFA",
+      "description": "Remove a managed account's MFA device and revoke its sessions.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/auth/users/<user_id>/reset-mfa/",
+      "operation_type": "custom",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "account_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "authenticate.user.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Resetting MFA requires read access to the account."
+        }
+      ]
+    },
+    {
+      "permission_key": "authenticate.user.reset_password",
+      "app_key": "authenticate",
+      "model_key": "user",
+      "endpoint_key": "user-reset-password",
+      "display_name": "Reset Account Password",
+      "description": "Set a temporary password on a managed account and revoke its sessions.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/auth/users/<user_id>/reset-password/",
+      "operation_type": "custom",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "account_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "authenticate.user.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Resetting a password requires read access to the account."
+        }
+      ]
+    },
+    {
+      "permission_key": "authenticate.user.restore",
+      "app_key": "authenticate",
+      "model_key": "user",
+      "endpoint_key": "user-restore",
+      "display_name": "Restore Account",
+      "description": "Reactivate a blocked managed account.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/auth/users/<user_id>/restore/",
+      "operation_type": "custom",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "account_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "authenticate.user.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Restoring requires read access to the account."
+        }
+      ]
+    },
+    {
+      "permission_key": "authenticate.user.revoke_sessions",
+      "app_key": "authenticate",
+      "model_key": "user",
+      "endpoint_key": "user-session-revoke",
+      "display_name": "Revoke Account Sessions",
+      "description": "Revoke one or all active sessions of a managed account.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/auth/users/<user_id>/sessions/revoke/",
+      "operation_type": "custom",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "account_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "authenticate.user.list_sessions",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Revoking requires the ability to list the account's sessions."
+        }
+      ]
+    },
+    {
+      "permission_key": "authenticate.user.update",
+      "app_key": "authenticate",
+      "model_key": "user",
+      "endpoint_key": "user-update",
+      "display_name": "Edit Account",
+      "description": "Edit permitted profile fields of a managed account.",
+      "http_method": "PATCH",
+      "route_pattern": "/api/v1/auth/users/<user_id>/",
+      "operation_type": "update",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "account_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "authenticate.user.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Editing requires read access to the account."
+        }
+      ]
+    },
+    {
+      "permission_key": "policy_engine.application.list",
+      "app_key": "policy_engine",
+      "model_key": "application",
+      "endpoint_key": "application-list",
+      "display_name": "List Policy Applications",
+      "description": "List all registered policy applications in the Core Policy Engine.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/policy/apps/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "policy_engine_administration",
+      "is_dependency_root": false,
+      "dependencies": []
+    },
+    {
+      "permission_key": "policy_engine.application.read",
+      "app_key": "policy_engine",
+      "model_key": "application",
+      "endpoint_key": "application-read",
+      "display_name": "View Policy Application Detail",
+      "description": "Retrieve a single policy application with its models and endpoints.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/policy/apps/<app_key>/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "policy_engine_administration",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "policy_engine.application.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Reading a specific application is only meaningful when list access is granted."
+        }
+      ]
+    },
+    {
+      "permission_key": "policy_engine.endpoint.read",
+      "app_key": "policy_engine",
+      "model_key": "endpoint",
+      "endpoint_key": "endpoint-read",
+      "display_name": "View Endpoint Detail",
+      "description": "Retrieve metadata for a single endpoint by its permission key.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/policy/endpoints/<permission_key>/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "policy_engine_administration",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "policy_engine.application.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Every endpoint belongs to an application; application read access is a prerequisite."
+        }
+      ]
+    },
+    {
+      "permission_key": "policy_engine.endpoint.read_changelog",
+      "app_key": "policy_engine",
+      "model_key": "endpoint",
+      "endpoint_key": "endpoint-read-changelog",
+      "display_name": "View Endpoint Changelog",
+      "description": "Retrieve the immutable audit changelog for a specific endpoint.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/policy/endpoints/<permission_key>/changelog/",
+      "operation_type": "custom",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "policy_engine_administration",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "policy_engine.endpoint.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Changelog data is scoped to an endpoint; endpoint read access is required first."
+        }
+      ]
+    },
+    {
+      "permission_key": "policy_engine.endpoint.read_dependencies",
+      "app_key": "policy_engine",
+      "model_key": "endpoint",
+      "endpoint_key": "endpoint-read-dependencies",
+      "display_name": "View Endpoint Dependencies",
+      "description": "Retrieve the forward and backward dependency graph for a specific endpoint.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/policy/endpoints/<permission_key>/dependencies/",
+      "operation_type": "custom",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "policy_engine_administration",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "policy_engine.endpoint.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Dependency data is scoped to an endpoint; endpoint read access is required first."
+        }
+      ]
+    },
+    {
+      "permission_key": "policy_engine.endpoint.read_versions",
+      "app_key": "policy_engine",
+      "model_key": "endpoint",
+      "endpoint_key": "endpoint-read-versions",
+      "display_name": "View Endpoint Version History",
+      "description": "Retrieve the immutable version history for a specific endpoint.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/policy/endpoints/<permission_key>/versions/",
+      "operation_type": "custom",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "policy_engine_administration",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "policy_engine.endpoint.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Version history is scoped to an endpoint; endpoint read access is required first."
+        }
+      ]
+    },
+    {
+      "permission_key": "policy_engine.permission.tree",
+      "app_key": "policy_engine",
+      "model_key": "application",
+      "endpoint_key": "permission-tree",
+      "display_name": "View UI Permission Tree",
+      "description": "Return the full categorised permission tree for frontend permission assignment UIs.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/policy/permissions/tree/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "policy_engine_administration",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "policy_engine.application.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "The permission tree aggregates data across all registered applications."
+        }
+      ]
+    }
+  ]
+}

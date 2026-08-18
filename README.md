@@ -1,1 +1,58 @@
-# microworld
+# Microworld
+
+Single-vendor tech-store ecommerce backend — Django + Django REST Framework + PostgreSQL, built on
+the governed platform template (`.claude/` rulebook + `core` infrastructure + Core Policy Engine).
+
+Two portals consume this API:
+
+- **Admin portal** — store staff (superadmin / admin / staff tiers): catalogue, stock, orders,
+  customers, company profile, audit history.
+- **Public storefront** — customers: browse/search the catalogue, accounts, wishlists, reviews,
+  orders. (No accounting and no payment-gateway integration — orders are tracked with status logs;
+  payment is settled out-of-band.)
+
+> The pre-remake codebase (MySQL, hand-rolled JWT, no permission layer) is preserved in git history
+> on `main` prior to the platform port. `LEGACY_ANALYSIS.md` records the full review that motivated
+> the rebuild.
+
+## Layout
+
+```
+.claude/                 governance: CLAUDE.md rulebook, hooks, skills (not tracked)
+backend/
+  core/                  global infra: settings, urls, middleware, pagination, responses,
+                         exceptions, logging, BaseModel, nepal utils, policy_engine/
+  authenticate/          staff identity: session-bound JWT, device sessions, TOTP MFA
+  audit/                 central append-only activity/change history
+concepts/                per-app concept + flow docs (the frontend handoff, with each
+                         app's docs/INTEGRATION.md)
+requirements/            base / development / production
+scripts/ci.sh            lint | export | docs | test | policy gates
+iterations/              per-session change logs
+```
+
+## Quick start
+
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements/development.txt
+cp .env.development.example .env.development   # fill in real values
+
+# Local PostgreSQL (Docker):
+docker run -d --name microworld-postgres -e POSTGRES_USER=microworld \
+  -e POSTGRES_PASSWORD=<dev password> -e POSTGRES_DB=microworld_dev \
+  -p 5434:5432 postgres:16
+
+bash scripts/ci.sh lint export docs test    # no DB needed
+python backend/manage.py migrate
+python backend/manage.py sync_policy_registry
+python backend/manage.py validate_policy_engine --strict
+python backend/manage.py bootstrap_superadmin --username <name>
+python backend/manage.py runserver
+```
+
+## Integrating a client
+
+Start at `backend/core/docs/INTEGRATION.md` (project entry point), then each app's
+`docs/INTEGRATION.md`. `FRONTEND_README.md` explains how to use the documentation set. Never
+integrate against source code or the maintainer-facing `API.md` / `DATA_CONTRACT.md`.
