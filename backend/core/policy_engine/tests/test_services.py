@@ -182,6 +182,39 @@ class RegisterCategoryServiceTest(TestCase):
             PolicyChangeLog.objects.filter(object_key="user_mgmt", change_type=ChangeType.METADATA_UPDATE).exists()
         )
 
+    def test_category_shared_by_two_apps_converges_to_global(self):
+        """A category key declared by a second app is shared, so its owner goes NULL.
+
+        Regression: it used to be re-pointed at whichever app declared it last, so
+        every sync rewrote the row and logged a metadata_update — non-idempotent
+        forever (DEBUG_HISTORY 2026-08-18).
+        """
+        register_application(key="shop", display_name="Shop")
+        register_category(key="storefront", display_name="Storefront", app_key="auth")
+        cat = register_category(key="storefront", display_name="Storefront", app_key="shop")
+        self.assertIsNone(cat.application, "a category owned by two apps must be global")
+
+    def test_shared_category_resync_is_idempotent(self):
+        register_application(key="shop", display_name="Shop")
+        register_category(key="storefront", display_name="Storefront", app_key="auth")
+        register_category(key="storefront", display_name="Storefront", app_key="shop")
+        baseline = PolicyChangeLog.objects.filter(
+            object_key="storefront", change_type=ChangeType.METADATA_UPDATE
+        ).count()
+        for _ in range(3):
+            register_category(key="storefront", display_name="Storefront", app_key="auth")
+            register_category(key="storefront", display_name="Storefront", app_key="shop")
+        self.assertEqual(
+            PolicyChangeLog.objects.filter(object_key="storefront", change_type=ChangeType.METADATA_UPDATE).count(),
+            baseline,
+            "repeat syncs of a shared category must write no further changelog rows",
+        )
+
+    def test_single_owner_category_keeps_its_application(self):
+        cat = register_category(key="user_mgmt", display_name="User Management", app_key="auth")
+        cat = register_category(key="user_mgmt", display_name="User Management", app_key="auth")
+        self.assertEqual(cat.application.key, "auth", "an unshared category keeps its owner")
+
     def test_blank_description_does_not_wipe_existing(self):
         register_category(
             key="user_mgmt", display_name="User Management", app_key="auth", description="Manages user accounts."

@@ -373,6 +373,5 @@ Entering `cancelled` or `returned` restores every line's stock (inventory module
 - **No fiscal-year filter on order lists** — neither list accepts `?fiscal_year=` yet (§39.4's BS fiscal-year filter for temporal lists); date-range filtering of orders is absent entirely.
 - **`staff_note` has no API write path.** The field exists on the order and serializes on the staff surface, but no endpoint sets it — it is currently populated only outside the API (Django admin).
 - **`billing_address` is never captured** — no surface sends one; it is always null ("same as shipping"). The field exists for a future need.
-- **The customer `reason` on cancel/return is not Unicode-normalized** (unlike every other text input) and over-long values are silently truncated to 255 rather than rejected.
 - **Permission keys are descriptive, not enforced per-key** — the staff surface is gated by the single `is_staff` flag (interim pattern), so the concept's Staff-vs-Admin override distinction (e.g. who may cancel a shipped order) cannot be expressed yet; every administrator can drive every edge the machine allows.
 - **Order numbers are search terms, not addresses** — no endpoint fetches an order by `order_number`; use `?q=` on the staff queue, or the UUID.

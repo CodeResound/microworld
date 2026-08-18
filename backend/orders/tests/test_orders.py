@@ -187,6 +187,33 @@ class StatusMachineTests(OrdersBase):
         self.variant.refresh_from_db()
         self.assertEqual(self.variant.stock_cached, 10)
 
+    def test_cancel_reason_over_length_is_rejected_not_truncated(self) -> None:
+        """Regression: `reason` used to be read raw and sliced to 255 silently."""
+        response = self.client_c.post(
+            reverse("v1:orders:my-order-cancel", args=[self.order_id]),
+            {"reason": "x" * 300},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.data["error"]["code"], "VALIDATION_ERROR")
+        self.assertIn("reason", response.data["error"]["details"])
+        self.assertEqual(Order.objects.get(pk=self.order_id).status, OrderStatus.PENDING)
+
+    def test_cancel_reason_is_unicode_normalized(self) -> None:
+        # "é" as e + combining acute (NFD) must be stored as the composed NFC form.
+        response = self.client_c.post(
+            reverse("v1:orders:my-order-cancel", args=[self.order_id]),
+            {"reason": "Cafe\u0301 order"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        note = Order.objects.get(pk=self.order_id).status_logs.order_by("-created_at").first().note
+        self.assertEqual(note, "Caf\u00e9 order")
+
+    def test_cancel_without_reason_still_works(self) -> None:
+        response = self.client_c.post(reverse("v1:orders:my-order-cancel", args=[self.order_id]), {}, format="json")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
     def test_customer_cannot_drive_staff_edge(self) -> None:
         order = Order.objects.get(pk=self.order_id)
         with self.assertRaises(Exception) as caught:

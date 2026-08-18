@@ -8,7 +8,6 @@ and staff fulfilment (interim §9 `is_staff` gate). Business logic lives in
 
 from __future__ import annotations
 
-from core.nepal.text import normalize_unicode
 from core.pagination import StandardPagination
 from core.responses import error_response, success_response
 from customers.authentication import CustomerJWTAuthentication
@@ -38,6 +37,7 @@ from orders.serializers import (
     OrderRowSerializer,
     PaymentCreateSerializer,
     PaymentRecordSerializer,
+    ReasonSerializer,
     TransitionSerializer,
 )
 
@@ -193,7 +193,9 @@ class MyOrderCancelView(APIView):
         order = selectors.get_own_order(customer, pk)
         if order is None:
             raise NotFound
-        note = normalize_unicode(str(request.data.get("reason", "")))[:255]
+        reason_serializer = ReasonSerializer(data=request.data)
+        reason_serializer.is_valid(raise_exception=True)
+        note = reason_serializer.validated_data["reason"]
         try:
             services.transition_order(
                 order=order,
@@ -216,7 +218,9 @@ class MyOrderReturnView(APIView):
         order = selectors.get_own_order(customer, pk)
         if order is None:
             raise NotFound
-        note = normalize_unicode(str(request.data.get("reason", "")))[:255]
+        reason_serializer = ReasonSerializer(data=request.data)
+        reason_serializer.is_valid(raise_exception=True)
+        note = reason_serializer.validated_data["reason"]
         try:
             services.transition_order(
                 order=order,

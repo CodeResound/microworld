@@ -43,7 +43,7 @@
 - Stock never moves through this app's own code: placement calls `inventory.services.consume_stock_for_sale` per line and the `cancelled`/`returned` transitions call `restore_stock` — one inventory `StockMovement` ledger row per line, with the **order number** as `order_reference`. To trace an order in the stock ledger, search inventory movements by the order number.
 - Customer self-service placements log an `order_placed` activity event through `customers.services.log_activity` (staff placements do too — the event belongs to the customer). Staff actions (place, transition, fee, payment) additionally emit one central audit event via the audit app's `record_event`.
 - Customer-surface auth failures behave exactly as documented in `customers/docs/API.md`: `AUTHENTICATION_REQUIRED` (401 — no token), `AUTHENTICATION_FAILED` (401 — bad/expired token, revoked session, wrong token kind, blocked account), and staff-surface failures add `PERMISSION_DENIED` (403 — authenticated but not `is_staff`).
-- User-entered text (`customer_note`, transition/fee `note`, payment `reference`, staff-entered address fields) is Unicode-normalized on write (§39.2) in the serializers' `validate_<field>()` hooks. **Exception (known gap):** the `reason` body field on §3.3/§3.4 is read raw from `request.data` (truncated to 255) without normalization.
+- User-entered text (`customer_note`, transition/fee `note`, payment `reference`, staff-entered address fields) is Unicode-normalized on write (§39.2) in the serializers' `validate_<field>()` hooks. The `reason` body field on §3.3/§3.4 goes through `ReasonSerializer` on the same terms.
 
 ---
 
@@ -157,16 +157,16 @@ Placement and delivery times are user-facing, so they carry Bikram Sambat twins:
 ### 3.3 Cancel — `POST /api/v1/orders/mine/<pk>/cancel/`
 
 **Policy key(s):** `orders.order.cancel` (risk: medium)
-**Request:** `{ "reason": "Ordered by mistake" }` — optional; truncated to 255. The reason lands in the timeline row's customer-visible `note`.
+**Request:** `{ "reason": "Ordered by mistake" }` — optional, max 255 (over-length is rejected with `VALIDATION_ERROR`, not truncated). The reason lands in the timeline row's customer-visible `note`.
 **Response:** the updated OrderDetail (§3.2) with `status: "cancelled"`.
 **Error codes:** `ORDERS_ORDER_TRANSITION_INVALID` (400 — the order is not in a state with a `cancelled` edge, e.g. already `shipped`); `ORDERS_ORDER_TRANSITION_FORBIDDEN` (400 — the order is `processing`, where cancellation is staff-only); `NOT_FOUND` (404); global auth failures.
 **Business rules:** drives the same status machine as §4.5 with `actor_type: "customer"` — so it succeeds only while `pending`/`confirmed`. Entry into `cancelled` restores every line's stock (ledger reference = order number), sets `closed_at`, and re-derives `payment_status` (→ `refunded` once a refund fact brings the net to ≤ 0, § "Money"). After `processing` starts, cancellation is a staff conversation.
-**AI debugging notes:** `reason` is read raw from the body (no serializer) — absent, non-string, or over-long values are coerced/truncated silently, never a 400.
+**AI debugging notes:** `reason` is deserialized by `ReasonSerializer` — omitted means empty string, over-length returns `VALIDATION_ERROR` (400) with `reason` in `error.details`, and the value is Unicode-normalized (§39.2) before it reaches the timeline.
 
 ### 3.4 Request return — `POST /api/v1/orders/mine/<pk>/return/`
 
 **Policy key(s):** `orders.order.request_return` (risk: medium)
-**Request:** `{ "reason": "Dead pixels" }` — optional; truncated to 255.
+**Request:** `{ "reason": "Dead pixels" }` — optional, max 255 (over-length is rejected, not truncated).
 **Response:** the updated OrderDetail (§3.2) with `status: "return_requested"`.
 **Error codes:** `ORDERS_ORDER_TRANSITION_INVALID` (400 — the order is not `delivered`); `NOT_FOUND` (404); global auth failures.
 **Business rules:** only a `delivered` order can enter `return_requested`; nothing moves yet — stock restores and `payment_status` flips to `refunded` only when staff complete the return (§4.5, `returned` + a negative payment fact §4.6). The whole order returns; per-item returns do not exist.

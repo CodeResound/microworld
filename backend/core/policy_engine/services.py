@@ -497,9 +497,23 @@ def register_category(
         if icon_key and category.icon_key != icon_key:
             category.icon_key = icon_key
             changed = True
-        if app is not None and category.application_id != app.id:
-            category.application = app
+        # `application` is a creation-time ownership *hint*, not identity: `PermissionCategory.key` is globally unique, so one category may
+        # legitimately be declared by several apps — `storefront` spans inventory,
+        # customers, and company. Re-pointing the row at whichever app declared it
+        # last made every `sync_policy_registry` rewrite it and append a changelog
+        # entry, forever, with no registry change at all (DEBUG_HISTORY 2026-08-18).
+        # A category claimed by a second, different owner is by definition shared, so
+        # it converges to global (NULL) once and is then left alone — which also makes
+        # the stored data honest instead of arbitrary last-writer-wins.
+        if app is not None and category.application_id is not None and category.application_id != app.id:
+            category.application = None
             changed = True
+        # `policy_model` deliberately keeps last-writer-wins reconciliation: no
+        # production caller passes `model_key` (`lifecycle.run_endpoint_lifecycle`
+        # omits it), so it cannot oscillate today, and a prior session added that
+        # reconciliation on purpose. If a future caller ever declares one shared
+        # category against two models, this line will loop exactly as `application`
+        # did — apply the same convergence rule then.
         if policy_model is not None and category.policy_model_id != policy_model.id:
             category.policy_model = policy_model
             changed = True

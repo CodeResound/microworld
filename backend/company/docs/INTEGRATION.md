@@ -195,7 +195,7 @@
 **Notes:**
 - There is no per-day update — always send the full week.
 - Closed rows may send their times as `null` (or any value — they are nulled server-side).
-- **Known defect:** re-submitting while hours already exist currently fails with `VALIDATION_ERROR` (a per-row uniqueness check runs before the old rows are cleared) — see §9. Until fixed, hours can effectively be set only once through the API.
+- Re-submitting is fully supported — the whole week is replaced each time.
 **Errors:**
 - `COMPANY_HOURS_INVALID` (400) — weekdays are not exactly 0–6 once each, an open row is missing a time, or close is not after open; the message names the weekday.
 - `VALIDATION_ERROR` (400) — malformed row or time value.

@@ -1,0 +1,12 @@
+# Debug History — Orders
+
+## 2026-08-18 — Cancel/return `reason` bypassed validation and was silently truncated
+
+**Endpoint/module:** `POST /api/v1/orders/mine/<id>/cancel/`, `POST /api/v1/orders/mine/<id>/return/` (`orders.views.MyOrderCancelView`, `MyOrderReturnView`)
+**Problem:** Both views read the customer's `reason` straight out of `request.data` and sliced it to 255 characters. Three consequences: an over-long reason was silently cut instead of rejected (every other text field in the project returns `VALIDATION_ERROR`), the value skipped the Unicode normalization §39.2 requires of user-entered text, and the view performed inline validation, which §6 assigns to serializers ("never pass raw request dicts into services").
+**Root cause:** The two endpoints take a one-field body, and the field was read inline rather than through a serializer — the shortcut looked harmless because the value only lands in a log row. Normalization was added to these call sites in an earlier session, which fixed the encoding half but left the truncation and the layering intact.
+**Changed files:** `orders/serializers.py` (new `ReasonSerializer`), `orders/views.py`, `orders/tests/test_orders.py`
+**Fix summary:** Both views now deserialize with `ReasonSerializer` — `CharField(max_length=255, required=False, allow_blank=True, default="")` with a normalizing `validate_reason`. An over-long reason returns `VALIDATION_ERROR` (400) with `reason` in `error.details` and the order is left untouched; an omitted reason is still valid and yields an empty note.
+**Contract impact:** A behaviour change on one edge case: a `reason` longer than 255 characters used to succeed (truncated) and now returns 400. It is a correction, not a regression — the old behaviour silently discarded customer-visible text — and no client exists yet (no frontend has been built against this API), so nothing depended on it. `API.md` §3.3/§3.4 and `INTEGRATION.md` §9 updated; the gap entry describing the old behaviour is removed.
+**Tests added/updated:** `test_cancel_reason_over_length_is_rejected_not_truncated` (400 + order stays `pending`), `test_cancel_reason_is_unicode_normalized` (NFD input stored as NFC in the timeline note), `test_cancel_without_reason_still_works`.
+**Notes for future AI:** "It is only one small field" is how request bodies escape validation. Any body field, however small, goes through a serializer — that is what makes max-length, normalization, and the error envelope automatic and consistent.

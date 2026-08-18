@@ -1,7 +1,7 @@
 # Data Contract — Core Policy Engine
 
 **Owner app:** `core.policy_engine`
-**Version:** 2.4.0
+**Version:** 2.5.0
 **Status:** Active
 **Created:** 2026-06-19
 **Purpose:** Authoritative metadata registry for access-control definitions, endpoint versioning, dependency management, and AI/human lifecycle audit trail.
@@ -20,6 +20,7 @@
 | 2.2.0 | 2026-07-13 | AI (Claude Fable 5) | Adds reconciliation rules to §3 `PolicyEndpoint` (`operation_type`/`policy_model`/`is_internal` now actually reconciled — previously accepted as parameters but silently never applied on resync), §4 `PermissionCategory` (`description`/`icon_key`/`sort_order`/`application`/`policy_model`/`parent`, not just `display_name`), §5 `EndpointCategoryMap` (`display_label`/`help_text`/`sort_order`/`is_visible_in_ui`/`is_sensitive` — previously nothing at all reconciled), and §7 `PolicyDependency` (`enforcement_mode`/`reason` — previously frozen at first-creation values, a live security gap given `enforcement_mode`'s consumption by `permissions`' grant-time enforcement) |
 | 2.3.0 | 2026-07-13 | AI (Claude Fable 5) | Adds `branch_name`/`based_on_commit_sha` fields to §8 `PolicyChangeLog`, auto-captured by `log_change()` via a best-effort git subprocess call (see new Provenance rule, §8) — non-breaking additive schema change, migration `0005_add_changelog_git_provenance`. Wires the pre-existing but previously-dead `migration_reference` field through `register_model()`/`register_endpoint()` and `run_endpoint_lifecycle`'s config surface. Documents `issue_reference` as deliberately reserved/unpopulated pending a future ticket-tracker integration, not a bug |
 | 2.4.0 | 2026-07-14 | AI (Claude Opus 4.8) | Adds six denormalized retirement-lifecycle fields to §3 `PolicyEndpoint` — `deprecated_at`, `disabled_at`, `sunset_at`, `replaced_by_permission_key`, `removal_ticket`, `removal_reason` — set/cleared by `deprecate_endpoint()`/`disable_endpoint()`/`restore_endpoint()` (see updated Lifecycle rule, §3). Non-breaking additive schema change, migration `0006_add_endpoint_lifecycle_metadata` (best-effort backfill of `deprecated_at`/`disabled_at` from `PolicyChangeLog`). The append-only changelog remains the authoritative event history; these fields hold only current state for cheap audit queries. Exposed read-only via `PolicyEndpointSerializer` and the UI permission-tree nodes. Adds `validate_policy_engine` rule 15 (lifecycle boolean ↔ timestamp consistency) |
+| 2.5.0 | 2026-08-18 | AI (Claude Fable 5) | §4 `PermissionCategory`: `application` is redefined as an owner *hint* that converges to NULL for a category declared by more than one app, and is no longer reconciled last-writer-wins — that behaviour made `sync_policy_registry` non-idempotent, appending 5 changelog rows per run against an unchanged registry (`DEBUG_HISTORY.md` 2026-08-18) |
 
 ---
 
@@ -175,7 +176,7 @@
 | Field | Type | Required | Nullable | Generated | Description |
 |-------|------|----------|----------|-----------|-------------|
 | id | UUID | — | No | Yes | Primary key |
-| application | FK → PolicyApplication | No | Yes | No | Scope to app (null = global) |
+| application | FK → PolicyApplication | No | Yes | No | Sole declaring app; **null = global/shared** (see the reconciliation rule below) |
 | policy_model | FK → PolicyModel | No | Yes | No | Optional model scope |
 | parent | FK → self | No | Yes | No | Parent category for nesting |
 | key | SlugField(100) | Yes | No | No | Globally unique key |
@@ -188,7 +189,9 @@
 | created_at | DateTimeField | — | No | Yes | Auto |
 | updated_at | DateTimeField | — | No | Yes | Auto |
 
-**Reconciliation rule:** Re-registering an already-existing category via `register_category()` reconciles `display_name`, `description`, `icon_key`, `sort_order`, and re-parenting `application`/`policy_model`/`parent` — not just `display_name` as in earlier versions of this contract. Blank/omitted `description`/`icon_key` never overwrite existing content; `application`/`policy_model`/`parent` only update when the call actually resolves one (an omitted `model_key`/`parent_key` never nulls out an existing relation). Logs `metadata_update` when anything changes.
+**Reconciliation rule:** Re-registering an already-existing category via `register_category()` reconciles `display_name`, `description`, `icon_key`, `sort_order`, and re-parenting `policy_model`/`parent`. Blank/omitted `description`/`icon_key` never overwrite existing content; `policy_model`/`parent` only update when the call actually resolves one (an omitted `model_key`/`parent_key` never nulls out an existing relation). Logs `metadata_update` when anything changes.
+
+**`application` is an owner *hint*, and is NULL for a shared category.** `key` is globally unique, so one category may legitimately be declared by several apps — `storefront` is declared by `inventory`, `customers`, and `company`. `application` is set when the category is created; if a *different* app later declares the same key, the category is recognised as shared and `application` is set to NULL once, after which it is never rewritten. It is therefore not reconciled last-writer-wins: doing so made every `sync_policy_registry` rewrite shared rows and append a changelog entry with no registry change at all (`DEBUG_HISTORY.md` 2026-08-18). Read `application` as "the sole declaring app, or NULL if more than one declares it" — never as authoritative ownership.
 
 **Example:**
 ```json

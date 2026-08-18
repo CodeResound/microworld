@@ -75,6 +75,21 @@ class CartQuantitySerializer(serializers.Serializer):
     quantity = serializers.IntegerField(min_value=1)
 
 
+class ReasonSerializer(serializers.Serializer):
+    """The customer-supplied `reason` on cancel/return.
+
+    Exists so this body goes through the same path as every other text input in
+    the project: `max_length` is enforced (an over-long reason is rejected with
+    `VALIDATION_ERROR`, not silently truncated) and the value is
+    Unicode-normalized (§39.2). Views must not read `request.data` directly (§6).
+    """
+
+    reason = serializers.CharField(max_length=255, required=False, allow_blank=True, default="")
+
+    def validate_reason(self, value: str) -> str:
+        return _normalize(value) if value else value
+
+
 class CheckoutSerializer(serializers.Serializer):
     address = serializers.UUIDField()
     customer_note = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
