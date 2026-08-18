@@ -1,0 +1,78 @@
+"""Enums and error codes for the inventory app."""
+
+from django.db import models
+
+
+class AttributeValueType(models.TextChoices):
+    TEXT = "text", "Text"
+    INTEGER = "integer", "Integer"
+    DECIMAL = "decimal", "Decimal"
+    BOOLEAN = "boolean", "Boolean"
+
+
+class ProductStatus(models.TextChoices):
+    DRAFT = "draft", "Draft"
+    PUBLISHED = "published", "Published"
+    ARCHIVED = "archived", "Archived"
+
+
+class StockMovementReason(models.TextChoices):
+    INITIAL = "initial", "Initial Stock"
+    GOODS_RECEIVED = "goods_received", "Goods Received"
+    SALE = "sale", "Sale"
+    CANCELLATION_RETURN = "cancellation_return", "Cancellation / Return"
+    CORRECTION = "correction", "Correction"
+    DAMAGE = "damage", "Damage / Write-off"
+
+
+class RelatedProductRelation(models.TextChoices):
+    ACCESSORY = "accessory", "Accessory"
+    SIMILAR = "similar", "Similar"
+
+
+class Availability(models.TextChoices):
+    """Derived availability signal — serialized only, never stored (DATA_CONTRACT §13)."""
+
+    IN_STOCK = "in_stock", "In Stock"
+    LOW_STOCK = "low_stock", "Low Stock"
+    OUT_OF_STOCK = "out_of_stock", "Out of Stock"
+
+
+class ErrorCode:
+    """`APP_RESOURCE_REASON` error codes for the inventory app (§7)."""
+
+    DEPARTMENT_IN_USE = "INVENTORY_DEPARTMENT_IN_USE"
+    CATEGORY_IN_USE = "INVENTORY_CATEGORY_IN_USE"
+    CATEGORY_TREE_INVALID = "INVENTORY_CATEGORY_TREE_INVALID"
+    CATEGORY_TYPE_LOCKED = "INVENTORY_CATEGORY_TYPE_LOCKED"
+    BRAND_IN_USE = "INVENTORY_BRAND_IN_USE"
+    PRODUCT_TYPE_IN_USE = "INVENTORY_PRODUCT_TYPE_IN_USE"
+    ATTRIBUTE_TYPE_LOCKED = "INVENTORY_ATTRIBUTE_TYPE_LOCKED"
+    ATTRIBUTE_IN_USE = "INVENTORY_ATTRIBUTE_IN_USE"
+    ATTRIBUTE_VALUE_INVALID = "INVENTORY_ATTRIBUTE_VALUE_INVALID"
+    ATTRIBUTE_VALUE_IN_USE = "INVENTORY_ATTRIBUTE_VALUE_IN_USE"
+    PRODUCT_CATEGORY_INVALID = "INVENTORY_PRODUCT_CATEGORY_INVALID"
+    PRODUCT_STATUS_INVALID = "INVENTORY_PRODUCT_STATUS_INVALID"
+    PRODUCT_PUBLISH_BLOCKED = "INVENTORY_PRODUCT_PUBLISH_BLOCKED"
+    PRODUCT_DELETE_BLOCKED = "INVENTORY_PRODUCT_DELETE_BLOCKED"
+    VARIANT_COORDINATES_INVALID = "INVENTORY_VARIANT_COORDINATES_INVALID"
+    VARIANT_COORDINATES_TAKEN = "INVENTORY_VARIANT_COORDINATES_TAKEN"
+    VARIANT_DELETE_BLOCKED = "INVENTORY_VARIANT_DELETE_BLOCKED"
+    IMAGE_VARIANT_MISMATCH = "INVENTORY_IMAGE_VARIANT_MISMATCH"
+    STOCK_INSUFFICIENT = "INVENTORY_STOCK_INSUFFICIENT"
+    STOCK_QUANTITY_INVALID = "INVENTORY_STOCK_QUANTITY_INVALID"
+    PRODUCT_SPEC_DUPLICATE = "INVENTORY_PRODUCT_SPEC_DUPLICATE"
+    RELATED_SELF_LINK = "INVENTORY_RELATED_SELF_LINK"
+    RELATED_DUPLICATE = "INVENTORY_RELATED_DUPLICATE"
+
+
+# Upload limits (§14; enforced in validators.validate_image_upload).
+IMAGE_MAX_BYTES = 5 * 1024 * 1024
+LOGO_MAX_BYTES = 2 * 1024 * 1024
+IMAGE_ALLOWED_FORMATS = ("JPEG", "PNG", "WEBP")
+
+# Structural limits.
+CATEGORY_MAX_DEPTH = 3
+TAGS_MAX_COUNT = 20
+TAG_MAX_LENGTH = 30
+AUTOCOMPLETE_LIMIT = 10

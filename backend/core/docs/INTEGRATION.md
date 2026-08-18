@@ -1,0 +1,231 @@
+# Integration — Microworld Backend
+
+**Owner app:** `core`
+**Version:** 1.2.0
+**Status:** Active
+**Created:** 2026-08-18
+**Purpose:** The entry point for anyone — human or AI — integrating a client against this backend from outside the repository. Read this file first, then the per-app `INTEGRATION.md` for each app you consume.
+
+---
+
+## Change History
+
+| Version | Date | Author | Summary |
+|---------|------|--------|---------|
+| 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial project-level integration entry point for the Microworld remake: platform infrastructure ported (core + policy engine) with `authenticate` and `audit`; inventory reset to those three apps. The commerce apps (`inventory`, `customers`, `orders`, `company`) are rebuilt in subsequent sessions and join this inventory as they ship |
+| 1.1.0 | 2026-08-18 | AI (Claude Fable 5) | Added `inventory` (`/api/v1/inventory/`) to the app inventory and dependency graph — the first commerce app, and **the first app with a public (unauthenticated) surface**: the storefront endpoints under `/api/v1/inventory/public/` plus two media-streaming routes. §10's "no public API surface" gap is corrected accordingly |
+| 1.2.0 | 2026-08-18 | AI (Claude Fable 5) | Two corrections from the §19.5 consumer review of the inventory contract: **the "rate-limit state is not exposed in headers" claim was false** — every 429 in this project carries `Retry-After` (guarded by `core/tests/test_error_headers.py`); and §5 now states that a scoped throttle **replaces** the global anon/user defaults rather than stacking, resolving an irreconcilable reading of the storefront's 120/minute against the 100/hour anonymous default |
+
+---
+
+> ## ⚠ Read first: how to authenticate
+>
+> Token issuance is live in the **`authenticate`** app. `POST /api/v1/auth/login/` (username +
+> password + `device_id`) returns a Bearer access token; `POST /api/v1/auth/refresh/` rotates it.
+> Full contract: `authenticate/docs/INTEGRATION.md`.
+>
+> Two things still require out-of-band setup, and neither is resolvable from the client side:
+> 1. **Base URL** — no host is published in this doc; obtain it from whoever runs the backend.
+> 2. **The first account** — there is no self-service signup for staff. A backend operator creates
+>    the initial superadmin with `python manage.py bootstrap_superadmin` (shell access required);
+>    every other staff account is then provisioned in-app by a higher authority. (Public customer
+>    accounts are a planned feature of the `customers` app and do not exist yet.)
+
+---
+
+## 1. What this backend is
+
+The Microworld backend: a single-vendor tech-store ecommerce API (Django + Django REST Framework, JSON only). Two portals consume it — an **admin portal** for store staff and a **public storefront** for customers. There is no server-rendered HTML surface other than Django admin at `/admin/`, and no GraphQL.
+
+This repository is **backend-only**. It does not contain, and will not contain, frontend code. Its obligation to a consuming project is this documentation set.
+
+## 2. Reading order for a consumer
+
+1. **This file** — global conventions, auth, the app inventory, and the cross-app dependency graph.
+2. **`<app>/docs/INTEGRATION.md`** for each app you consume — the endpoint-by-endpoint contract, including what each endpoint requires to function and what it changes.
+3. **`core/policy_engine/docs/openapi.json`** — machine-readable paths, methods, permission keys, and risk levels, if you are generating a client.
+
+Do **not** read app source, `API.md`, or `DATA_CONTRACT.md` to integrate. `API.md` and `DATA_CONTRACT.md` are maintainer-facing (they document database tables and internal rationale). The `INTEGRATION.md` files are the consumer contract.
+
+## 3. Global conventions
+
+Every app follows these unless its own `INTEGRATION.md` §3 explicitly states a deviation.
+
+**Base path.** All endpoints are under `/api/v1/`. Breaking changes ship under a new prefix (`/api/v2/`); additive changes do not. A deprecated endpoint returns a `Deprecation: <date>` response header before removal.
+
+**Success envelope.** The resource is always under `data`, never at the top level. `message` may be an empty string. `meta` is always present, `{}` when there is nothing to report.
+
+```json
+{
+  "success": true,
+  "message": "Policy applications retrieved.",
+  "data": { "id": "550e8400-e29b-41d4-a716-446655440000", "key": "policy_engine" },
+  "meta": {}
+}
+```
+
+**Error envelope.** `error.details` is **always present** — an empty object `{}` when there are no field-level errors, and a map of field name to an array of messages when there are. Stack traces are never returned.
+
+**Do not type `details` as `Record<string, string[]>`.** The field-name-to-messages shape is the common case, not a guarantee. An app may put a richer value under a key when a list of strings could not carry what the client needs to act. Type it as an open map of `unknown` and narrow per error code; each app's `INTEGRATION.md` §7 documents any code whose `details` is not the common shape.
+
+```json
+{
+  "success": false,
+  "error": {
+    "code": "VALIDATION_ERROR",
+    "message": "Invalid input.",
+    "details": { "permission_key": ["Must be lowercase 'app.model.action'."] }
+  },
+  "meta": {}
+}
+```
+
+**Error codes.** `APP_RESOURCE_REASON` in upper snake case (e.g. `AUTH_CREDENTIALS_INVALID`). Codes are stable — treat them as part of the contract. Global codes: `AUTHENTICATION_REQUIRED` (401), `PERMISSION_DENIED` (403), `NOT_FOUND` (404), `VALIDATION_ERROR` (400), `METHOD_NOT_ALLOWED` (405), `RATE_LIMIT_EXCEEDED` (429), `INTERNAL_SERVER_ERROR` (500).
+
+> **An app may replace a global code with its own — do not write a single global handler and assume it fires.** Check each app's `INTEGRATION.md` §3 for the codes it actually emits, and branch on `error.code` per app rather than globally.
+
+**Pagination.** Page-number based. `?page=` and `?page_size=` (default 20, max 100). A `page_size` above the maximum is **clamped, not rejected** — `?page_size=500` returns 100 rows and a 200, never a 400. This is the shared paginator's behaviour and applies to every paginated endpoint in every app. Do not guard against it client-side, and do not infer from a 200 that you received the page size you asked for; read `meta.page_size`.
+
+**`data` is the bare array of results — it is NOT nested under a `results` key.** Page metadata lives in `meta`, never alongside the rows. `next`/`previous` are absolute URLs including scheme and host, or `null`.
+
+A full `GET /api/v1/policy/apps/` response with every field populated:
+
+```json
+{
+  "success": true,
+  "message": "Policy applications retrieved.",
+  "data": [
+    {
+      "id": "550e8400-e29b-41d4-a716-446655440000",
+      "key": "policy_engine",
+      "display_name": "Core Policy Engine",
+      "description": "Registry of every endpoint, permission key, and dependency edge.",
+      "current_version": "1.0.0",
+      "is_active": true,
+      "is_deprecated": false,
+      "created_at": "2026-08-18T06:15:00Z",
+      "updated_at": "2026-08-18T06:15:00Z"
+    }
+  ],
+  "meta": {
+    "count": 1,
+    "page": 1,
+    "page_size": 20,
+    "next": null,
+    "previous": null
+  }
+}
+```
+
+An unpaginated list endpoint returns the same bare array in `data` with `meta: {}`. Not every list endpoint paginates — each app's §3 states which do.
+
+**Worked failure responses.** A 403 from a non-staff caller, and a 404 for an unknown key:
+
+```json
+{ "success": false, "error": { "code": "PERMISSION_DENIED", "message": "Staff access required.", "details": {} }, "meta": {} }
+```
+
+```json
+{ "success": false, "error": { "code": "NOT_FOUND", "message": "Not found.", "details": {} }, "meta": {} }
+```
+
+**IDs.** Public identifiers are UUID strings. Auto-increment integer keys are never exposed. Some resources are addressed by a stable slug or key instead of a UUID; the owning app's §7 says which.
+
+**Times.** ISO 8601, UTC. Timestamps are timezone-aware.
+
+**Money.** Decimal, serialized as a string to avoid float precision loss. Never parse as a native float.
+
+## 4. Authentication
+
+JWT via SimpleJWT, sent as `Authorization: Bearer <access_token>`.
+
+**Token issuance lives in the `authenticate` app** (`/api/v1/auth/`). `POST /api/v1/auth/login/`
+(username + password + `device_id`) returns an access token; `POST /api/v1/auth/refresh/` rotates it.
+See `authenticate/docs/INTEGRATION.md` for the full contract. Access tokens are **session-bound**:
+the server re-validates the underlying session on every request, so blocking, logout, and password
+change revoke access immediately regardless of token lifetime.
+
+- Access token lifetime: 15 minutes (24 hours in development).
+- Refresh credential: opaque, server-stored, rotated on use, with reuse detection (7-day absolute /
+  12-hour idle lifetime). In production it is a `Secure; HttpOnly; SameSite` cookie; in development it
+  is returned in the login/refresh response body.
+
+**Getting a token today.** Create the initial superadmin with
+`python backend/manage.py bootstrap_superadmin --username <name>`, then `POST /api/v1/auth/login/`.
+
+**Authority tiers.** Staff accounts carry one of three tiers: `superadmin` (platform authority —
+manages admin accounts and sessions), `admin` (store manager), `staff` (store staff). What each tier
+may reach is defined per app; do not assume a higher tier inherits a lower tier's access.
+
+**Authorization today.** `authenticate`'s own protected endpoints (`logout`, `me`, `password/change`)
+are authenticated self-service (any signed-in user, acting on their own account). `core.policy_engine`
+and `audit` use the interim check: authenticated **and** `is_staff`. There is no role- or
+permission-key-based enforcement in the request path yet — the Core Policy Engine *describes* the
+permission surface but does not yet gate requests with it (`CLAUDE.md` §9).
+
+Every endpoint denies by default. Any public endpoint is explicitly marked as such in its app's `INTEGRATION.md`.
+
+**Health checks** are the exception — `GET /health/` (liveness) and `GET /ready/` (readiness, includes DB connectivity) require no auth and are excluded from rate limiting.
+
+## 5. Rate limiting
+
+Project defaults: 100 requests/hour for anonymous callers, 1000/hour for authenticated ones. **An endpoint that declares its own throttle scope replaces these defaults entirely** — the inventory storefront endpoints (including the two media routes) are governed solely by `storefront_read` (120/minute/IP) and `storefront_search` (60/minute/IP); the 100/hour anonymous default does not stack on top of them. Exceeding a limit returns 429 **with a `Retry-After` header (seconds)**; remaining-quota state is not otherwise exposed.
+
+## 6. App inventory
+
+| App | Base path | Purpose | Contract |
+|-----|-----------|---------|----------|
+| `authenticate` | `/api/v1/auth/` | Platform identity: username/password login (+ TOTP MFA), session-bound JWT, revocable device sessions (max 3), forced first-login password change, and staff account + session management (one-tier hierarchy: superadmin manages admins, admin manages staff) | `authenticate/docs/INTEGRATION.md` |
+| `audit` | `/api/v1/audit/` | Central, immutable, cross-app activity/change history. Read-only over HTTP (staff); populated by other apps via an internal service call | `audit/docs/INTEGRATION.md` |
+| `core.policy_engine` | `/api/v1/policy/` | Read-only registry of every endpoint in this backend: permission keys, risk levels, dependency edges, version history, change log | `core/policy_engine/docs/INTEGRATION.md` |
+| `inventory` | `/api/v1/inventory/` | The catalogue and stock backbone: classification (departments / category tree / brands / typed attributes), SKU-bearing variants owning price and stock, structured specifications, image galleries, an append-only stock ledger, and the **public storefront surface** (browse / filter / search / product detail / media streaming under `public/` — no auth, scoped throttles). Admin surfaces are staff-only (interim `is_staff`, §9) | `inventory/docs/INTEGRATION.md` |
+
+**Planned (concept stage, not yet built):** `customers` (customer accounts, addresses, wishlists, reviews, preferences), `orders` (order lifecycle and logs — no payment gateway), `company` (store profile and business hours). Each joins this inventory, the dependency graph, and `concepts/` as it ships.
+
+**Routes outside `/api/v1/`.** `core` exposes three, and they are deliberately outside the registry-completeness guarantee in §9 (which covers `/api/v1/` only). They have no permission key and are not client API surface:
+
+| Route | Auth | For consumers |
+|-------|------|---------------|
+| `GET /health/` | none | Liveness probe. Returns 200 while the process is up. Safe to poll; excluded from rate limiting. |
+| `GET /ready/` | none | Readiness probe, includes DB connectivity. Returns 200 only when able to serve. Safe to poll; excluded from rate limiting. |
+| `/admin/` | session login | Django's built-in admin UI for internal staff. **Not an API** — no JSON contract, no stable surface. Never integrate against it. |
+
+## 7. Cross-app dependency graph
+
+Assembled from each app's `INTEGRATION.md` §2 `Requires`. Use it to determine integration order: an app's dependencies must be usable before it is.
+
+- `authenticate` → `core` (framework), `django-axes` (framework), `rest_framework_simplejwt` (framework), `argon2-cffi` (framework), `django-otp` (framework — TOTP MFA), `audit` (service call — emits auth events to the central audit log, best-effort)
+- `audit` → `core` (framework), `authenticate` (framework — supplies the request user for the `is_staff` read gate)
+- `core.policy_engine` → `core` (framework), `authenticate.User` (FK — the platform user model, since `AUTH_USER_MODEL = authenticate.User`), `rest_framework_simplejwt` (framework)
+- `inventory` → `core` (framework), `authenticate` (framework — access token + the interim `is_staff` gate on admin surfaces; FK — `Product.created_by`, `StockMovement.created_by`, both `SET_NULL`), `audit` (service call — every staff mutation appends one event), `Pillow` (framework — image content validation and ImageFields). The future `orders` app will consume stock exclusively through `inventory.services.consume_stock_for_sale` / `restore_stock` (service call, recorded here when it ships)
+
+Each edge appears in **both** apps' §2 sections — the depended-on app records what would break, the depending app records why it needs it.
+
+## 8. Machine-readable artifacts
+
+Generated from the endpoint registry, committed, and CI-checked for drift — they cannot silently fall out of sync with the code.
+
+| Artifact | Path | Authoritative for |
+|----------|------|-------------------|
+| Registry export | `core/policy_engine/docs/registry_export.json` | Every registered endpoint: permission key, app/model, route, method, operation type, risk level, version, category, dependency edges |
+| OpenAPI 3.1 | `core/policy_engine/docs/openapi.json` | Paths, methods, `operationId` (= permission key), `x-permission-key`, `x-risk-level`, bearer security, envelope components |
+| Registry schema | `core/policy_engine/docs/registry_schema.json` | The JSON Schema for one registry entry |
+
+**Limitation — read this before generating a client.** The OpenAPI document is authoritative for *paths, methods, permission keys, and risk*, but its request/response **body** schemas are generic: every operation returns the envelope with an opaque `data`. Field-level shapes live in each app's `INTEGRATION.md` §4 `Models`. A generated client will therefore have correct routes and auth but untyped payloads; type the payloads from §4.
+
+## 9. Guarantees and non-guarantees
+
+**Guaranteed.** Every routed `/api/v1/` endpoint is registered in the policy registry and appears in the artifacts above — CI rejects an endpoint that is not (`validate_policy_engine` rule 14). Every registered endpoint is documented in its app's `INTEGRATION.md` — CI rejects one that is not (`validate_integration_docs`). So the endpoint *inventory* is provably complete.
+
+**Not guaranteed.** Prose field descriptions inside a documented endpoint are not mechanically verified against the serializer. If a payload field seems wrong, the code is authoritative and the doc is a bug — report it.
+
+## 10. Gaps
+
+- Request/response body schemas are not machine-readable (see §8).
+- Permission-key-based authorization is not yet enforced in the request path (see §4); every endpoint has a registered permission key ready for that wiring, but no view consults one yet.
+- **The public surface is `inventory`'s storefront endpoints only** (`/api/v1/inventory/public/…` plus the two media-streaming routes). Everything else requires a staff account; customer accounts arrive with the `customers` app.
+- **The `staff` authority tier currently has no access to any inventory admin endpoint** — the interim §9 gate is `is_staff`, which only superadmin/admin carry. Widening catalogue/stock access to the `staff` tier is an authorization change (§28 item 5) pending the owner's per-app authority design.
+- **`superadmin` is not a superset of `admin`.** A superadmin administers accounts and sessions, and reaches `core.policy_engine` and `audit` (which gate on `is_staff`). Business apps will define their own tier rules as they ship — do not build navigation that assumes tier inheritance.
+- No host is published here. Every path in this documentation set is relative to a base URL you must obtain from the deploying team (locally, `http://localhost:8000`). There is no public sandbox environment.
+- The first account requires shell access (`bootstrap_superadmin`, §4); there is no self-service signup for staff.
+- A 429 carries `Retry-After`; remaining-quota state is not otherwise exposed in headers (§5).

@@ -1,45 +1,60 @@
+"""URL routes for the inventory app (mounted at /api/v1/inventory/)."""
+
 from django.urls import path
-from . import views
+
+from inventory import views
+
+app_name = "inventory"
 
 urlpatterns = [
-    path('base/', views.BaseView.as_view({'get':'list','post':'create'}), name='base'),
-    path('base/<int:pk>/', views.BaseView.as_view({'patch':'partial_update', 'delete':'destroy'}), name='base-ind'),
-
-    path('type/', views.TypeView.as_view({'get':'list','post':'create'}), name='type'),
-    path('type/<int:pk>/', views.TypeView.as_view({'patch':'partial_update', 'delete':'destroy'}), name='type-ind'),
-
-    path('brand/', views.BrandView.as_view({'get':'list', 'post':'create'}), name='brand'),
-    path('brand/<int:pk>/',views.BrandView.as_view({'patch':'partial_update','delete':'destroy'}), name='brand-ind'),
-
-    path('category/',views.CategoryView.as_view({'get':'list', 'post':'create'}), name='category'),
-    path('category/<int:pk>/',views.CategoryView.as_view({'patch':'partial_update', 'delete':'destroy'}), name='category-ind'),
-    path('category/all/',views.CategoryView.as_view({'get':'get_all'}), name='category-cus'),
-    
-    path('subcategory/', views.SubCategoryView.as_view({'get':'list','post':'create'}), name='subcategory'),
-    path('subcategory/<int:pk>/', views.SubCategoryView.as_view({'patch':'partial_update','delete':'destroy'}), name='subcategory-ind'),
-    
-    path('attribute/', views.AttributeView.as_view({'get':'list', 'post':'create'}), name='attribute'),
-    path('attribute/<int:pk>/', views.AttributeView.as_view({'patch':'partial_update', 'delete':'destroy'}), name='attribute-ind'),
-    path('attribute/all/', views.AttributeView.as_view({'get':'get_all'}), name='attribute-cus'),
-
-    path("attribute/value/",views.AttributeValueView.as_view({"get": "list", "post": "create"}),name="attribute-value",),
-    path("attribute/value/<int:pk>/",views.AttributeValueView.as_view({"patch": "partial_update", "delete": "destroy"}),name="attribute-value-ind",),
-
-    path('product/',views.ProductView.as_view({'get':'list','post':'create'}), name='product'),
-    path('product/<int:pk>/',views.ProductView.as_view({'get':'retrieve','patch':'partial_update','delete':'destroy'}), name='product-ind'),
-    path("product/disabled/", views.ProductView.as_view({'get':'list_disabled'}),name='product-disabled'),
-    path("product/marked/", views.ProductView.as_view({'get':'list_marked'}),name='product-marked'),
-    path("product/status/<int:pk>/",views.ProductView.as_view({'patch':'disable_product'}), name='product-disable'),
-    path("product/mark/<int:pk>/",views.ProductView.as_view({'patch':'toggle_mark'}), name='product-mark-toggle'),
-    path("product/image/<int:pk>/",views.ProductView.as_view({'patch':'update_image'}), name='update_image'),
-
-    path('product/specification/<int:pk>/', views.SpecificationView.as_view({'patch':'partial_update'}), name='specification'),
-
-    path('related/product/',views.RelatedProductView.as_view({'post':'create'}), name='related-product'),
-    path('related/product/<int:pk>/',views.RelatedProductView.as_view({'delete':'destroy'}), name='related-product-ind'),
-
-    path('product/variation/', views.VariationView.as_view({'post':'create'}), name='variation'),
-    path('product/variation/<int:pk>/',views.VariationView.as_view({'delete':'destroy'}), name='variation-ind'),
-
-    path('product/attribute/<int:pk>/', views.UpdateProductAttributeView.as_view(), name='product-attribute'),  
+    # Admin — taxonomy
+    path("departments/", views.DepartmentAdminView.as_view(), name="department-list"),
+    path("departments/<uuid:pk>/", views.DepartmentAdminDetailView.as_view(), name="department-detail"),
+    path("categories/", views.CategoryAdminView.as_view(), name="category-list"),
+    path("categories/<uuid:pk>/", views.CategoryAdminDetailView.as_view(), name="category-detail"),
+    path("brands/", views.BrandAdminView.as_view(), name="brand-list"),
+    path("brands/<uuid:pk>/", views.BrandAdminDetailView.as_view(), name="brand-detail"),
+    path("product-types/", views.ProductTypeAdminView.as_view(), name="product-type-list"),
+    path("product-types/<uuid:pk>/", views.ProductTypeAdminDetailView.as_view(), name="product-type-detail"),
+    path("attributes/", views.AttributeAdminView.as_view(), name="attribute-list"),
+    path("attributes/<uuid:pk>/", views.AttributeAdminDetailView.as_view(), name="attribute-detail"),
+    path("attribute-values/", views.AttributeValueAdminView.as_view(), name="attribute-value-list"),
+    path(
+        "attribute-values/<uuid:pk>/",
+        views.AttributeValueAdminDetailView.as_view(),
+        name="attribute-value-detail",
+    ),
+    # Admin — products
+    path("products/", views.ProductAdminView.as_view(), name="product-list"),
+    path("products/<uuid:pk>/", views.ProductAdminDetailView.as_view(), name="product-detail"),
+    path("products/<uuid:pk>/publish/", views.ProductPublishView.as_view(), name="product-publish"),
+    path("products/<uuid:pk>/archive/", views.ProductArchiveView.as_view(), name="product-archive"),
+    path(
+        "products/<uuid:pk>/specifications/",
+        views.ProductSpecificationSetView.as_view(),
+        name="product-specifications",
+    ),
+    path("products/<uuid:pk>/attributes/", views.ProductAttributeSetView.as_view(), name="product-attributes"),
+    path("products/<uuid:pk>/variants/", views.VariantCreateView.as_view(), name="variant-create"),
+    path("products/<uuid:pk>/images/", views.ProductImageView.as_view(), name="image-create"),
+    path("products/<uuid:pk>/related/", views.RelatedProductView.as_view(), name="related-create"),
+    path("related/<uuid:pk>/", views.RelatedProductDetailView.as_view(), name="related-detail"),
+    # Admin — variants / stock / images
+    path("variants/low-stock/", views.LowStockView.as_view(), name="variant-low-stock"),
+    path("variants/<uuid:pk>/", views.VariantDetailView.as_view(), name="variant-detail"),
+    path(
+        "variants/<uuid:pk>/stock-movements/",
+        views.StockMovementView.as_view(),
+        name="variant-stock-movements",
+    ),
+    path("images/<uuid:pk>/", views.ProductImageDetailView.as_view(), name="image-detail"),
+    # Public storefront
+    path("public/navigation/", views.StorefrontNavView.as_view(), name="public-navigation"),
+    path("public/brands/", views.BrandListPublicView.as_view(), name="public-brand-list"),
+    path("public/products/", views.ProductListPublicView.as_view(), name="public-product-list"),
+    path("public/products/<slug:slug>/", views.ProductDetailPublicView.as_view(), name="public-product-detail"),
+    path("public/search/autocomplete/", views.SearchAutocompleteView.as_view(), name="public-autocomplete"),
+    # Public media streaming (product imagery is public data; the volume is not web-served)
+    path("images/<uuid:pk>/file/", views.ProductImageFileView.as_view(), name="image-file"),
+    path("brands/<uuid:pk>/logo/", views.BrandLogoFileView.as_view(), name="brand-logo"),
 ]

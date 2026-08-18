@@ -1,0 +1,1883 @@
+{
+  "schema_version": "1.0.0",
+  "generated_from": "registry",
+  "applications": [
+    {
+      "app_key": "audit",
+      "display_name": "Audit"
+    },
+    {
+      "app_key": "authenticate",
+      "display_name": "Authenticate"
+    },
+    {
+      "app_key": "inventory",
+      "display_name": "Inventory"
+    },
+    {
+      "app_key": "policy_engine",
+      "display_name": "Core Policy Engine"
+    }
+  ],
+  "categories": [
+    {
+      "category_key": "account_management",
+      "display_name": "Account Management"
+    },
+    {
+      "category_key": "audit_review",
+      "display_name": "Audit Review"
+    },
+    {
+      "category_key": "authentication",
+      "display_name": "Authentication"
+    },
+    {
+      "category_key": "catalogue_management",
+      "display_name": "Catalogue Management"
+    },
+    {
+      "category_key": "policy_engine_administration",
+      "display_name": "Policy Engine Administration"
+    },
+    {
+      "category_key": "session_management",
+      "display_name": "Session Management"
+    },
+    {
+      "category_key": "stock_management",
+      "display_name": "Stock Management"
+    },
+    {
+      "category_key": "storefront",
+      "display_name": "Public Storefront"
+    }
+  ],
+  "endpoint_count": 82,
+  "endpoints": [
+    {
+      "permission_key": "audit.event.facets",
+      "app_key": "audit",
+      "model_key": "event",
+      "endpoint_key": "event-facets",
+      "display_name": "List Audit Filter Values",
+      "description": "Return the distinct app, action, entity type, and actor type values present in the audit log, for populating the log screen's filter controls (Admin/Superadmin).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/audit/events/facets/",
+      "operation_type": "custom",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "audit_review",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "audit.event.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Filter values exist only to narrow the list; they are useless without it."
+        }
+      ]
+    },
+    {
+      "permission_key": "audit.event.list",
+      "app_key": "audit",
+      "model_key": "event",
+      "endpoint_key": "event-list",
+      "display_name": "List Audit Events",
+      "description": "List, search, and filter the central audit log (Admin/Superadmin).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/audit/events/",
+      "operation_type": "list",
+      "risk_level": "medium",
+      "version": "1.1.0",
+      "category_key": "audit_review",
+      "is_dependency_root": true,
+      "dependencies": []
+    },
+    {
+      "permission_key": "audit.event.read",
+      "app_key": "audit",
+      "model_key": "event",
+      "endpoint_key": "event-read",
+      "display_name": "View Audit Event",
+      "description": "Retrieve a single audit event by id (Admin/Superadmin).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/audit/events/<event_id>/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.1.0",
+      "category_key": "audit_review",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "audit.event.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Reading one event is meaningful only alongside list access."
+        }
+      ]
+    },
+    {
+      "permission_key": "authenticate.mfa.disable",
+      "app_key": "authenticate",
+      "model_key": "mfa",
+      "endpoint_key": "mfa-disable",
+      "display_name": "Disable MFA",
+      "description": "Disable the caller's own MFA after confirming password + a current code.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/auth/mfa/disable/",
+      "operation_type": "custom",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "authentication",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "authenticate.mfa.verify",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "MFA must be enabled (enrolled and confirmed) before it can be disabled."
+        }
+      ]
+    },
+    {
+      "permission_key": "authenticate.mfa.enroll",
+      "app_key": "authenticate",
+      "model_key": "mfa",
+      "endpoint_key": "mfa-enroll",
+      "display_name": "Begin MFA Enrollment",
+      "description": "Create a pending TOTP device and return its secret + otpauth URL.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/auth/mfa/enroll/",
+      "operation_type": "custom",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "authentication",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "authenticate.session.login",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "A session must be established by login before this endpoint is usable."
+        }
+      ]
+    },
+    {
+      "permission_key": "authenticate.mfa.verify",
+      "app_key": "authenticate",
+      "model_key": "mfa",
+      "endpoint_key": "mfa-verify",
+      "display_name": "Confirm MFA Enrollment",
+      "description": "Confirm a pending TOTP enrollment with a current code, activating MFA.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/auth/mfa/verify/",
+      "operation_type": "custom",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "authentication",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "authenticate.mfa.enroll",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Enrollment must be started before it can be confirmed."
+        }
+      ]
+    },
+    {
+      "permission_key": "authenticate.session.list",
+      "app_key": "authenticate",
+      "model_key": "session",
+      "endpoint_key": "session-list",
+      "display_name": "List Own Sessions",
+      "description": "List the caller's own active sessions.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/auth/sessions/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "session_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "authenticate.session.login",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "A session must be established by login before this endpoint is usable."
+        }
+      ]
+    },
+    {
+      "permission_key": "authenticate.session.login",
+      "app_key": "authenticate",
+      "model_key": "session",
+      "endpoint_key": "session-login",
+      "display_name": "Login",
+      "description": "Authenticate with username + password (+ device_id) and open a revocable session.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/auth/login/",
+      "operation_type": "custom",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "authentication",
+      "is_dependency_root": true,
+      "dependencies": []
+    },
+    {
+      "permission_key": "authenticate.session.logout",
+      "app_key": "authenticate",
+      "model_key": "session",
+      "endpoint_key": "session-logout",
+      "display_name": "Logout",
+      "description": "Revoke the caller's current session (logout of this device).",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/auth/logout/",
+      "operation_type": "custom",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "authentication",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "authenticate.session.login",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "A session must be established by login before this endpoint is usable."
+        }
+      ]
+    },
+    {
+      "permission_key": "authenticate.session.refresh",
+      "app_key": "authenticate",
+      "model_key": "session",
+      "endpoint_key": "session-refresh",
+      "display_name": "Refresh Session",
+      "description": "Rotate the refresh session, issuing a new access + refresh credential.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/auth/refresh/",
+      "operation_type": "custom",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "authentication",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "authenticate.session.login",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "A session must be established by login before this endpoint is usable."
+        }
+      ]
+    },
+    {
+      "permission_key": "authenticate.session.revoke",
+      "app_key": "authenticate",
+      "model_key": "session",
+      "endpoint_key": "session-revoke",
+      "display_name": "Revoke Own Sessions",
+      "description": "Revoke one, all-but-current, or all of the caller's own sessions.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/auth/sessions/revoke/",
+      "operation_type": "custom",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "session_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "authenticate.session.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Revoking own sessions requires the ability to list them."
+        }
+      ]
+    },
+    {
+      "permission_key": "authenticate.user.block",
+      "app_key": "authenticate",
+      "model_key": "user",
+      "endpoint_key": "user-block",
+      "display_name": "Block Account",
+      "description": "Deactivate a managed account and revoke its sessions.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/auth/users/<user_id>/block/",
+      "operation_type": "custom",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "account_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "authenticate.user.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Blocking requires read access to the account."
+        }
+      ]
+    },
+    {
+      "permission_key": "authenticate.user.change_password",
+      "app_key": "authenticate",
+      "model_key": "user",
+      "endpoint_key": "user-change-password",
+      "display_name": "Change Password",
+      "description": "Change the caller's own password after confirming the current one.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/auth/password/change/",
+      "operation_type": "custom",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "authentication",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "authenticate.session.login",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "A session must be established by login before this endpoint is usable."
+        }
+      ]
+    },
+    {
+      "permission_key": "authenticate.user.create",
+      "app_key": "authenticate",
+      "model_key": "user",
+      "endpoint_key": "user-create",
+      "display_name": "Create Account",
+      "description": "Create a subordinate account (superadmin→admin, admin→lead manager).",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/auth/users/",
+      "operation_type": "create",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "account_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "authenticate.user.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Managing accounts requires the ability to list them."
+        }
+      ]
+    },
+    {
+      "permission_key": "authenticate.user.list",
+      "app_key": "authenticate",
+      "model_key": "user",
+      "endpoint_key": "user-list",
+      "display_name": "List Accounts",
+      "description": "List accounts within the caller's managed authority tier.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/auth/users/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "account_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "authenticate.session.login",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "A session must be established by login before this endpoint is usable."
+        }
+      ]
+    },
+    {
+      "permission_key": "authenticate.user.list_events",
+      "app_key": "authenticate",
+      "model_key": "user",
+      "endpoint_key": "user-events",
+      "display_name": "Review Account Auth Activity",
+      "description": "List authentication audit events for a managed account.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/auth/users/<user_id>/events/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "account_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "authenticate.user.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Reviewing activity requires read access to the account."
+        }
+      ]
+    },
+    {
+      "permission_key": "authenticate.user.list_sessions",
+      "app_key": "authenticate",
+      "model_key": "user",
+      "endpoint_key": "user-session-list",
+      "display_name": "List Account Sessions",
+      "description": "List a managed account's active sessions.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/auth/users/<user_id>/sessions/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "account_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "authenticate.user.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Viewing sessions requires read access to the account."
+        }
+      ]
+    },
+    {
+      "permission_key": "authenticate.user.me",
+      "app_key": "authenticate",
+      "model_key": "user",
+      "endpoint_key": "user-me",
+      "display_name": "Current User",
+      "description": "Return the currently authenticated user and forced-password-change state.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/auth/me/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "authentication",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "authenticate.session.login",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "A session must be established by login before this endpoint is usable."
+        }
+      ]
+    },
+    {
+      "permission_key": "authenticate.user.read",
+      "app_key": "authenticate",
+      "model_key": "user",
+      "endpoint_key": "user-read",
+      "display_name": "View Account",
+      "description": "Retrieve a single managed account.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/auth/users/<user_id>/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "account_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "authenticate.user.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Reading an account requires list access to its tier."
+        }
+      ]
+    },
+    {
+      "permission_key": "authenticate.user.reset_mfa",
+      "app_key": "authenticate",
+      "model_key": "user",
+      "endpoint_key": "user-reset-mfa",
+      "display_name": "Reset Account MFA",
+      "description": "Remove a managed account's MFA device and revoke its sessions.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/auth/users/<user_id>/reset-mfa/",
+      "operation_type": "custom",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "account_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "authenticate.user.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Resetting MFA requires read access to the account."
+        }
+      ]
+    },
+    {
+      "permission_key": "authenticate.user.reset_password",
+      "app_key": "authenticate",
+      "model_key": "user",
+      "endpoint_key": "user-reset-password",
+      "display_name": "Reset Account Password",
+      "description": "Set a temporary password on a managed account and revoke its sessions.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/auth/users/<user_id>/reset-password/",
+      "operation_type": "custom",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "account_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "authenticate.user.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Resetting a password requires read access to the account."
+        }
+      ]
+    },
+    {
+      "permission_key": "authenticate.user.restore",
+      "app_key": "authenticate",
+      "model_key": "user",
+      "endpoint_key": "user-restore",
+      "display_name": "Restore Account",
+      "description": "Reactivate a blocked managed account.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/auth/users/<user_id>/restore/",
+      "operation_type": "custom",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "account_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "authenticate.user.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Restoring requires read access to the account."
+        }
+      ]
+    },
+    {
+      "permission_key": "authenticate.user.revoke_sessions",
+      "app_key": "authenticate",
+      "model_key": "user",
+      "endpoint_key": "user-session-revoke",
+      "display_name": "Revoke Account Sessions",
+      "description": "Revoke one or all active sessions of a managed account.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/auth/users/<user_id>/sessions/revoke/",
+      "operation_type": "custom",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "account_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "authenticate.user.list_sessions",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Revoking requires the ability to list the account's sessions."
+        }
+      ]
+    },
+    {
+      "permission_key": "authenticate.user.update",
+      "app_key": "authenticate",
+      "model_key": "user",
+      "endpoint_key": "user-update",
+      "display_name": "Edit Account",
+      "description": "Edit permitted profile fields of a managed account.",
+      "http_method": "PATCH",
+      "route_pattern": "/api/v1/auth/users/<user_id>/",
+      "operation_type": "update",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "account_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "authenticate.user.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Editing requires read access to the account."
+        }
+      ]
+    },
+    {
+      "permission_key": "inventory.attribute.create",
+      "app_key": "inventory",
+      "model_key": "attribute",
+      "endpoint_key": "attribute-create",
+      "display_name": "Create Attribute",
+      "description": "Create a attribute (staff).",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/inventory/attributes/",
+      "operation_type": "create",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.attribute.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.attribute.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "inventory.attribute.delete",
+      "app_key": "inventory",
+      "model_key": "attribute",
+      "endpoint_key": "attribute-delete",
+      "display_name": "Delete Attribute",
+      "description": "Delete a attribute (staff). Refused with 409 while referenced (PROTECT).",
+      "http_method": "DELETE",
+      "route_pattern": "/api/v1/inventory/attributes/<pk>/",
+      "operation_type": "delete",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.attribute.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.attribute.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "inventory.attribute.list",
+      "app_key": "inventory",
+      "model_key": "attribute",
+      "endpoint_key": "attribute-list",
+      "display_name": "List Attributes",
+      "description": "List attributes, filterable by ?product_type= (staff).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/inventory/attributes/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": true,
+      "dependencies": []
+    },
+    {
+      "permission_key": "inventory.attribute.update",
+      "app_key": "inventory",
+      "model_key": "attribute",
+      "endpoint_key": "attribute-update",
+      "display_name": "Update Attribute",
+      "description": "Update a attribute (staff).",
+      "http_method": "PATCH",
+      "route_pattern": "/api/v1/inventory/attributes/<pk>/",
+      "operation_type": "update",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.attribute.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.attribute.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "inventory.attribute_value.create",
+      "app_key": "inventory",
+      "model_key": "attribute_value",
+      "endpoint_key": "attribute-value-create",
+      "display_name": "Create Attribute Value",
+      "description": "Create a attribute value (staff).",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/inventory/attribute-values/",
+      "operation_type": "create",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.attribute_value.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.attribute_value.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "inventory.attribute_value.delete",
+      "app_key": "inventory",
+      "model_key": "attribute_value",
+      "endpoint_key": "attribute-value-delete",
+      "display_name": "Delete Attribute Value",
+      "description": "Delete a attribute value (staff). Refused with 409 while referenced (PROTECT).",
+      "http_method": "DELETE",
+      "route_pattern": "/api/v1/inventory/attribute-values/<pk>/",
+      "operation_type": "delete",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.attribute_value.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.attribute_value.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "inventory.attribute_value.list",
+      "app_key": "inventory",
+      "model_key": "attribute_value",
+      "endpoint_key": "attribute-value-list",
+      "display_name": "List Attribute Values",
+      "description": "List attribute values, filterable by ?attribute= (staff).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/inventory/attribute-values/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": true,
+      "dependencies": []
+    },
+    {
+      "permission_key": "inventory.attribute_value.update",
+      "app_key": "inventory",
+      "model_key": "attribute_value",
+      "endpoint_key": "attribute-value-update",
+      "display_name": "Update Attribute Value",
+      "description": "Update a attribute value (staff).",
+      "http_method": "PATCH",
+      "route_pattern": "/api/v1/inventory/attribute-values/<pk>/",
+      "operation_type": "update",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.attribute_value.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.attribute_value.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "inventory.brand.create",
+      "app_key": "inventory",
+      "model_key": "brand",
+      "endpoint_key": "brand-create",
+      "display_name": "Create Brand",
+      "description": "Create a brand (staff).",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/inventory/brands/",
+      "operation_type": "create",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.brand.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.brand.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "inventory.brand.delete",
+      "app_key": "inventory",
+      "model_key": "brand",
+      "endpoint_key": "brand-delete",
+      "display_name": "Delete Brand",
+      "description": "Delete a brand (staff). Refused with 409 while referenced (PROTECT).",
+      "http_method": "DELETE",
+      "route_pattern": "/api/v1/inventory/brands/<pk>/",
+      "operation_type": "delete",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.brand.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.brand.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "inventory.brand.list",
+      "app_key": "inventory",
+      "model_key": "brand",
+      "endpoint_key": "brand-list",
+      "display_name": "List Brands",
+      "description": "List all brands, active and inactive (staff).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/inventory/brands/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": true,
+      "dependencies": []
+    },
+    {
+      "permission_key": "inventory.brand.logo",
+      "app_key": "inventory",
+      "model_key": "brand",
+      "endpoint_key": "brand-logo",
+      "display_name": "Brand Logo File",
+      "description": "PUBLIC. Streams an active brand's logo bytes (cacheable, 1 day).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/inventory/brands/<pk>/logo/",
+      "operation_type": "custom",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "storefront",
+      "is_dependency_root": true,
+      "dependencies": []
+    },
+    {
+      "permission_key": "inventory.brand.update",
+      "app_key": "inventory",
+      "model_key": "brand",
+      "endpoint_key": "brand-update",
+      "display_name": "Update Brand",
+      "description": "Update a brand (staff).",
+      "http_method": "PATCH",
+      "route_pattern": "/api/v1/inventory/brands/<pk>/",
+      "operation_type": "update",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.brand.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.brand.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "inventory.category.create",
+      "app_key": "inventory",
+      "model_key": "category",
+      "endpoint_key": "category-create",
+      "display_name": "Create Category",
+      "description": "Create a category (staff).",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/inventory/categories/",
+      "operation_type": "create",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.category.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.category.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "inventory.category.delete",
+      "app_key": "inventory",
+      "model_key": "category",
+      "endpoint_key": "category-delete",
+      "display_name": "Delete Category",
+      "description": "Delete a category (staff). Refused with 409 while referenced (PROTECT).",
+      "http_method": "DELETE",
+      "route_pattern": "/api/v1/inventory/categories/<pk>/",
+      "operation_type": "delete",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.category.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.category.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "inventory.category.list",
+      "app_key": "inventory",
+      "model_key": "category",
+      "endpoint_key": "category-list",
+      "display_name": "List Categorys",
+      "description": "List the full category tree, active and inactive (staff).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/inventory/categories/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": true,
+      "dependencies": []
+    },
+    {
+      "permission_key": "inventory.category.update",
+      "app_key": "inventory",
+      "model_key": "category",
+      "endpoint_key": "category-update",
+      "display_name": "Update Category",
+      "description": "Update a category (staff).",
+      "http_method": "PATCH",
+      "route_pattern": "/api/v1/inventory/categories/<pk>/",
+      "operation_type": "update",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.category.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.category.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "inventory.department.create",
+      "app_key": "inventory",
+      "model_key": "department",
+      "endpoint_key": "department-create",
+      "display_name": "Create Department",
+      "description": "Create a department (staff).",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/inventory/departments/",
+      "operation_type": "create",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.department.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.department.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "inventory.department.delete",
+      "app_key": "inventory",
+      "model_key": "department",
+      "endpoint_key": "department-delete",
+      "display_name": "Delete Department",
+      "description": "Delete a department (staff). Refused with 409 while referenced (PROTECT).",
+      "http_method": "DELETE",
+      "route_pattern": "/api/v1/inventory/departments/<pk>/",
+      "operation_type": "delete",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.department.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.department.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "inventory.department.list",
+      "app_key": "inventory",
+      "model_key": "department",
+      "endpoint_key": "department-list",
+      "display_name": "List Departments",
+      "description": "List all departments, active and inactive (staff).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/inventory/departments/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": true,
+      "dependencies": []
+    },
+    {
+      "permission_key": "inventory.department.update",
+      "app_key": "inventory",
+      "model_key": "department",
+      "endpoint_key": "department-update",
+      "display_name": "Update Department",
+      "description": "Update a department (staff).",
+      "http_method": "PATCH",
+      "route_pattern": "/api/v1/inventory/departments/<pk>/",
+      "operation_type": "update",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.department.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.department.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "inventory.image.create",
+      "app_key": "inventory",
+      "model_key": "image",
+      "endpoint_key": "image-create",
+      "display_name": "Upload Product Image",
+      "description": "Upload a gallery image (content-validated; first becomes primary).",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/inventory/products/<pk>/images/",
+      "operation_type": "create",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.product.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.product.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "inventory.image.delete",
+      "app_key": "inventory",
+      "model_key": "image",
+      "endpoint_key": "image-delete",
+      "display_name": "Delete Product Image",
+      "description": "Delete an image (bytes removed); a published product keeps its last image.",
+      "http_method": "DELETE",
+      "route_pattern": "/api/v1/inventory/images/<pk>/",
+      "operation_type": "delete",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.product.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.product.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "inventory.image.file",
+      "app_key": "inventory",
+      "model_key": "image",
+      "endpoint_key": "image-file",
+      "display_name": "Product Image File",
+      "description": "PUBLIC. Streams one published product's image bytes (cacheable, 1 day).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/inventory/images/<pk>/file/",
+      "operation_type": "custom",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "storefront",
+      "is_dependency_root": true,
+      "dependencies": []
+    },
+    {
+      "permission_key": "inventory.image.update",
+      "app_key": "inventory",
+      "model_key": "image",
+      "endpoint_key": "image-update",
+      "display_name": "Update Product Image",
+      "description": "Update image metadata (alt text, order, primary flag) — the file is immutable.",
+      "http_method": "PATCH",
+      "route_pattern": "/api/v1/inventory/images/<pk>/",
+      "operation_type": "update",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.product.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.product.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "inventory.product.archive",
+      "app_key": "inventory",
+      "model_key": "product",
+      "endpoint_key": "product-archive",
+      "display_name": "Archive Product",
+      "description": "published → archived (leaves the storefront, stays order-referencable).",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/inventory/products/<pk>/archive/",
+      "operation_type": "custom",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.product.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.product.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "inventory.product.create",
+      "app_key": "inventory",
+      "model_key": "product",
+      "endpoint_key": "product-create",
+      "display_name": "Create Product",
+      "description": "Create a draft product in a leaf category (staff).",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/inventory/products/",
+      "operation_type": "create",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.product.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.product.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "inventory.product.delete",
+      "app_key": "inventory",
+      "model_key": "product",
+      "endpoint_key": "product-delete",
+      "display_name": "Delete Draft Product",
+      "description": "Hard-delete a never-published draft with no stock history; anything else archives.",
+      "http_method": "DELETE",
+      "route_pattern": "/api/v1/inventory/products/<pk>/",
+      "operation_type": "delete",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.product.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.product.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "inventory.product.list",
+      "app_key": "inventory",
+      "model_key": "product",
+      "endpoint_key": "product-list",
+      "display_name": "List Products (Admin)",
+      "description": "Paginated admin catalogue: all statuses, filters (status/category/brand/q/featured).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/inventory/products/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": true,
+      "dependencies": []
+    },
+    {
+      "permission_key": "inventory.product.publish",
+      "app_key": "inventory",
+      "model_key": "product",
+      "endpoint_key": "product-publish",
+      "display_name": "Publish Product",
+      "description": "draft/archived → published; requires ≥1 active variant and ≥1 image.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/inventory/products/<pk>/publish/",
+      "operation_type": "custom",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.product.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.product.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "inventory.product.read",
+      "app_key": "inventory",
+      "model_key": "product",
+      "endpoint_key": "product-read",
+      "display_name": "View Product (Admin)",
+      "description": "Full admin product detail: variants, images, specs, attribute links, related.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/inventory/products/<pk>/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.product.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.product.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "inventory.product.set_attributes",
+      "app_key": "inventory",
+      "model_key": "product",
+      "endpoint_key": "product-set-attributes",
+      "display_name": "Set Product Attribute Links",
+      "description": "Replace the product-level (non-variant-axis) attribute values wholesale (staff).",
+      "http_method": "PUT",
+      "route_pattern": "/api/v1/inventory/products/<pk>/attributes/",
+      "operation_type": "custom",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.product.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.product.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "inventory.product.set_specifications",
+      "app_key": "inventory",
+      "model_key": "product",
+      "endpoint_key": "product-set-specifications",
+      "display_name": "Set Product Specifications",
+      "description": "Replace the structured spec sheet wholesale (staff).",
+      "http_method": "PUT",
+      "route_pattern": "/api/v1/inventory/products/<pk>/specifications/",
+      "operation_type": "custom",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.product.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.product.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "inventory.product.update",
+      "app_key": "inventory",
+      "model_key": "product",
+      "endpoint_key": "product-update",
+      "display_name": "Update Product",
+      "description": "Update product basics/SEO/tags; category moves are type-guarded (staff).",
+      "http_method": "PATCH",
+      "route_pattern": "/api/v1/inventory/products/<pk>/",
+      "operation_type": "update",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.product.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.product.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "inventory.product_type.create",
+      "app_key": "inventory",
+      "model_key": "product_type",
+      "endpoint_key": "product-type-create",
+      "display_name": "Create Product Type",
+      "description": "Create a product type (staff).",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/inventory/product-types/",
+      "operation_type": "create",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.product_type.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.product_type.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "inventory.product_type.delete",
+      "app_key": "inventory",
+      "model_key": "product_type",
+      "endpoint_key": "product-type-delete",
+      "display_name": "Delete Product Type",
+      "description": "Delete a product type (staff). Refused with 409 while referenced (PROTECT).",
+      "http_method": "DELETE",
+      "route_pattern": "/api/v1/inventory/product-types/<pk>/",
+      "operation_type": "delete",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.product_type.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.product_type.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "inventory.product_type.list",
+      "app_key": "inventory",
+      "model_key": "product_type",
+      "endpoint_key": "product-type-list",
+      "display_name": "List Product Types",
+      "description": "List product types with their attribute sets (staff).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/inventory/product-types/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": true,
+      "dependencies": []
+    },
+    {
+      "permission_key": "inventory.product_type.update",
+      "app_key": "inventory",
+      "model_key": "product_type",
+      "endpoint_key": "product-type-update",
+      "display_name": "Update Product Type",
+      "description": "Update a product type (staff).",
+      "http_method": "PATCH",
+      "route_pattern": "/api/v1/inventory/product-types/<pk>/",
+      "operation_type": "update",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.product_type.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.product_type.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "inventory.related_product.create",
+      "app_key": "inventory",
+      "model_key": "related_product",
+      "endpoint_key": "related-create",
+      "display_name": "Link Related Product",
+      "description": "Create a one-directional cross-sell link (accessory/similar).",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/inventory/products/<pk>/related/",
+      "operation_type": "create",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.product.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.product.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "inventory.related_product.delete",
+      "app_key": "inventory",
+      "model_key": "related_product",
+      "endpoint_key": "related-delete",
+      "display_name": "Unlink Related Product",
+      "description": "Remove a cross-sell link.",
+      "http_method": "DELETE",
+      "route_pattern": "/api/v1/inventory/related/<pk>/",
+      "operation_type": "delete",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.product.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.product.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "inventory.stock_movement.create",
+      "app_key": "inventory",
+      "model_key": "stock_movement",
+      "endpoint_key": "stock-movement-create",
+      "display_name": "Record Stock Movement",
+      "description": "Append a ledger row (goods_received/correction/damage/initial); oversell-guarded. sale/cancellation_return rows are order-driven and rejected here.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/inventory/variants/<pk>/stock-movements/",
+      "operation_type": "create",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "stock_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.stock_movement.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.stock_movement.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "inventory.stock_movement.list",
+      "app_key": "inventory",
+      "model_key": "stock_movement",
+      "endpoint_key": "stock-movement-list",
+      "display_name": "List Stock Movements",
+      "description": "Per-variant append-only ledger, newest first, paginated (staff).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/inventory/variants/<pk>/stock-movements/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "stock_management",
+      "is_dependency_root": true,
+      "dependencies": []
+    },
+    {
+      "permission_key": "inventory.storefront.autocomplete",
+      "app_key": "inventory",
+      "model_key": "storefront",
+      "endpoint_key": "public-autocomplete",
+      "display_name": "Search Autocomplete",
+      "description": "PUBLIC. Bounded (10) name suggestions for the search box; ≥2 characters.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/inventory/public/search/autocomplete/",
+      "operation_type": "custom",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "storefront",
+      "is_dependency_root": true,
+      "dependencies": []
+    },
+    {
+      "permission_key": "inventory.storefront.brands",
+      "app_key": "inventory",
+      "model_key": "storefront",
+      "endpoint_key": "public-brand-list",
+      "display_name": "Storefront Brands",
+      "description": "PUBLIC. Active brands with logo links.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/inventory/public/brands/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "storefront",
+      "is_dependency_root": true,
+      "dependencies": []
+    },
+    {
+      "permission_key": "inventory.storefront.browse",
+      "app_key": "inventory",
+      "model_key": "storefront",
+      "endpoint_key": "public-product-list",
+      "display_name": "Storefront Product Listing",
+      "description": "PUBLIC. Published products with the full filter set: category tree, brands, price range, availability, attribute values, search (?q=), ordering, optional facets.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/inventory/public/products/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "storefront",
+      "is_dependency_root": true,
+      "dependencies": []
+    },
+    {
+      "permission_key": "inventory.storefront.detail",
+      "app_key": "inventory",
+      "model_key": "storefront",
+      "endpoint_key": "public-product-detail",
+      "display_name": "Storefront Product Detail",
+      "description": "PUBLIC. One published product by slug: variants, gallery, specs, related.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/inventory/public/products/<slug>/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "storefront",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.storefront.browse",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.storefront.browse."
+        }
+      ]
+    },
+    {
+      "permission_key": "inventory.storefront.navigation",
+      "app_key": "inventory",
+      "model_key": "storefront",
+      "endpoint_key": "public-navigation",
+      "display_name": "Storefront Navigation",
+      "description": "PUBLIC. Active departments with their active category trees.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/inventory/public/navigation/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "storefront",
+      "is_dependency_root": true,
+      "dependencies": []
+    },
+    {
+      "permission_key": "inventory.variant.create",
+      "app_key": "inventory",
+      "model_key": "variant",
+      "endpoint_key": "variant-create",
+      "display_name": "Create Variant",
+      "description": "Add a SKU-bearing variant (price, coordinates) to a product (staff).",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/inventory/products/<pk>/variants/",
+      "operation_type": "create",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.product.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.product.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "inventory.variant.delete",
+      "app_key": "inventory",
+      "model_key": "variant",
+      "endpoint_key": "variant-delete",
+      "display_name": "Delete Variant",
+      "description": "Hard-delete a variant with no stock/order history; otherwise deactivate.",
+      "http_method": "DELETE",
+      "route_pattern": "/api/v1/inventory/variants/<pk>/",
+      "operation_type": "delete",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.product.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.product.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "inventory.variant.low_stock",
+      "app_key": "inventory",
+      "model_key": "variant",
+      "endpoint_key": "variant-low-stock",
+      "display_name": "Low-Stock Variants",
+      "description": "Active published variants at/below their low-stock threshold (staff dashboard).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/inventory/variants/low-stock/",
+      "operation_type": "custom",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "stock_management",
+      "is_dependency_root": true,
+      "dependencies": []
+    },
+    {
+      "permission_key": "inventory.variant.update",
+      "app_key": "inventory",
+      "model_key": "variant",
+      "endpoint_key": "variant-update",
+      "display_name": "Update Variant",
+      "description": "Update variant price/coordinates/flags (staff).",
+      "http_method": "PATCH",
+      "route_pattern": "/api/v1/inventory/variants/<pk>/",
+      "operation_type": "update",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.product.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.product.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "policy_engine.application.list",
+      "app_key": "policy_engine",
+      "model_key": "application",
+      "endpoint_key": "application-list",
+      "display_name": "List Policy Applications",
+      "description": "List all registered policy applications in the Core Policy Engine.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/policy/apps/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "policy_engine_administration",
+      "is_dependency_root": false,
+      "dependencies": []
+    },
+    {
+      "permission_key": "policy_engine.application.read",
+      "app_key": "policy_engine",
+      "model_key": "application",
+      "endpoint_key": "application-read",
+      "display_name": "View Policy Application Detail",
+      "description": "Retrieve a single policy application with its models and endpoints.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/policy/apps/<app_key>/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "policy_engine_administration",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "policy_engine.application.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Reading a specific application is only meaningful when list access is granted."
+        }
+      ]
+    },
+    {
+      "permission_key": "policy_engine.endpoint.read",
+      "app_key": "policy_engine",
+      "model_key": "endpoint",
+      "endpoint_key": "endpoint-read",
+      "display_name": "View Endpoint Detail",
+      "description": "Retrieve metadata for a single endpoint by its permission key.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/policy/endpoints/<permission_key>/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "policy_engine_administration",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "policy_engine.application.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Every endpoint belongs to an application; application read access is a prerequisite."
+        }
+      ]
+    },
+    {
+      "permission_key": "policy_engine.endpoint.read_changelog",
+      "app_key": "policy_engine",
+      "model_key": "endpoint",
+      "endpoint_key": "endpoint-read-changelog",
+      "display_name": "View Endpoint Changelog",
+      "description": "Retrieve the immutable audit changelog for a specific endpoint.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/policy/endpoints/<permission_key>/changelog/",
+      "operation_type": "custom",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "policy_engine_administration",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "policy_engine.endpoint.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Changelog data is scoped to an endpoint; endpoint read access is required first."
+        }
+      ]
+    },
+    {
+      "permission_key": "policy_engine.endpoint.read_dependencies",
+      "app_key": "policy_engine",
+      "model_key": "endpoint",
+      "endpoint_key": "endpoint-read-dependencies",
+      "display_name": "View Endpoint Dependencies",
+      "description": "Retrieve the forward and backward dependency graph for a specific endpoint.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/policy/endpoints/<permission_key>/dependencies/",
+      "operation_type": "custom",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "policy_engine_administration",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "policy_engine.endpoint.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Dependency data is scoped to an endpoint; endpoint read access is required first."
+        }
+      ]
+    },
+    {
+      "permission_key": "policy_engine.endpoint.read_versions",
+      "app_key": "policy_engine",
+      "model_key": "endpoint",
+      "endpoint_key": "endpoint-read-versions",
+      "display_name": "View Endpoint Version History",
+      "description": "Retrieve the immutable version history for a specific endpoint.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/policy/endpoints/<permission_key>/versions/",
+      "operation_type": "custom",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "policy_engine_administration",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "policy_engine.endpoint.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Version history is scoped to an endpoint; endpoint read access is required first."
+        }
+      ]
+    },
+    {
+      "permission_key": "policy_engine.permission.tree",
+      "app_key": "policy_engine",
+      "model_key": "application",
+      "endpoint_key": "permission-tree",
+      "display_name": "View UI Permission Tree",
+      "description": "Return the full categorised permission tree for frontend permission assignment UIs.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/policy/permissions/tree/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "policy_engine_administration",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "policy_engine.application.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "The permission tree aggregates data across all registered applications."
+        }
+      ]
+    }
+  ]
+}

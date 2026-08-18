@@ -1,0 +1,116 @@
+CONCEPT — Customers
+===================
+
+Purpose
+-------
+The customers app owns everything the store knows about a shopper: the
+customer account itself (registration and login for the public portal),
+profile and addresses, wishlist, product reviews, explicit consent /
+communication preferences, and a lightweight activity log that records what a
+customer engaged with (the "customer preferences" requirement). The legacy
+system modelled most of this and shipped none of it — no endpoint ever
+existed.
+
+
+Actors / Users
+--------------
+- Visitor: registers an account; everything else requires login.
+- Customer: manages their own profile, addresses, wishlist, reviews, and
+  preferences; sees only their own data. Ownership is enforced per record.
+- Admin: lists/searches customers, views a customer's profile + activity,
+  blocks/restores accounts, moderates reviews. Cannot read passwords or
+  impersonate.
+- Staff: read-only customer lookup (to assist an order query); review
+  moderation drafted as Admin-only. Owner to confirm.
+- Inventory/Orders apps (system): activity events reference products and
+  orders by UUID; the wishlist references inventory products.
+
+
+Core entities
+-------------
+- Customer: the public-portal identity — email (unique, verified later),
+  password (Argon2), name, phone, optional gender/date of birth, account
+  status (active / blocked), consent flags (newsletter, marketing opt-in),
+  preferred communication channel (email / sms / phone). Separate from the
+  staff User model: staff and shoppers are different populations with
+  different lifecycles (self-signup vs provisioned) and never share a login
+  surface.
+- CustomerSession: refresh/device session for the customer portal, mirroring
+  the authenticate app's session-bound JWT design (rotation, reuse
+  detection, revocation) with its own cookie/scope so a staff token can
+  never pass as a customer nor vice versa.
+- Address: a proper address book entry (label, recipient, street, city,
+  district, landmark, phone), many per customer, one default shipping and
+  one default billing. Orders snapshot the chosen address at placement —
+  editing the book never rewrites an order.
+- WishlistItem: customer x product, unique pair, with added-at. Product
+  archival hides but does not delete the entry.
+- Review: customer x product, one per pair, rating 1–5 (validated) + text,
+  moderation status (pending / published / rejected) — published is what the
+  storefront shows; a product's average rating is recomputed from published
+  reviews, never hand-edited. Replies/likes from the legacy model are out of
+  V1.
+- ActivityEvent: append-only "the customer did X" — product_viewed,
+  searched (the query), wishlisted, review_left, order_placed. The raw
+  material for "customer preferences" and future recommendations (§38 when
+  that day comes). Distinct from the staff audit log: this is behavioural
+  data about shoppers, readable by Admin and by the customer's own profile
+  screens, with a retention policy to be set here.
+
+
+Key user flows
+--------------
+1. Register & sign in: register (email + password + name) -> login ->
+   customer JWT session -> profile.
+   - Failure branches: duplicate email; weak password (same validators as
+     staff); blocked account refused with a stable code.
+2. Manage identity: edit profile -> manage addresses -> set defaults ->
+   set communication preferences/consents (every change audited to the
+   activity log).
+3. Wishlist: from any product card/detail -> add to wishlist -> wishlist
+   screen -> remove, or jump to product.
+4. Review: from a purchased/viewed product -> leave rating + text ->
+   pending -> Admin moderates -> published appears on the product page.
+   - Failure: second review for the same product rejected (edit the first).
+5. Admin oversight: search customers -> profile (identity, addresses,
+   consents, activity, orders link) -> block/restore with reason (audited).
+
+
+UI screens & wireframe notes
+----------------------------
+- Store / Auth screens: register, login, forgot-password (deferred if email
+  infra is not in V1 — see open questions).
+- Store / Account: profile + preferences form; address book with default
+  toggles; wishlist grid; "my reviews" list with moderation status.
+- Store / Product detail (owned by inventory): review list + "write a
+  review" box plug in here.
+- Admin / Customer list: search by name/email/phone (trigram), status
+  filter; row -> profile.
+- Admin / Customer profile: identity card, consents, address book
+  (read-only), activity timeline, block/restore action.
+- Admin / Review moderation queue: pending reviews with product + customer
+  context, approve/reject.
+
+
+Constraints / Out of scope
+--------------------------
+- Customer endpoints enforce object ownership everywhere; another customer's
+  record is a 404, not a 403 (no existence probing).
+- OAuth/social login (the legacy `sub` field) deferred; OTP flows deferred
+  until an email/SMS channel exists.
+- No customer support ticketing, no segments/campaigns in V1 — the activity
+  data accumulates so those can be built without backfilling.
+- Consent fields are write-once-per-change audited facts (who changed what,
+  when) — marketing must be able to prove opt-in.
+
+
+Open questions
+--------------
+- Email verification & password reset need an outbound email channel —
+  in V1 or deferred? (No SMTP is configured in the remake yet; legacy had
+  credentials but never sent a mail.)
+- ActivityEvent retention (e.g. 12 months rolling?) and whether anonymous
+  (pre-login) browsing is tracked at all (drafted: not tracked in V1 —
+  logged-in activity only, no cookies/fingerprinting).
+- Does the customer see their own activity timeline ("recently viewed")?
+  Drafted: yes, recently-viewed products only.

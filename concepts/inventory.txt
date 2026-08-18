@@ -1,0 +1,160 @@
+CONCEPT — Inventory
+===================
+
+Purpose
+-------
+The inventory app is Microworld's catalogue and stock backbone. It owns what
+the store sells (classification, attributes, specifications, images, pricing)
+and how much of it exists (an append-only stock ledger). It serves both
+portals: the admin catalogue/stock tooling, and the public browse / search /
+filter surface that is the storefront's reason to exist.
+
+The legacy system's core defect here was classification that could not answer
+real questions ("all 16GB laptops under 150k, in stock, any brand") and stock
+that was a single mutable integer nothing decremented. The remake makes
+classification queryable and stock accountable.
+
+
+Actors / Users
+--------------
+- Admin: full catalogue authority — taxonomy, brands, attributes, products,
+  variants, pricing, images; stock adjustments with reasons; sees everything
+  including drafts and archived products.
+- Staff: day-to-day catalogue upkeep — create/edit products and variants,
+  record stock movements (goods received, corrections), manage images. Cannot
+  delete/archive taxonomy or change another's published pricing without the
+  action being audited (all writes audit regardless).
+- Anonymous visitor / Customer: reads the published catalogue only — browse,
+  search, filter, product detail, related products. Never sees drafts,
+  archived products, cost prices, supplier data, or stock counts beyond an
+  availability signal (in stock / low stock / out of stock).
+- Orders app (system): reserves and consumes stock through inventory's
+  services when an order is placed/cancelled — never by editing a number
+  directly.
+
+
+Core entities
+-------------
+- Department: the top navigation split ("Computing", "Mobiles", "Audio",
+  "Accessories"). Flat, small, ordered. Replaces legacy "Base".
+- Category: a tree beneath a department ("Laptops" > "Gaming Laptops").
+  Decoupled from Brand — the legacy brand-scoped category was a modeling
+  error. Carries a slug for SEO URLs. Depth practically 1–3 levels.
+- Brand: the manufacturer ("Asus", "Logitech"). Own logo image. Orthogonal to
+  the category tree: any brand can appear in any category.
+- ProductType: the template that says what KIND of thing a product is
+  ("Laptop", "Mouse", "Monitor") and therefore which attributes describe it.
+  A category maps to a product type (many categories can share one type).
+- Attribute: one axis of a product type ("RAM", "Screen Size", "Colour",
+  "Connectivity"). Typed: text / integer / decimal / boolean, with an
+  optional unit ("GB", "inch"). Flagged per-attribute: is_filterable (appears
+  as a storefront facet), is_variant_axis (can distinguish variants of one
+  product), display order.
+- AttributeValue: one allowed value of an attribute ("16", "Space Grey"),
+  with display ordering. Typed storage matches the attribute's type so
+  numeric filtering ("RAM >= 16") works in SQL, not string-compare.
+- Product: the sellable concept ("MacBook Air M3"): name, slug, brand,
+  category, product type, description, marketing copy, meta/SEO fields,
+  tags, warranty terms, release year, featured flag, lifecycle status
+  (draft / published / archived — archived is soft; nothing hard-deletes a
+  product that an order line may reference).
+- ProductVariant: the SKU-bearing purchasable unit ("MacBook Air M3, 16GB,
+  512GB, Midnight"). Owns: SKU (unique, ASCII), the distinguishing attribute
+  values (its coordinates on the product's variant axes), price, compare-at
+  price/discount, cost price (admin-only), barcode, weight/dims (optional),
+  its own stock. Every product has at least one variant (a "default" variant
+  for single-SKU products) so price/stock always live in exactly one place.
+- ProductSpecification: the structured spec sheet — ordered (group, label,
+  value) rows ("Display" / "Panel" / "14-inch IPS 120Hz"). Replaces the
+  legacy raw-HTML blob (which was also the stored-XSS hole). Distinct from
+  attributes: attributes are the queryable/filterable axes; specifications
+  are the full human-readable sheet.
+- ProductImage: positioned gallery entry with alt text, one flagged primary.
+  Owned per-product (optionally per-variant for colour shots).
+- StockMovement: the append-only ledger — variant, signed quantity, reason
+  (goods_received / sale / cancellation_return / correction / damage /
+  initial), reference (e.g. order id), actor, note. A variant's stock on hand
+  is the ledger sum, cached on the variant for query speed and always
+  rebuildable. Low-stock threshold + flag per variant feeds an admin
+  dashboard/alert later.
+- RelatedProduct: manual cross-sell links (accessory-of, similar). Kept
+  manual in V1; behavioural recommendations are a non-goal.
+
+
+Key user flows
+--------------
+1. Build the catalogue (admin): create departments/categories/brands ->
+   define product types with typed attributes and values -> create product
+   (draft) -> add variants with SKUs, prices, attribute coordinates ->
+   structured specs + images -> record initial stock -> publish.
+   - Failure branches: duplicate SKU/slug rejected; publish blocked until at
+     least one variant and one image exist; variant coordinates must be
+     unique per product and complete on every variant axis.
+2. Receive stock (staff): find variant -> record goods_received movement with
+   quantity and note -> stock and availability update everywhere at once.
+3. Shop the catalogue (visitor): land on department -> drill into category
+   tree -> facet panel (brand, price range, in-stock, per-type filterable
+   attributes with counts) -> sorted, paginated results -> product detail
+   (variant picker by axes, gallery, spec sheet, related products).
+4. Search (visitor): search box with typo-tolerant (trigram) matching over
+   name/brand/category/tags -> ranked results with the same facets ->
+   bounded autocomplete for the box itself.
+5. Sell (system, from orders): order placement asks inventory to consume
+   stock atomically (oversell-guarded) -> 'sale' movement rows appear with
+   the order as reference; cancellation writes the compensating movement.
+
+
+UI screens & wireframe notes
+----------------------------
+- Admin / Catalogue tree: two-pane taxonomy manager (departments+categories
+  left, details right), drag-order, category->type binding. Serves flow 1.
+- Admin / Product list: dense table (thumbnail, name, brand, category,
+  variant count, price range, stock rollup, status), filterable by all of
+  those; bulk publish/archive. Serves flows 1–2.
+- Admin / Product editor: tabbed — Basics / Variants (grid with per-variant
+  price+SKU+stock) / Attributes / Specifications (grouped rows, orderable) /
+  Images (drag-position) / Related. Serves flow 1.
+- Admin / Stock: movement history per variant (who, when, why, reference),
+  "record movement" action, low-stock view. Serves flows 2 and 5.
+- Store / Category listing: facet sidebar (brand, price slider, availability,
+  typed attribute facets with counts), sort (newest, price asc/desc,
+  featured), grid with price/discount/availability badges. Serves flow 3.
+- Store / Search results: same listing shell fed by the search endpoint,
+  "did you mean"-adjacent tolerance via trigram. Serves flow 4.
+- Store / Product detail: gallery, variant picker (axes as chips), price +
+  discount, availability, spec sheet accordion, related products strip.
+  Serves flow 3.
+
+
+Constraints / Out of scope
+--------------------------
+- Public reads are unauthenticated but throttled; they expose only published
+  products and never cost price, supplier notes, or raw stock numbers.
+- Money is NPR, DecimalField; prices live on variants only.
+- All names/slugs English + ASCII slugs (§39.1, §39.7); Unicode-normalized on
+  write (§39.2); trigram GIN indexes on searchable names (§39.6).
+- Stock never goes negative; consumption is row-locked ledger math, and the
+  cached count is derived, never authored.
+- No supplier/purchase-order management in V1 (goods_received carries a free
+  note instead); no multi-warehouse; no per-customer pricing; no scheduled
+  campaign/coupon engine in V1 (a variant's compare-at price covers simple
+  discounts) — a promotions module would be its own app later.
+- Product hard-delete exists only for drafts that never published; anything
+  referenced by an order line archives instead (PROTECT on order lines).
+
+
+Open questions
+--------------
+- Image serving: dedicated public media endpoint vs web-server alias onto a
+  public MEDIA_ROOT subtree (see the NOTE in core/settings/base.py). To be
+  decided at implementation gate; leaning: public subtree alias, since
+  product images are public data.
+- Facet counts on every filter combination can get expensive; V1 computes
+  them live with indexed queries and revisits caching only if measured slow
+  (one-level optimization rule).
+- Does Staff get taxonomy-write (departments/categories/brands), or is that
+  Admin-only? Drafted as: taxonomy structure Admin-only, products/variants/
+  stock Staff-and-up. Owner to confirm.
+- Variant axis changes after publication (adding "Colour" to a product that
+  already has variants) — allowed with explicit re-coordinate flow, or
+  locked? Drafted as locked once any variant exists; owner to confirm.

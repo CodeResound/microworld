@@ -1,0 +1,143 @@
+PROJECT OVERVIEW — Microworld
+=============================
+
+This is the project-wide grounding / vision document (CLAUDE.md §36). It holds
+the whole concept of the project — the "why" and the "what" — and is the file
+the team (and any Claude, backend or frontend) returns to for grounding.
+
+It is a living draft, not a rulebook and not a backlog. It does not override
+CLAUDE.md and is never, by itself, authorization to build a module — building
+still requires a per-app concept file (concepts/<app_name>.txt) and the
+§25/§26 pre-coding gates.
+
+Status note (2026-08-18): this document and the per-app concept files were
+drafted during the remake session from the owner's stated requirements plus
+LEGACY_ANALYSIS.md, and are pending the owner's review (§36). Amendments from
+that review fold in here first, then into the affected apps.
+
+
+Vision / Problem
+----------------
+
+Microworld is the ecommerce backbone for a single-vendor technology store in
+Nepal — one storefront, one seller, many customers. The ambition behind it is
+reusability: a store-agnostic ecommerce backend that any tech retailer could
+run, with the specific store (branding, catalogue, staff) as data rather than
+code.
+
+The problem it solves is the gap between "a shop with a Facebook page" and "a
+shop with a real ecommerce operation": a properly classified product catalogue
+that customers can actually search and filter; stock that is tracked rather
+than guessed; orders that move through an accountable lifecycle; and a record
+of what customers looked at, wanted, and bought — so the store learns from its
+own traffic.
+
+The first Microworld was built by hand in 2024 and never reached completeness
+(LEGACY_ANALYSIS.md): the storefront existed, but customers, carts, and orders
+never shipped, nothing was tested, and the security posture was untenable. The
+remake keeps the product concept and rebuilds the software on the governed
+platform: every endpoint registered and documented, every schema contracted,
+every consequential action audited.
+
+Deliberate scope boundary: Microworld tracks money as information, not as
+accounting. There is no ledger, no double-entry, and **no payment-gateway
+integration** — an order records what is owed and what has been settled
+(as staff-entered facts with a note), and the accounting happens outside the
+system. Likewise "logs over integrations": the system's job is to remember
+what happened (orders, status changes, customer preferences and activity),
+not to move money.
+
+
+Target users
+------------
+
+Two portals, two user populations.
+
+Admin portal (staff — provisioned accounts, no self-signup):
+
+- Superadmin — the platform authority. Manages staff accounts, sessions, and
+  MFA; reads the audit log and the policy registry. Does not participate in
+  day-to-day store operations (same posture as the authenticate concept).
+- Admin — the store manager. Full authority over catalogue, stock, orders,
+  customers, reviews moderation, and the company profile; manages Staff
+  accounts.
+- Staff — store staff. Day-to-day operations: catalogue upkeep, stock
+  movements, order processing. No account management. Exact per-app limits are
+  defined in each app's concept/docs as it ships.
+
+Public storefront (customers):
+
+- Anonymous visitor — browses, searches, and filters the catalogue; reads
+  reviews; sees company info. No account needed to look.
+- Customer — a registered shopper: profile, addresses, wishlist, reviews,
+  orders, and communication preferences. Customer registration/login is part
+  of the customers app concept (not the staff identity system).
+
+
+Core domains
+------------
+
+Platform (already live):
+
+- authenticate — staff identity: session-bound JWT, device sessions, TOTP MFA,
+  the superadmin/admin/staff hierarchy. (concepts/authenticate.txt)
+- audit — the append-only cross-app activity history; every consequential
+  staff action lands here. (concepts/audit.txt)
+- core.policy_engine — the endpoint/permission registry every app registers
+  into. (no concept file; it is platform infrastructure)
+
+Commerce (rebuilt in phases, in roughly this order):
+
+- inventory — the heart of the system: product classification (department /
+  category tree / brand / product type), typed filterable attributes,
+  SKU-bearing variants, structured specifications, image galleries, pricing,
+  and an append-only stock ledger. Both the admin catalogue tooling and the
+  public browse/search/filter surface. (concepts/inventory.txt)
+- customers — customer accounts and everything the store knows about a
+  shopper: profile, addresses, wishlist, reviews, consent and communication
+  preferences, and a lightweight activity/preference log. (concepts/customers.txt)
+- orders — the order lifecycle from placement to delivery/cancellation/return,
+  with an enforced state machine, price snapshots, an append-only status log,
+  and payment recorded as tracked facts (no gateway). (concepts/orders.txt)
+- company — the store's own face: profile, contacts, logos, location, business
+  hours. Public read, admin write. (concepts/company.txt)
+
+The legacy "website" app does not return: the public storefront surface lives
+in each owning app as explicitly-public, throttled endpoints (the two-portal
+split is an access-level split per endpoint, not an app split).
+
+
+Traceability model
+------------------
+
+Inherited from the platform: every consequential action is explainable as
+actor / authority / action / scope (entity type + id) / time / reason /
+source. Staff actions emit to the central audit app; order lifecycle changes
+additionally keep their own status log on the order (a customer-visible
+subset); customer activity (views, wishlists, searches) is recorded as
+preference data in the customers app, not in the audit log.
+
+
+Infrastructure defaults
+-----------------------
+
+Per CLAUDE.md §37: PostgreSQL is the source of truth; media (product images,
+logos) lives on the local filesystem; no cloud object storage, no hosted
+services by default. Search is PostgreSQL (pg_trgm trigram + structured
+filters) — no external search engine unless the catalogue outgrows it, and
+that would be a §28 approval. Timezone NPT (+05:45) for "today" semantics;
+BS calendar exposure only where a date is genuinely user-facing (order and
+delivery dates), per §39.4's Microworld note.
+
+
+Non-goals (V1)
+--------------
+
+- Payment gateways (eSewa/Khalti/Stripe), accounting, invoicing beyond a
+  simple order record.
+- Multi-vendor marketplace features; multi-warehouse; multi-currency (NPR
+  only).
+- Shipping-carrier integration (delivery is recorded, not dispatched).
+- Loyalty points, gift cards, store credit.
+- AI recommendations (the data model keeps the door open — activity and
+  preference logs — but no model runs in V1; §38 governs it when it comes).

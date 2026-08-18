@@ -1,0 +1,258 @@
+# FLOWS — Inventory
+
+**Owner app:** `inventory`
+**Updated:** 2026-08-18
+**Purpose:** The user-flow binding layer for the inventory app — connects the product intent in
+`concepts/inventory.txt` to the callable endpoints in `backend/inventory/docs/INTEGRATION.md`.
+Authored and updated by the backend author in the same commit as any endpoint change (CLAUDE.md §36).
+
+---
+
+## Flow: Build the catalogue
+
+- **Actor:** Admin
+- **Goal:** Stand up classification, attributes, and a complete product, from empty taxonomy to a published storefront listing.
+- **Entry point:** Admin / Catalogue tree
+
+**Steps:**
+
+1. **Admin / Catalogue tree** — create the navigation split and tree →
+   `POST /api/v1/inventory/departments/` (`inventory.department.create`), then
+   `POST /api/v1/inventory/categories/` (`inventory.category.create`) per node, binding leaf
+   categories to a product type.
+   - **Requires state:** an administrator token; a category's department must exist (and match its parent's).
+   - **Side effects:** one central audit event per write **(cross-app: audit)**; active nodes appear in the public navigation immediately.
+   - *Failure — `INVENTORY_CATEGORY_TREE_INVALID`:* inline error on the tree form — wrong department, depth > 3, or a cycle.
+2. **Admin / Catalogue tree** — create brands and product types with their attribute sets →
+   `POST /api/v1/inventory/brands/` (`inventory.brand.create`),
+   `POST /api/v1/inventory/product-types/` (`inventory.product_type.create`),
+   `POST /api/v1/inventory/attributes/` (`inventory.attribute.create`),
+   `POST /api/v1/inventory/attribute-values/` (`inventory.attribute_value.create`).
+   - **Requires state:** the product type exists before its attributes; an attribute exists before its values.
+   - **Side effects:** audit events; `is_filterable` attributes become storefront facets once products link their values.
+   - *Failure — `INVENTORY_ATTRIBUTE_VALUE_INVALID`:* inline field error — the value text does not parse as the attribute's type.
+3. **Admin / Product editor (Basics tab)** — create the draft product →
+   `POST /api/v1/inventory/products/` (`inventory.product.create`)
+   - **Requires state:** a leaf category (bound to a product type) and a brand.
+   - **Side effects:** audit event; `product_type` auto-copied from the category; the draft is invisible to the storefront.
+   - *Failure — `INVENTORY_PRODUCT_CATEGORY_INVALID`:* blocking dialog — the chosen category is structural, not a leaf.
+4. **Admin / Product editor (Variants tab)** — add SKU-bearing variants with coordinates →
+   `POST /api/v1/inventory/products/<id>/variants/` (`inventory.variant.create`)
+   - **Requires state:** the product exists; coordinate values are variant-axis attributes of the product's type, one per axis.
+   - **Side effects:** audit event; the first variant becomes the default automatically.
+   - *Failure — `INVENTORY_VARIANT_COORDINATES_TAKEN`:* inline error on the variant grid row — the combination already exists.
+   - *Failure — `VALIDATION_ERROR` on `sku`:* inline field error — SKU already taken.
+5. **Admin / Product editor (Specifications / Attributes tabs)** — fill the spec sheet and the product-level facet values →
+   `PUT /api/v1/inventory/products/<id>/specifications/` (`inventory.product.set_specifications`),
+   `PUT /api/v1/inventory/products/<id>/attributes/` (`inventory.product.set_attributes`)
+   - **Requires state:** the product exists; attribute values belong to its type and are not variant axes.
+   - **Side effects:** both replace wholesale; audit events.
+   - *Failure — `INVENTORY_VARIANT_COORDINATES_INVALID`:* inline error — a variant-axis value was sent to the product-level tab; set it on a variant instead.
+6. **Admin / Product editor (Images tab)** — upload the gallery →
+   `POST /api/v1/inventory/products/<id>/images/` (`inventory.image.create`), reorder/re-flag via
+   `PATCH /api/v1/inventory/images/<id>/` (`inventory.image.update`)
+   - **Requires state:** the product exists; files are JPEG/PNG/WEBP ≤ 5 MB.
+   - **Side effects:** audit events; first upload becomes the primary image.
+   - *Failure — `VALIDATION_ERROR` on `image`:* inline uploader error — oversize or not a decodable image.
+7. **Admin / Stock** — record opening stock per variant →
+   `POST /api/v1/inventory/variants/<id>/stock-movements/` (`inventory.stock_movement.create`) with `reason=initial`
+   - **Requires state:** the variant exists.
+   - **Side effects:** ledger row appended; `stock_cached` and availability update; audit event.
+8. **Admin / Product editor** — publish →
+   `POST /api/v1/inventory/products/<id>/publish/` (`inventory.product.publish`)
+   - **Requires state:** ≥ 1 active variant AND ≥ 1 image on the product.
+   - **Side effects:** the product appears on every storefront surface at once; `published_at` set on first publish; audit event.
+   - *Failure — `INVENTORY_PRODUCT_PUBLISH_BLOCKED`:* blocking dialog listing the missing pieces (variant/image); deep-link to the offending tab.
+
+## Flow: Receive stock
+
+- **Actor:** Staff
+- **Goal:** Book arrived goods (or corrections/damage) against the right variant, with the reason on record.
+- **Entry point:** Admin / Stock
+
+**Steps:**
+
+1. **Admin / Product list** — find the product/variant →
+   `GET /api/v1/inventory/products/?q=<name or sku>` (`inventory.product.list`), then
+   `GET /api/v1/inventory/products/<id>/` (`inventory.product.read`) for its variant grid.
+   - **Requires state:** an administrator token.
+   - **Side effects:** none.
+2. **Admin / Stock** — record the movement →
+   `POST /api/v1/inventory/variants/<id>/stock-movements/` (`inventory.stock_movement.create`)
+   with signed `quantity`, `reason` (`goods_received` / `correction` / `damage`), `note`/`reference`.
+   - **Requires state:** the variant exists; a negative quantity needs enough stock on hand.
+   - **Side effects:** ledger row appended, `stock_cached` updated atomically — availability changes storefront-wide; audit event.
+   - *Failure — `INVENTORY_STOCK_INSUFFICIENT` (409):* blocking dialog showing on-hand vs requested; suggest a recount.
+   - *Failure — `VALIDATION_ERROR` on `reason`:* `sale`/`cancellation_return` are order-driven and cannot be recorded by hand.
+3. **Admin / Stock** — review the ledger and the low-stock board →
+   `GET /api/v1/inventory/variants/<id>/stock-movements/` (`inventory.stock_movement.list`),
+   `GET /api/v1/inventory/variants/low-stock/` (`inventory.variant.low_stock`)
+   - **Requires state:** an administrator token.
+   - **Side effects:** none.
+
+## Flow: Shop the catalogue
+
+- **Actor:** Anonymous visitor / Customer
+- **Goal:** Land, drill into a category, facet-filter, and reach a product detail with a variant picked.
+- **Entry point:** Store / Category listing
+
+**Steps:**
+
+1. **Store / Category listing** — render the header navigation and brand strip →
+   `GET /api/v1/inventory/public/navigation/` (`inventory.storefront.navigation`),
+   `GET /api/v1/inventory/public/brands/` (`inventory.storefront.brands`)
+   - **Requires state:** none (public; throttled per IP).
+   - **Side effects:** none.
+2. **Store / Category listing** — load the listing with the facet panel →
+   `GET /api/v1/inventory/public/products/?category=<slug>&include_facets=true` (`inventory.storefront.browse`)
+   - **Requires state:** none; refine with `brands`, `price_min`/`price_max`, `in_stock`, `values` (facet value ids), `ordering`, `page`.
+   - **Side effects:** none. Facets arrive under `meta.facets`; attribute facets only when the category is type-bound.
+   - *Failure — `VALIDATION_ERROR`:* fix the offending param from `error.details`; treat an unknown category slug as a 404-style empty state.
+   - *Failure — `RATE_LIMIT_EXCEEDED` (429):* back off for `Retry-After` seconds.
+3. **Store / Product detail** — open a card →
+   `GET /api/v1/inventory/public/products/<slug>/` (`inventory.storefront.detail`)
+   - **Requires state:** the product is published.
+   - **Side effects:** none. Variant picker chips come from `variants[].coordinates`; spec accordion from `specifications`; related strip from `related`.
+   - *Failure — `NOT_FOUND`:* the product was unpublished/archived since the listing loaded — show not-found with a back-to-category link.
+4. **Store / Product detail** — render imagery →
+   `GET /api/v1/inventory/images/<id>/file/` (`inventory.image.file`) per gallery entry,
+   `GET /api/v1/inventory/brands/<id>/logo/` (`inventory.brand.logo`) for the brand mark.
+   - **Requires state:** owning product published / brand active.
+   - **Side effects:** none (raw bytes, browser-cacheable for a day).
+
+## Flow: Search
+
+- **Actor:** Anonymous visitor / Customer
+- **Goal:** Type into the search box, get suggestions, land on ranked results with the same facet shell.
+- **Entry point:** Store / Search results
+
+**Steps:**
+
+1. **Store / Search results (search box)** — suggest while typing (debounced, ≥ 2 chars) →
+   `GET /api/v1/inventory/public/search/autocomplete/?q=<term>` (`inventory.storefront.autocomplete`)
+   - **Requires state:** none.
+   - **Side effects:** none. Returns up to 10 name strings; a picked suggestion feeds step 2's `q`.
+   - *Failure — `RATE_LIMIT_EXCEEDED` (429):* increase the debounce; the scope is 60/minute/IP.
+2. **Store / Search results** — run the search into the listing shell →
+   `GET /api/v1/inventory/public/products/?q=<term>&include_facets=true` (`inventory.storefront.browse`)
+   - **Requires state:** none. Matches name/brand/category/tags, typo-tolerant (trigram-backed).
+   - **Side effects:** none. Same facets, sorting, and pagination as category browsing.
+
+## Flow: Publish lifecycle
+
+- **Actor:** Admin
+- **Goal:** Control exactly what the storefront shows: publish, take down, restore, or discard.
+- **Entry point:** Admin / Product list
+
+**Steps:**
+
+1. **Admin / Product list** — filter to candidates →
+   `GET /api/v1/inventory/products/?status=draft` (`inventory.product.list`)
+   - **Requires state:** an administrator token.
+   - **Side effects:** none.
+2. **Admin / Product editor** — publish a ready draft →
+   `POST /api/v1/inventory/products/<id>/publish/` (`inventory.product.publish`)
+   - **Requires state:** ≥ 1 active variant and ≥ 1 image.
+   - **Side effects:** storefront-visible immediately; audit event.
+   - *Failure — `INVENTORY_PRODUCT_PUBLISH_BLOCKED`:* blocking dialog listing blockers.
+3. **Admin / Product list** — take a live product down →
+   `POST /api/v1/inventory/products/<id>/archive/` (`inventory.product.archive`)
+   - **Requires state:** `status=published`.
+   - **Side effects:** leaves every public surface (listing, detail, related strips, image streaming); stays admin-visible and order-referencable; audit event.
+   - *Failure — `INVENTORY_PRODUCT_STATUS_INVALID`:* only published products archive; drafts are deleted or left as drafts.
+4. **Admin / Product editor** — restore an archived product →
+   `POST /api/v1/inventory/products/<id>/publish/` (`inventory.product.publish`) — same endpoint, `archived → published`.
+   - **Requires state:** publish preconditions still hold.
+   - **Side effects:** back on the storefront; `published_at` unchanged (first-publish timestamp).
+5. **Admin / Product editor** — discard a stillborn draft →
+   `DELETE /api/v1/inventory/products/<id>/` (`inventory.product.delete`)
+   - **Requires state:** never published, no stock history.
+   - **Side effects:** hard delete, image files removed from storage; audit event.
+   - *Failure — `INVENTORY_PRODUCT_DELETE_BLOCKED`:* blocking dialog — archive instead.
+
+---
+
+## Endpoint coverage
+
+| `permission_key` | `METHOD /path` | Used by flow(s) | Notes |
+|------------------|----------------|-----------------|-------|
+| `inventory.department.list` | `GET /api/v1/inventory/departments/` | Build the catalogue | Tree pane source (admin) |
+| `inventory.department.create` | `POST /api/v1/inventory/departments/` | Build the catalogue | |
+| `inventory.department.update` | `PATCH /api/v1/inventory/departments/<id>/` | Build the catalogue | Rename/reorder/deactivate in the tree pane |
+| `inventory.department.delete` | `DELETE /api/v1/inventory/departments/<id>/` | — | `admin utility — guarded cleanup of an unused department, not a journey step` |
+| `inventory.category.list` | `GET /api/v1/inventory/categories/` | Build the catalogue | Tree pane source (admin) |
+| `inventory.category.create` | `POST /api/v1/inventory/categories/` | Build the catalogue | |
+| `inventory.category.update` | `PATCH /api/v1/inventory/categories/<id>/` | Build the catalogue | Includes type binding + drag-order |
+| `inventory.category.delete` | `DELETE /api/v1/inventory/categories/<id>/` | — | `admin utility — guarded cleanup, 409 while referenced` |
+| `inventory.brand.list` | `GET /api/v1/inventory/brands/` | Build the catalogue | Admin brand manager |
+| `inventory.brand.create` | `POST /api/v1/inventory/brands/` | Build the catalogue | |
+| `inventory.brand.update` | `PATCH /api/v1/inventory/brands/<id>/` | Build the catalogue | Logo replace rides this |
+| `inventory.brand.delete` | `DELETE /api/v1/inventory/brands/<id>/` | — | `admin utility — guarded cleanup, 409 while referenced` |
+| `inventory.product_type.list` | `GET /api/v1/inventory/product-types/` | Build the catalogue | |
+| `inventory.product_type.create` | `POST /api/v1/inventory/product-types/` | Build the catalogue | |
+| `inventory.product_type.update` | `PATCH /api/v1/inventory/product-types/<id>/` | Build the catalogue | |
+| `inventory.product_type.delete` | `DELETE /api/v1/inventory/product-types/<id>/` | — | `admin utility — guarded cleanup, 409 while referenced` |
+| `inventory.attribute.list` | `GET /api/v1/inventory/attributes/` | Build the catalogue | `?product_type=` scoping in the type editor |
+| `inventory.attribute.create` | `POST /api/v1/inventory/attributes/` | Build the catalogue | |
+| `inventory.attribute.update` | `PATCH /api/v1/inventory/attributes/<id>/` | Build the catalogue | `value_type` locked once values exist |
+| `inventory.attribute.delete` | `DELETE /api/v1/inventory/attributes/<id>/` | — | `admin utility — guarded cleanup, 409 while values exist` |
+| `inventory.attribute_value.list` | `GET /api/v1/inventory/attribute-values/` | Build the catalogue | `?attribute=` scoping |
+| `inventory.attribute_value.create` | `POST /api/v1/inventory/attribute-values/` | Build the catalogue | |
+| `inventory.attribute_value.update` | `PATCH /api/v1/inventory/attribute-values/<id>/` | Build the catalogue | |
+| `inventory.attribute_value.delete` | `DELETE /api/v1/inventory/attribute-values/<id>/` | — | `admin utility — guarded cleanup, 409 while linked` |
+| `inventory.product.list` | `GET /api/v1/inventory/products/` | Receive stock; Publish lifecycle | Admin product table; paginated |
+| `inventory.product.create` | `POST /api/v1/inventory/products/` | Build the catalogue | |
+| `inventory.product.read` | `GET /api/v1/inventory/products/<id>/` | Receive stock | Product editor load; full nested detail |
+| `inventory.product.update` | `PATCH /api/v1/inventory/products/<id>/` | Build the catalogue | Basics/SEO tab saves |
+| `inventory.product.delete` | `DELETE /api/v1/inventory/products/<id>/` | Publish lifecycle | Never-published drafts only |
+| `inventory.product.publish` | `POST /api/v1/inventory/products/<id>/publish/` | Build the catalogue; Publish lifecycle | Also the archived→published restore |
+| `inventory.product.archive` | `POST /api/v1/inventory/products/<id>/archive/` | Publish lifecycle | |
+| `inventory.product.set_specifications` | `PUT /api/v1/inventory/products/<id>/specifications/` | Build the catalogue | Wholesale replace |
+| `inventory.product.set_attributes` | `PUT /api/v1/inventory/products/<id>/attributes/` | Build the catalogue | Wholesale replace |
+| `inventory.related_product.create` | `POST /api/v1/inventory/products/<id>/related/` | — | `admin utility — Related tab curation; feeds the storefront related strip` |
+| `inventory.related_product.delete` | `DELETE /api/v1/inventory/related/<id>/` | — | `admin utility — Related tab curation` |
+| `inventory.variant.create` | `POST /api/v1/inventory/products/<id>/variants/` | Build the catalogue | |
+| `inventory.variant.update` | `PATCH /api/v1/inventory/variants/<id>/` | Build the catalogue | Price changes, deactivation, coordinate edits |
+| `inventory.variant.delete` | `DELETE /api/v1/inventory/variants/<id>/` | — | `admin utility — only while history-free; deactivate otherwise` |
+| `inventory.variant.low_stock` | `GET /api/v1/inventory/variants/low-stock/` | Receive stock | Low-stock dashboard |
+| `inventory.stock_movement.list` | `GET /api/v1/inventory/variants/<id>/stock-movements/` | Receive stock | Per-variant ledger, paginated |
+| `inventory.stock_movement.create` | `POST /api/v1/inventory/variants/<id>/stock-movements/` | Build the catalogue; Receive stock | Manual reasons only; `sale`/`cancellation_return` rejected |
+| `inventory.image.create` | `POST /api/v1/inventory/products/<id>/images/` | Build the catalogue | Multipart upload |
+| `inventory.image.update` | `PATCH /api/v1/inventory/images/<id>/` | Build the catalogue | Metadata only; file immutable |
+| `inventory.image.delete` | `DELETE /api/v1/inventory/images/<id>/` | — | `admin utility — gallery cleanup; a published product keeps its last image` |
+| `inventory.storefront.navigation` | `GET /api/v1/inventory/public/navigation/` | Shop the catalogue | PUBLIC |
+| `inventory.storefront.brands` | `GET /api/v1/inventory/public/brands/` | Shop the catalogue | PUBLIC |
+| `inventory.storefront.browse` | `GET /api/v1/inventory/public/products/` | Shop the catalogue; Search | PUBLIC; paginated; facets under `meta.facets` |
+| `inventory.storefront.detail` | `GET /api/v1/inventory/public/products/<slug>/` | Shop the catalogue | PUBLIC; slug-addressed |
+| `inventory.storefront.autocomplete` | `GET /api/v1/inventory/public/search/autocomplete/` | Search | PUBLIC; `storefront_search` throttle |
+| `inventory.image.file` | `GET /api/v1/inventory/images/<id>/file/` | Shop the catalogue | PUBLIC; raw bytes |
+| `inventory.brand.logo` | `GET /api/v1/inventory/brands/<id>/logo/` | Shop the catalogue | PUBLIC; raw bytes |
+
+## Cross-app dependencies
+
+- **This app references (outbound):** no other app's *endpoints* appear in the flows above. Write-path
+  coupling: every staff mutation emits a central audit event through the audit `record_event`
+  service **(cross-app: audit)** — visible in the audit app's log screen, not through an inventory
+  endpoint.
+- **Referenced by other apps (inbound):** none yet. When `orders` ships, its flows will consume and
+  restore stock through inventory's internal stock services (`sale` / `cancellation_return` ledger
+  rows carrying the order reference) — a service-call coupling, not a flow-endpoint reference — and
+  its flow file will reference `inventory.storefront.detail` / `inventory.storefront.browse` for the
+  buying journey.
+
+When an endpoint here is added, changed, or deprecated, grep `concepts/*_flows.md` for its
+`permission_key` and update every referencing flow in the same commit (the CLAUDE.md §36 ripple rule) —
+not just this file.
+
+## Open questions
+
+- Staff vs Admin taxonomy authority: `concepts/inventory.txt` drafts taxonomy structure as Admin-only
+  and products/variants/stock as Staff-and-up; the interim §9 gate cannot distinguish them, so every
+  staff account currently has the full surface. Resolves when views enforce permission keys.
+- Numeric attribute range facets (e.g. RAM ≥ 16): the data model is ready (`value_number`), the
+  listing accepts only value-id multiselect. Needs an endpoint change + facet UI decision.
+- Bulk publish/archive from the Admin / Product list (the concept's wireframe mentions bulk actions);
+  V1 ships single-product lifecycle endpoints only.
+- Variant-axis changes after publication are drafted as locked once variants exist; owner to confirm
+  (currently enforceable only by convention — the API rejects coordinate edits that collide, not axis
+  set changes).

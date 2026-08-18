@@ -1,0 +1,117 @@
+CONCEPT — Orders
+================
+
+Purpose
+-------
+The orders app owns the order lifecycle: a customer turns a cart into an
+order; staff move it through an enforced state machine to delivery (or
+cancellation/return); every step is logged. It is deliberately a system of
+record, not a payment system: what is owed and what has been settled are
+tracked facts entered by staff, with no gateway integration and no
+accounting (project overview, Non-goals).
+
+
+Actors / Users
+--------------
+- Customer: builds a cart, places an order, tracks its status, cancels while
+  still cancellable, sees their full order history.
+- Staff: processes orders — confirm, pack/ship, deliver; records payment
+  facts; handles cancellations/returns.
+- Admin: everything Staff can, plus overrides (e.g. cancelling a shipped
+  order as a return) — every override audited with reason.
+- Inventory app (system): stock is consumed/restored through inventory's
+  services at the transitions defined below.
+- Audit app (system): every staff-side transition and payment fact emits an
+  audit event; the per-order status log is additionally customer-visible.
+
+
+Core entities
+-------------
+- Cart / CartItem: the pre-order staging area for a logged-in customer — one
+  open cart per customer, items reference product variants with quantities.
+  Price is NOT locked in the cart; it is locked at placement. (Anonymous
+  carts deferred; V1 requires login to cart. Owner to confirm.)
+- Order: order number (human-readable, sequential-with-prefix e.g.
+  MW-2026-000123, plus UUID), customer, snapshot of shipping/billing address,
+  totals (subtotal, VAT 13% presented, delivery fee flat/simple, grand
+  total), status, payment_status (unpaid / partial / paid / refunded),
+  placement channel (online / phone / walk_in — staff can record an order on
+  a customer's behalf), customer note.
+- OrderItem: variant reference (PROTECT — order history outlives the
+  catalogue), name/SKU/unit-price snapshot at placement, quantity, line
+  total. Snapshots make history immune to catalogue edits.
+- Order status machine: pending -> confirmed -> processing -> shipped ->
+  delivered; cancellable (pending/confirmed) -> cancelled; delivered ->
+  return_requested -> returned. Transitions are whitelisted; anything else
+  is rejected with a stable code. Stock: consumed at placement
+  (oversell-guarded), restored on cancellation/return.
+- OrderStatusLog: append-only (order, from, to, actor — staff, customer, or
+  system —, reason, timestamp). The customer sees this as their tracking
+  timeline; it is also mirrored to the central audit.
+- PaymentRecord: append-only staff-entered fact — amount, method (cash /
+  bank_transfer / cod / other), reference note, recorded_by, at. The order's
+  payment_status derives from the sum of records vs total. No gateway, no
+  webhooks, no idempotency dance — a human types what happened.
+
+
+Key user flows
+--------------
+1. Cart -> order (customer): add variants to cart -> review (live prices,
+   availability) -> choose address -> place order -> stock consumed +
+   price/address snapshotted + status log opens at pending -> confirmation
+   screen with order number.
+   - Failure branches: variant went out of stock (item flagged, order
+     blocked); price changed since carting (surfaced diff, re-confirm);
+     blocked account refused.
+2. Fulfil (staff): order queue filtered by status -> open order -> confirm
+   -> processing -> shipped (with optional courier note) -> delivered.
+   Each step: one click, optional note, logged.
+3. Cancel (customer): while pending/confirmed -> cancel with reason ->
+   stock restored, log written. After that, cancellation is a staff action.
+4. Return (staff): delivered order -> return_requested -> returned ->
+   compensating stock movement + payment_status to refunded when the refund
+   fact is recorded.
+5. Record payment (staff): open order -> add payment record (amount,
+   method, note) -> payment_status derives; partial payments accumulate
+   (the legacy Advance/Partial concept, kept as derived math).
+6. Track (customer): my orders -> order detail -> status timeline (the
+   status log), items, totals, payment state.
+
+
+UI screens & wireframe notes
+----------------------------
+- Store / Cart: line items with quantity steppers, availability + price
+  warnings, totals preview, checkout CTA. Serves flow 1.
+- Store / Checkout: address picker (from customers app book), order summary,
+  place-order. Serves flow 1.
+- Store / My orders + Order detail: list with status chips; detail with
+  timeline, items, totals, payments summary, cancel button while allowed.
+  Serves flows 3, 6.
+- Admin / Order queue: status-tab board (or filterable table) with age,
+  customer, total, payment badge; bulk nothing (each order handled
+  individually in V1). Serves flow 2.
+- Admin / Order detail: items, snapshots, timeline, payment records + add
+  form, transition buttons gated by the machine, override actions
+  (Admin-only) with reason. Serves flows 2, 4, 5.
+
+
+Constraints / Out of scope
+--------------------------
+- Order dates are user-facing to a Nepali audience: expose BS alongside
+  Gregorian (§39.4) on placement/delivery dates.
+- Totals are Decimal NPR; VAT is presented as a line (13%) but this is not
+  tax accounting; delivery fee is a flat configurable amount in V1 (no
+  zones).
+- No gateway, no online payment capture, no invoicing PDF in V1; no
+  split shipments; no backorders (out of stock blocks the line).
+- Orders never hard-delete; PROTECT FKs guarantee an order's items can
+  always be rendered.
+
+
+Open questions
+--------------
+- Anonymous/guest checkout (drafted: login required in V1).
+- Delivery fee rules (drafted: single flat fee configured in company app?
+  or per-order staff-entered? leaning staff-entered field at confirm).
+- Auto-cancel window for unpaid pending orders (drafted: none in V1 —
+  staff-managed).

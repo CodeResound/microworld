@@ -1,0 +1,119 @@
+# Requirements
+
+Dependencies are split by environment. All files use `==` pinning for production packages.
+
+## Files
+
+| File | Purpose | Installs |
+|------|---------|---------|
+| `base.txt` | Core runtime dependencies | Django, DRF, psycopg, auth, etc. |
+| `development.txt` | Dev + test tooling | `base.txt` + ruff, pytest, pytest-django |
+| `production.txt` | Production server | `base.txt` + gunicorn |
+
+## Install
+
+```bash
+# Development
+pip install -r requirements/development.txt
+
+# Production
+pip install -r requirements/production.txt
+```
+
+## Continuous integration (CI)
+
+The mechanical gates in this project are enforced in two places:
+
+- **`.claude/hooks/`** — fire during an interactive Claude Code session (on Edit/Write and
+  git Bash calls). They guide the AI as it works, but a `git push`, a PR, or any commit made
+  outside Claude Code bypasses them entirely.
+- **`.github/workflows/ci.yml`** — runs on every push and pull request. CI **mirrors** the hooks
+  (it does not replace them) so the same checks apply no matter who or what produced the commit.
+
+Both call the single shared runner **`scripts/ci.sh`** so local and CI enforcement can never drift:
+
+```bash
+scripts/ci.sh            # all stages: lint, export, docs, policy, test
+scripts/ci.sh lint       # ruff check + ruff format --check on backend/
+scripts/ci.sh export     # export_policy_registry --check (registry + OpenAPI artifacts)
+scripts/ci.sh docs       # validate_integration_docs --strict
+scripts/ci.sh test       # pytest (core.settings.testing — in-memory SQLite)
+scripts/ci.sh policy     # migrate -> sync_policy_registry -> validate_policy_engine --strict
+```
+
+**Only the `policy` stage needs a database.** `lint`, `export`, `docs`, and `test` all run without
+one. Supply `DB_*` + `SECRET_KEY` via the environment or your local `.env.development` for `policy`.
+Run `scripts/ci.sh` from the repo root with your `.venv` activated before opening a PR.
+
+> **The test suite runs on SQLite, not PostgreSQL, and that is a real coverage gap.**
+> `pytest.ini` sets `DJANGO_SETTINGS_MODULE = core.settings.testing`, which is in-memory SQLite.
+> Production is PostgreSQL, and the two differ on things the suite therefore cannot see:
+> `select_for_update` compiles to nothing on SQLite (so row-locking bugs and their fixes are both
+> invisible), a failed statement does not abort the surrounding transaction, and `pg_trgm`,
+> collation, and `FOR UPDATE ... OF` behaviour have no SQLite equivalent. An authorization and
+> correctness audit on 2026-08-01 found two defects of exactly this shape that a green suite had
+> been reporting as healthy. Treat a passing run as necessary, not sufficient, for anything touching
+> locking or transaction state; the `policy` stage against real Postgres is the only stage that
+> exercises the production engine.
+>
+> *This section previously described the `test` stage as running "against PostgreSQL (via the
+> `core.settings.ci` settings module)". No such module exists, and no stage has ever run the suite
+> on Postgres — the claim would have retired exactly the suspicion this gap warrants.*
+
+## Deployment environment variables
+
+Beyond `SECRET_KEY`, `ALLOWED_HOSTS`, and the `DB_*` set, two variables must be set correctly per
+environment or a security control silently degrades. Both are read in `core/settings/base.py`, which
+carries the full reasoning.
+
+| Variable | Default | Why it matters |
+|---|---|---|
+| `NUM_PROXIES` | `0` | How many reverse proxies sit in front of the app. Feeds **both** DRF's rate limiting and django-axes' lockout, so the two can never count different client identities. `0` means `X-Forwarded-For` is ignored in favour of `REMOTE_ADDR` — correct when nothing proxies the app. Set it to the real hop count (1 for a single nginx, 2 behind nginx + a load balancer) when deploying behind one; leaving it at `0` there makes every user share the proxy's address, and because axes locks on `ip_address`, one attacker can lock out everyone. Too low is safe, too high trusts a client-supplied header. |
+| `CACHE_BACKEND` / `CACHE_LOCATION` | `LocMemCache` | DRF keeps its throttle counters in Django's cache, so this **is** the rate limiter's memory. `LocMemCache` is per-process: under gunicorn with N workers every configured limit becomes N× and all counters reset on each restart. A multi-worker deployment must point these at a shared backend (Redis/Valkey — a derived, rebuildable store per CLAUDE.md §37) or its rate limits are decorative. |
+
+Staging and production additionally **require** `CORS_ALLOWED_ORIGINS` and `CSRF_TRUSTED_ORIGINS`
+(comma-separated). They have no defaults on purpose: django-cors-headers denies every cross-origin
+request when unset, so a missing value fails loudly at startup rather than silently breaking every
+browser call.
+
+## Adding a new dependency
+
+Before adding any package, you must complete all steps below in order. Skipping any step is a violation of the project rules (CLAUDE.md §24 and §28).
+
+1. **Get explicit approval** — present the library name, purpose, alternatives considered, and security concerns to the team. Wait for approval before proceeding (CLAUDE.md §28 item 1).
+2. **Document it** — add a full entry to `backend/core/docs/THIRD_PARTY_LIBRARIES.md` using the 10-field template (name, purpose, docs link, package name, files used, alternatives considered, redundancy check, security concerns, maintenance status, final decision).
+3. **Pin and add to the correct file** — add the package with an exact version pin (`==`) to the right file:
+   - Runtime dependency used in staging/production → `requirements/base.txt`
+   - Dev/test tooling only → `requirements/development.txt`
+   - Production-server-only tooling → `requirements/production.txt`
+4. **Install and verify** — `pip install -r requirements/<env>.txt` and confirm the environment works.
+5. **Commit both files together** — the `THIRD_PARTY_LIBRARIES.md` entry and the requirements file change must be in the same commit.
+
+## Upgrading a dependency
+
+1. Update the pinned version in the requirements file.
+2. Update the `Package` field in `THIRD_PARTY_LIBRARIES.md`.
+3. Note the upgrade in `backend/core/docs/DEBUG_HISTORY.md` if it fixes a bug or closes a CVE.
+4. Re-run the full test suite before committing.
+
+## Management commands
+
+After installing dependencies and configuring `.env`/`.env.development`, run these in order to take a fresh database to a usable state:
+
+```bash
+python manage.py migrate
+python manage.py bootstrap_superadmin
+python manage.py sync_policy_registry --by ai --identifier "claude-fable-5"
+python manage.py validate_policy_engine --strict
+```
+
+| Command | App | Purpose |
+|---------|-----|---------|
+| `bootstrap_superadmin` | `authenticate` | Idempotently creates the platform's first superadmin (`authority_type=superadmin`, `is_superuser`), flagged `must_change_password` so the temporary password must be replaced on first login. Needed before anything else. Safe to re-run — returns the existing superadmin instead of duplicating it. Flags: `--username`, `--email`, `--password`, `--display-name` (each falls back to a `SUPERADMIN_*` env var, then a built-in default; an unset password is auto-generated and printed once). |
+| `sync_policy_registry` | `core.policy_engine` | Discovers `POLICY_ENDPOINTS` from every installed app's `registry.py` and registers them in the Core Policy Engine. Re-run any time after adding or changing an endpoint's registry entry — idempotent. Flags: `--dry-run`, `--by {human,ai,system}`, `--identifier`. |
+| `validate_policy_engine` | `core.policy_engine` | Validates Policy Engine metadata integrity (duplicate permission keys, endpoints missing categories/dependencies, invalid permission-key format, route drift, etc.). Flag: `--strict` (exit code 1 on any finding — use this in CI). |
+| `export_policy_registry` | `core.policy_engine` | Emits machine-readable artifacts derived from the registry declarations (no database): the canonical registry JSON or an OpenAPI 3.1 document. Not part of fresh-init. Flags: `--format {registry,openapi}` (default `registry`), `--output <path>` (default stdout), `--check` (fail if the committed artifact drifted — used in CI). |
+| `validate_integration_docs` | `core` | Validates that every app exposing endpoints publishes a consumer-facing `docs/INTEGRATION.md` (`CLAUDE.md` §19.1) whose endpoint inventory matches the registry. Reads registry declarations only — no database — so it runs in the DB-less CI job (`scripts/ci.sh docs`). Not part of fresh-init. Flag: `--strict`. |
+| `reset_superadmin_password` | `authenticate` | Resets the password of an existing superadmin when the original bootstrap password is lost — disaster recovery, not part of the fresh-init sequence above. Forces a change at next login, revokes sessions, writes an `admin_password_reset` auth event. Refuses to run against a non-superadmin account. Flags: `--username`, `--password` (env-var fallbacks as for bootstrap). |
+| `reset_superadmin_mfa` | `authenticate` | Deployment-level MFA recovery for a superadmin who has lost their authenticator: removes their TOTP device(s) and revokes their sessions so they can log in with password alone and re-enroll. The only superadmin MFA recovery path (no backup codes by design). Not part of fresh-init. Flag: `--username`. |
+| `rebuild_stock_cache` | `inventory` | Recomputes every variant's `stock_cached` from the `StockMovement` ledger (the source of truth; see `inventory/docs/DATA_CONTRACT.md` "Derived / cached values"). Disaster recovery / post-import correction — the service layer maintains the cache in normal operation. Idempotent; only rows whose cache drifted are written. No flags. |
