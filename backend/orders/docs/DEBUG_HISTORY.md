@@ -1,5 +1,18 @@
 # Debug History — Orders
 
+## 2026-08-18 — Concurrent checkout placed two orders from one cart and consumed stock twice
+
+**Endpoint/module:** `POST /api/v1/orders/checkout/` (`orders.services.checkout`)
+**Problem:** `checkout()` read the cart's items, placed the order, then emptied the cart — all inside one transaction, but with nothing locking the cart. Two concurrent calls therefore both read the same items and both ran a full placement: two orders, two order numbers, stock consumed twice, two `order_placed` activity rows. A double-clicked button or a client retry after a slow response is enough to trigger it; the customer is billed once and shipped twice.
+**Root cause:** The transaction guaranteed each placement was atomic, which is a different property from two placements being mutually exclusive. `@transaction.atomic` prevents a half-written order; it does not prevent two complete ones. The stock ledger's own row lock (`inventory.services.record_stock_movement`) correctly stopped the stock going negative, so the symptom was two valid-looking orders rather than a crash — which is why nothing downstream noticed.
+**Changed files:** `orders/services.py`, `orders/views.py`, `orders/constants.py`, `core/settings/base.py`, `orders/tests/test_transaction_safety.py` (new)
+**Fix summary:** `checkout()` now re-fetches the cart under `select_for_update()` before reading its items, so concurrent calls serialize. The loser wakes to an emptied cart and is refused with `ORDERS_CART_EMPTY` (400) instead of placing a second order. `CheckoutView` additionally gained a scoped throttle (`orders_checkout`, 20/minute) — the lock makes a duplicate order impossible, the throttle stops a client hammering the attempt.
+**Contract impact:** No shape change. One new observable behaviour: a duplicate submission now returns `ORDERS_CART_EMPTY` rather than a second `201`, and the endpoint can return `429`. `API.md` §2.2 and `INTEGRATION.md` §7 updated.
+**Tests added/updated:** `orders/tests/test_transaction_safety.py::ConcurrentCheckoutTests` — PostgreSQL-only, two threads, with the second confirmed to actually park on the lock by polling `pg_stat_activity` before release. Asserts one order, `stock_cached` decremented once, and exactly one negative `StockMovement`. Verified to fail against the pre-fix code.
+**Notes for future AI:** SQLite compiles `select_for_update()` to nothing, so the default suite cannot prove any lock works — a race test there passes just as happily against unlocked code. Concurrency regressions belong in a `test_transaction_safety.py` guarded on `connection.vendor` and run by `scripts/ci.sh test-postgres`. Also: `mock.patch` rebinds a module global, so entering it *inside* worker threads races on the restore and leaks the mock into the next test. Patch from the main thread around the thread lifecycle.
+
+---
+
 ## 2026-08-18 — Cancel/return `reason` bypassed validation and was silently truncated
 
 **Endpoint/module:** `POST /api/v1/orders/mine/<id>/cancel/`, `POST /api/v1/orders/mine/<id>/return/` (`orders.views.MyOrderCancelView`, `MyOrderReturnView`)

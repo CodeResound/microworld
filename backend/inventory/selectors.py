@@ -11,7 +11,7 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any
 
-from django.db.models import Count, F, Max, Min, Prefetch, Q, QuerySet
+from django.db.models import Count, Exists, F, Max, Min, OuterRef, Prefetch, Q, QuerySet
 
 from inventory.constants import AUTOCOMPLETE_LIMIT, ProductStatus
 from inventory.models import (
@@ -179,12 +179,22 @@ def list_products_public(
         queryset = queryset.filter(brand__slug__in=brand_slugs, brand__is_active=True)
     if featured_only:
         queryset = queryset.filter(is_featured=True)
+    # Price and availability must be satisfied by ONE variant, not by three
+    # different ones. Chaining .filter() calls across a multi-valued relation
+    # opens a separate JOIN per call, so a product with a 50,000 variant and a
+    # 500,000 variant matched ?price_min=100000&price_max=200000, and a product
+    # could match "in stock" on a different variant than the one that matched
+    # the price. An Exists() subquery binds every condition to the same row.
+    # See docs/DEBUG_HISTORY.md (2026-08-18).
+    variant_match = Q(is_active=True)
     if price_min is not None:
-        queryset = queryset.filter(variants__is_active=True, variants__price__gte=price_min)
+        variant_match &= Q(price__gte=price_min)
     if price_max is not None:
-        queryset = queryset.filter(variants__is_active=True, variants__price__lte=price_max)
+        variant_match &= Q(price__lte=price_max)
     if in_stock_only:
-        queryset = queryset.filter(variants__is_active=True, variants__stock_cached__gt=0)
+        variant_match &= Q(stock_cached__gt=0)
+    if price_min is not None or price_max is not None or in_stock_only:
+        queryset = queryset.filter(Exists(ProductVariant.objects.filter(variant_match, product=OuterRef("pk"))))
     for value_ids in (attribute_filters or {}).values():
         queryset = queryset.filter(
             Q(attribute_links__attribute_value_id__in=value_ids)

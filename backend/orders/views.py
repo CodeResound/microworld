@@ -19,10 +19,17 @@ from rest_framework.exceptions import NotAuthenticated, NotFound, PermissionDeni
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
+from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
 from orders import selectors, services
-from orders.constants import ErrorCode, LogActorType, OrderStatus, PaymentStatus
+from orders.constants import (
+    THROTTLE_SCOPE_CHECKOUT,
+    ErrorCode,
+    LogActorType,
+    OrderStatus,
+    PaymentStatus,
+)
 from orders.exceptions import CheckoutError, OrdersError
 from orders.serializers import (
     AdminPlaceSerializer,
@@ -132,6 +139,8 @@ class CartItemDetailView(APIView):
 class CheckoutView(APIView):
     authentication_classes = [CustomerJWTAuthentication]
     permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = THROTTLE_SCOPE_CHECKOUT
 
     def post(self, request: Request) -> Response:
         customer = _require_customer(request)

@@ -1,7 +1,7 @@
 # Integration — Inventory
 
 **Owner app:** `inventory`
-**Version:** 1.0.1
+**Version:** 1.1.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -13,6 +13,7 @@
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial integration contract — 51 endpoints: admin taxonomy/product/variant/image/stock surface + public storefront |
 | 1.0.1 | 2026-08-18 | AI (Claude Fable 5) | §19.5 consumer-review fixes: throttle-replacement semantics and `Retry-After` stated; `is_staff`-vs-`staff`-tier terminology disambiguated; write statuses (201/200) and slug rules stated; `in_stock` semantics defined; staff draft-image preview and public `meta_title`/`meta_description` documented (code changed in the same commit); eight residual unknowns added to §9 |
+| 1.1.0 | 2026-08-18 | AI (Claude Opus 5) | §3: the single-variant rule for `price_min`/`price_max`/`in_stock` stated, with the caveat that card `price` is the default variant's and may fall outside a filtered range |
 
 ---
 
@@ -52,6 +53,7 @@
 - **Who can call the admin surface:** every admin endpoint is gated on the Django `is_staff` flag, which only the `superadmin` and `admin` authority tiers carry. **The `staff` authority tier is currently locked out of this entire app** (see the project `INTEGRATION.md` §10); where this contract says "staff" it means "an account with `is_staff`", not the `staff` tier.
 - **Write statuses:** every create returns **201** with the created resource in `data`; updates and the lifecycle/bulk-set actions return **200**; deletes return **200** with an empty `data` and a confirmation `message` (never 204). Slugs are client-supplied (never auto-generated from the name); a duplicate slug or SKU returns `VALIDATION_ERROR` (400) from the uniqueness validator, not a domain code.
 - **`?in_stock=true` includes `low_stock`** — the filter is "any active variant with stock above zero", so low-stock products still appear. Boolean filter params activate only on `true`/`1`; any other value (including `false`) deactivates the filter rather than inverting it.
+- **`price_min`, `price_max` and `in_stock` are judged against a single variant**, not across a product's variants. A product with a 50,000 and a 500,000 variant does not match a 100,000–200,000 range, and "in stock under 60,000" is not satisfied by pairing a cheap out-of-stock variant with an expensive in-stock one. Card `price` still shows the **default** variant's price, which may sit outside the range you filtered by when a product has several variants — filter and display answer different questions.
 - **Pagination:** exactly four endpoints paginate — admin product list, stock movement list, low-stock list, and the public product listing: `?page=` / `?page_size=` (default 20, max 100); paginated `data` is a **bare array** (not nested under `results`) with `meta` carrying `count`, `page`, `page_size`, `next`, `previous`. **Every other list endpoint returns an unpaginated bare array in `data`.**
 - **Facets:** on the public product listing, passing `?include_facets=true` adds a `facets` object to `meta` (shape in §4) alongside the pagination keys.
 - **IDs:** UUID strings. Public product detail is addressed by **slug**, not UUID; public listing filters use category/brand **slugs**.

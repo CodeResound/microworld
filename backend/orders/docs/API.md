@@ -1,12 +1,12 @@
 # API Documentation — Orders
 
 **Owner app:** `orders`
-**Version:** 1.0.0
+**Version:** 1.1.0
 **Status:** Active
 **Created:** 2026-08-18
 **Base prefix:** `/api/v1/orders/`
 **Auth:** Two surfaces. (1) **Customer cart/checkout/tracking** (`/cart/…`, `/checkout/`, `/mine/…`): Bearer customer access token via the customers app's `CustomerJWTAuthentication` — every query is ownership-scoped, so another customer's order or cart item is a 404, never a 403. (2) **Staff fulfilment** (`/admin/…`): Bearer staff access token AND `is_staff` — interim access pattern (`CLAUDE.md` §9). The two token kinds are disjoint: a staff token is rejected on the customer surface (wrong `token_kind`) and a customer token is rejected on the staff surface.
-**Throttle:** Project defaults only (`AnonRateThrottle` 100/hour, `UserRateThrottle` 1000/hour) — both surfaces are authenticated, no scoped throttles.
+**Throttle:** Project defaults (`AnonRateThrottle` 100/hour, `UserRateThrottle` 1000/hour) everywhere except checkout, which carries a scoped `orders_checkout` throttle at **20/minute** (§2.1) — it is the one customer endpoint that consumes stock.
 **Access level:** Mixed — customer-owned shopping surface, staff-only fulfilment surface. No public endpoints.
 
 ---
@@ -16,6 +16,7 @@
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial API docs for the orders rebuild — 15 endpoints: cart, checkout with stock/price guards, my-orders tracking with cancel/return, staff fulfilment queue with the status machine, delivery fee, staff placement, and payment facts |
+| 1.1.0 | 2026-08-18 | AI (Claude Opus 5) | Checkout: the cart is now row-locked for the whole placement, so a duplicate submission returns `ORDERS_CART_EMPTY` instead of placing a second order; new scoped `orders_checkout` throttle (20/minute) makes 429 reachable on this endpoint |
 
 ---
 
@@ -124,6 +125,7 @@ Placement and delivery times are user-facing, so they carry Bikram Sambat twins:
 ### 2.1 Checkout — `POST /api/v1/orders/checkout/`
 
 **Policy key(s):** `orders.order.checkout` (risk: high)
+**Throttle:** `orders_checkout` — 20/minute, scoped per authenticated customer. Exceeding it returns `RATE_LIMIT_EXCEEDED` (429) with `Retry-After`.
 **Request:** `{ "address": "<address uuid>", "customer_note": "Ring the bell", "expected_total": "250000.00" }` — `address` (an id from the customer's own address book, `customers.address.list`) required; `customer_note` (≤ 500, normalized) and `expected_total` optional.
 **Response:** 201, `data` = the full customer OrderDetail (§3.2 shape) at `status: "pending"`, message `"Order MW-2026-000042 placed."`.
 **Validation rules:** the cart must be non-empty; the address must belong to the caller; every line's variant must still be active on a published product.
@@ -131,6 +133,7 @@ Placement and delivery times are user-facing, so they carry Bikram Sambat twins:
 **Business rules:**
 - **The `expected_total` price-drift guard:** the client sends the cart total it last showed the shopper. If any live price drifted so the totals no longer match (compared at 2 decimal places), placement is refused with 409 `ORDERS_CHECKOUT_PRICE_CHANGED` and the current total in `details.current_total` — the client re-renders the cart and the shopper re-confirms. Omitting `expected_total` skips the guard.
 - One transaction: allocate the order number (row-locked counter) → snapshot prices and the chosen address into the order (`shipping_address` JSON; `billing_address` stays null = same as shipping) → consume stock per line via `inventory.services.consume_stock_for_sale` with the order number as ledger reference (lines processed in stable variant-id order to prevent deadlock between concurrent placements; **any** insufficient line aborts everything, 409) → create order items + the opening timeline row (`"" → pending`, actor customer) → log the `order_placed` activity event → **clear the cart**.
+- **Duplicate submissions are refused, not duplicated.** The cart row is held under `SELECT … FOR UPDATE` for the whole placement, so two concurrent checkouts of the same cart serialize: the first places the order, the second wakes to an emptied cart and gets 400 `ORDERS_CART_EMPTY`. A client that double-submits therefore sees one `201` and one `400`, never two orders. Clients should still disable the button on submit — the guarantee here is correctness, not a substitute for UI state.
 - Channel is `online`; `placed_by` stays null. VAT, totals, and the order number behave per "The order model" above.
 **Query access pattern:** the response re-reads through `selectors.get_own_order` (order + items + timeline + payments prefetched).
 **AI debugging notes:** address resolution happens in the view via `customers.selectors.get_address` (ownership-scoped) *and* is re-checked in the service — a `ORDERS_CHECKOUT_ADDRESS_INVALID` from the service means a caller bypassed the view path.

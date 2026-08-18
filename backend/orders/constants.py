@@ -81,3 +81,9 @@ VAT_RATE = Decimal("0.13")
 
 CART_ITEM_MAX_QUANTITY = 20
 ORDER_NUMBER_PREFIX = "MW"
+
+# DRF throttle scope (rate in settings DEFAULT_THROTTLE_RATES). Checkout is the
+# one customer endpoint that consumes stock, so it is rate-limited per customer
+# on top of the row lock in ``services.checkout`` — the lock makes a duplicate
+# order impossible, the throttle stops a client hammering the attempt.
+THROTTLE_SCOPE_CHECKOUT = "orders_checkout"

@@ -1,0 +1,152 @@
+"""PostgreSQL-only regression test for concurrent checkout.
+
+``services.checkout`` reads the cart, places the order, then empties the cart.
+Until 2026-08-18 it did that without locking the cart row, so two concurrent
+calls — a double-clicked button, or a client retry after a slow response — both
+read the same items and both placed a full order, consuming stock twice. The
+customer paid once and was billed twice; the store shipped twice.
+
+The whole failure mode lives in row-level locking, which SQLite does not have:
+``select_for_update()`` compiles to nothing there, so a two-thread race passes
+just as happily against the unlocked code the lock was added to fix. This runs
+under ``core.settings.testing_postgres`` (``scripts/ci.sh test-postgres``) and
+skips itself under the default SQLite run rather than passing vacuously — the
+same posture as ``authenticate/tests/test_transaction_safety.py``.
+
+See ``docs/DEBUG_HISTORY.md`` (2026-08-18).
+"""
+
+from __future__ import annotations
+
+import threading
+from unittest import mock, skipUnless
+
+from authenticate.constants import AuthorityType
+from customers.services import create_address
+from customers.tests.factories import make_customer
+from django.db import connection, connections
+from django.test import TransactionTestCase
+from inventory.models import ProductVariant, StockMovement
+from inventory.tests.factories import make_product, make_taxonomy
+from inventory.tests.factories import make_user as make_staff_user
+
+from orders import services
+from orders.constants import ErrorCode
+from orders.exceptions import CheckoutError
+from orders.models import Order
+
+requires_postgres = skipUnless(
+    connection.vendor == "postgresql",
+    "PostgreSQL-only semantics; run with --ds=core.settings.testing_postgres",
+)
+
+
+@requires_postgres
+class ConcurrentCheckoutTests(TransactionTestCase):
+    """Two simultaneous checkouts of one cart must produce exactly one order."""
+
+    def setUp(self) -> None:
+        self.customer = make_customer()
+        self.staff = make_staff_user("adminrace", AuthorityType.ADMIN)
+        self.taxonomy = make_taxonomy()
+        self.product, self.variant = make_product(self.taxonomy, self.staff, stock=10)
+        self.address = create_address(
+            customer=self.customer,
+            label="Home",
+            recipient_name="Sita Sharma",
+            phone="9800000000",
+            street="Baluwatar-4",
+            city="Kathmandu",
+            district="Kathmandu",
+        )
+        services.add_cart_item(customer=self.customer, variant=self.variant, quantity=2)
+
+    def _blocked_backend_count(self) -> int:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
+            )
+            return cursor.fetchone()[0]
+
+    def test_second_concurrent_checkout_waits_and_finds_an_empty_cart(self) -> None:
+        holder_has_lock = threading.Event()
+        release_holder = threading.Event()
+        results: dict[str, object] = {}
+        real_build_order = services._build_order
+
+        def paused_build_order(**kwargs: object) -> object:
+            """Hold the cart's row lock open so the second checkout must queue.
+
+            ``_build_order`` runs after the lock is taken and inside the same
+            transaction, so pausing here keeps the lock held.
+            """
+            holder_has_lock.set()
+            release_holder.wait(timeout=10)
+            return real_build_order(**kwargs)
+
+        def first_checkout() -> None:
+            try:
+                results["first"] = services.checkout(customer=self.customer, address=self.address)
+            except Exception as exc:  # noqa: BLE001 — recorded, asserted on below
+                results["first"] = exc
+            finally:
+                connections.close_all()
+
+        def second_checkout() -> None:
+            try:
+                results["second"] = services.checkout(customer=self.customer, address=self.address)
+            except Exception as exc:  # noqa: BLE001 — recorded, asserted on below
+                results["second"] = exc
+            finally:
+                connections.close_all()
+
+        # Patched from the main thread: ``mock.patch`` rebinds a module global,
+        # so entering it inside one thread while another runs is a race on the
+        # restore. The second checkout never reaches ``_build_order`` anyway —
+        # it is refused at the emptied cart first.
+        patcher = mock.patch.object(services, "_build_order", paused_build_order)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+        first = threading.Thread(target=first_checkout)
+        first.start()
+        self.assertTrue(holder_has_lock.wait(timeout=10), "first checkout never reached placement")
+
+        second = threading.Thread(target=second_checkout)
+        second.start()
+
+        # Assert the lock is doing real work: the second backend must actually
+        # park on it. Polling pg_stat_activity is what makes this deterministic —
+        # a sleep would only mean "probably queued by now".
+        for _ in range(100):
+            if self._blocked_backend_count() > 0:
+                break
+            second.join(timeout=0.1)
+        else:
+            release_holder.set()
+            first.join(timeout=10)
+            second.join(timeout=10)
+            self.fail("second checkout never blocked on the cart row lock")
+
+        release_holder.set()
+        first.join(timeout=10)
+        second.join(timeout=10)
+
+        self.assertIsInstance(results.get("first"), Order, f"first checkout failed: {results.get('first')!r}")
+        second_result = results.get("second")
+        self.assertIsInstance(
+            second_result,
+            CheckoutError,
+            f"expected the queued checkout to be refused, got {second_result!r}",
+        )
+        self.assertEqual(second_result.code, ErrorCode.CART_EMPTY)
+
+        # The three facts that made this a money bug: one order, one stock
+        # consumption, and the cart emptied exactly once.
+        self.assertEqual(Order.objects.filter(customer=self.customer).count(), 1)
+        self.assertEqual(ProductVariant.objects.get(pk=self.variant.pk).stock_cached, 8)
+        self.assertEqual(
+            StockMovement.objects.filter(variant=self.variant, quantity__lt=0).count(),
+            1,
+            "stock was consumed more than once",
+        )

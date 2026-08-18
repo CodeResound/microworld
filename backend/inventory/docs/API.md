@@ -1,7 +1,7 @@
 # API Documentation — Inventory
 
 **Owner app:** `inventory`
-**Version:** 1.0.1
+**Version:** 1.1.0
 **Status:** Active
 **Created:** 2026-08-18
 **Base prefix:** `/api/v1/inventory/`
@@ -17,6 +17,7 @@
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial API docs for the inventory rebuild — 51 endpoints: taxonomy CRUD, product/variant/image/stock admin, public storefront |
 | 1.0.1 | 2026-08-18 | AI (Claude Fable 5) | Staff (`is_staff`) may stream draft/archived products' images and inactive brands' logos (admin preview); public product detail now carries `meta_title`/`meta_description` for SSR/SEO; spec bulk-set rejects duplicate rows with `INVENTORY_PRODUCT_SPEC_DUPLICATE` (400) |
+| 1.1.0 | 2026-08-18 | AI (Claude Opus 5) | Public listing §5.3: `price_min`/`price_max`/`in_stock` are now enforced against a single variant rather than across variants (they were three independent joins), and the rule is stated explicitly; query access pattern updated to the `Exists()` subquery |
 
 ---
 
@@ -413,8 +414,8 @@ All §12 endpoints are **public** (no auth) and throttled with scope `storefront
 |-------|------|---------|
 | `category` | category **slug** | The category and all its descendants |
 | `brands` | comma-separated brand **slugs** | OR within the list; inactive brands never match |
-| `price_min` / `price_max` | non-negative decimal | Bounds on any active variant's price |
-| `in_stock` | `true`/`1` | Only products with an active variant in stock |
+| `price_min` / `price_max` | non-negative decimal | Bounds on an active variant's price — see the single-variant rule below |
+| `in_stock` | `true`/`1` | Only products with an active variant in stock — see the single-variant rule below |
 | `featured` | `true`/`1` | Featured products only |
 | `values` | comma-separated AttributeValue UUIDs | Attribute facet multiselect: OR within one attribute, AND across attributes (grouped server-side by attribute). A product matches via its product-level links OR any active variant's coordinates |
 | `q` | string | Search over product name, brand name, category name, tags (trigram-index-backed `icontains`) |
@@ -425,8 +426,10 @@ All §12 endpoints are **public** (no auth) and throttled with scope `storefront
 **Response:** paginated `data` = list of product cards: `{ "id", "name", "slug", "brand_name", "category_slug", "short_description", "is_featured", "price", "compare_at_price", "availability", "primary_image": { "url", "alt_text" } | null }`. `price`/`compare_at_price` come from the default variant (decimal strings, NPR); `availability` is the best across active variants.
 **With `include_facets=true`,** `meta.facets` = `{ "brands": [ { "id", "name", "slug", "product_count" } ], "price": { "min", "max" }, "attributes": [ { "attribute_id", "name", "code", "value_type", "unit", "values": [ { "id", "value_text", "value_number", "product_count" } ] } ] }` — computed on the already-filtered result set. Attribute facets appear **only** when the listing is scoped by `category` to a category bound to a product type; they cover that type's `is_filterable` attributes with non-zero counts.
 **Error codes:** `VALIDATION_ERROR` (400 — unknown `category` slug, negative/unparseable price bound, malformed `values` UUID list, unknown `ordering`; per-field messages in `error.details`); `RATE_LIMIT_EXCEEDED` (429).
-**Business rules:** numeric attribute **range** filtering (e.g. RAM ≥ 16) is not implemented in V1 — `values` multiselect only.
-**Query access pattern:** `selectors.list_products_public` — one composable SQL query over the published base (brand/category `select_related`, images + active variants prefetched, `Min`/`Max` price annotations); status/category/brand paths ride `idx_product_status_featured`, `idx_product_category_status`, `idx_product_brand_status`; search rides the trigram GIN indexes; attribute filters join through `idx_pav_value_product` and variant coordinates; `distinct()` guards the M2M joins. Facets (`selectors.get_listing_facets`) run one query per facet family, live, uncached (one-level rule — revisit only if measured slow).
+**Business rules:**
+- **The single-variant rule:** `price_min`, `price_max` and `in_stock` must all be satisfied by **one** variant, not by different variants of the same product. A product with a 50,000 variant and a 500,000 variant does **not** match `?price_min=100000&price_max=200000`, and a product whose cheap variant is out of stock does not match `?price_max=60000&in_stock=true` on the strength of an expensive in-stock variant. Enforced by an `Exists()` subquery correlated on the variant row (until 2026-08-18 these were three independent joins and the rule did not hold — see `DEBUG_HISTORY.md`).
+- Numeric attribute **range** filtering (e.g. RAM ≥ 16) is not implemented in V1 — `values` multiselect only.
+**Query access pattern:** `selectors.list_products_public` — one composable SQL query over the published base (brand/category `select_related`, images + active variants prefetched, `Min`/`Max` price annotations); status/category/brand paths ride `idx_product_status_featured`, `idx_product_category_status`, `idx_product_brand_status`; search rides the trigram GIN indexes; price/availability resolve through a correlated `Exists()` subquery on `inventory_productvariant` (riding `idx_variant_price`) rather than a join, so they add no result multiplication; attribute filters join through `idx_pav_value_product` and variant coordinates; `distinct()` guards the remaining M2M joins. Facets (`selectors.get_listing_facets`) run one query per facet family, live, uncached (one-level rule — revisit only if measured slow).
 
 ### 12.4 Product detail — `GET /api/v1/inventory/public/products/<slug>/`
 

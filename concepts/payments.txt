@@ -143,9 +143,11 @@ Constraints / Out of scope
 
 Open questions
 --------------
-- Which providers, in what order? eSewa, Khalti, Fonepay and ConnectIPS are
-  the candidates; the owner should confirm which the store actually holds
-  merchant agreements for, since that decides build order.
+- Which providers, in what order? ANSWERED 2026-08-18: the owner selected
+  eSewa, Khalti, and Fonepay / ConnectIPS. Still open is the *order* — which
+  ships first — and whether the merchant agreements are already in place for
+  all three or only some, since an agreement that does not yet exist cannot
+  be integration-tested.
 - Which EMI partners, and are the 0% offers bank-subsidised or store-absorbed?
   This changes whether the discount belongs here or in promotions.
 - Is the COD prepayment a flat NPR amount (mudita publishes 2,000), a

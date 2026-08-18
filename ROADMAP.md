@@ -1,7 +1,7 @@
 # Roadmap — Microworld V2
 
 **Owner app:** `core`
-**Version:** 1.0.0
+**Version:** 1.1.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -12,6 +12,7 @@
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude) | Initial version — V1 audit findings plus the mudita.com.np parity scope agreed with the owner on 2026-08-18 |
+| 1.1.0 | 2026-08-18 | AI (Claude Opus 5) | §3.1, §3.2 and §3.3 fixed and marked DONE; §1.1 records the owner's gateway selection |
 
 ---
 
@@ -24,7 +25,8 @@ stock consumption, status machine, delivery, return, payment facts.
 Two things then changed the picture on 2026-08-18:
 
 1. A structural audit of the commerce apps found defects that V1's test suite could not have
-   caught, because the suite contains **no concurrency test for any commerce app**. §3 lists them.
+   caught, because the suite contained **no concurrency test for any commerce app**. §3 lists them;
+   the three P0s marked DONE were fixed on 2026-08-18, together with the first such tests.
 2. The owner set a new bar — feature parity with **`mudita.com.np`**, a Kathmandu tech store. That
    reverses four of the V1 non-goals recorded in `concepts/project_overview.txt` and introduces
    0% EMI, which V1 has no representation for at all.
@@ -45,6 +47,7 @@ its concept file (§36).
 | Payment-gateway integration approved **in direction**; specific gateways and libraries still require ratification before install | §28 item 10, then §24 |
 | The `staff`-tier lockout (§3.4) is a live defect, to be fixed properly rather than documented away | §28 item 5 |
 | All four parity areas — payments/EMI, promotions, content, service/RMA — rank high | §36 |
+| Gateways to integrate: **eSewa**, **Khalti**, and **Fonepay / ConnectIPS** | §24 per library, before install |
 
 ---
 
@@ -60,7 +63,12 @@ Every reference in §3 was read at source and confirmed, not inferred from a sum
 
 ## 3. Track 0 — Live defects
 
-### 3.1 P0 — Double-checkout places two orders and consumes stock twice
+### 3.1 P0 — Double-checkout places two orders and consumes stock twice — **DONE 2026-08-18**
+
+> Fixed on `fix_commerce_p0_defects_20260818_2003`. The cart is locked with `select_for_update()`
+> for the whole placement and `CheckoutView` carries a scoped 20/minute throttle. Guarded by
+> `orders/tests/test_transaction_safety.py` (PostgreSQL-only, verified to fail against the old code).
+> See `orders/docs/DEBUG_HISTORY.md`. Original description retained below.
 
 `orders/services.py:227-228` — `checkout()` reads `cart.items` with no lock. Two concurrent
 `POST /api/v1/orders/checkout/` (a double-click, a client retry) both see the same items and both
@@ -69,7 +77,11 @@ run `_build_order`. There is no throttle and no idempotency key on `orders/views
 **Fix:** `select_for_update()` on the `Cart` row as the first statement of `checkout()`; add a
 scoped throttle; accept an optional idempotency key on the request.
 
-### 3.2 P0 — The storefront price filter returns wrong products
+### 3.2 P0 — The storefront price filter returns wrong products — **DONE 2026-08-18**
+
+> Fixed on `fix_commerce_p0_defects_20260818_2003`. Price and availability now bind to one variant
+> via a correlated `Exists()` subquery. Guarded by `inventory/tests/test_public.py::MultiVariantFilterTests`
+> (2 of 4 verified to fail against the old code). See `inventory/docs/DEBUG_HISTORY.md`.
 
 `inventory/selectors.py:182-187` — `price_min`, `price_max` and `in_stock_only` are three separate
 `.filter()` calls on the multi-valued `variants` relation, so each opens its own SQL JOIN. A product
@@ -80,7 +92,11 @@ product can satisfy "in stock" on a different variant than the one that satisfie
 variants. The existing test at `inventory/tests/test_public.py:68` uses single-variant products only
 and structurally cannot catch this — the regression test must use a multi-variant product.
 
-### 3.3 P0 — The customer brute-force limiter is defeatable
+### 3.3 P0 — The customer brute-force limiter is defeatable — **DONE 2026-08-18**
+
+> Fixed on `fix_commerce_p0_defects_20260818_2003`. The counter increments database-side with `F()`.
+> Guarded by `customers/tests/test_transaction_safety.py` (PostgreSQL-only, verified to fail against
+> the old code). See `customers/docs/DEBUG_HISTORY.md`.
 
 `customers/services.py:222-229` — `customer.failed_login_count += 1` is a Python-side
 read-modify-write with no lock, so N parallel wrong-password attempts increment the counter once.
@@ -440,9 +456,9 @@ can stay in `core/` as a thin command that calls per-app ones.
 | `orders` | 30 | 15 |
 | `company` | 10 | 5 |
 
-`orders` owns checkout, money and the status machine and has 30 tests. More consequentially, **there
-is no concurrency test in any commerce app**, so every defect in §3.1, §3.3, §3.5, §3.7, §3.8 and
-§3.11 falls in an untested class of behaviour. `authenticate/tests/test_transaction_safety.py` is the
+`orders` owns checkout, money and the status machine and has 30 tests. As of 2026-08-18 the first commerce concurrency tests exist —
+`orders/tests/test_transaction_safety.py` and `customers/tests/test_transaction_safety.py`, covering
+§3.1 and §3.3. The remaining concurrency defects (§3.5, §3.7, §3.8, §3.11) are still untested. `authenticate/tests/test_transaction_safety.py` is the
 model to copy, and the `test-postgres` CI job added on 2026-08-18 is already in place to run them —
 SQLite cannot reproduce `SELECT … FOR UPDATE`.
 

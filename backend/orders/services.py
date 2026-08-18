@@ -223,8 +223,16 @@ def checkout(
     ``expected_total`` is the cart total the client last showed the shopper;
     if live prices have drifted, placement is refused with the current total
     in ``details`` so the client re-confirms (concepts/orders.txt flow 1).
+
+    The cart row is locked for the whole placement. Without the lock two
+    concurrent calls — a double-clicked button, a client retry after a slow
+    response — both read the same items and both place a full order, consuming
+    stock twice. Holding the lock serializes them, so the loser reads the
+    emptied cart and is refused with ``CART_EMPTY`` instead. See
+    ``docs/DEBUG_HISTORY.md`` (2026-08-18).
     """
     cart = get_or_create_cart(customer)
+    cart = Cart.objects.select_for_update().get(pk=cart.pk)
     items = list(cart.items.select_related("variant", "variant__product"))
     if not items:
         raise CheckoutError("The cart is empty.", code=ErrorCode.CART_EMPTY)

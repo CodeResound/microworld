@@ -18,6 +18,7 @@ from django.contrib.auth.hashers import check_password, make_password
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
+from django.db.models import F
 from django.utils import timezone
 from inventory.constants import ProductStatus
 from inventory.models import Product
@@ -220,13 +221,18 @@ def login_customer(
     if customer.lockout_until is not None and now < customer.lockout_until:
         raise AuthError("Too many failed attempts; try again later.", code=ErrorCode.ACCOUNT_LOCKED)
     if not check_password(password, customer.password):
-        customer.failed_login_count += 1
-        update_fields = ["failed_login_count", "updated_at"]
+        # Increment in the database, not in Python. Read-modify-write here meant
+        # N parallel wrong-password attempts all read the same count and wrote
+        # back the same +1, so the limiter was defeated simply by issuing the
+        # guesses concurrently. See docs/DEBUG_HISTORY.md (2026-08-18).
+        Customer.objects.filter(pk=customer.pk).update(failed_login_count=F("failed_login_count") + 1, updated_at=now)
+        customer.refresh_from_db(fields=["failed_login_count"])
         if customer.failed_login_count >= LOCKOUT_FAILURE_LIMIT:
             customer.lockout_until = now + timezone.timedelta(minutes=LOCKOUT_COOLOFF_MINUTES)
             customer.failed_login_count = 0
-            update_fields.append("lockout_until")
-        customer.save(update_fields=update_fields)
+            Customer.objects.filter(pk=customer.pk).update(
+                failed_login_count=0, lockout_until=customer.lockout_until, updated_at=now
+            )
         raise AuthError("Invalid email or password.", code=ErrorCode.CREDENTIALS_INVALID)
     if not customer.is_active:
         raise AuthError("This account has been blocked.", code=ErrorCode.ACCOUNT_BLOCKED)
