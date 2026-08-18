@@ -250,7 +250,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 - **Referenced by other apps (inbound):** `concepts/inventory_flows.md`'s "Shop the catalogue" flow
   gains the review plug-ins on Store / Product detail: the review list + star summary call
   `customers.review.list_public`, and the "write a review" box calls `customers.review.create` /
-  `customers.review.update`. When `orders` ships, its placement flow will log `order_placed`
+  `customers.review.update`. The `orders` app's checkout logs `order_placed`
   activity events into this app's timeline (service-level, no endpoint) and will read
   `customers.address.list` for the checkout address picker.
 
@@ -267,5 +267,5 @@ not just this file.
   `admin`/`superadmin` get everything. Resolves when views enforce permission keys.
 - Anonymous (pre-login) activity tracking is drafted out of V1; if it ever lands, the track flow
   gains a guest identity + merge-at-login step.
-- Whether checkout (future orders app) links or embeds the address book UI — affects only the
+- Whether checkout (orders app, shipped) links or embeds the address book UI — affects only the
   screens, not these endpoints.

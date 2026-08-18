@@ -314,6 +314,12 @@ def get_listing_facets(products: QuerySet[Product], *, category: Category | None
 # ---------------------------------------------------------------------------
 
 
+def get_variant_by_id(variant_id: Any) -> ProductVariant | None:
+    """Variant by pk with its product joined, any status — for cross-app callers
+    (orders cart/placement) that apply their own orderability rules."""
+    return ProductVariant.objects.select_related("product").filter(pk=variant_id).first()
+
+
 def get_variant_admin(variant_id: Any) -> ProductVariant | None:
     return (
         ProductVariant.objects.select_related("product")

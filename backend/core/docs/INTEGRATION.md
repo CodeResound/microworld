@@ -1,7 +1,7 @@
 # Integration — Microworld Backend
 
 **Owner app:** `core`
-**Version:** 1.3.0
+**Version:** 1.5.0
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** The entry point for anyone — human or AI — integrating a client against this backend from outside the repository. Read this file first, then the per-app `INTEGRATION.md` for each app you consume.
@@ -14,6 +14,8 @@
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial project-level integration entry point for the Microworld remake: platform infrastructure ported (core + policy engine) with `authenticate` and `audit`; inventory reset to those three apps. The commerce apps (`inventory`, `customers`, `orders`, `company`) are rebuilt in subsequent sessions and join this inventory as they ship |
 | 1.1.0 | 2026-08-18 | AI (Claude Fable 5) | Added `inventory` (`/api/v1/inventory/`) to the app inventory and dependency graph — the first commerce app, and **the first app with a public (unauthenticated) surface**: the storefront endpoints under `/api/v1/inventory/public/` plus two media-streaming routes. §10's "no public API surface" gap is corrected accordingly |
+| 1.5.0 | 2026-08-18 | AI (Claude Fable 5) | Added `orders` (`/api/v1/orders/`) to the inventory and dependency graph — the first app that **writes another app's ledger** (stock, exclusively through inventory's `consume_stock_for_sale`/`restore_stock` services) and the completion of the commerce loop: cart → checkout → enforced status machine → payment facts |
+| 1.4.0 | 2026-08-18 | AI (Claude Fable 5) | §19.5 consumer-review fixes (customers contract review): the stale "Read first" box claimed customer accounts do not exist while §6/§7 shipped them — replaced with the two-issuer rule; `AUTHENTICATION_FAILED` added to the global code list (it was emitted project-wide but listed nowhere); message-strings-not-contractual stated; the lockout 429's missing `Retry-After` documented |
 | 1.3.0 | 2026-08-18 | AI (Claude Fable 5) | Added `customers` (`/api/v1/customers/`) to the inventory and dependency graph — the first app with **its own second identity surface**: customer JWTs with claims disjoint from staff tokens. §10's single-public-surface claim replaced by the three-surface rule (staff / customer / anonymous) |
 | 1.2.0 | 2026-08-18 | AI (Claude Fable 5) | Two corrections from the §19.5 consumer review of the inventory contract: **the "rate-limit state is not exposed in headers" claim was false** — every 429 in this project carries `Retry-After` (guarded by `core/tests/test_error_headers.py`); and §5 now states that a scoped throttle **replaces** the global anon/user defaults rather than stacking, resolving an irreconcilable reading of the storefront's 120/minute against the 100/hour anonymous default |
 
@@ -21,16 +23,17 @@
 
 > ## ⚠ Read first: how to authenticate
 >
-> Token issuance is live in the **`authenticate`** app. `POST /api/v1/auth/login/` (username +
-> password + `device_id`) returns a Bearer access token; `POST /api/v1/auth/refresh/` rotates it.
-> Full contract: `authenticate/docs/INTEGRATION.md`.
+> There are **two token issuers**, one per portal, and their tokens are not interchangeable:
+> - **Staff** — the `authenticate` app: `POST /api/v1/auth/login/` (username + password +
+>   `device_id`). Contract: `authenticate/docs/INTEGRATION.md`.
+> - **Customers** — the `customers` app: self-service `POST /api/v1/customers/register/` then
+>   `POST /api/v1/customers/login/`. Contract: `customers/docs/INTEGRATION.md`.
 >
 > Two things still require out-of-band setup, and neither is resolvable from the client side:
 > 1. **Base URL** — no host is published in this doc; obtain it from whoever runs the backend.
-> 2. **The first account** — there is no self-service signup for staff. A backend operator creates
->    the initial superadmin with `python manage.py bootstrap_superadmin` (shell access required);
->    every other staff account is then provisioned in-app by a higher authority. (Public customer
->    accounts are a planned feature of the `customers` app and do not exist yet.)
+> 2. **The first staff account** — there is no self-service signup for staff. A backend operator
+>    creates the initial superadmin with `python manage.py bootstrap_superadmin` (shell access
+>    required); every other staff account is then provisioned in-app by a higher authority.
 
 ---
 
@@ -81,7 +84,7 @@ Every app follows these unless its own `INTEGRATION.md` §3 explicitly states a 
 }
 ```
 
-**Error codes.** `APP_RESOURCE_REASON` in upper snake case (e.g. `AUTH_CREDENTIALS_INVALID`). Codes are stable — treat them as part of the contract. Global codes: `AUTHENTICATION_REQUIRED` (401), `PERMISSION_DENIED` (403), `NOT_FOUND` (404), `VALIDATION_ERROR` (400), `METHOD_NOT_ALLOWED` (405), `RATE_LIMIT_EXCEEDED` (429), `INTERNAL_SERVER_ERROR` (500).
+**Error codes.** `APP_RESOURCE_REASON` in upper snake case (e.g. `AUTH_CREDENTIALS_INVALID`). Codes are stable — treat them as part of the contract. Global codes: `AUTHENTICATION_REQUIRED` (401 — no/malformed credentials), `AUTHENTICATION_FAILED` (401 — credentials presented but rejected: expired/revoked/stale session; the one global code that predates the `APP_RESOURCE_REASON` convention), `PERMISSION_DENIED` (403), `NOT_FOUND` (404), `VALIDATION_ERROR` (400), `METHOD_NOT_ALLOWED` (405), `RATE_LIMIT_EXCEEDED` (429), `INTERNAL_SERVER_ERROR` (500). `message` strings are informative, never contractual — branch on `error.code` only.
 
 > **An app may replace a global code with its own — do not write a single global handler and assume it fires.** Check each app's `INTEGRATION.md` §3 for the codes it actually emits, and branch on `error.code` per app rather than globally.
 
@@ -170,7 +173,7 @@ Every endpoint denies by default. Any public endpoint is explicitly marked as su
 
 ## 5. Rate limiting
 
-Project defaults: 100 requests/hour for anonymous callers, 1000/hour for authenticated ones. **An endpoint that declares its own throttle scope replaces these defaults entirely** — the inventory storefront endpoints (including the two media routes) are governed solely by `storefront_read` (120/minute/IP) and `storefront_search` (60/minute/IP); the 100/hour anonymous default does not stack on top of them. Exceeding a limit returns 429 **with a `Retry-After` header (seconds)**; remaining-quota state is not otherwise exposed.
+Project defaults: 100 requests/hour for anonymous callers, 1000/hour for authenticated ones. **An endpoint that declares its own throttle scope replaces these defaults entirely** — the inventory storefront endpoints (including the two media routes) are governed solely by `storefront_read` (120/minute/IP) and `storefront_search` (60/minute/IP); the 100/hour anonymous default does not stack on top of them. Exceeding a limit returns 429 **with a `Retry-After` header (seconds)**; remaining-quota state is not otherwise exposed. One caveat: a **non-throttle 429** — the customers login lockout (`CUSTOMERS_ACCOUNT_LOCKED`) — carries no `Retry-After`; only true throttle trips do.
 
 ## 6. App inventory
 
@@ -180,9 +183,10 @@ Project defaults: 100 requests/hour for anonymous callers, 1000/hour for authent
 | `audit` | `/api/v1/audit/` | Central, immutable, cross-app activity/change history. Read-only over HTTP (staff); populated by other apps via an internal service call | `audit/docs/INTEGRATION.md` |
 | `core.policy_engine` | `/api/v1/policy/` | Read-only registry of every endpoint in this backend: permission keys, risk levels, dependency edges, version history, change log | `core/policy_engine/docs/INTEGRATION.md` |
 | `customers` | `/api/v1/customers/` | The shopper: self-service accounts (register/login — session-bound customer JWT, deliberately separate from staff identity), profile + consents, address book, wishlist, reviews with staff moderation, behaviour/preference log. Three surfaces: public account endpoints, ownership-scoped customer self-service, staff admin oversight | `customers/docs/INTEGRATION.md` |
+| `orders` | `/api/v1/orders/` | The order lifecycle: per-customer cart, checkout with price/address snapshots and oversell-guarded stock consumption, an enforced status machine (pending → … → delivered / cancelled / returned) with an append-only customer-visible timeline, staff fulfilment queue, staff-entered payment facts with derived payment status — **no payment gateway by design**. Customer surface ownership-scoped; staff surface `is_staff`-gated | `orders/docs/INTEGRATION.md` |
 | `inventory` | `/api/v1/inventory/` | The catalogue and stock backbone: classification (departments / category tree / brands / typed attributes), SKU-bearing variants owning price and stock, structured specifications, image galleries, an append-only stock ledger, and the **public storefront surface** (browse / filter / search / product detail / media streaming under `public/` — no auth, scoped throttles). Admin surfaces are staff-only (interim `is_staff`, §9) | `inventory/docs/INTEGRATION.md` |
 
-**Planned (concept stage, not yet built):** `orders` (order lifecycle and logs — no payment gateway), `company` (store profile and business hours). Each joins this inventory, the dependency graph, and `concepts/` as it ships.
+**Planned (concept stage, not yet built):** `company` (store profile and business hours) — the last commerce app; joins this inventory, the dependency graph, and `concepts/` when it ships.
 
 **Routes outside `/api/v1/`.** `core` exposes three, and they are deliberately outside the registry-completeness guarantee in §9 (which covers `/api/v1/` only). They have no permission key and are not client API surface:
 
@@ -200,6 +204,7 @@ Assembled from each app's `INTEGRATION.md` §2 `Requires`. Use it to determine i
 - `audit` → `core` (framework), `authenticate` (framework — supplies the request user for the `is_staff` read gate)
 - `core.policy_engine` → `core` (framework), `authenticate.User` (FK — the platform user model, since `AUTH_USER_MODEL = authenticate.User`), `rest_framework_simplejwt` (framework)
 - `customers` → `core` (framework), `authenticate` (framework — the `is_staff` gate on admin oversight; FK — `Review.moderated_by` SET_NULL; **not** the customer's own identity, which this app owns), `inventory` (FK — `WishlistItem.product` CASCADE, `Review.product` PROTECT, `ActivityEvent.product` SET_NULL; serializer reuse — wishlist/recently-viewed embed inventory's ProductCard shape), `audit` (service call — staff block/restore/moderation emit events)
+- `orders` → `core` (framework), `customers` (framework — the customer token surface; FK — `Order.customer` PROTECT, `Cart.customer` OneToOne; service call — `order_placed` activity events; selector call — checkout resolves the caller's address book), `inventory` (**service call — the only path by which any app moves stock**: `consume_stock_for_sale` at placement, `restore_stock` on cancel/return, each writing the stock ledger with the order number as reference; FK — `OrderItem.variant` PROTECT, `CartItem.variant` CASCADE), `authenticate` (framework — the `is_staff` gate on fulfilment; FK — `placed_by`, `recorded_by`, SET_NULL), `audit` (service call — staff placements, transitions, fee changes, and payment facts emit events)
 - `inventory` → `core` (framework), `authenticate` (framework — access token + the interim `is_staff` gate on admin surfaces; FK — `Product.created_by`, `StockMovement.created_by`, both `SET_NULL`), `audit` (service call — every staff mutation appends one event), `Pillow` (framework — image content validation and ImageFields). The future `orders` app will consume stock exclusively through `inventory.services.consume_stock_for_sale` / `restore_stock` (service call, recorded here when it ships)
 
 Each edge appears in **both** apps' §2 sections — the depended-on app records what would break, the depending app records why it needs it.

@@ -1,0 +1,85 @@
+"""Django admin registrations for the orders app (§13). Ledger-like rows are read-only."""
+
+from django.contrib import admin
+
+from orders.models import Cart, CartItem, Order, OrderCounter, OrderItem, OrderStatusLog, PaymentRecord
+
+
+class OrderItemInline(admin.TabularInline):
+    model = OrderItem
+    extra = 0
+    readonly_fields = [field.name for field in OrderItem._meta.fields]
+
+    def has_add_permission(self, request, obj=None) -> bool:
+        return False
+
+
+@admin.register(Order)
+class OrderAdmin(admin.ModelAdmin):
+    list_display = ("order_number", "customer", "status", "payment_status", "grand_total", "channel", "created_at")
+    search_fields = ("order_number", "customer__email", "customer__name")
+    list_filter = ("status", "payment_status", "channel")
+    readonly_fields = (
+        "order_number",
+        "customer",
+        "status",
+        "payment_status",
+        "subtotal",
+        "vat_amount",
+        "grand_total",
+        "shipping_address",
+        "billing_address",
+        "placed_by",
+        "delivered_at",
+        "closed_at",
+    )
+    inlines = [OrderItemInline]
+
+
+@admin.register(OrderStatusLog)
+class OrderStatusLogAdmin(admin.ModelAdmin):
+    list_display = ("order", "from_status", "to_status", "actor_type", "actor_label", "created_at")
+    search_fields = ("order__order_number",)
+    list_filter = ("to_status", "actor_type")
+    readonly_fields = [field.name for field in OrderStatusLog._meta.fields]
+
+    def has_add_permission(self, request) -> bool:
+        return False
+
+    def has_delete_permission(self, request, obj=None) -> bool:
+        return False
+
+
+@admin.register(PaymentRecord)
+class PaymentRecordAdmin(admin.ModelAdmin):
+    list_display = ("order", "amount", "method", "reference", "recorded_by", "created_at")
+    search_fields = ("order__order_number", "reference")
+    list_filter = ("method",)
+    readonly_fields = [field.name for field in PaymentRecord._meta.fields]
+
+    def has_add_permission(self, request) -> bool:
+        return False
+
+    def has_delete_permission(self, request, obj=None) -> bool:
+        return False
+
+
+@admin.register(Cart)
+class CartAdmin(admin.ModelAdmin):
+    list_display = ("customer", "updated_at")
+    search_fields = ("customer__email",)
+
+
+@admin.register(CartItem)
+class CartItemAdmin(admin.ModelAdmin):
+    list_display = ("cart", "variant", "quantity")
+    search_fields = ("cart__customer__email", "variant__sku")
+
+
+@admin.register(OrderCounter)
+class OrderCounterAdmin(admin.ModelAdmin):
+    list_display = ("year", "last_value")
+    readonly_fields = ("year", "last_value")
+
+    def has_add_permission(self, request) -> bool:
+        return False

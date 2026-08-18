@@ -19,6 +19,10 @@
       "display_name": "Inventory"
     },
     {
+      "app_key": "orders",
+      "display_name": "Orders"
+    },
+    {
       "app_key": "policy_engine",
       "display_name": "Core Policy Engine"
     }
@@ -53,6 +57,10 @@
       "display_name": "Customer Shopping"
     },
     {
+      "category_key": "order_fulfilment",
+      "display_name": "Order Fulfilment"
+    },
+    {
       "category_key": "policy_engine_administration",
       "display_name": "Policy Engine Administration"
     },
@@ -69,7 +77,7 @@
       "display_name": "Public Storefront"
     }
   ],
-  "endpoint_count": 110,
+  "endpoint_count": 125,
   "endpoints": [
     {
       "permission_key": "audit.event.facets",
@@ -2372,6 +2380,342 @@
           "dependency_type": "requires",
           "enforcement_mode": "strict",
           "reason": "Meaningful only for a caller who can already use inventory.product.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "orders.cart.read",
+      "app_key": "orders",
+      "model_key": "cart",
+      "endpoint_key": "cart-view",
+      "display_name": "My Cart",
+      "description": "The calling customer's cart with live prices and availability.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/orders/cart/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "customer_shopping",
+      "is_dependency_root": true,
+      "dependencies": []
+    },
+    {
+      "permission_key": "orders.cart_item.create",
+      "app_key": "orders",
+      "model_key": "cart_item",
+      "endpoint_key": "cart-item-add",
+      "display_name": "Add to Cart",
+      "description": "Adds an orderable variant (or sets its quantity, 1–20).",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/orders/cart/items/",
+      "operation_type": "create",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "customer_shopping",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "orders.cart.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use orders.cart.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "orders.cart_item.delete",
+      "app_key": "orders",
+      "model_key": "cart_item",
+      "endpoint_key": "cart-item-remove",
+      "display_name": "Remove from Cart",
+      "description": "Removes an own cart line.",
+      "http_method": "DELETE",
+      "route_pattern": "/api/v1/orders/cart/items/<pk>/",
+      "operation_type": "delete",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "customer_shopping",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "orders.cart.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use orders.cart.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "orders.cart_item.update",
+      "app_key": "orders",
+      "model_key": "cart_item",
+      "endpoint_key": "cart-item-update",
+      "display_name": "Update Cart Quantity",
+      "description": "Sets an own cart line's quantity.",
+      "http_method": "PATCH",
+      "route_pattern": "/api/v1/orders/cart/items/<pk>/",
+      "operation_type": "update",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "customer_shopping",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "orders.cart.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use orders.cart.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "orders.order.cancel",
+      "app_key": "orders",
+      "model_key": "order",
+      "endpoint_key": "my-order-cancel",
+      "display_name": "Cancel My Order",
+      "description": "Customer cancel while pending/confirmed; restores stock; logged.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/orders/mine/<pk>/cancel/",
+      "operation_type": "custom",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "customer_shopping",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "orders.order.read_own",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use orders.order.read_own."
+        }
+      ]
+    },
+    {
+      "permission_key": "orders.order.checkout",
+      "app_key": "orders",
+      "model_key": "order",
+      "endpoint_key": "checkout",
+      "display_name": "Checkout",
+      "description": "Turns the cart into an order: snapshots prices/address, consumes stock (oversell aborts), clears the cart, logs order_placed activity.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/orders/checkout/",
+      "operation_type": "create",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "customer_shopping",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "orders.cart.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use orders.cart.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "orders.order.list",
+      "app_key": "orders",
+      "model_key": "order",
+      "endpoint_key": "admin-list",
+      "display_name": "Order Queue (Admin)",
+      "description": "Paginated queue: ?status= tabs, ?payment_status=, search (?q=).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/orders/admin/",
+      "operation_type": "list",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "order_fulfilment",
+      "is_dependency_root": true,
+      "dependencies": []
+    },
+    {
+      "permission_key": "orders.order.list_own",
+      "app_key": "orders",
+      "model_key": "order",
+      "endpoint_key": "my-orders",
+      "display_name": "My Orders",
+      "description": "The calling customer's orders, paginated, newest first.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/orders/mine/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "customer_shopping",
+      "is_dependency_root": true,
+      "dependencies": []
+    },
+    {
+      "permission_key": "orders.order.place",
+      "app_key": "orders",
+      "model_key": "order",
+      "endpoint_key": "admin-place",
+      "display_name": "Place Order for Customer",
+      "description": "Staff-placed phone/walk-in order with an inline shipping address; audited.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/orders/admin/",
+      "operation_type": "create",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "order_fulfilment",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "orders.order.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use orders.order.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "orders.order.read",
+      "app_key": "orders",
+      "model_key": "order",
+      "endpoint_key": "admin-detail",
+      "display_name": "Order Detail (Admin)",
+      "description": "Full order: items, timeline, payments, staff internals.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/orders/admin/<pk>/",
+      "operation_type": "read",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "order_fulfilment",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "orders.order.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use orders.order.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "orders.order.read_own",
+      "app_key": "orders",
+      "model_key": "order",
+      "endpoint_key": "my-order-detail",
+      "display_name": "My Order Detail",
+      "description": "One own order: items, tracking timeline, payment summary.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/orders/mine/<pk>/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "customer_shopping",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "orders.order.list_own",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use orders.order.list_own."
+        }
+      ]
+    },
+    {
+      "permission_key": "orders.order.request_return",
+      "app_key": "orders",
+      "model_key": "order",
+      "endpoint_key": "my-order-return",
+      "display_name": "Request Return",
+      "description": "Customer return request while delivered; logged.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/orders/mine/<pk>/return/",
+      "operation_type": "custom",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "customer_shopping",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "orders.order.read_own",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use orders.order.read_own."
+        }
+      ]
+    },
+    {
+      "permission_key": "orders.order.set_fee",
+      "app_key": "orders",
+      "model_key": "order",
+      "endpoint_key": "admin-fee",
+      "display_name": "Set Delivery Fee",
+      "description": "Sets the delivery fee while pending/confirmed; recomputes the total; logged + audited.",
+      "http_method": "PATCH",
+      "route_pattern": "/api/v1/orders/admin/<pk>/",
+      "operation_type": "update",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "order_fulfilment",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "orders.order.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use orders.order.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "orders.order.transition",
+      "app_key": "orders",
+      "model_key": "order",
+      "endpoint_key": "admin-transition",
+      "display_name": "Transition Order",
+      "description": "Drives the status machine (whitelist-enforced): confirm/process/ship/deliver/cancel/return; cancelled and returned restore stock; logged + audited.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/orders/admin/<pk>/transition/",
+      "operation_type": "custom",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "order_fulfilment",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "orders.order.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use orders.order.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "orders.payment_record.create",
+      "app_key": "orders",
+      "model_key": "payment_record",
+      "endpoint_key": "admin-payment-record",
+      "display_name": "Record Payment Fact",
+      "description": "Appends a staff-entered payment fact (negative = refund); payment_status re-derives; audited.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/orders/admin/<pk>/payments/",
+      "operation_type": "create",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "order_fulfilment",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "orders.order.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use orders.order.read."
         }
       ]
     },

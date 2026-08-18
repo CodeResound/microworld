@@ -1,0 +1,82 @@
+"""Enums, error codes, the status machine, and limits for the orders app."""
+
+from decimal import Decimal
+
+from django.db import models
+
+
+class OrderStatus(models.TextChoices):
+    PENDING = "pending", "Pending"
+    CONFIRMED = "confirmed", "Confirmed"
+    PROCESSING = "processing", "Processing"
+    SHIPPED = "shipped", "Shipped"
+    DELIVERED = "delivered", "Delivered"
+    CANCELLED = "cancelled", "Cancelled"
+    RETURN_REQUESTED = "return_requested", "Return Requested"
+    RETURNED = "returned", "Returned"
+
+
+class PaymentStatus(models.TextChoices):
+    UNPAID = "unpaid", "Unpaid"
+    PARTIAL = "partial", "Partial"
+    PAID = "paid", "Paid"
+    REFUNDED = "refunded", "Refunded"
+
+
+class OrderChannel(models.TextChoices):
+    ONLINE = "online", "Online"
+    PHONE = "phone", "Phone"
+    WALK_IN = "walk_in", "Walk-in"
+
+
+class PaymentMethod(models.TextChoices):
+    CASH = "cash", "Cash"
+    BANK_TRANSFER = "bank_transfer", "Bank Transfer"
+    COD = "cod", "Cash on Delivery"
+    OTHER = "other", "Other"
+
+
+class LogActorType(models.TextChoices):
+    CUSTOMER = "customer", "Customer"
+    STAFF = "staff", "Staff"
+    SYSTEM = "system", "System"
+
+
+# The transition whitelist (DATA_CONTRACT §3). Key: from-status; value: map of
+# to-status → who may drive it ("customer" implies staff may too; "staff" is
+# staff-only). Placement itself creates the order at PENDING.
+STATUS_MACHINE: dict[str, dict[str, str]] = {
+    OrderStatus.PENDING: {OrderStatus.CONFIRMED: "staff", OrderStatus.CANCELLED: "customer"},
+    OrderStatus.CONFIRMED: {OrderStatus.PROCESSING: "staff", OrderStatus.CANCELLED: "customer"},
+    OrderStatus.PROCESSING: {OrderStatus.SHIPPED: "staff", OrderStatus.CANCELLED: "staff"},
+    OrderStatus.SHIPPED: {OrderStatus.DELIVERED: "staff"},
+    OrderStatus.DELIVERED: {OrderStatus.RETURN_REQUESTED: "customer"},
+    OrderStatus.RETURN_REQUESTED: {OrderStatus.RETURNED: "staff"},
+}
+
+# Statuses whose entry restores stock (compensating inventory movements).
+STOCK_RESTORING_STATUSES = (OrderStatus.CANCELLED, OrderStatus.RETURNED)
+
+
+class ErrorCode:
+    """`APP_RESOURCE_REASON` error codes for the orders app (§7)."""
+
+    CART_ITEM_UNAVAILABLE = "ORDERS_CART_ITEM_UNAVAILABLE"
+    CART_QUANTITY_INVALID = "ORDERS_CART_QUANTITY_INVALID"
+    CART_EMPTY = "ORDERS_CART_EMPTY"
+    CHECKOUT_ADDRESS_INVALID = "ORDERS_CHECKOUT_ADDRESS_INVALID"
+    CHECKOUT_STOCK_INSUFFICIENT = "ORDERS_CHECKOUT_STOCK_INSUFFICIENT"
+    CHECKOUT_PRICE_CHANGED = "ORDERS_CHECKOUT_PRICE_CHANGED"
+    ORDER_TRANSITION_INVALID = "ORDERS_ORDER_TRANSITION_INVALID"
+    ORDER_TRANSITION_FORBIDDEN = "ORDERS_ORDER_TRANSITION_FORBIDDEN"
+    ORDER_FEE_LOCKED = "ORDERS_ORDER_FEE_LOCKED"
+    PAYMENT_AMOUNT_INVALID = "ORDERS_PAYMENT_AMOUNT_INVALID"
+    PLACE_ITEMS_INVALID = "ORDERS_PLACE_ITEMS_INVALID"
+
+
+# VAT is presented, not accounted (DATA_CONTRACT Deliberate Deviations):
+# displayed prices are VAT-inclusive; the invoice line extracts 13/113.
+VAT_RATE = Decimal("0.13")
+
+CART_ITEM_MAX_QUANTITY = 20
+ORDER_NUMBER_PREFIX = "MW"

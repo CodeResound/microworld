@@ -70,6 +70,8 @@ Deviations from the legacy `customers` models (`LEGACY_ANALYSIS.md` §6), all de
 
 **Security Notes:** `password`, `failed_login_count`, `lockout_until` never serialized; admin reads exclude the hash structurally (explicit fields).
 
+**Cross-App Dependencies:** Inbound: `orders.Order.customer` (PROTECT — a customer with orders can never be hard-deleted) and `orders.Cart.customer` (OneToOne, CASCADE); the orders app also writes `order_placed` `ActivityEvent` rows through `services.log_activity` (see `orders/docs/DATA_CONTRACT.md`).
+
 ---
 
 ## 2. CustomerSession

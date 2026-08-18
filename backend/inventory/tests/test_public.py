@@ -167,9 +167,7 @@ class PublicStorefrontTests(APITestCase):
         self.client.credentials()
 
     def test_public_detail_includes_seo_fields(self) -> None:
-        response = self.client.get(
-            reverse("v1:inventory:public-product-detail", args=["zephyrus-g14"])
-        )
+        response = self.client.get(reverse("v1:inventory:public-product-detail", args=["zephyrus-g14"]))
         self.assertIn("meta_title", response.data["data"])
         self.assertIn("meta_description", response.data["data"])
 

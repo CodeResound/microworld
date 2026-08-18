@@ -252,7 +252,7 @@ Deviations from the legacy schema (`LEGACY_ANALYSIS.md` §6), all deliberate:
 { "id": "…", "name": "MacBook Air M3", "slug": "macbook-air-m3", "brand": "…", "category": "…", "status": "published", "is_featured": true, "tags": ["apple", "ultrabook"], "release_year": 2024 }
 ```
 
-**Cross-App Dependencies:** `authenticate.User` (`created_by`, SET_NULL). Inbound: `customers.WishlistItem` (CASCADE), `customers.Review` (PROTECT — a product with reviews cannot be hard-deleted), `customers.ActivityEvent` (SET_NULL) all reference `Product` (see `customers/docs/DATA_CONTRACT.md`). `orders.OrderItem` will PROTECT-reference `ProductVariant` (recorded in the orders contract when it ships).
+**Cross-App Dependencies:** `authenticate.User` (`created_by`, SET_NULL). Inbound: `customers.WishlistItem` (CASCADE), `customers.Review` (PROTECT — a product with reviews cannot be hard-deleted), `customers.ActivityEvent` (SET_NULL) all reference `Product` (see `customers/docs/DATA_CONTRACT.md`). `orders.OrderItem` PROTECT-references `ProductVariant` and `orders.CartItem` CASCADE-references it; the `orders` app is also the sole writer of `sale`/`cancellation_return` `StockMovement` rows (through this app's services — see `orders/docs/DATA_CONTRACT.md`).
 
 ---
 
