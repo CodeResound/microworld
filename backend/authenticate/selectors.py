@@ -11,11 +11,15 @@ from authenticate.managers import UserManager
 from authenticate.models import AuthEvent, AuthSession, User
 
 # Which authority tier each actor tier may manage (concept hierarchy):
-# superadmin manages admins; admin manages staff; staff manage none.
+# superadmin manages admins; an admin manages no one.
+#
+# The ladder is deliberately one tier deep, and removing the staff tier on
+# 2026-08-18 collapsed all account provisioning onto superadmin. That is the
+# intended posture, not a gap: the store owner holds superadmin and issues an
+# admin login per person, so no admin can create, block, or reset another.
 _MANAGED_TIER: dict[str, str | None] = {
     AuthorityType.SUPERADMIN: AuthorityType.ADMIN,
-    AuthorityType.ADMIN: AuthorityType.STAFF,
-    AuthorityType.STAFF: None,
+    AuthorityType.ADMIN: None,
 }
 
 

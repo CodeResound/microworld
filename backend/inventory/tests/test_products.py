@@ -22,7 +22,6 @@ from inventory.tests.factories import make_product, make_taxonomy, make_user, to
 class ProductAdminEndpointTests(APITestCase):
     def setUp(self) -> None:
         self.admin = make_user("adminp", AuthorityType.ADMIN)
-        self.staff = make_user("staffp", AuthorityType.STAFF)
         self.taxonomy = make_taxonomy()
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token_for(self.admin)}")
 
@@ -90,10 +89,19 @@ class ProductAdminEndpointTests(APITestCase):
         response = self.client.get(reverse("v1:inventory:product-list"), {"q": "zephyrus"})
         self.assertEqual(response.data["meta"]["count"], 1)
 
-    def test_staff_tier_forbidden(self) -> None:
-        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token_for(self.staff)}")
-        response = self.client.get(reverse("v1:inventory:product-list"))
-        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+    def test_admin_surface_rejects_anonymous_and_admits_admin(self) -> None:
+        """The staff tier was removed on 2026-08-18, so no authenticated authority is
+        refused here any more — this asserts the two facts that remain: an
+        anonymous caller is rejected, and an admin gets through. The tier that
+        used to fail this gate is the one the store actually employs.
+        """
+        self.client.credentials()
+        anonymous = self.client.get(reverse("v1:inventory:product-list"))
+        self.assertEqual(anonymous.status_code, status.HTTP_401_UNAUTHORIZED)
+
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token_for(self.admin)}")
+        allowed = self.client.get(reverse("v1:inventory:product-list"))
+        self.assertEqual(allowed.status_code, status.HTTP_200_OK)
 
     def test_publish_blocked_without_variant_and_image(self) -> None:
         product = create_product(

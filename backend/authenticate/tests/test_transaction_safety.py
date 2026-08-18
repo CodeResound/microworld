@@ -70,8 +70,11 @@ class CentralAuditEmitSavepointTests(TestCase):
 
     def setUp(self) -> None:
         self.superadmin = make("root", AuthorityType.SUPERADMIN)
-        self.admin = make("adminx", AuthorityType.ADMIN)
-        self.staff = make("staff1", AuthorityType.STAFF)
+        # The acting authority is superadmin: since the staff tier was removed an
+        # admin manages no one, so an admin actor would be refused before the
+        # audit-emit path these tests exist to exercise was ever reached.
+        self.admin = self.superadmin
+        self.staff = make("adminx", AuthorityType.ADMIN)
 
     def test_a_failed_statement_poisons_an_unsavepointed_transaction(self) -> None:
         """Control: the abort semantics this whole class depends on are live here.
@@ -106,13 +109,13 @@ class CentralAuditEmitSavepointTests(TestCase):
         with self._with_failing_audit():
             user, temp_password = services.create_managed_account(
                 actor=self.admin,
-                username="newstaff",
-                authority_type=AuthorityType.STAFF,
+                username="newadmin",
+                authority_type=AuthorityType.ADMIN,
             )
 
         self.assertIsNotNone(temp_password)
-        self.assertTrue(User.objects.filter(username="newstaff").exists())
-        self.assertEqual(User.objects.get(pk=user.pk).authority_type, AuthorityType.STAFF)
+        self.assertTrue(User.objects.filter(username="newadmin").exists())
+        self.assertEqual(User.objects.get(pk=user.pk).authority_type, AuthorityType.ADMIN)
 
     def test_update_managed_account_commits(self) -> None:
         with self._with_failing_audit():
@@ -187,7 +190,7 @@ class ConcurrentRefreshRotationTests(TransactionTestCase):
             return cursor.fetchone()[0]
 
     def test_second_concurrent_refresh_waits_and_is_refused_as_reuse(self) -> None:
-        user = make("racer", AuthorityType.STAFF)
+        user = make("racer", AuthorityType.ADMIN)
         _, raw = services.issue_session(user=user, device_id="dev-race")
 
         holder_has_lock = threading.Event()

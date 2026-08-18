@@ -53,14 +53,14 @@ def login_verified(client: Client, user: User) -> None:
 class AdminPrivilegeEscalationTests(TestCase):
     def setUp(self):
         self.superadmin = make("adm_super", AuthorityType.SUPERADMIN)
-        self.victim = make("adm_victim", AuthorityType.STAFF)
+        self.victim = make("adm_victim", AuthorityType.ADMIN)
         self.client_ = Client()
         login_verified(self.client_, self.superadmin)
 
     def _post_user_change(self, **overrides):
         data = {
             "username": self.victim.username,
-            "authority_type": AuthorityType.STAFF,
+            "authority_type": AuthorityType.ADMIN,
             "display_name": "Victim",
             "full_name": "",
             "email": "",
@@ -74,14 +74,24 @@ class AdminPrivilegeEscalationTests(TestCase):
         self._post_user_change(authority_type=AuthorityType.SUPERADMIN)
 
         self.victim.refresh_from_db()
-        self.assertEqual(self.victim.authority_type, AuthorityType.STAFF)
+        self.assertEqual(self.victim.authority_type, AuthorityType.ADMIN)
 
-    def test_superuser_and_staff_flags_cannot_be_granted_through_the_admin(self):
+    def test_superuser_and_staff_flags_cannot_be_changed_through_the_admin(self):
+        """`is_superuser` is the escalation that matters; `is_staff` is now universal.
+
+        This victim was a Staff before 2026-08-18 and carried `is_staff=False`,
+        so the flag was a real privilege to grant. Removing the tier made
+        `is_staff` unconditionally True for every account, leaving it with only
+        its Django meaning. What the form must still never do is grant
+        `is_superuser` — so that is asserted as False, and `is_staff` is asserted
+        *unchanged* rather than absent.
+        """
+        before = self.victim.is_staff
         self._post_user_change(is_superuser="on", is_staff="on")
 
         self.victim.refresh_from_db()
         self.assertFalse(self.victim.is_superuser)
-        self.assertFalse(self.victim.is_staff)
+        self.assertEqual(self.victim.is_staff, before)
 
     def test_a_blocked_account_cannot_be_reactivated_through_the_admin(self):
         """The divergence case: is_active and blocked_at must not disagree."""
@@ -112,7 +122,7 @@ class AdminPrivilegeEscalationTests(TestCase):
 class AdminSecurityStateTests(TestCase):
     def setUp(self):
         self.superadmin = make("adm_super2", AuthorityType.SUPERADMIN)
-        self.victim = make("adm_victim2", AuthorityType.STAFF)
+        self.victim = make("adm_victim2", AuthorityType.ADMIN)
         self.client_ = Client()
         login_verified(self.client_, self.superadmin)
 

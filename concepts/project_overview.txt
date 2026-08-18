@@ -63,15 +63,19 @@ Two portals, two user populations.
 
 Admin portal (staff — provisioned accounts, no self-signup):
 
-- Superadmin — the platform authority. Manages staff accounts, sessions, and
-  MFA; reads the audit log and the policy registry. Does not participate in
-  day-to-day store operations (same posture as the authenticate concept).
-- Admin — the store manager. Full authority over catalogue, stock, orders,
-  customers, reviews moderation, and the company profile; manages Staff
-  accounts.
-- Staff — store staff. Day-to-day operations: catalogue upkeep, stock
-  movements, order processing. No account management. Exact per-app limits are
-  defined in each app's concept/docs as it ships.
+- Superadmin — the platform authority, held by the store owner. Manages every
+  admin account, session, and MFA reset; reads the audit log and the policy
+  registry. Does not participate in day-to-day store operations (same posture
+  as the authenticate concept).
+- Admin — everyone who works in the store, one login each. Full authority over
+  catalogue, stock, orders, customers, review moderation, and the company
+  profile. Manages no accounts, deletes no structural catalogue records, and
+  triggers no database backup — those stay with the Superadmin.
+
+A third tier, Staff, existed until 2026-08-18 and was removed: it was gated on
+Django's is_staff flag, which was False for exactly that tier, so the tier the
+store actually employs could reach nothing. One login per person is what keeps
+the audit log able to answer "who did this".
 
 Public storefront (customers):
 
@@ -88,7 +92,7 @@ Core domains
 Platform (already live):
 
 - authenticate — staff identity: session-bound JWT, device sessions, TOTP MFA,
-  the superadmin/admin/staff hierarchy. (concepts/authenticate.txt)
+  the superadmin/admin hierarchy. (concepts/authenticate.txt)
 - audit — the append-only cross-app activity history; every consequential
   staff action lands here. (concepts/audit.txt)
 - core.policy_engine — the endpoint/permission registry every app registers

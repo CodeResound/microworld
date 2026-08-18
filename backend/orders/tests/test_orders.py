@@ -357,12 +357,16 @@ class OwnershipAndAdminTests(OrdersBase):
         self.assertEqual(response.data["data"]["channel"], "phone")
         self.assertEqual(response.data["data"]["placed_by_username"], "adminf")
 
-    def test_staff_tier_forbidden_on_admin(self) -> None:
-        staff_tier = make_staff_user("stafff", AuthorityType.STAFF)
-        client = self.client_class()
-        client.credentials(HTTP_AUTHORIZATION=f"Bearer {staff_token(staff_tier)}")
-        response = client.get(reverse("v1:orders:admin-list"))
-        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+    def test_admin_surface_rejects_anonymous_and_admits_admin(self) -> None:
+        """The staff tier was removed on 2026-08-18, so no authenticated authority is
+        refused here any more — this asserts the two facts that remain: an
+        anonymous caller is rejected, and an admin gets through. The tier that
+        used to fail this gate is the one the store actually employs.
+        """
+        anonymous = self.client_class().get(reverse("v1:orders:admin-list"))
+        self.assertEqual(anonymous.status_code, status.HTTP_401_UNAUTHORIZED)
+        allowed = self.client_s.get(reverse("v1:orders:admin-list"))
+        self.assertEqual(allowed.status_code, status.HTTP_200_OK)
 
     def test_audit_events_for_staff_actions(self) -> None:
         from audit.models import AuditEvent

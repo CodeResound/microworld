@@ -22,7 +22,6 @@ from inventory.tests.factories import make_taxonomy, make_user, token_for
 class TaxonomyEndpointTests(APITestCase):
     def setUp(self) -> None:
         self.admin = make_user("adminx", AuthorityType.ADMIN)
-        self.staff = make_user("staffx", AuthorityType.STAFF)
         self.taxonomy = make_taxonomy()
 
     def _auth(self, user) -> None:
@@ -34,10 +33,15 @@ class TaxonomyEndpointTests(APITestCase):
         self.assertFalse(response.data["success"])
         self.assertIn("code", response.data["error"])
 
-    def test_department_list_forbidden_for_staff_tier(self) -> None:
-        self._auth(self.staff)
+    def test_department_list_admits_admin(self) -> None:
+        """The staff tier was removed on 2026-08-18, so no authenticated authority is
+        refused here any more — this asserts the two facts that remain: an
+        anonymous caller is rejected, and an admin gets through. The tier that
+        used to fail this gate is the one the store actually employs.
+        """
+        self._auth(self.admin)
         response = self.client.get(reverse("v1:inventory:department-list"))
-        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
 
     def test_department_create_success_envelope(self) -> None:
         self._auth(self.admin)

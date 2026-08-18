@@ -158,14 +158,18 @@ change revoke access immediately regardless of token lifetime.
 **Getting a token today.** Create the initial superadmin with
 `python backend/manage.py bootstrap_superadmin --username <name>`, then `POST /api/v1/auth/login/`.
 
-**Authority tiers.** Staff accounts carry one of three tiers: `superadmin` (platform authority —
-manages admin accounts and sessions), `admin` (store manager), `staff` (store staff). What each tier
-may reach is defined per app; do not assume a higher tier inherits a lower tier's access.
+**Authority tiers.** Staff accounts carry one of two tiers: `superadmin` (the store owner — the
+platform authority, and the only tier that manages accounts and sessions) and `admin` (everyone who
+works in the store, one login each). A third tier, `staff`, was removed on 2026-08-18; `audit`
+events may still carry `actor_type: "staff"` from before that date. An admin reaches everything an
+admin-portal client needs; what it cannot reach is account management (403). Do not assume a higher
+tier inherits a lower tier's access.
 
 **Authorization today.** `authenticate`'s own protected endpoints (`logout`, `me`, `password/change`)
 are authenticated self-service (any signed-in user, acting on their own account). `core.policy_engine`
-and `audit` use the interim check: authenticated **and** `is_staff`. There is no role- or
-permission-key-based enforcement in the request path yet — the Core Policy Engine *describes* the
+and `audit` use the interim check: authenticated **and** `is_staff` — which since the tier removal
+is true for every account, so it is effectively "any signed-in staff-surface user". There is no role-
+or permission-key-based enforcement in the request path yet — the Core Policy Engine *describes* the
 permission surface but does not yet gate requests with it (`CLAUDE.md` §9).
 
 Every endpoint denies by default. Any public endpoint is explicitly marked as such in its app's `INTEGRATION.md`.
@@ -180,7 +184,7 @@ Project defaults: 100 requests/hour for anonymous callers, 1000/hour for authent
 
 | App | Base path | Purpose | Contract |
 |-----|-----------|---------|----------|
-| `authenticate` | `/api/v1/auth/` | Platform identity: username/password login (+ TOTP MFA), session-bound JWT, revocable device sessions (max 3), forced first-login password change, and staff account + session management (one-tier hierarchy: superadmin manages admins, admin manages staff) | `authenticate/docs/INTEGRATION.md` |
+| `authenticate` | `/api/v1/auth/` | Platform identity: username/password login (+ TOTP MFA), session-bound JWT, revocable device sessions (max 3), forced first-login password change, and staff account + session management (one-tier hierarchy: superadmin manages admins; an admin manages no one) | `authenticate/docs/INTEGRATION.md` |
 | `audit` | `/api/v1/audit/` | Central, immutable, cross-app activity/change history. Read-only over HTTP (staff); populated by other apps via an internal service call | `audit/docs/INTEGRATION.md` |
 | `core.policy_engine` | `/api/v1/policy/` | Read-only registry of every endpoint in this backend: permission keys, risk levels, dependency edges, version history, change log | `core/policy_engine/docs/INTEGRATION.md` |
 | `company` | `/api/v1/company/` | The store's own face: the enforced-singleton profile (identity, contacts, map pin, logos/hero) and weekly business hours with `is_open_now` derived in NPT. Public read (about/contact/footer + media streaming); Admin write, audited | `company/docs/INTEGRATION.md` |

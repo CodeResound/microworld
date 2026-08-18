@@ -51,21 +51,30 @@ class TestAccountCreate(APITestCase):
         self.assertEqual(created.authority_type, AuthorityType.ADMIN)
         self.assertTrue(created.security_state.must_change_password)
 
-    def test_admin_creates_staff(self) -> None:
-        self._as(self.admin)
-        resp = self.client.post(self.url, {"username": "lm1", "authority_type": "staff"}, format="json")
-        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+    def test_admin_creates_nobody(self) -> None:
+        """Removing the staff tier left `admin` managing no one.
 
-    def test_admin_cannot_create_admin(self) -> None:
+        Provisioning collapses onto superadmin by design: the owner holds
+        superadmin and issues an admin login per person, so no admin can create
+        a colleague. Refusal is a 403 from the view's authority check, which
+        runs before serialization — the caller never learns the field shape of
+        an endpoint they may not use.
+        """
         self._as(self.admin)
-        resp = self.client.post(self.url, {"username": "lm2", "authority_type": "admin"}, format="json")
+        resp = self.client.post(self.url, {"username": "adm1", "authority_type": "admin"}, format="json")
         self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
-        self.assertEqual(resp.data["error"]["code"], ErrorCode.INVALID_AUTHORITY)
+        self.assertFalse(User.objects.filter(username="adm1").exists())
 
-    def test_superadmin_cannot_create_staff(self) -> None:
+    def test_staff_is_no_longer_an_accepted_authority(self) -> None:
+        """`staff` was removed from the enum, so the value is now a 400, not a 403.
+
+        The distinction matters: 403 would imply the tier exists and is barred,
+        400 says correctly that no such authority exists at all.
+        """
         self._as(self.superadmin)
-        resp = self.client.post(self.url, {"username": "lm3", "authority_type": "staff"}, format="json")
-        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+        resp = self.client.post(self.url, {"username": "adm3", "authority_type": "staff"}, format="json")
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("authority_type", resp.data["error"]["details"])
 
     def test_username_taken(self) -> None:
         self._as(self.superadmin)
@@ -74,40 +83,39 @@ class TestAccountCreate(APITestCase):
         self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
         self.assertEqual(resp.data["error"]["code"], ErrorCode.USERNAME_TAKEN)
 
-    def test_staff_is_refused_the_account_list(self) -> None:
+    def test_admin_is_refused_the_account_list(self) -> None:
         """An authority that manages nobody is denied, not handed an empty page.
 
-        This previously asserted `200 []`, which a Staff holds no
-        authority to receive: `get_manageable_users` returns `none()` for them,
-        so the endpoint answered success for a request it should refuse. Nothing
-        leaked — the queryset really was empty — but it was the one route in this
-        app whose denial was indistinguishable from a permitted empty result,
-        and a client could not tell the two apart.
+        This previously asserted `200 []`, which an actor managing no one holds
+        no authority to receive: `get_manageable_users` returns `none()` for
+        them, so the endpoint answered success for a request it should refuse.
+        Nothing leaked — the queryset really was empty — but it was the one route
+        in this app whose denial was indistinguishable from a permitted empty
+        result, and a client could not tell the two apart. Since the staff tier
+        was removed, this is the path every admin takes.
         """
-        lm = make("lm", AuthorityType.STAFF)
-        self._as(lm)
+        self._as(self.admin)
         resp = self.client.get(self.url)
         self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
 
-    def test_staff_is_refused_before_field_validation(self) -> None:
+    def test_admin_is_refused_before_field_validation(self) -> None:
         """Denial must not describe the endpoint it is refusing.
 
-        Posting garbage as a Staff used to return 400 with the serializer's
-        field errors — enumerating the shape of an endpoint the caller may not
-        use — because validation ran before the authority check.
+        Posting garbage used to return 400 with the serializer's field errors —
+        enumerating the shape of an endpoint the caller may not use — because
+        validation ran before the authority check.
         """
-        lm = make("lm2", AuthorityType.STAFF)
-        self._as(lm)
+        self._as(self.admin)
         resp = self.client.post(self.url, {}, format="json")
         self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
 
 
 class TestAccountManagement(APITestCase):
     def setUp(self) -> None:
-        self.admin = make("adminx", AuthorityType.ADMIN)
-        self.lm = make("leadmgr", AuthorityType.STAFF)
-        self.other_admin = make("admin2", AuthorityType.ADMIN)
-        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token_for(self.admin)}")
+        self.superadmin = make("root", AuthorityType.SUPERADMIN)
+        self.lm = make("storeadmin", AuthorityType.ADMIN)
+        self.other_superadmin = make("root2", AuthorityType.SUPERADMIN)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token_for(self.superadmin)}")
 
     def _url(self, name: str, user: User) -> str:
         return reverse(f"v1:auth:{name}", args=[user.id])
@@ -115,11 +123,12 @@ class TestAccountManagement(APITestCase):
     def test_read_managed_account(self) -> None:
         resp = self.client.get(self._url("user-detail", self.lm))
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
-        self.assertEqual(resp.data["data"]["username"], "leadmgr")
+        self.assertEqual(resp.data["data"]["username"], "storeadmin")
 
     def test_out_of_tier_is_404(self) -> None:
-        # admin cannot manage another admin
-        resp = self.client.get(self._url("user-detail", self.other_admin))
+        # nobody manages a superadmin through the API — recovery is the
+        # deployment commands, not an endpoint
+        resp = self.client.get(self._url("user-detail", self.other_superadmin))
         self.assertEqual(resp.status_code, status.HTTP_404_NOT_FOUND)
         self.assertEqual(resp.data["error"]["code"], ErrorCode.USER_NOT_FOUND)
 
@@ -138,7 +147,7 @@ class TestAccountManagement(APITestCase):
         self.assertEqual(AuthSession.objects.filter(user=self.lm, is_active=True).count(), 0)
 
     def test_restore(self) -> None:
-        services.block_account(actor=self.admin, target=self.lm)
+        services.block_account(actor=self.superadmin, target=self.lm)
         resp = self.client.post(self._url("user-restore", self.lm))
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.lm.refresh_from_db()
@@ -212,7 +221,7 @@ class TestAccountListQueryCount(APITestCase):
 
 class TestOwnSessions(APITestCase):
     def setUp(self) -> None:
-        self.user = make("leadmgr", AuthorityType.STAFF)
+        self.user = make("storeadmin", AuthorityType.ADMIN)
         self.session, _ = services.issue_session(user=self.user, device_id="current")
         self.access = services.build_access_token(self.user, self.session, must_change_password=False)
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {self.access}")
@@ -231,7 +240,7 @@ class TestOwnSessions(APITestCase):
         self.assertTrue(self.session.is_active)  # current survived
 
     def test_revoke_foreign_session_404(self) -> None:
-        other_user = make("someone", AuthorityType.STAFF)
+        other_user = make("someone", AuthorityType.ADMIN)
         foreign, _ = services.issue_session(user=other_user, device_id="x")
         resp = self.client.post(reverse("v1:auth:session-revoke"), {"session_id": str(foreign.id)}, format="json")
         self.assertEqual(resp.status_code, status.HTTP_404_NOT_FOUND)

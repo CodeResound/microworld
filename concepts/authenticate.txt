@@ -23,7 +23,7 @@ a user may access. Those rules remain with the relevant operational domains.
 
 ## Authority structure
 
-Microworld has two operational actor types and one platform authority.
+Microworld has one operational actor type and one platform authority.
 
 Superadmin
 
@@ -44,29 +44,39 @@ The Superadmin should not automatically participate in normal store
 operations. It should not manage products, orders, customers, company data,
 or other business records unless it separately holds an ordinary Admin account.
 
-This preserves Microworld's two operational actor types: Admin and Staff.
+This leaves Microworld with one operational actor type: Admin.
+
+REVISION 2026-08-18. There were two, Admin and Staff, and the Staff tier was
+removed. The reason was concrete: every protected endpoint gated on Django's
+is_staff flag, which the account manager set False for exactly the Staff tier —
+so the tier the store actually employs was the one tier that could reach
+nothing. Rather than build a permission engine to repair a distinction the store
+did not need, the distinction went. The owner holds Superadmin; everyone who
+works in the store holds Admin, with their own login each.
 
 Admin
 
-An Admin manages normal Microworld operations and Staff accounts.
+An Admin runs the store. Catalogue, stock, orders, customers, review
+moderation, company profile — everything the admin portal exists to do.
 
-An Admin may:
+An Admin may NOT:
 
-* Create Staff accounts
-* Edit permitted Staff account information
-* Block or restore Staff accounts
-* Reset a Staff member's password
-* Reset a Staff member's authenticator configuration
-* Revoke one or all Staff sessions
+* Create, edit, block, reset, or revoke any account, including another Admin's
+  or their own. All account management belongs to the Superadmin.
+* Delete structural catalogue records — department, category, brand, product
+  type, attribute, attribute value, product, variant. (Deleting a product image
+  or unlinking a related product stays with the Admin: that is routine upkeep.)
+* Trigger a database backup.
+* Delete audit log entries — but nobody can, including the Superadmin. The log
+  is append-only and refuses deletion at the model and queryset level.
 
-An Admin cannot create, edit, block, reset, or revoke a Superadmin account.
+An Admin can manage their own password and optional MFA configuration but
+cannot change their own username, authority type, or account status.
 
-Staff
-
-A Staff is an operational staff user.
-
-A Staff can manage their own password and optional MFA configuration but
-cannot change their username, actor type, branch authority, or account status.
+Why provisioning sits entirely with the Superadmin: one login per person is
+what makes the audit log worth keeping. If Admins could issue each other
+accounts, or share one, "who cancelled this order" stops being answerable —
+which is the single question the log exists for.
 
 ## Permanent username
 
@@ -119,7 +129,7 @@ The account hierarchy is:
 
 * A bootstrap command creates the initial Superadmin
 * A Superadmin creates Admin accounts
-* An Admin creates Staff accounts
+* An Admin creates no accounts at all (revised 2026-08-18)
 
 The creator assigns a temporary password when creating the account.
 
@@ -145,7 +155,7 @@ password.
 Administrative reset authority follows the account hierarchy:
 
 * Superadmin resets Admin passwords
-* Admin resets Staff passwords
+* An Admin resets nobody's password but their own (revised 2026-08-18)
 * Superadmin recovery uses a protected deployment command
 
 After an administrative password reset:
@@ -175,7 +185,6 @@ short-lived codes from a per-account shared secret and time interval.
 
 Recommended policy:
 
-* MFA is optional for Staff members
 * MFA is optional but strongly recommended for Admins
 * MFA should be mandatory for Superadmin accounts
 * MFA is checked for every new login session
@@ -185,7 +194,7 @@ Because recovery codes are not planned, administrative MFA reset follows the
 same hierarchy as password reset:
 
 * Superadmin resets Admin MFA
-* Admin resets Staff MFA
+* An Admin resets nobody's MFA but their own (revised 2026-08-18)
 * Superadmin MFA recovery requires the deployment-level management command
 
 MFA secrets must be encrypted or otherwise strongly protected at rest. They
@@ -342,7 +351,7 @@ A user should be able to view their active sessions and revoke selected sessions
 Authority follows the account hierarchy:
 
 * Superadmin can revoke Admin sessions
-* Admin can revoke Staff sessions
+* Admin can revoke only their own sessions (revised 2026-08-18)
 * Every user can revoke their own sessions
 * Blocking an account revokes all of its sessions
 * Password reset revokes all of its sessions
@@ -444,7 +453,7 @@ support, so it should be aligned with these decisions.
 * Username cannot be changed
 * One person may have accounts in different Microworld installations
 * Superadmin manages Admin accounts
-* Admin manages Staff accounts
+* Admin manages no accounts (revised 2026-08-18; the Staff tier was removed)
 * Superadmin is provisioned outside the normal application interface
 * There is no public registration
 * There is no email invitation flow
@@ -456,7 +465,7 @@ support, so it should be aligned with these decisions.
 * Authenticator-based TOTP MFA is supported
 * Users can view and revoke active sessions
 * Superadmin can revoke Admin sessions
-* Admin can revoke Staff sessions
+* Admin can revoke only their own sessions (revised 2026-08-18)
 * Accounts are blocked rather than deleted
 * Login requires a client-supplied device identifier
 * One active session per device; at most three active devices per user

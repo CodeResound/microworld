@@ -139,7 +139,7 @@ TOTP-based multi-factor auth via `django-otp` (`TOTPDevice`). No recovery/backup
 
 ## 4. Account management
 
-Cross-user account administration. Authorized by an inline authority hierarchy (superadmin→admin, admin→staff member); see `SECURITY.md` §10. A target outside the caller's managed tier returns `AUTH_USER_NOT_FOUND` (404, enumeration-safe). `list` and `events` are paginated (`?page=`, `?page_size=`, default 20 / max 100).
+Cross-user account administration. Authorized by an inline authority hierarchy — superadmin→admin is the only rung, and an admin manages no one (403 `PERMISSION_DENIED` before field validation); see `SECURITY.md` §10. A target outside the caller's managed tier returns `AUTH_USER_NOT_FOUND` (404, enumeration-safe). `list` and `events` are paginated (`?page=`, `?page_size=`, default 20 / max 100).
 
 ### 4.1 List / create accounts — `GET|POST /api/v1/auth/users/`
 

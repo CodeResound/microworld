@@ -233,14 +233,16 @@ class AdminOversightTests(SelfServiceBase):
         self.assertIn("customer_blocked", actions)
         self.assertIn("customer_restored", actions)
 
-    def test_staff_tier_forbidden(self) -> None:
-        from inventory.tests.factories import token_for as staff_token
-
-        staff_tier = make_staff_user("staffz", AuthorityType.STAFF)
-        client = self.client_class()
-        client.credentials(HTTP_AUTHORIZATION=f"Bearer {staff_token(staff_tier)}")
-        response = client.get(reverse("v1:customers:admin-list"))
-        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+    def test_admin_surface_rejects_anonymous_and_admits_admin(self) -> None:
+        """The staff tier was removed on 2026-08-18, so no authenticated authority is
+        refused here any more — this asserts the two facts that remain: an
+        anonymous caller is rejected, and an admin gets through. The tier that
+        used to fail this gate is the one the store actually employs.
+        """
+        anonymous = self.client_class().get(reverse("v1:customers:admin-list"))
+        self.assertEqual(anonymous.status_code, status.HTTP_401_UNAUTHORIZED)
+        allowed = self.client_staff.get(reverse("v1:customers:admin-list"))
+        self.assertEqual(allowed.status_code, status.HTTP_200_OK)
 
     def test_admin_activity_timeline(self) -> None:
         self.client_c.post(

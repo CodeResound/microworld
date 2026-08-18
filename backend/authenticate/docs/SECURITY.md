@@ -127,8 +127,13 @@ hierarchy enforced in the service layer (there is NO permission-key engine in th
 request path yet — that remains a separate, separately-approved effort per `CLAUDE.md`
 §9):
 
-- Superadmin manages **admins**; admin manages **staff members**; a staff member manages
-  no one. Nobody manages a superadmin via the API (recovery is the deployment commands).
+- Superadmin manages **admins**; an admin manages no one. Nobody manages a superadmin
+  via the API (recovery is the deployment commands).
+- **All account provisioning therefore sits with superadmin.** That is the intended posture
+  after the `staff` tier was removed on 2026-08-18, not a gap: the store owner holds
+  superadmin and issues one admin login per person, so no admin can create, block, or
+  password-reset a colleague — and no shared login exists for the audit log to attribute
+  an action to the wrong person.
 - The managed target is resolved through `get_managed_target`, which returns the account
   only if it is in the caller's single managed tier. A target outside that tier — or a
   non-existent one — yields the **same** `AUTH_USER_NOT_FOUND` (404), so an actor cannot

@@ -10,7 +10,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 
 ## Flow: Sign in and load the current user
 
-- **Actor:** Any staff user (Superadmin / Admin / Staff)
+- **Actor:** Any staff-surface user (Superadmin / Admin — the `staff` tier was removed 2026-08-18)
 - **Goal:** Authenticate on a device and obtain the session needed to use the app.
 - **Entry point:** Login screen
 
@@ -109,7 +109,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 
 ## Flow: Provision a subordinate account
 
-- **Actor:** Superadmin (creates admins) or Admin (creates staff members)
+- **Actor:** Superadmin only (creates admins). An Admin manages no accounts and receives 403 from every endpoint in this flow, so an admin session should not render it.
 - **Goal:** Create the next-tier account and hand off a temporary password.
 - **Entry point:** Account management screen
 

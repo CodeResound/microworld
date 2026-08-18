@@ -52,14 +52,16 @@ class CompanyTests(APITestCase):
         self.assertEqual(response.data["data"]["name"], "Microworld Nepal")
         self.assertEqual(response.data["data"]["pan_number"], "601234567")
 
-    def test_profile_update_requires_staff(self) -> None:
-        response = self.client.patch(reverse("v1:company:admin-profile"), {"name": "X"})
-        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
-        staff_tier = make_user("staffg", AuthorityType.STAFF)
-        client = self.client_class()
-        client.credentials(HTTP_AUTHORIZATION=f"Bearer {token_for(staff_tier)}")
-        response = client.patch(reverse("v1:company:admin-profile"), {"name": "X"})
-        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+    def test_profile_update_rejects_anonymous_and_admits_admin(self) -> None:
+        """The staff tier was removed on 2026-08-18, so no authenticated authority is
+        refused here any more — this asserts the two facts that remain: an
+        anonymous caller is rejected, and an admin gets through. The tier that
+        used to fail this gate is the one the store actually employs.
+        """
+        anonymous = self.client.patch(reverse("v1:company:admin-profile"), {"name": "X"})
+        self.assertEqual(anonymous.status_code, status.HTTP_401_UNAUTHORIZED)
+        allowed = self.client_s.patch(reverse("v1:company:admin-profile"), {"name": "X"})
+        self.assertEqual(allowed.status_code, status.HTTP_200_OK)
 
     def test_hours_set_and_public_open_now(self) -> None:
         response = self.client_s.put(reverse("v1:company:admin-hours"), _week(), format="json")

@@ -18,7 +18,7 @@ from authenticate.selectors import has_confirmed_mfa
 STRONG_PW = "Str0ng-Passphrase-17"
 
 
-def make_user(username: str = "leadmgr", authority: str = AuthorityType.STAFF) -> User:
+def make_user(username: str = "storeadmin", authority: str = AuthorityType.ADMIN) -> User:
     return services.create_account(
         username=username,
         password=STRONG_PW,
@@ -92,7 +92,7 @@ class TestMfaLogin(APITestCase):
         self.url = reverse("v1:auth:login")
 
     def _login(self, **extra: object) -> object:
-        payload = {"username": "leadmgr", "password": STRONG_PW, "device_id": "dev-a"}
+        payload = {"username": "storeadmin", "password": STRONG_PW, "device_id": "dev-a"}
         payload.update(extra)
         return self.client.post(self.url, payload, format="json")
 
@@ -117,12 +117,12 @@ class TestMfaEndpoints(APITestCase):
         make_user()
         login = self.client.post(
             reverse("v1:auth:login"),
-            {"username": "leadmgr", "password": STRONG_PW, "device_id": "dev-a"},
+            {"username": "storeadmin", "password": STRONG_PW, "device_id": "dev-a"},
             format="json",
         )
         self.access = login.data["data"]["access"]
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {self.access}")
-        self.user = User.objects.get(username="leadmgr")
+        self.user = User.objects.get(username="storeadmin")
 
     def test_enroll_then_verify(self) -> None:
         enroll = self.client.post(reverse("v1:auth:mfa-enroll"))

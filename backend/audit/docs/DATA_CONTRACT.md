@@ -31,6 +31,8 @@ Realized from `concepts/audit.txt` with these resolved decisions:
 **Table:** `audit_auditevent`
 **`actor_type` choices:** `superadmin`, `admin`, `staff`, `system`, `ai`
 
+`staff` is **historical only**. The staff authority tier was removed from `authenticate` on 2026-08-18 and nothing writes this value any more. It is retained deliberately: `AuditEvent` is append-only and refuses deletion, so dropping a value that was once writable would leave any surviving row undisplayable in a log that by design cannot be corrected. Clients should still expect it when filtering historical events.
+
 | Field | Type | Required | Nullable | Generated | Description |
 |-------|------|----------|----------|-----------|--------------|
 | id | UUID | — | No | Yes | Primary key |
@@ -81,7 +83,7 @@ Realized from `concepts/audit.txt` with these resolved decisions:
   "source": "authenticate.services.block_account",
   "ip_address": "203.0.113.7",
   "success": true,
-  "summary": "Admin blocked staff member sita.lead",
+  "summary": "Superadmin blocked admin sita.sharma",
   "changes": { "is_active": { "from": true, "to": false } },
   "metadata": {},
   "created_at": "2026-07-22T10:15:00Z"
