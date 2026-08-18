@@ -36,6 +36,7 @@ INSTALLED_APPS = [
     "inventory",
     "customers",
     "orders",
+    "company",
 ]
 
 # Switch off every app's signal side effects for this process (§11). Set it for

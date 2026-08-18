@@ -326,7 +326,7 @@ def transition_order(
     order.status = to_status
     update_fields = ["status", "updated_at"]
     now = timezone.now()
-    if to_status == OrderStatus.DELIVERED:
+    if to_status == OrderStatus.DELIVERED and order.delivered_at is None:
         order.delivered_at = now
         update_fields.append("delivered_at")
     if to_status in (OrderStatus.CANCELLED, OrderStatus.RETURNED):

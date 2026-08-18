@@ -1,7 +1,7 @@
 # Integration — Orders
 
 **Owner app:** `orders`
-**Version:** 1.0.0
+**Version:** 1.0.1
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -12,6 +12,7 @@
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial integration contract — 15 endpoints: customer cart/checkout/tracking with cancel and return, staff fulfilment queue, status-machine transitions, delivery fee, staff placement, payment facts |
+| 1.0.1 | 2026-08-18 | AI (Claude Fable 5) | §19.5 review fixes: `closed_at`/`closed_at_bs` added to the detail shapes (was written but unreadable); the return-rejection edge `return_requested → delivered` (staff) added to the machine; `amount_paid` example corrected to two places; `details` payloads declared field→list-of-strings throughout; staff `actor_label` = username; `payments` oldest-first; `actor_type: system` reserved (no producer yet) |
 
 ---
 
@@ -128,7 +129,7 @@
   "timeline": [
     { "from_status": "", "to_status": "pending", "actor_type": "customer", "actor_label": "sita@example.com", "note": "", "created_at": "2026-08-18T09:30:00Z", "created_at_bs": { "year": 2083, "month": 5, "day": 2, "month_name": "Bhadra", "display": "2083 Bhadra 2" } }
   ],
-  "amount_paid": "0"
+  "amount_paid": "0.00"
 }
 ```
 
@@ -157,7 +158,7 @@
 - `processing` → `shipped` (staff) | `cancelled` (staff)
 - `shipped` → `delivered` (staff — stamps `delivered_at`)
 - `delivered` → `return_requested` (customer)
-- `return_requested` → `returned` (staff)
+- `return_requested` → `returned` (staff) | `delivered` (staff — the return request is rejected; the order stands, `delivered_at` unchanged)
 
 Entering `cancelled` or `returned` restores every line's stock (inventory module) and re-derives `payment_status`. `payment_status` derivation: net payments ≤ 0 with prior payments on a cancelled/returned order → `refunded`; net ≤ 0 otherwise → `unpaid`; net < `grand_total` → `partial`; else `paid`.
 

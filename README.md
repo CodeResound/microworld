@@ -13,7 +13,8 @@ Two portals consume this API:
 
 > The pre-remake codebase (MySQL, hand-rolled JWT, no permission layer) is preserved in git history
 > on `main` prior to the platform port. `LEGACY_ANALYSIS.md` records the full review that motivated
-> the rebuild.
+> the rebuild. The rebuild ships six apps, 130 registered endpoints, and 500+ tests; every endpoint
+> is policy-registered, contract-documented, and CI-gated.
 
 ## Layout
 
@@ -24,6 +25,13 @@ backend/
                          exceptions, logging, BaseModel, nepal utils, policy_engine/
   authenticate/          staff identity: session-bound JWT, device sessions, TOTP MFA
   audit/                 central append-only activity/change history
+  inventory/             catalogue + stock: taxonomy, typed attributes, SKU variants,
+                         specs, images, append-only stock ledger, public storefront surface
+  customers/             shopper identity (own JWT surface), addresses, wishlist,
+                         moderated reviews, activity/preference log
+  orders/                cart, atomic checkout, enforced status machine + timeline,
+                         staff fulfilment, payment facts (no gateway)
+  company/               singleton store profile + business hours (public read)
 concepts/                per-app concept + flow docs (the frontend handoff, with each
                          app's docs/INTEGRATION.md)
 requirements/            base / development / production

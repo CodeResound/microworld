@@ -105,6 +105,7 @@ python manage.py migrate
 python manage.py bootstrap_superadmin
 python manage.py sync_policy_registry --by ai --identifier "claude-fable-5"
 python manage.py validate_policy_engine --strict
+python manage.py seed_demo_data          # optional: demo catalogue + shopper + store profile
 ```
 
 | Command | App | Purpose |
@@ -116,5 +117,6 @@ python manage.py validate_policy_engine --strict
 | `validate_integration_docs` | `core` | Validates that every app exposing endpoints publishes a consumer-facing `docs/INTEGRATION.md` (`CLAUDE.md` §19.1) whose endpoint inventory matches the registry. Reads registry declarations only — no database — so it runs in the DB-less CI job (`scripts/ci.sh docs`). Not part of fresh-init. Flag: `--strict`. |
 | `reset_superadmin_password` | `authenticate` | Resets the password of an existing superadmin when the original bootstrap password is lost — disaster recovery, not part of the fresh-init sequence above. Forces a change at next login, revokes sessions, writes an `admin_password_reset` auth event. Refuses to run against a non-superadmin account. Flags: `--username`, `--password` (env-var fallbacks as for bootstrap). |
 | `reset_superadmin_mfa` | `authenticate` | Deployment-level MFA recovery for a superadmin who has lost their authenticator: removes their TOTP device(s) and revokes their sessions so they can log in with password alone and re-enroll. The only superadmin MFA recovery path (no backup codes by design). Not part of fresh-init. Flag: `--username`. |
+| `seed_demo_data` | `core` | Seeds a small coherent demo dataset through the owning apps' services (so it obeys the same rules as API-created data): department/category/brand/product type with typed attributes, three published products (one deliberately out of stock), a demo shopper with an address, and the store profile + hours. Optional final step of fresh-environment initialization — requires a staff account, so run `bootstrap_superadmin` first. **Idempotent**: existing rows are found by natural key and left untouched. Flag: `--customer-password`. |
 | `prune_activity_events` | `customers` | Deletes customer `ActivityEvent` rows older than the retention window (default 365 days; refuses under 30) — the one sanctioned delete path for the otherwise append-only behaviour log (`customers/docs/DATA_CONTRACT.md` §6). Intended to run from cron; idempotent. Not part of fresh-init. Flag: `--days`. |
 | `rebuild_stock_cache` | `inventory` | Recomputes every variant's `stock_cached` from the `StockMovement` ledger (the source of truth; see `inventory/docs/DATA_CONTRACT.md` "Derived / cached values"). Disaster recovery / post-import correction — the service layer maintains the cache in normal operation. Idempotent; only rows whose cache drifted are written. No flags. |

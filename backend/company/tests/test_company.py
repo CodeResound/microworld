@@ -1,0 +1,110 @@
+"""Company singleton, hours validation, public payload, media streaming."""
+
+from __future__ import annotations
+
+from authenticate.constants import AuthorityType
+from django.urls import reverse
+from inventory.tests.factories import make_user, png_bytes, token_for
+from rest_framework import status
+from rest_framework.test import APITestCase
+
+from company.constants import ErrorCode
+from company.models import BusinessHour, Company
+from company.services import get_or_create_company
+
+
+def _week(closed_sunday: bool = True) -> list[dict]:
+    rows = [{"weekday": day, "opens_at": "10:00:00", "closes_at": "19:00:00", "is_closed": False} for day in range(6)]
+    rows.append(
+        {"weekday": 6, "opens_at": None, "closes_at": None, "is_closed": closed_sunday}
+        if closed_sunday
+        else {"weekday": 6, "opens_at": "11:00:00", "closes_at": "17:00:00", "is_closed": False}
+    )
+    return rows
+
+
+class CompanyTests(APITestCase):
+    def setUp(self) -> None:
+        self.admin = make_user("adming", AuthorityType.ADMIN)
+        self.client_s = self.client_class()
+        self.client_s.credentials(HTTP_AUTHORIZATION=f"Bearer {token_for(self.admin)}")
+
+    def test_singleton_created_on_first_access(self) -> None:
+        first = get_or_create_company()
+        second = get_or_create_company()
+        self.assertEqual(first.id, second.id)
+        self.assertEqual(Company.objects.count(), 1)
+
+    def test_public_profile_no_auth(self) -> None:
+        response = self.client.get(reverse("v1:company:public-profile"))
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        data = response.data["data"]
+        self.assertIn("hours", data)
+        self.assertIsNone(data["is_open_now"])  # no hours set yet
+        self.assertNotIn("pan_number", data)
+
+    def test_admin_update_profile(self) -> None:
+        response = self.client_s.patch(
+            reverse("v1:company:admin-profile"),
+            {"name": "Microworld Nepal", "tagline": "Tech that works", "pan_number": "601234567"},
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["data"]["name"], "Microworld Nepal")
+        self.assertEqual(response.data["data"]["pan_number"], "601234567")
+
+    def test_profile_update_requires_staff(self) -> None:
+        response = self.client.patch(reverse("v1:company:admin-profile"), {"name": "X"})
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+        staff_tier = make_user("staffg", AuthorityType.STAFF)
+        client = self.client_class()
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {token_for(staff_tier)}")
+        response = client.patch(reverse("v1:company:admin-profile"), {"name": "X"})
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_hours_set_and_public_open_now(self) -> None:
+        response = self.client_s.put(reverse("v1:company:admin-hours"), _week(), format="json")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(BusinessHour.objects.count(), 7)
+        public = self.client.get(reverse("v1:company:public-profile"))
+        self.assertEqual(len(public.data["data"]["hours"]), 7)
+        self.assertIsNotNone(public.data["data"]["is_open_now"])
+
+    def test_hours_can_be_reset(self) -> None:
+        """Regression: the second PUT must replace, not collide with, the first."""
+        first = self.client_s.put(reverse("v1:company:admin-hours"), _week(), format="json")
+        self.assertEqual(first.status_code, status.HTTP_200_OK)
+        second = self.client_s.put(reverse("v1:company:admin-hours"), _week(closed_sunday=False), format="json")
+        self.assertEqual(second.status_code, status.HTTP_200_OK, second.data)
+        self.assertEqual(BusinessHour.objects.count(), 7)
+        self.assertFalse(BusinessHour.objects.get(weekday=6).is_closed)
+
+    def test_hours_require_all_seven_days(self) -> None:
+        response = self.client_s.put(reverse("v1:company:admin-hours"), _week()[:6], format="json")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.data["error"]["code"], ErrorCode.HOURS_INVALID)
+
+    def test_hours_reject_backwards_times(self) -> None:
+        rows = _week()
+        rows[0]["opens_at"], rows[0]["closes_at"] = "19:00:00", "10:00:00"
+        response = self.client_s.put(reverse("v1:company:admin-hours"), rows, format="json")
+        self.assertEqual(response.data["error"]["code"], ErrorCode.HOURS_INVALID)
+
+    def test_media_upload_and_stream(self) -> None:
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        upload = SimpleUploadedFile("logo.png", png_bytes(), content_type="image/png")
+        response = self.client_s.patch(reverse("v1:company:admin-profile"), {"logo_light": upload}, format="multipart")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["data"]["media"]["logo_light"], "/api/v1/company/media/logo_light/")
+        streamed = self.client.get(reverse("v1:company:media", args=["logo_light"]))
+        self.assertEqual(streamed.status_code, status.HTTP_200_OK)
+        missing = self.client.get(reverse("v1:company:media", args=["hero_image"]))
+        self.assertEqual(missing.status_code, status.HTTP_404_NOT_FOUND)
+        bogus = self.client.get(reverse("v1:company:media", args=["passwords"]))
+        self.assertEqual(bogus.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_audit_emitted_on_update(self) -> None:
+        from audit.models import AuditEvent
+
+        self.client_s.patch(reverse("v1:company:admin-profile"), {"name": "Microworld"})
+        self.assertIn("company_updated", set(AuditEvent.objects.values_list("action", flat=True)))

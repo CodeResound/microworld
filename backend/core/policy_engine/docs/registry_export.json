@@ -11,6 +11,10 @@
       "display_name": "Authenticate"
     },
     {
+      "app_key": "company",
+      "display_name": "Company"
+    },
+    {
       "app_key": "customers",
       "display_name": "Customers"
     },
@@ -73,11 +77,15 @@
       "display_name": "Stock Management"
     },
     {
+      "category_key": "store_profile",
+      "display_name": "Store Profile"
+    },
+    {
       "category_key": "storefront",
       "display_name": "Public Storefront"
     }
   ],
-  "endpoint_count": 125,
+  "endpoint_count": 130,
   "endpoints": [
     {
       "permission_key": "audit.event.facets",
@@ -636,6 +644,102 @@
           "dependency_type": "requires",
           "enforcement_mode": "strict",
           "reason": "Editing requires read access to the account."
+        }
+      ]
+    },
+    {
+      "permission_key": "company.business_hour.set",
+      "app_key": "company",
+      "model_key": "business_hour",
+      "endpoint_key": "admin-hours-set",
+      "display_name": "Set Business Hours",
+      "description": "Replace the weekly hours wholesale (exactly 7 rows, weekday-validated); audited.",
+      "http_method": "PUT",
+      "route_pattern": "/api/v1/company/admin/hours/",
+      "operation_type": "update",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "store_profile",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "company.profile.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use company.profile.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "company.profile.media",
+      "app_key": "company",
+      "model_key": "profile",
+      "endpoint_key": "media",
+      "display_name": "Store Media File",
+      "description": "PUBLIC. Streams logo_light / logo_dark / hero_image bytes (cacheable, 1 day).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/company/media/<field>/",
+      "operation_type": "custom",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "storefront",
+      "is_dependency_root": true,
+      "dependencies": []
+    },
+    {
+      "permission_key": "company.profile.read",
+      "app_key": "company",
+      "model_key": "profile",
+      "endpoint_key": "admin-profile-read",
+      "display_name": "Store Profile (Admin)",
+      "description": "Full profile including PAN and media fields (staff).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/company/admin/profile/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "store_profile",
+      "is_dependency_root": true,
+      "dependencies": []
+    },
+    {
+      "permission_key": "company.profile.read_public",
+      "app_key": "company",
+      "model_key": "profile",
+      "endpoint_key": "public-profile",
+      "display_name": "Store Profile (Public)",
+      "description": "PUBLIC. Profile + weekly hours + is_open_now (derived in NPT).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/company/public/profile/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "storefront",
+      "is_dependency_root": true,
+      "dependencies": []
+    },
+    {
+      "permission_key": "company.profile.update",
+      "app_key": "company",
+      "model_key": "profile",
+      "endpoint_key": "admin-profile-update",
+      "display_name": "Update Store Profile",
+      "description": "Partial update incl. logo/hero uploads (Pillow-validated); audited.",
+      "http_method": "PATCH",
+      "route_pattern": "/api/v1/company/admin/profile/",
+      "operation_type": "update",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "store_profile",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "company.profile.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use company.profile.read."
         }
       ]
     },

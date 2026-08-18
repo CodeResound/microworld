@@ -51,7 +51,8 @@ STATUS_MACHINE: dict[str, dict[str, str]] = {
     OrderStatus.PROCESSING: {OrderStatus.SHIPPED: "staff", OrderStatus.CANCELLED: "staff"},
     OrderStatus.SHIPPED: {OrderStatus.DELIVERED: "staff"},
     OrderStatus.DELIVERED: {OrderStatus.RETURN_REQUESTED: "customer"},
-    OrderStatus.RETURN_REQUESTED: {OrderStatus.RETURNED: "staff"},
+    # delivered re-entered = the return request was rejected; the order stands.
+    OrderStatus.RETURN_REQUESTED: {OrderStatus.RETURNED: "staff", OrderStatus.DELIVERED: "staff"},
 }
 
 # Statuses whose entry restores stock (compensating inventory movements).

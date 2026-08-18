@@ -145,6 +145,7 @@ class OrderDetailSerializer(OrderRowSerializer):
     timeline = StatusLogSerializer(source="status_logs", many=True, read_only=True)
     amount_paid = serializers.SerializerMethodField()
     delivered_at_bs = serializers.SerializerMethodField()
+    closed_at_bs = serializers.SerializerMethodField()
 
     class Meta(OrderRowSerializer.Meta):
         fields = OrderRowSerializer.Meta.fields + [
@@ -157,6 +158,8 @@ class OrderDetailSerializer(OrderRowSerializer):
             "customer_note",
             "delivered_at",
             "delivered_at_bs",
+            "closed_at",
+            "closed_at_bs",
             "items",
             "timeline",
             "amount_paid",
@@ -171,6 +174,9 @@ class OrderDetailSerializer(OrderRowSerializer):
 
     def get_delivered_at_bs(self, obj: Order) -> dict[str, Any] | None:
         return _bs(obj.delivered_at)
+
+    def get_closed_at_bs(self, obj: Order) -> dict[str, Any] | None:
+        return _bs(obj.closed_at)
 
 
 # ---------------------------------------------------------------------------

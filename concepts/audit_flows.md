@@ -94,9 +94,9 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 
 - **This app references (outbound):** none — audit is read-only and imports no other app's models.
 - **Populated by (inbound writes):** apps emit through the audit `record_event` service —
-  today `authenticate`, `inventory` (staff catalogue/stock mutations), `customers` (staff
-  oversight), and `orders` (staff placements, transitions, fees, payment facts); `company`
-  joins when it ships. This is a write-path coupling, not a flow-endpoint reference.
+  all six apps: `authenticate`, `inventory` (staff catalogue/stock mutations), `customers`
+  (staff oversight), `orders` (staff placements, transitions, fees, payment facts), and
+  `company` (profile/hours updates). This is a write-path coupling, not a flow-endpoint reference.
 - **Read shape reused by (inbound reads):** apps that ship a `/history/` endpoint render it from
   `audit.selectors.get_events_for_entity` and audit's shared history serializer (none yet in
   Microworld beyond audit's own endpoints). The shape is defined in `INTEGRATION.md` §4 as

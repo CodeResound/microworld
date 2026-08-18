@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from django.db import models
 from django.db.models import Exists, OuterRef, QuerySet
 from django_otp.plugins.otp_totp.models import TOTPDevice
 
@@ -64,6 +65,28 @@ def get_active_admins() -> QuerySet[User]:
     question, not the caller's.
     """
     return User.objects.filter(authority_type=AuthorityType.ADMIN, is_active=True).order_by("username")
+
+
+def get_first_active_staff_account() -> User | None:
+    """Any active staff account, preferring an Admin over a Superadmin.
+
+    For management commands that must attribute imported or seeded rows to a
+    real account (`core.seed_demo_data`). Prefers Admin because that is the
+    operational tier; falls back to Superadmin so a freshly bootstrapped
+    environment — which has only a Superadmin — is not stranded.
+    """
+    return (
+        User.objects.filter(is_active=True, is_staff=True)
+        .order_by(
+            models.Case(
+                models.When(authority_type=AuthorityType.ADMIN, then=models.Value(0)),
+                default=models.Value(1),
+                output_field=models.IntegerField(),
+            ),
+            "created_at",
+        )
+        .first()
+    )
 
 
 def get_active_sessions_for_user(user: User) -> QuerySet[AuthSession]:

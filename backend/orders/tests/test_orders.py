@@ -212,6 +212,19 @@ class StatusMachineTests(OrdersBase):
         self.variant.refresh_from_db()
         self.assertEqual(self.variant.stock_cached, 10)
 
+    def test_return_rejection_reenters_delivered(self) -> None:
+        for step in ("confirmed", "processing", "shipped", "delivered"):
+            self._transition(step)
+        delivered_at = Order.objects.get(pk=self.order_id).delivered_at
+        self.client_c.post(reverse("v1:orders:my-order-return", args=[self.order_id]), {}, format="json")
+        response = self._transition("delivered", note="No defect found on inspection.")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        order = Order.objects.get(pk=self.order_id)
+        self.assertEqual(order.status, OrderStatus.DELIVERED)
+        self.assertEqual(order.delivered_at, delivered_at)  # not re-stamped
+        self.variant.refresh_from_db()
+        self.assertEqual(self.variant.stock_cached, 8)  # no stock restored
+
     def test_delivery_fee_set_and_locked(self) -> None:
         response = self.client_s.patch(
             reverse("v1:orders:admin-detail", args=[self.order_id]),
