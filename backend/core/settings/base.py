@@ -34,6 +34,7 @@ INSTALLED_APPS = [
     "authenticate",
     "audit",
     "inventory",
+    "customers",
 ]
 
 # Switch off every app's signal side effects for this process (§11). Set it for
@@ -279,6 +280,12 @@ REST_FRAMEWORK = {
         # default anon/user throttles.
         "storefront_read": "120/minute",
         "storefront_search": "60/minute",
+        # customers app: public account endpoints (per-IP) and the logged-in
+        # activity tracker (per-customer bursts from page views).
+        "customer_register": "10/hour",
+        "customer_login_ip": "20/minute",
+        "customer_refresh": "60/minute",
+        "customer_activity": "120/minute",
     },
 }
 
@@ -307,6 +314,11 @@ SIMPLE_JWT = {
 AUTH_SESSION_IDLE_LIFETIME = timedelta(hours=config("AUTH_SESSION_IDLE_HOURS", default=12, cast=int))
 AUTH_SESSION_ABSOLUTE_LIFETIME = timedelta(days=config("AUTH_SESSION_ABSOLUTE_DAYS", default=7, cast=int))
 AUTH_MAX_ACTIVE_DEVICES = config("AUTH_MAX_ACTIVE_DEVICES", default=3, cast=int)
+
+# Customer portal sessions reuse the AUTH_SESSION_* lifetimes above; shoppers
+# get a higher device ceiling than staff, and the oldest device is evicted
+# rather than the login refused (customers/services.issue_customer_session).
+CUSTOMER_MAX_ACTIVE_DEVICES = config("CUSTOMER_MAX_ACTIVE_DEVICES", default=5, cast=int)
 
 # How stale AuthSession.last_used_at may get before an authenticated request
 # refreshes it. The column is shown to users on the "your active sessions"

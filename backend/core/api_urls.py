@@ -7,4 +7,5 @@ urlpatterns: list = [
     path("auth/", include("authenticate.urls", namespace="auth")),
     path("audit/", include("audit.urls", namespace="audit")),
     path("inventory/", include("inventory.urls", namespace="inventory")),
+    path("customers/", include("customers.urls", namespace="customers")),
 ]

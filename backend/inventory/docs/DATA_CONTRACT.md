@@ -1,7 +1,7 @@
 # Data Contract — Inventory
 
 **Owner app:** `inventory`
-**Version:** 1.1.0
+**Version:** 1.2.0
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** Owns the catalogue and stock: classification (`Department`, `Category`, `Brand`, `ProductType`), the typed attribute system (`Attribute`, `AttributeValue`), sellable items (`Product`, `ProductVariant`, `VariantAttributeValue`, `ProductAttributeValue`), presentation (`ProductSpecification`, `ProductImage`, `RelatedProduct`), and the append-only stock ledger (`StockMovement`). It does NOT own customers, wishlists, or reviews (`customers` app), orders or price-at-sale snapshots (`orders` app — order lines snapshot variant data into their own tables), or the store profile (`company` app).
@@ -13,6 +13,7 @@
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial contract for the inventory rebuild (concepts/inventory.txt) |
+| 1.2.0 | 2026-08-18 | AI (Claude Fable 5) | Recorded the customers app's inbound references to `Product` (WishlistItem CASCADE / Review PROTECT / ActivityEvent SET_NULL) under §7 Cross-App Dependencies |
 | 1.1.0 | 2026-08-18 | AI (Claude Fable 5) | Added `ProductAttributeValue` (§10): non-variant-axis filterable attributes had no product link, so facets would only have worked for variant axes. Sections 10–13 renumbered to 11–14 |
 
 ---
@@ -251,7 +252,7 @@ Deviations from the legacy schema (`LEGACY_ANALYSIS.md` §6), all deliberate:
 { "id": "…", "name": "MacBook Air M3", "slug": "macbook-air-m3", "brand": "…", "category": "…", "status": "published", "is_featured": true, "tags": ["apple", "ultrabook"], "release_year": 2024 }
 ```
 
-**Cross-App Dependencies:** `authenticate.User` (`created_by`, SET_NULL). `orders.OrderItem` will PROTECT-reference `ProductVariant` (recorded in the orders contract when it ships).
+**Cross-App Dependencies:** `authenticate.User` (`created_by`, SET_NULL). Inbound: `customers.WishlistItem` (CASCADE), `customers.Review` (PROTECT — a product with reviews cannot be hard-deleted), `customers.ActivityEvent` (SET_NULL) all reference `Product` (see `customers/docs/DATA_CONTRACT.md`). `orders.OrderItem` will PROTECT-reference `ProductVariant` (recorded in the orders contract when it ships).
 
 ---
 

@@ -11,6 +11,10 @@
       "display_name": "Authenticate"
     },
     {
+      "app_key": "customers",
+      "display_name": "Customers"
+    },
+    {
       "app_key": "inventory",
       "display_name": "Inventory"
     },
@@ -37,6 +41,18 @@
       "display_name": "Catalogue Management"
     },
     {
+      "category_key": "customer_account",
+      "display_name": "Customer Account"
+    },
+    {
+      "category_key": "customer_oversight",
+      "display_name": "Customer Oversight"
+    },
+    {
+      "category_key": "customer_shopping",
+      "display_name": "Customer Shopping"
+    },
+    {
       "category_key": "policy_engine_administration",
       "display_name": "Policy Engine Administration"
     },
@@ -53,7 +69,7 @@
       "display_name": "Public Storefront"
     }
   ],
-  "endpoint_count": 82,
+  "endpoint_count": 110,
   "endpoints": [
     {
       "permission_key": "audit.event.facets",
@@ -612,6 +628,646 @@
           "dependency_type": "requires",
           "enforcement_mode": "strict",
           "reason": "Editing requires read access to the account."
+        }
+      ]
+    },
+    {
+      "permission_key": "customers.activity_event.list",
+      "app_key": "customers",
+      "model_key": "activity_event",
+      "endpoint_key": "admin-activity",
+      "display_name": "Customer Activity (Admin)",
+      "description": "One customer's full activity timeline, paginated, newest first.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/customers/admin/<pk>/activity/",
+      "operation_type": "list",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "customer_oversight",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "customers.customer.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use customers.customer.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "customers.activity_event.recently_viewed",
+      "app_key": "customers",
+      "model_key": "activity_event",
+      "endpoint_key": "recently-viewed",
+      "display_name": "Recently Viewed",
+      "description": "The calling customer's last distinct viewed products (max 20).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/customers/me/recently-viewed/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "customer_shopping",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "customers.activity_event.track",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use customers.activity_event.track."
+        }
+      ]
+    },
+    {
+      "permission_key": "customers.activity_event.track",
+      "app_key": "customers",
+      "model_key": "activity_event",
+      "endpoint_key": "activity-track",
+      "display_name": "Track Activity",
+      "description": "Client-reported product_viewed / product_searched events; throttled 120/min.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/customers/me/activity/",
+      "operation_type": "create",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "customer_shopping",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "customers.session.login",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use customers.session.login."
+        }
+      ]
+    },
+    {
+      "permission_key": "customers.address.create",
+      "app_key": "customers",
+      "model_key": "address",
+      "endpoint_key": "address-create",
+      "display_name": "Add Address",
+      "description": "Adds an address (max 10); the first becomes both defaults.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/customers/me/addresses/",
+      "operation_type": "create",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "customer_account",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "customers.address.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use customers.address.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "customers.address.delete",
+      "app_key": "customers",
+      "model_key": "address",
+      "endpoint_key": "address-delete",
+      "display_name": "Delete Address",
+      "description": "Removes an own address (orders keep snapshots, not references).",
+      "http_method": "DELETE",
+      "route_pattern": "/api/v1/customers/me/addresses/<pk>/",
+      "operation_type": "delete",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "customer_account",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "customers.address.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use customers.address.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "customers.address.list",
+      "app_key": "customers",
+      "model_key": "address",
+      "endpoint_key": "address-list",
+      "display_name": "My Addresses",
+      "description": "The calling customer's address book (ownership-scoped).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/customers/me/addresses/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "customer_account",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "customers.session.login",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use customers.session.login."
+        }
+      ]
+    },
+    {
+      "permission_key": "customers.address.update",
+      "app_key": "customers",
+      "model_key": "address",
+      "endpoint_key": "address-update",
+      "display_name": "Update Address",
+      "description": "Edits an own address; default flags move atomically.",
+      "http_method": "PATCH",
+      "route_pattern": "/api/v1/customers/me/addresses/<pk>/",
+      "operation_type": "update",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "customer_account",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "customers.address.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use customers.address.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "customers.customer.block",
+      "app_key": "customers",
+      "model_key": "customer",
+      "endpoint_key": "admin-block",
+      "display_name": "Block Customer",
+      "description": "Blocks the account with a reason, revokes all sessions; audited.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/customers/admin/<pk>/block/",
+      "operation_type": "custom",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "customer_oversight",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "customers.customer.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use customers.customer.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "customers.customer.change_password",
+      "app_key": "customers",
+      "model_key": "customer",
+      "endpoint_key": "password-change",
+      "display_name": "Change My Password",
+      "description": "Requires the current password; revokes every session on success.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/customers/me/password/",
+      "operation_type": "custom",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "customer_account",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "customers.customer.me",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use customers.customer.me."
+        }
+      ]
+    },
+    {
+      "permission_key": "customers.customer.list",
+      "app_key": "customers",
+      "model_key": "customer",
+      "endpoint_key": "admin-list",
+      "display_name": "List Customers (Admin)",
+      "description": "Paginated, searchable (name/email/phone) customer directory; ?status= filter.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/customers/admin/",
+      "operation_type": "list",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "customer_oversight",
+      "is_dependency_root": true,
+      "dependencies": []
+    },
+    {
+      "permission_key": "customers.customer.me",
+      "app_key": "customers",
+      "model_key": "customer",
+      "endpoint_key": "me-read",
+      "display_name": "My Profile",
+      "description": "The calling customer's own profile and consents.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/customers/me/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "customer_account",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "customers.session.login",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use customers.session.login."
+        }
+      ]
+    },
+    {
+      "permission_key": "customers.customer.read",
+      "app_key": "customers",
+      "model_key": "customer",
+      "endpoint_key": "admin-detail",
+      "display_name": "View Customer (Admin)",
+      "description": "One customer's profile, consents, and address book.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/customers/admin/<pk>/",
+      "operation_type": "read",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "customer_oversight",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "customers.customer.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use customers.customer.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "customers.customer.register",
+      "app_key": "customers",
+      "model_key": "customer",
+      "endpoint_key": "register",
+      "display_name": "Register Customer",
+      "description": "PUBLIC. Self-service account creation (email + password); throttled 10/hour/IP.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/customers/register/",
+      "operation_type": "create",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "customer_account",
+      "is_dependency_root": true,
+      "dependencies": []
+    },
+    {
+      "permission_key": "customers.customer.restore",
+      "app_key": "customers",
+      "model_key": "customer",
+      "endpoint_key": "admin-restore",
+      "display_name": "Restore Customer",
+      "description": "Reverses a block and clears the lockout state; audited.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/customers/admin/<pk>/restore/",
+      "operation_type": "custom",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "customer_oversight",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "customers.customer.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use customers.customer.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "customers.customer.update_me",
+      "app_key": "customers",
+      "model_key": "customer",
+      "endpoint_key": "me-update",
+      "display_name": "Update My Profile",
+      "description": "Profile + consent updates; every consent change is logged (provable opt-in).",
+      "http_method": "PATCH",
+      "route_pattern": "/api/v1/customers/me/",
+      "operation_type": "update",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "customer_account",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "customers.customer.me",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use customers.customer.me."
+        }
+      ]
+    },
+    {
+      "permission_key": "customers.review.create",
+      "app_key": "customers",
+      "model_key": "review",
+      "endpoint_key": "review-create",
+      "display_name": "Submit Review",
+      "description": "One review per product per customer; enters the moderation queue as pending.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/customers/me/reviews/",
+      "operation_type": "create",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "customer_shopping",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "customers.review.list_own",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use customers.review.list_own."
+        }
+      ]
+    },
+    {
+      "permission_key": "customers.review.delete",
+      "app_key": "customers",
+      "model_key": "review",
+      "endpoint_key": "review-delete",
+      "display_name": "Delete My Review",
+      "description": "Hard-deletes an own review (frees the one-per-product slot).",
+      "http_method": "DELETE",
+      "route_pattern": "/api/v1/customers/me/reviews/<pk>/",
+      "operation_type": "delete",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "customer_shopping",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "customers.review.list_own",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use customers.review.list_own."
+        }
+      ]
+    },
+    {
+      "permission_key": "customers.review.list_own",
+      "app_key": "customers",
+      "model_key": "review",
+      "endpoint_key": "my-reviews",
+      "display_name": "My Reviews",
+      "description": "The calling customer's reviews with moderation status.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/customers/me/reviews/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "customer_shopping",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "customers.session.login",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use customers.session.login."
+        }
+      ]
+    },
+    {
+      "permission_key": "customers.review.list_public",
+      "app_key": "customers",
+      "model_key": "review",
+      "endpoint_key": "public-reviews",
+      "display_name": "Product Reviews (Public)",
+      "description": "PUBLIC. Published reviews of one product (?product=), paginated; rating aggregate in meta.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/customers/public/reviews/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "storefront",
+      "is_dependency_root": true,
+      "dependencies": []
+    },
+    {
+      "permission_key": "customers.review.moderate",
+      "app_key": "customers",
+      "model_key": "review",
+      "endpoint_key": "review-moderate",
+      "display_name": "Moderate Review",
+      "description": "Approves (publishes) or rejects a pending review, with a note; audited.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/customers/admin/reviews/<pk>/moderate/",
+      "operation_type": "custom",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "customer_oversight",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "customers.review.moderation_queue",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use customers.review.moderation_queue."
+        }
+      ]
+    },
+    {
+      "permission_key": "customers.review.moderation_queue",
+      "app_key": "customers",
+      "model_key": "review",
+      "endpoint_key": "moderation-queue",
+      "display_name": "Review Moderation Queue",
+      "description": "Reviews by status (?status=, default pending), oldest first, paginated.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/customers/admin/reviews/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "customer_oversight",
+      "is_dependency_root": true,
+      "dependencies": []
+    },
+    {
+      "permission_key": "customers.review.update",
+      "app_key": "customers",
+      "model_key": "review",
+      "endpoint_key": "review-update",
+      "display_name": "Edit My Review",
+      "description": "Edits an own review; resets it to pending for re-moderation.",
+      "http_method": "PATCH",
+      "route_pattern": "/api/v1/customers/me/reviews/<pk>/",
+      "operation_type": "update",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "customer_shopping",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "customers.review.list_own",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use customers.review.list_own."
+        }
+      ]
+    },
+    {
+      "permission_key": "customers.session.login",
+      "app_key": "customers",
+      "model_key": "session",
+      "endpoint_key": "login",
+      "display_name": "Customer Login",
+      "description": "PUBLIC. Email + password + device_id; lockout after 5 failures; throttled 20/min/IP.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/customers/login/",
+      "operation_type": "create",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "customer_account",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "customers.customer.register",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use customers.customer.register."
+        }
+      ]
+    },
+    {
+      "permission_key": "customers.session.logout",
+      "app_key": "customers",
+      "model_key": "session",
+      "endpoint_key": "logout",
+      "display_name": "Customer Logout",
+      "description": "Revokes the calling customer's current session server-side.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/customers/logout/",
+      "operation_type": "custom",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "customer_account",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "customers.session.login",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use customers.session.login."
+        }
+      ]
+    },
+    {
+      "permission_key": "customers.session.refresh",
+      "app_key": "customers",
+      "model_key": "session",
+      "endpoint_key": "refresh",
+      "display_name": "Refresh Customer Session",
+      "description": "PUBLIC. Rotates the opaque refresh token; reuse revokes the session family.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/customers/refresh/",
+      "operation_type": "custom",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "customer_account",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "customers.session.login",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use customers.session.login."
+        }
+      ]
+    },
+    {
+      "permission_key": "customers.wishlist_item.create",
+      "app_key": "customers",
+      "model_key": "wishlist_item",
+      "endpoint_key": "wishlist-add",
+      "display_name": "Add to Wishlist",
+      "description": "Bookmarks a published product; duplicates rejected; logged to activity.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/customers/me/wishlist/",
+      "operation_type": "create",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "customer_shopping",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "customers.wishlist_item.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use customers.wishlist_item.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "customers.wishlist_item.delete",
+      "app_key": "customers",
+      "model_key": "wishlist_item",
+      "endpoint_key": "wishlist-remove",
+      "display_name": "Remove from Wishlist",
+      "description": "Removes an own wishlist row; logged to activity.",
+      "http_method": "DELETE",
+      "route_pattern": "/api/v1/customers/me/wishlist/<pk>/",
+      "operation_type": "delete",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "customer_shopping",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "customers.wishlist_item.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use customers.wishlist_item.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "customers.wishlist_item.list",
+      "app_key": "customers",
+      "model_key": "wishlist_item",
+      "endpoint_key": "wishlist-list",
+      "display_name": "My Wishlist",
+      "description": "The calling customer's wishlist with product cards.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/customers/me/wishlist/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "customer_shopping",
+      "is_dependency_root": false,
+      "dependencies": [
+        {
+          "target_permission_key": "customers.session.login",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use customers.session.login."
         }
       ]
     },

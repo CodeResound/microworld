@@ -1,0 +1,153 @@
+"""Read-only query logic for the customers app (no side effects, §6)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from django.db.models import Avg, Count, Prefetch, Q, QuerySet
+from inventory.models import ProductVariant
+
+from customers.constants import RECENTLY_VIEWED_LIMIT, ActivityEventType, ReviewStatus
+from customers.models import ActivityEvent, Address, Customer, CustomerSession, Review, WishlistItem
+
+
+def get_customer_by_email(email: str) -> Customer | None:
+    return Customer.objects.filter(email=email.strip().lower()).first()
+
+
+def get_customer_by_id(customer_id: Any) -> Customer | None:
+    return Customer.objects.filter(pk=customer_id).first()
+
+
+def get_session_by_id(session_id: str) -> CustomerSession | None:
+    """Session by primary key (the JWT ``csid``), or None — the per-request check."""
+    if not session_id:
+        return None
+    return CustomerSession.objects.select_related("customer").filter(pk=session_id).first()
+
+
+def get_session_by_refresh_hash(refresh_hash: str) -> CustomerSession | None:
+    """Any session (active or not) for a refresh hash — used for reuse detection."""
+    return CustomerSession.objects.select_related("customer").filter(refresh_token_hash=refresh_hash).first()
+
+
+def get_active_session_by_refresh_hash_for_update(refresh_hash: str) -> CustomerSession | None:
+    """Active session for a refresh hash, row-locked for rotation.
+
+    Same race as the staff surface (authenticate.selectors): concurrent
+    refreshes with one token must serialize or the second insert violates the
+    per-device active-session constraint. Locks the session row alone
+    (``of=("self",)``) because ``select_related`` joins the customer row and
+    PostgreSQL refuses ``FOR UPDATE`` across a nullable join side. Must run
+    inside ``transaction.atomic()``.
+    """
+    return (
+        CustomerSession.objects.select_related("customer")
+        .select_for_update(of=("self",))
+        .filter(refresh_token_hash=refresh_hash, is_active=True)
+        .first()
+    )
+
+
+def get_active_sessions(customer: Customer) -> QuerySet[CustomerSession]:
+    return CustomerSession.objects.filter(customer=customer, is_active=True).order_by("-last_used_at")
+
+
+def get_addresses(customer: Customer) -> QuerySet[Address]:
+    return customer.addresses.all()
+
+
+def get_address(customer: Customer, address_id: Any) -> Address | None:
+    """Ownership-scoped: another customer's address is indistinguishable from absent."""
+    return customer.addresses.filter(pk=address_id).first()
+
+
+_CARD_VARIANTS = Prefetch("product__variants", queryset=ProductVariant.objects.filter(is_active=True))
+
+
+def get_wishlist(customer: Customer) -> QuerySet[WishlistItem]:
+    """Wishlist rows with the product card data prefetched (no N+1; active variants
+    only, matching inventory's public card semantics)."""
+    return (
+        customer.wishlist_items.select_related("product", "product__brand", "product__category")
+        .prefetch_related("product__images", _CARD_VARIANTS)
+        .all()
+    )
+
+
+def get_wishlist_item(customer: Customer, item_id: Any) -> WishlistItem | None:
+    return customer.wishlist_items.filter(pk=item_id).first()
+
+
+def get_own_reviews(customer: Customer) -> QuerySet[Review]:
+    return customer.reviews.select_related("product").order_by("-created_at")
+
+
+def get_own_review(customer: Customer, review_id: Any) -> Review | None:
+    return customer.reviews.select_related("product").filter(pk=review_id).first()
+
+
+def get_published_reviews_for_product(product_id: Any) -> QuerySet[Review]:
+    """Storefront review list (published only), newest first (idx_review_product_status)."""
+    return (
+        Review.objects.filter(product_id=product_id, status=ReviewStatus.PUBLISHED)
+        .select_related("customer")
+        .order_by("-created_at")
+    )
+
+
+def get_rating_aggregate(product_id: Any) -> dict[str, Any]:
+    """Average + count over published reviews — derived at read, never stored."""
+    aggregate = Review.objects.filter(product_id=product_id, status=ReviewStatus.PUBLISHED).aggregate(
+        average=Avg("rating"), count=Count("id")
+    )
+    average = aggregate["average"]
+    return {
+        "average": round(float(average), 1) if average is not None else None,
+        "count": aggregate["count"],
+    }
+
+
+def get_review_by_id(review_id: Any) -> Review | None:
+    """Any customer's review by pk (staff moderation path), with its joins."""
+    return Review.objects.select_related("customer", "product").filter(pk=review_id).first()
+
+
+def get_moderation_queue(status: str = ReviewStatus.PENDING) -> QuerySet[Review]:
+    """Moderation queue, oldest first (idx_review_status_time)."""
+    return Review.objects.filter(status=status).select_related("customer", "product").order_by("created_at")
+
+
+def get_recently_viewed(customer: Customer) -> list[ActivityEvent]:
+    """The customer's own recently-viewed products (deduplicated, newest first)."""
+    events = (
+        customer.activity_events.filter(event_type=ActivityEventType.PRODUCT_VIEWED, product__isnull=False)
+        .select_related("product", "product__brand", "product__category")
+        .prefetch_related("product__images", _CARD_VARIANTS)
+        .order_by("-created_at")[: RECENTLY_VIEWED_LIMIT * 3]
+    )
+    seen: set[Any] = set()
+    unique: list[ActivityEvent] = []
+    for event in events:
+        if event.product_id in seen:
+            continue
+        seen.add(event.product_id)
+        unique.append(event)
+        if len(unique) >= RECENTLY_VIEWED_LIMIT:
+            break
+    return unique
+
+
+def get_activity_for_customer(customer: Customer) -> QuerySet[ActivityEvent]:
+    """Admin view of one customer's full activity timeline."""
+    return customer.activity_events.select_related("product").order_by("-created_at")
+
+
+def search_customers(query: str = "", *, include_blocked: bool = True) -> QuerySet[Customer]:
+    """Admin customer search: trigram-backed icontains over name, plus email/phone (§39.6)."""
+    queryset = Customer.objects.all()
+    if not include_blocked:
+        queryset = queryset.filter(is_active=True)
+    if query:
+        queryset = queryset.filter(Q(name__icontains=query) | Q(email__icontains=query) | Q(phone__icontains=query))
+    return queryset

@@ -67,6 +67,12 @@ def get_category_descendant_ids(category: Category) -> list[Any]:
     return ids
 
 
+def get_product_by_id(product_id: Any) -> Product | None:
+    """Product by pk, any status — for cross-app callers (customers wishlist/reviews)
+    that apply their own published-status rules via ``Product.status``."""
+    return Product.objects.filter(pk=product_id).first()
+
+
 def get_brands_admin() -> QuerySet[Brand]:
     return Brand.objects.all()
 
