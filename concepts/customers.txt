@@ -106,9 +106,12 @@ Constraints / Out of scope
 
 Open questions
 --------------
-- Email verification & password reset need an outbound email channel —
-  in V1 or deferred? (No SMTP is configured in the remake yet; legacy had
-  credentials but never sent a mail.)
+- Email verification & password reset need an outbound email channel. ANSWERED
+  2026-08-18: deferred out of V1 as drafted, and now owned by the new
+  notifications app (concepts/notifications.txt) rather than by this one. This
+  app keeps the consent fields and the preferred_channel; it does not send.
+  What remains open is whether an unverified account may place an order —
+  today it implicitly can, since verification does not exist.
 - ActivityEvent retention (e.g. 12 months rolling?) and whether anonymous
   (pre-login) browsing is tracked at all (drafted: not tracked in V1 —
   logged-in activity only, no cookies/fingerprinting).

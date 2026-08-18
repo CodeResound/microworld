@@ -1,0 +1,163 @@
+CONCEPT — Service
+=================
+
+Status note (2026-08-18): drafted from the owner's V2 parity decision. Pending
+the owner's review (§36). Not authorization to build — see ROADMAP.md §9 and
+the §25/§26 gates.
+
+
+Purpose
+-------
+A tech store's relationship with a customer does not end at delivery. A laptop
+arrives dead on arrival; a monitor develops a fault eight months into a
+two-year warranty; a customer walks into the Putalisadak counter with a machine
+that will not boot. mudita.com.np runs a repair counter and publishes a 5-day
+DOA window alongside its warranty policy, because for this category the
+after-sale terms are part of the purchase decision.
+
+Microworld's return path today is a single order-level flag: request_return
+moves the whole order to return_requested, staff moves it to returned, all
+items at once, stock is restored. There is no window, no per-item granularity,
+no record of *why*, no warranty concept beyond a warranty_months integer sitting
+unused on Product, and nothing at all for a repair that is not a return.
+
+This app owns everything after delivery. The orders app keeps its two statuses
+as the order-level summary; the detail lives here.
+
+
+Actors / Users
+--------------
+- Customer: requests a return or a warranty claim for specific items, states a
+  reason, and tracks progress. Sees the remaining warranty on what they bought.
+- Staff (service counter): receives goods, inspects, diagnoses, records what
+  was done, and moves jobs through their states. This is the app's heaviest
+  user and the screens should be built for them first.
+- Admin: approves or rejects claims, authorises refunds and replacements, and
+  sets the policy windows.
+- Walk-in customer: brings in a device that may not have been bought here at
+  all. A service job must not require an order.
+- Orders app (system): supplies the delivery date the eligibility window is
+  computed from, and receives the order-level status summary back.
+- Payments app (system): executes any refund this app authorises.
+
+
+Core entities
+-------------
+- ReturnRequest: a customer's request against one order — a reason, a
+  requested resolution (refund / replacement / repair), a state, and the items
+  it covers. Replaces the current all-or-nothing order flag.
+- ReturnItem: one order item within a request, with its own quantity, reason,
+  inspection outcome and resolution. Per-item is the point: a three-item order
+  with one faulty keyboard should not have to return the other two.
+- EligibilityWindow: the policy — DOA days from delivery, general return days,
+  and what voids each. Configurable, because these are published commitments
+  that change, and hardcoding them means a code change to honour a new policy.
+- WarrantyClaim: a claim against an item's warranty, anchored to the order
+  item's serial and the product's warranty_months. Carries the fault
+  description, the manufacturer's reference where the claim is escalated, and
+  the outcome.
+- ServiceJob: the repair counter's unit of work — intake, an owner, a device
+  (linked to an order item where one exists, free-text where it does not), a
+  reported fault, a diagnosis, parts and labour, an estimate, customer
+  approval of that estimate, and a status machine: intake -> diagnosed ->
+  awaiting_approval -> in_repair -> ready -> collected, with cancelled and
+  unrepairable as terminal branches.
+- ServiceJobLog: append-only status history with actor and note, mirroring
+  the OrderStatusLog pattern orders already established. A customer-visible
+  subset drives the tracking screen.
+- InspectionResult: what the counter found on a returned item — condition,
+  whether accessories came back, whether anything voids the warranty. This is
+  what justifies a partial refund, and mudita's published return policy turns
+  on exactly these facts.
+
+
+Key user flows
+--------------
+1. DOA return (customer): receives a dead item -> requests a return within the
+   DOA window, choosing items and a reason -> staff receives and inspects ->
+   approved -> refund or replacement -> stock restored with the right ledger
+   reason.
+   - Failure branches: outside the DOA window (falls through to the warranty
+     path rather than being refused outright); inspection finds damage that
+     voids it (rejected with the recorded reason, and the customer can see it).
+2. Warranty claim (customer or walk-in): identifies the item -> remaining
+   warranty is computed and shown -> claim raised with the fault -> intake ->
+   repair or manufacturer escalation -> return to customer.
+   - Failure branches: warranty expired; serial not recognised; fault excluded
+     by the terms.
+3. Walk-in repair, no order (staff): create a service job against a customer
+   record with a free-text device -> diagnose -> estimate -> customer approves
+   -> repair -> ready -> collected.
+   - Failure branches: estimate declined (job closes, device returned
+     unrepaired); parts unavailable; unrepairable.
+4. Track a job (customer): looks up their job or claim and sees where it is,
+   what was found, and what it will cost — the same customer-visible-subset
+   discipline the order timeline already uses.
+5. Set policy (admin): edits the DOA and return windows; the change applies to
+   future purchases, and existing requests keep the window they were created
+   under. A published commitment cannot be retroactively shortened.
+
+
+UI screens & wireframe notes
+----------------------------
+- Store / My orders detail: a per-item "return or claim" action, shown only
+  while eligible, with the remaining window stated so the customer knows.
+- Store / Return request: item picker with quantities, reason per item,
+  requested resolution, and the policy text inline.
+- Store / My services: list of open returns, claims and repair jobs with
+  status; detail shows the timeline, findings and any estimate awaiting
+  approval.
+- Store / Warranty lookup: enter a serial or pick a past purchase, see the
+  remaining term.
+- Admin / Service queue: the counter's working screen — jobs by status, aged
+  items surfaced first, intake action prominent. Built for speed, dense, not
+  pretty.
+- Admin / Job detail: device, fault, diagnosis, parts and labour, estimate and
+  its approval state, status actions, full history.
+- Admin / Returns queue: pending requests with order context, an inspection
+  form, and approve/reject with a mandatory reason.
+- Admin / Policy settings: the windows from flow 5.
+
+
+Constraints / Out of scope
+--------------------------
+- orders keeps return_requested and returned as the order-level summary; this
+  app owns the detail and reports upward. Both directions of the coupling get
+  documented in both apps' DATA_CONTRACT.md and in this app's INTEGRATION.md
+  §2 Requires (§4).
+- Stock restoration goes through inventory's existing services with the right
+  ledger reason — never by writing a number. Restocking a faulty return and
+  restocking a change-of-mind return are different reasons and must stay
+  distinguishable.
+- Refunds route through payments; this app authorises, it does not move money.
+- Serial numbers become load-bearing here. inventory and orders already carry
+  serial-adjacent fields; whether per-unit serial capture at fulfilment is
+  required is an open question below, and the answer gates flow 2.
+- Dates are user-facing: BS alongside Gregorian (§39.4). Windows are computed
+  in NPT (§39.5) — a 5-day window must end at Nepali midnight.
+- Reasons are free text, Unicode-normalized on write (§39.2), and bounded.
+  Every state change carries an actor and a reason, since this app exists
+  precisely to answer "why was this refused".
+- No RMA integration with manufacturers' own portals. A manufacturer reference
+  is recorded; nothing is submitted automatically.
+- No parts inventory in this scope — parts consumed are recorded on the job as
+  text and cost. Real parts stock is an inventory concern and a later decision.
+- Depends on notifications for every status update; without it the customer
+  has to keep checking.
+
+
+Open questions
+--------------
+- Per-unit serial capture at fulfilment: required, or best-effort? Warranty
+  claims are weak without it, but capturing serials slows every dispatch, and
+  the store has to be willing to do it.
+- Are the published windows 5-day DOA and a separate general return period, or
+  is DOA the only return path? This is a business commitment the owner sets,
+  not something to infer from another store's site.
+- Does a repair carry its own warranty (a re-repair window)?
+- Can a customer raise a claim for something bought at the counter with no
+  online order? Flow 3 assumes yes; that requires a walk-in customer record.
+- Who authorises a refund versus a replacement, and above what value? Needs
+  the permissions app before it can be expressed.
+- Restocking fees — in scope or never? mudita's published policy deducts
+  nothing for shipping or handling, which suggests never.

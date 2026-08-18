@@ -15,6 +15,13 @@ drafted during the remake session from the owner's stated requirements plus
 LEGACY_ANALYSIS.md, and are pending the owner's review (§36). Amendments from
 that review fold in here first, then into the affected apps.
 
+Scope amendment (2026-08-18, later the same day): the owner set feature parity
+with mudita.com.np — a Kathmandu tech store — as the V2 bar, and approved the
+direction of payment-gateway integration (§28). That reverses four of the V1
+non-goals below. They now appear under "V2 scope" instead, and four new apps
+are named under Core domains. Sequence and priority live in ROADMAP.md at the
+repository root — deliberately not here, since a concept file is not a backlog.
+
 
 Vision / Problem
 ----------------
@@ -40,12 +47,13 @@ platform: every endpoint registered and documented, every schema contracted,
 every consequential action audited.
 
 Deliberate scope boundary: Microworld tracks money as information, not as
-accounting. There is no ledger, no double-entry, and **no payment-gateway
-integration** — an order records what is owed and what has been settled
-(as staff-entered facts with a note), and the accounting happens outside the
-system. Likewise "logs over integrations": the system's job is to remember
-what happened (orders, status changes, customer preferences and activity),
-not to move money.
+accounting. There is no ledger and no double-entry — an order records what is
+owed and what has been settled, and the accounting happens outside the system.
+That boundary still holds in V2. What changed on 2026-08-18 is narrower: the
+store must be able to *take* a payment, so gateway integration moved from
+non-goal to approved scope (§28). The distinction to keep: a gateway records
+that a processor moved money; it does not make Microworld an accounting system,
+and PaymentRecord remains the store's own recognition of that fact.
 
 
 Target users
@@ -102,9 +110,33 @@ Commerce (rebuilt in phases, in roughly this order):
 - company — the store's own face: profile, contacts, logos, location, business
   hours. Public read, admin write. (concepts/company.txt)
 
+Commerce (V2 — named 2026-08-18, none built; each needs its own §25/§26 gates
+and owner review of its concept file before any code):
+
+- notifications — the outbound channel the system has never had: templated
+  email (SMTP first, SMS later), an append-only delivery log, idempotency and
+  retry. Prerequisite for order confirmations, password reset, and every
+  status update below. Introduces the project's first background worker.
+  (concepts/notifications.txt)
+- payments — customer-facing payment: gateway clients behind an integration
+  boundary (eSewa / Khalti / Fonepay / ConnectIPS / card), payment intents,
+  webhooks, COD prepayment rules, and EMI plans. (concepts/payments.txt)
+- promotions — scheduled campaigns, coupon codes, and bundles; the discount
+  step checkout does not have. (concepts/promotions.txt)
+- content — the storefront's editorial surface: policy pages, blog, banners,
+  FAQ, newsletter, contact inbox, sitemap. (concepts/content.txt)
+- service — returns beyond the order-level flag: per-item RMA with a DOA
+  window, warranty claims against the product's warranty term, and repair
+  job tracking for the store's service counter. (concepts/service.txt)
+
+Also named but not yet drafted: the `permissions` app that CLAUDE.md §9
+describes as existing. It does not exist here, and until it does no view
+consults a permission key — see ROADMAP.md §4.
+
 The legacy "website" app does not return: the public storefront surface lives
 in each owning app as explicitly-public, throttled endpoints (the two-portal
-split is an access-level split per endpoint, not an app split).
+split is an access-level split per endpoint, not an app split). The content
+app does not change that — it owns editorial data, not a portal.
 
 
 Traceability model
@@ -130,14 +162,39 @@ BS calendar exposure only where a date is genuinely user-facing (order and
 delivery dates), per §39.4's Microworld note.
 
 
-Non-goals (V1)
---------------
+V2 scope (moved out of non-goals on 2026-08-18)
+-----------------------------------------------
 
-- Payment gateways (eSewa/Khalti/Stripe), accounting, invoicing beyond a
-  simple order record.
+The reference bar is mudita.com.np, a Kathmandu tech store the owner named as
+the parity target. Four things that V1 deliberately excluded are now in scope,
+each as its own app rather than a field on an existing one:
+
+- Payment gateways (eSewa / Khalti / Fonepay / ConnectIPS / card) and EMI.
+  EMI is mudita's headline offer — 0% installments on selected laptops — and
+  has no representation in V1 at all. Approved in direction (§28); the
+  specific gateways and libraries still need §24 ratification.
+- Scheduled promotions and coupon codes. V1 has only a per-variant
+  compare-at price: a static strike-through with no schedule.
+- Editorial content: blog, policy pages (shipping, returns, warranty, terms),
+  FAQ, banners, newsletter, contact inbox, sitemap.
+- Returns and service beyond the order-level flag: per-item RMA with a DOA
+  window, warranty claims, and repair-job tracking.
+
+Two things V1 never had are prerequisites rather than parity items, and rank
+ahead of all four: an outbound notification channel (no email exists anywhere,
+so there is no order confirmation and no password reset), and actual
+permission enforcement (all 130 endpoints carry a permission key; no view
+consults one, and the `staff` tier can currently reach nothing).
+
+
+Non-goals (still)
+-----------------
+
+- Accounting and double-entry; invoicing beyond an order record and a receipt.
 - Multi-vendor marketplace features; multi-warehouse; multi-currency (NPR
   only).
-- Shipping-carrier integration (delivery is recorded, not dispatched).
+- Shipping-carrier integration (delivery is recorded, not dispatched — a
+  delivery method and a tracking number are in scope; a carrier API is not).
 - Loyalty points, gift cards, store credit.
 - AI recommendations (the data model keeps the door open — activity and
-  preference logs — but no model runs in V1; §38 governs it when it comes).
+  preference logs — but no model runs yet; §38 governs it when it comes).

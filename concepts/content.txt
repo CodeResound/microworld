@@ -1,0 +1,147 @@
+CONCEPT — Content
+=================
+
+Status note (2026-08-18): drafted from the owner's V2 parity decision. Pending
+the owner's review (§36). Not authorization to build — see ROADMAP.md §8 and
+the §25/§26 gates. This partly answers an open question left in
+concepts/company.txt (the public contact-us inbox, previously drafted out).
+
+
+Purpose
+-------
+A storefront needs pages that are not products. mudita.com.np publishes a blog
+and five standing pages — shipping information, return policy, warranty policy,
+terms and conditions, and an about page — plus an FAQ and a homepage carousel.
+Microworld has none of them. The company app holds a profile and business hours
+and nothing else; concepts/company.txt explicitly drafts CMS out of V1.
+
+Some of this is commercial (a blog earns search traffic, a banner sells the
+week's offer). Some of it is not optional at all: a shopper about to spend
+150,000 rupees will look for the return and warranty terms first, and a store
+that cannot show them loses the sale.
+
+This app owns editorial data. It is not a portal and not a page builder — the
+storefront renders it, the same way it renders products.
+
+
+Actors / Users
+--------------
+- Anonymous visitor: reads pages, posts and the FAQ; sees banners; subscribes
+  to the newsletter; sends a contact message. All without an account.
+- Customer: the same, with their identity pre-filled on the contact form.
+- Admin: writes and publishes everything, schedules banners, reads the contact
+  inbox.
+- Staff: drafts posts and answers contact messages; does not publish policy
+  pages, since those are commitments the store is bound by.
+- Search engines: consume the sitemap and the feed.
+
+
+Core entities
+-------------
+- Page: a standing page — slug, title, body, SEO title and description, a
+  published state, and a last-reviewed date. The policy pages are the reason
+  the last-reviewed date exists: a warranty policy nobody has looked at in two
+  years is a liability, and the admin should be able to see that at a glance.
+- Post: a blog entry — slug, title, excerpt, body, hero image, author,
+  published-at, and optional links to products it discusses (mudita's EMI blog
+  post is exactly this: editorial that points at catalogue).
+- PostCategory: the blog's own taxonomy. Deliberately separate from
+  inventory's product taxonomy — an article about "choosing a laptop" is not a
+  product category, and conflating them was a legacy modelling error worth not
+  repeating.
+- Banner: a homepage or category slot — image, link target, a placement key, a
+  display order, and a schedule window in NPT. Scheduled, because the week's
+  offer banner should expire with the offer rather than by someone remembering.
+- FaqItem: question, answer, group, order. Small, but it is the thing that
+  deflects the most repetitive contact messages.
+- NewsletterSubscriber: email, source, confirmation state, and unsubscribe
+  token. Consent is a proven fact here, not an assumption — customers already
+  treats consent that way and this must match.
+- ContactMessage: an inbound enquiry — name, email, phone, subject, body,
+  optional product reference, and a handled state with who handled it. An
+  inbox, not a ticketing system.
+
+
+Key user flows
+--------------
+1. Publish a policy page (admin): draft -> preview -> publish -> it is live at
+   its slug and appears in the footer and the sitemap.
+   - Failure branch: a slug collision, or unpublishing a page still linked
+     from the footer — warned, not silently broken.
+2. Read a policy before buying (visitor): product page -> footer link ->
+   return or warranty policy -> back to the product. The shortest, highest
+   value flow in this app.
+3. Publish a post (staff then admin): staff drafts -> admin reviews and
+   publishes -> it appears in the blog index and the feed, and on any linked
+   product's page as related reading.
+4. Run a homepage banner (admin): upload -> set placement, link and schedule
+   -> it appears and disappears on time without further intervention.
+5. Subscribe (visitor): enters an email -> receives a confirmation message ->
+   confirms -> is subscribed, with a working unsubscribe link in every
+   subsequent send.
+   - Depends on the notifications app; without it, subscription can be
+     captured but not confirmed.
+6. Send and answer an enquiry (visitor then staff): submits the contact form
+   -> it lands in the inbox -> staff answers and marks it handled.
+   - Failure branch: spam. The form is public and throttled, and needs a
+     bot deterrent decided before launch (see open questions).
+
+
+UI screens & wireframe notes
+----------------------------
+- Store / Static page: title, body, last-updated date. One template serves all
+  five policy pages; they differ only in content.
+- Store / Blog index and post: index with category filter and pagination; post
+  with hero, body, author, date, and a related-products strip when the post
+  links products.
+- Store / FAQ: grouped accordion with in-page search.
+- Store / Homepage: the banner carousel occupies the slot above the featured
+  products the inventory app already serves.
+- Store / Contact: the form, plus the company profile, map and hours the
+  company app already provides — one screen, two owners.
+- Store / Footer: policy links, newsletter field. Rendered on every page, so
+  the page list must be fetchable in one call.
+- Admin / Pages, Posts, Banners, FAQ: list plus editor, each with preview and
+  a published toggle. Banners get a schedule picker and a placement preview.
+- Admin / Contact inbox: list with unhandled first, a detail view, and a
+  mark-handled action recording who handled it.
+
+
+Constraints / Out of scope
+--------------------------
+- Not a page builder. Bodies are structured text with a constrained formatting
+  set, not arbitrary HTML. The legacy system's raw-HTML product description
+  was its stored-XSS hole (LEGACY_ANALYSIS.md §2) and inventory already
+  replaced it with structured specifications — this app must not reintroduce
+  the same hazard from the other direction.
+- English-only (§39.1). Slugs ASCII (§39.7). Text Unicode-normalized on write
+  (§39.2). Publish dates are user-facing, so BS alongside Gregorian (§39.4).
+- Public read endpoints are unauthenticated and throttled, consistent with the
+  storefront surfaces inventory, customers and company already expose.
+- Images follow the same local-filesystem and streaming-endpoint decision the
+  rest of the project made (§37); the shared upload validator this needs is
+  currently owned by inventory and should move to core first (ROADMAP.md §11.1).
+- The contact inbox is an inbox. No SLAs, no assignment, no threading — if
+  real support tooling is wanted that is a separate app and a separate
+  decision.
+- Newsletter *sending* belongs to notifications and campaign content belongs
+  to promotions. This app owns the subscriber list and the editorial copy.
+- No versioning or scheduled publishing for pages and posts in this scope
+  beyond the banner schedule — deliberately, to keep the first cut small.
+
+
+Open questions
+--------------
+- Does sitemap.xml live here or in core? It spans inventory's products and
+  categories as well as this app's pages, so it is arguably core
+  infrastructure that composes per-app contributions.
+- Spam deterrent on the public contact and newsletter forms: throttling alone,
+  a honeypot, or a challenge? A challenge means a third-party dependency and
+  a §24/§28 conversation.
+- Do policy pages need an audit trail of edits? They are commitments to
+  customers, so a change history may matter more here than for a blog post.
+- Is the blog authored in-app, or is this only a rendering layer over content
+  written elsewhere?
+- Should posts be able to appear on product pages, or is that coupling
+  inventory to content too tightly? Drafted as: content references products,
+  never the reverse.

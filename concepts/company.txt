@@ -60,12 +60,19 @@ Constraints / Out of scope
 - Logo/hero images follow the same media-serving decision as inventory
   images (public data).
 - No CMS/banner/landing-page builder in V1 — the legacy website app's
-  aspirations stay out until a real requirement lands.
+  aspirations stay out until a real requirement lands. UPDATE 2026-08-18: the
+  requirement landed. concepts/content.txt owns pages, blog, banners, FAQ,
+  newsletter and the contact inbox. This app's boundary is unchanged and
+  deliberately narrow: it remains the store's own identity — profile,
+  contacts, logos, location, hours. Editorial content is not identity.
 
 
 Open questions
 --------------
 - Whether StoreSetting ships in V1 and which knobs it holds (depends on the
   orders delivery-fee decision).
-- Public "contact us" message submission (an inbox) — out of V1 unless the
-  owner wants it; drafted out.
+- Public "contact us" message submission (an inbox) — ANSWERED 2026-08-18:
+  the owner wants it, and it lands in the content app rather than here, since
+  it sits alongside the pages and FAQ a visitor reads before writing in. The
+  contact *screen* still renders this app's profile, map and hours — one
+  screen, two owners.
