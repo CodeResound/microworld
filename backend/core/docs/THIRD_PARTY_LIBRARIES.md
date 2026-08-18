@@ -221,6 +221,23 @@
 
 ---
 
+## Pillow
+
+| Field | Value |
+|-------|-------|
+| **Name** | Pillow |
+| **Purpose** | Image handling for the catalogue: Django `ImageField` hard-requires it, and `inventory.validators.validate_image_upload` decodes uploads with it to validate content (never filename extension — the legacy system's extension-only check accepted PDFs on ImageFields, LEGACY_ANALYSIS.md §1.7). |
+| **Package** | `Pillow==12.3.0` |
+| **Docs** | https://pillow.readthedocs.io/ |
+| **Files used** | `inventory/validators.py`, `inventory/models.py` (ImageFields) |
+| **Alternatives considered** | None viable — Django ImageField requires Pillow specifically; `python-magic` (MIME sniffing only, no decode verification, adds a libmagic system dependency) |
+| **Redundancy check** | No existing imaging library in the project |
+| **Security concerns** | Image parsers are a classic attack surface; mitigated by pinning a current release, a 5 MB size cap before decode, and `Image.verify()` restricted to JPEG/PNG/WEBP. No network calls. |
+| **Maintenance status** | Active (python-pillow organization, frequent CVE-responsive releases) |
+| **Final decision** | Adopted with the inventory rebuild (2026-08-18) — required by ImageField, was already a legacy microworld dependency. Flagged for owner ratification in the session completion report (§28 item 1). |
+
+---
+
 ## indic-transliteration (REMOVED 2026-07-25)
 
 Removed when the project moved to English-only names (see `CLAUDE.md` §39). It

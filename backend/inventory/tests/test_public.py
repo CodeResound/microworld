@@ -1,0 +1,178 @@
+"""Public storefront tests: navigation, listing filters, facets, detail, search, media."""
+
+from __future__ import annotations
+
+from decimal import Decimal
+
+from authenticate.constants import AuthorityType
+from django.urls import reverse
+from rest_framework import status
+from rest_framework.test import APITestCase
+
+from inventory.models import Department
+from inventory.services import (
+    link_related,
+    set_product_attribute_values,
+)
+from inventory.tests.factories import make_product, make_taxonomy, make_user
+
+
+class PublicStorefrontTests(APITestCase):
+    def setUp(self) -> None:
+        self.admin = make_user("adminw", AuthorityType.ADMIN)
+        self.taxonomy = make_taxonomy()
+        self.published, self.variant = make_product(self.taxonomy, self.admin)
+        self.draft, _ = make_product(
+            self.taxonomy,
+            self.admin,
+            name="TUF A15",
+            slug="tuf-a15",
+            sku="TUF-A15",
+            publish=False,
+        )
+        self.expensive, _ = make_product(
+            self.taxonomy,
+            self.admin,
+            name="ProArt Studiobook",
+            slug="proart-studiobook",
+            sku="PROART-32",
+            price="400000.00",
+            ram_value=self.taxonomy["ram_32"],
+        )
+
+    def test_navigation_shows_only_active(self) -> None:
+        Department.objects.create(name="Hidden", slug="hidden", is_active=False)
+        response = self.client.get(reverse("v1:inventory:public-navigation"))
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        slugs = [row["slug"] for row in response.data["data"]]
+        self.assertIn("computing", slugs)
+        self.assertNotIn("hidden", slugs)
+
+    def test_listing_excludes_drafts(self) -> None:
+        response = self.client.get(reverse("v1:inventory:public-product-list"))
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        slugs = [row["slug"] for row in response.data["data"]]
+        self.assertIn("zephyrus-g14", slugs)
+        self.assertNotIn("tuf-a15", slugs)
+        self.assertEqual(response.data["meta"]["count"], 2)
+
+    def test_listing_card_shape(self) -> None:
+        response = self.client.get(reverse("v1:inventory:public-product-list"))
+        card = next(row for row in response.data["data"] if row["slug"] == "zephyrus-g14")
+        self.assertEqual(card["price"], "250000.00")
+        self.assertEqual(card["availability"], "in_stock")
+        self.assertEqual(card["brand_name"], "Asus")
+        self.assertTrue(card["primary_image"]["url"].endswith("/file/"))
+        self.assertNotIn("cost_price", card)
+
+    def test_price_range_filter(self) -> None:
+        response = self.client.get(
+            reverse("v1:inventory:public-product-list"), {"price_min": "300000", "price_max": "500000"}
+        )
+        slugs = [row["slug"] for row in response.data["data"]]
+        self.assertEqual(slugs, ["proart-studiobook"])
+
+    def test_price_filter_validation(self) -> None:
+        response = self.client.get(reverse("v1:inventory:public-product-list"), {"price_min": "cheap"})
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("price_min", response.data["error"]["details"])
+
+    def test_category_filter_includes_descendants(self) -> None:
+        response = self.client.get(reverse("v1:inventory:public-product-list"), {"category": "laptops"})
+        self.assertEqual(response.data["meta"]["count"], 2)
+        response = self.client.get(reverse("v1:inventory:public-product-list"), {"category": "nope"})
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_attribute_value_filter(self) -> None:
+        response = self.client.get(
+            reverse("v1:inventory:public-product-list"), {"values": str(self.taxonomy["ram_32"].id)}
+        )
+        slugs = [row["slug"] for row in response.data["data"]]
+        self.assertEqual(slugs, ["proart-studiobook"])
+
+    def test_product_level_attribute_filter(self) -> None:
+        set_product_attribute_values(
+            actor=self.admin, product=self.published, attribute_values=[self.taxonomy["panel_ips"]]
+        )
+        response = self.client.get(
+            reverse("v1:inventory:public-product-list"), {"values": str(self.taxonomy["panel_ips"].id)}
+        )
+        slugs = [row["slug"] for row in response.data["data"]]
+        self.assertEqual(slugs, ["zephyrus-g14"])
+
+    def test_search_query_matches_name_and_brand(self) -> None:
+        response = self.client.get(reverse("v1:inventory:public-product-list"), {"q": "proart"})
+        self.assertEqual(response.data["meta"]["count"], 1)
+        response = self.client.get(reverse("v1:inventory:public-product-list"), {"q": "asus"})
+        self.assertEqual(response.data["meta"]["count"], 2)
+
+    def test_ordering_price_asc(self) -> None:
+        response = self.client.get(reverse("v1:inventory:public-product-list"), {"ordering": "price_asc"})
+        prices = [Decimal(row["price"]) for row in response.data["data"]]
+        self.assertEqual(prices, sorted(prices))
+
+    def test_facets_in_meta(self) -> None:
+        response = self.client.get(
+            reverse("v1:inventory:public-product-list"),
+            {"category": "laptops", "include_facets": "true"},
+        )
+        facets = response.data["meta"]["facets"]
+        self.assertEqual(facets["brands"][0]["slug"], "asus")
+        self.assertEqual(facets["brands"][0]["product_count"], 2)
+        self.assertEqual(facets["price"]["min"], "250000.00")
+        ram_facet = next(f for f in facets["attributes"] if f["code"] == "ram")
+        counts = {row["value_text"]: row["product_count"] for row in ram_facet["values"]}
+        self.assertEqual(counts, {"16": 1, "32": 1})
+
+    def test_detail_by_slug(self) -> None:
+        other, _ = make_product(
+            self.taxonomy, self.admin, name="Accessory Hub", slug="accessory-hub", sku="ACC-HUB", price="5000.00"
+        )
+        link_related(actor=self.admin, from_product=self.published, to_product=other, relation="accessory")
+        response = self.client.get(reverse("v1:inventory:public-product-detail", args=["zephyrus-g14"]))
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        data = response.data["data"]
+        self.assertEqual(data["variants"][0]["sku"], "ZEP-G14-16")
+        self.assertNotIn("cost_price", data["variants"][0])
+        self.assertNotIn("stock_cached", data["variants"][0])
+        self.assertEqual(data["related"][0]["slug"], "accessory-hub")
+
+    def test_detail_hides_unpublished(self) -> None:
+        response = self.client.get(reverse("v1:inventory:public-product-detail", args=["tuf-a15"]))
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertFalse(response.data["success"])
+
+    def test_autocomplete_bounded_and_min_length(self) -> None:
+        response = self.client.get(reverse("v1:inventory:public-autocomplete"), {"q": "z"})
+        self.assertEqual(response.data["data"], [])
+        response = self.client.get(reverse("v1:inventory:public-autocomplete"), {"q": "zeph"})
+        self.assertEqual(response.data["data"], ["Zephyrus G14"])
+
+    def test_image_file_streams_published_only(self) -> None:
+        image = self.published.images.first()
+        response = self.client.get(reverse("v1:inventory:image-file", args=[image.id]))
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response["Cache-Control"], "public, max-age=86400")
+        draft_image = self.draft.images.first()
+        response = self.client.get(reverse("v1:inventory:image-file", args=[draft_image.id]))
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_public_endpoints_require_no_auth(self) -> None:
+        for name, args in (
+            ("public-navigation", []),
+            ("public-brand-list", []),
+            ("public-product-list", []),
+            ("public-autocomplete", []),
+        ):
+            response = self.client.get(reverse(f"v1:inventory:{name}", args=args))
+            self.assertEqual(response.status_code, status.HTTP_200_OK, name)
+
+    def test_archived_product_leaves_storefront(self) -> None:
+        from inventory.services import archive_product
+
+        archive_product(actor=self.admin, product=self.published)
+        response = self.client.get(reverse("v1:inventory:public-product-list"))
+        slugs = [row["slug"] for row in response.data["data"]]
+        self.assertNotIn("zephyrus-g14", slugs)
+        response = self.client.get(reverse("v1:inventory:public-product-detail", args=["zephyrus-g14"]))
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)

@@ -1,0 +1,711 @@
+"""Thin views for the inventory app (§6).
+
+Admin surfaces use the interim staff check (§9); public storefront surfaces
+are explicitly `AllowAny` with their own scoped throttles and only ever see
+published/active records. All business logic lives in ``services.py``; all
+query logic in ``selectors.py``. Domain errors (`InventoryError`) translate
+onto the standard error envelope here.
+"""
+
+from __future__ import annotations
+
+import uuid
+from decimal import Decimal, InvalidOperation
+from typing import Any
+
+from core.pagination import StandardPagination
+from core.responses import error_response, success_response
+from django.http import FileResponse
+from rest_framework import status
+from rest_framework.exceptions import NotAuthenticated, NotFound, PermissionDenied
+from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.request import Request
+from rest_framework.response import Response
+from rest_framework.throttling import ScopedRateThrottle
+from rest_framework.views import APIView
+
+from inventory import selectors, services
+from inventory.constants import ErrorCode, ProductStatus
+from inventory.exceptions import InventoryError, RecordInUseError, StockError
+from inventory.models import (
+    Attribute,
+    AttributeValue,
+    Brand,
+    Category,
+    Department,
+    Product,
+    ProductImage,
+    ProductType,
+    ProductVariant,
+    RelatedProduct,
+)
+from inventory.serializers import (
+    AttributeSerializer,
+    AttributeValueSerializer,
+    BrandSerializer,
+    CategorySerializer,
+    DepartmentNavSerializer,
+    DepartmentSerializer,
+    ImageReadSerializer,
+    ImageUpdateSerializer,
+    ImageUploadSerializer,
+    ProductAdminDetailSerializer,
+    ProductAdminListSerializer,
+    ProductCardSerializer,
+    ProductDetailPublicSerializer,
+    ProductTypeSerializer,
+    ProductWriteSerializer,
+    RelatedLinkSerializer,
+    SpecificationRowSerializer,
+    StockMovementCreateSerializer,
+    StockMovementReadSerializer,
+    VariantAdminReadSerializer,
+    VariantWriteSerializer,
+)
+
+
+def _require_staff(request: Request) -> None:
+    """Interim access check (§9): inventory admin surfaces are staff-only."""
+    if not request.user.is_authenticated:
+        raise NotAuthenticated("Authentication required.")
+    if not request.user.is_staff:
+        raise PermissionDenied("Staff access required.")
+
+
+def _domain_error(exc: InventoryError) -> Response:
+    """Map a domain error onto the standard envelope with a stable code."""
+    http = status.HTTP_400_BAD_REQUEST
+    if isinstance(exc, RecordInUseError):
+        http = status.HTTP_409_CONFLICT
+    if isinstance(exc, StockError) and exc.code == ErrorCode.STOCK_INSUFFICIENT:
+        http = status.HTTP_409_CONFLICT
+    if exc.code == ErrorCode.VARIANT_DELETE_BLOCKED:
+        http = status.HTTP_409_CONFLICT
+    return error_response(exc.code, exc.message, http_status=http)
+
+
+def _get_or_404(model: type, pk: str) -> Any:
+    try:
+        uuid.UUID(str(pk))
+    except (ValueError, TypeError) as exc:
+        raise NotFound from exc
+    instance = model.objects.filter(pk=pk).first()
+    if instance is None:
+        raise NotFound
+    return instance
+
+
+# ---------------------------------------------------------------------------
+# Admin — taxonomy (Department / Category / Brand / ProductType / Attribute /
+# AttributeValue share one thin CRUD shape, parameterized per resource)
+# ---------------------------------------------------------------------------
+
+
+class _TaxonomyListCreateView(APIView):
+    permission_classes = [IsAuthenticated]
+    model: type
+    serializer_class: type
+    entity_type: str
+
+    def get_queryset(self, request: Request):
+        raise NotImplementedError
+
+    def get(self, request: Request) -> Response:
+        _require_staff(request)
+        rows = self.get_queryset(request)
+        return success_response(self.serializer_class(rows, many=True).data)
+
+    def post(self, request: Request) -> Response:
+        _require_staff(request)
+        serializer = self.serializer_class(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            if self.entity_type == "category":
+                instance = services.create_category(actor=request.user, **serializer.validated_data)
+            elif self.entity_type == "attribute_value":
+                instance = services.create_attribute_value(actor=request.user, **serializer.validated_data)
+            else:
+                instance = services.create_taxonomy_record(
+                    actor=request.user,
+                    model=self.model,
+                    entity_type=self.entity_type,
+                    **serializer.validated_data,
+                )
+        except InventoryError as exc:
+            return _domain_error(exc)
+        return success_response(self.serializer_class(instance).data, http_status=status.HTTP_201_CREATED)
+
+
+class _TaxonomyDetailView(APIView):
+    permission_classes = [IsAuthenticated]
+    model: type
+    serializer_class: type
+    entity_type: str
+
+    def patch(self, request: Request, pk: str) -> Response:
+        _require_staff(request)
+        instance = _get_or_404(self.model, pk)
+        serializer = self.serializer_class(instance, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        try:
+            if self.entity_type == "category":
+                instance = services.update_category(actor=request.user, category=instance, **serializer.validated_data)
+            elif self.entity_type == "attribute_value":
+                instance = services.update_attribute_value(
+                    actor=request.user, value=instance, **serializer.validated_data
+                )
+            else:
+                instance = services.update_taxonomy_record(
+                    actor=request.user,
+                    instance=instance,
+                    entity_type=self.entity_type,
+                    **serializer.validated_data,
+                )
+        except InventoryError as exc:
+            return _domain_error(exc)
+        return success_response(self.serializer_class(instance).data)
+
+    def delete(self, request: Request, pk: str) -> Response:
+        _require_staff(request)
+        instance = _get_or_404(self.model, pk)
+        try:
+            if self.entity_type == "category":
+                services.delete_category(actor=request.user, category=instance)
+            else:
+                services.delete_taxonomy_record(actor=request.user, instance=instance, entity_type=self.entity_type)
+        except InventoryError as exc:
+            return _domain_error(exc)
+        return success_response(message="Deleted.", http_status=status.HTTP_200_OK)
+
+
+class DepartmentAdminView(_TaxonomyListCreateView):
+    model, serializer_class, entity_type = Department, DepartmentSerializer, "department"
+
+    def get_queryset(self, request: Request):
+        return selectors.get_departments_admin()
+
+
+class DepartmentAdminDetailView(_TaxonomyDetailView):
+    model, serializer_class, entity_type = Department, DepartmentSerializer, "department"
+
+
+class CategoryAdminView(_TaxonomyListCreateView):
+    model, serializer_class, entity_type = Category, CategorySerializer, "category"
+
+    def get_queryset(self, request: Request):
+        return selectors.get_categories_admin()
+
+
+class CategoryAdminDetailView(_TaxonomyDetailView):
+    model, serializer_class, entity_type = Category, CategorySerializer, "category"
+
+
+class BrandAdminView(_TaxonomyListCreateView):
+    model, serializer_class, entity_type = Brand, BrandSerializer, "brand"
+
+    def get_queryset(self, request: Request):
+        return selectors.get_brands_admin()
+
+
+class BrandAdminDetailView(_TaxonomyDetailView):
+    model, serializer_class, entity_type = Brand, BrandSerializer, "brand"
+
+
+class ProductTypeAdminView(_TaxonomyListCreateView):
+    model, serializer_class, entity_type = ProductType, ProductTypeSerializer, "product_type"
+
+    def get_queryset(self, request: Request):
+        return ProductType.objects.all()
+
+
+class ProductTypeAdminDetailView(_TaxonomyDetailView):
+    model, serializer_class, entity_type = ProductType, ProductTypeSerializer, "product_type"
+
+
+class AttributeAdminView(_TaxonomyListCreateView):
+    model, serializer_class, entity_type = Attribute, AttributeSerializer, "attribute"
+
+    def get_queryset(self, request: Request):
+        product_type_id = request.query_params.get("product_type")
+        if product_type_id:
+            return selectors.get_attributes_for_type(product_type_id)
+        return self.model.objects.select_related("product_type").all()
+
+
+class AttributeAdminDetailView(_TaxonomyDetailView):
+    model, serializer_class, entity_type = Attribute, AttributeSerializer, "attribute"
+
+
+class AttributeValueAdminView(_TaxonomyListCreateView):
+    model, serializer_class, entity_type = AttributeValue, AttributeValueSerializer, "attribute_value"
+
+    def get_queryset(self, request: Request):
+        queryset = AttributeValue.objects.select_related("attribute")
+        attribute_id = request.query_params.get("attribute")
+        if attribute_id:
+            queryset = queryset.filter(attribute_id=attribute_id)
+        return queryset
+
+
+class AttributeValueAdminDetailView(_TaxonomyDetailView):
+    model, serializer_class, entity_type = AttributeValue, AttributeValueSerializer, "attribute_value"
+
+
+# ---------------------------------------------------------------------------
+# Admin — products
+# ---------------------------------------------------------------------------
+
+
+class ProductAdminView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request: Request) -> Response:
+        _require_staff(request)
+        category = None
+        category_id = request.query_params.get("category")
+        if category_id:
+            category = _get_or_404(Category, category_id)
+        featured = request.query_params.get("featured")
+        rows = selectors.list_products_admin(
+            status=request.query_params.get("status"),
+            category=category,
+            brand_id=request.query_params.get("brand") or None,
+            query=request.query_params.get("q", "").strip(),
+            is_featured=None if featured is None else featured.lower() in ("true", "1"),
+        )
+        paginator = StandardPagination()
+        page = paginator.paginate_queryset(rows, request)
+        return paginator.get_paginated_response(ProductAdminListSerializer(page, many=True).data)
+
+    def post(self, request: Request) -> Response:
+        _require_staff(request)
+        serializer = ProductWriteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            product = services.create_product(actor=request.user, **serializer.validated_data)
+        except InventoryError as exc:
+            return _domain_error(exc)
+        detail = selectors.get_product_admin(product.id)
+        return success_response(ProductAdminDetailSerializer(detail).data, http_status=status.HTTP_201_CREATED)
+
+
+class ProductAdminDetailView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request: Request, pk: str) -> Response:
+        _require_staff(request)
+        product = selectors.get_product_admin(pk)
+        if product is None:
+            raise NotFound
+        return success_response(ProductAdminDetailSerializer(product).data)
+
+    def patch(self, request: Request, pk: str) -> Response:
+        _require_staff(request)
+        product = _get_or_404(Product, pk)
+        serializer = ProductWriteSerializer(product, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        try:
+            services.update_product(actor=request.user, product=product, **serializer.validated_data)
+        except InventoryError as exc:
+            return _domain_error(exc)
+        return success_response(ProductAdminDetailSerializer(selectors.get_product_admin(pk)).data)
+
+    def delete(self, request: Request, pk: str) -> Response:
+        _require_staff(request)
+        product = _get_or_404(Product, pk)
+        try:
+            services.delete_draft_product(actor=request.user, product=product)
+        except InventoryError as exc:
+            return _domain_error(exc)
+        return success_response(message="Deleted.")
+
+
+class ProductPublishView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request: Request, pk: str) -> Response:
+        _require_staff(request)
+        product = _get_or_404(Product, pk)
+        try:
+            services.publish_product(actor=request.user, product=product)
+        except InventoryError as exc:
+            return _domain_error(exc)
+        return success_response(ProductAdminDetailSerializer(selectors.get_product_admin(pk)).data)
+
+
+class ProductArchiveView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request: Request, pk: str) -> Response:
+        _require_staff(request)
+        product = _get_or_404(Product, pk)
+        try:
+            services.archive_product(actor=request.user, product=product)
+        except InventoryError as exc:
+            return _domain_error(exc)
+        return success_response(ProductAdminDetailSerializer(selectors.get_product_admin(pk)).data)
+
+
+class ProductSpecificationSetView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def put(self, request: Request, pk: str) -> Response:
+        _require_staff(request)
+        product = _get_or_404(Product, pk)
+        serializer = SpecificationRowSerializer(data=request.data, many=True)
+        serializer.is_valid(raise_exception=True)
+        try:
+            services.set_specifications(actor=request.user, product=product, rows=serializer.validated_data)
+        except InventoryError as exc:
+            return _domain_error(exc)
+        return success_response(ProductAdminDetailSerializer(selectors.get_product_admin(pk)).data)
+
+
+class ProductAttributeSetView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def put(self, request: Request, pk: str) -> Response:
+        _require_staff(request)
+        product = _get_or_404(Product, pk)
+        value_ids = request.data.get("attribute_value_ids")
+        if not isinstance(value_ids, list):
+            return error_response(
+                "VALIDATION_ERROR",
+                "Invalid input.",
+                details={"attribute_value_ids": ["Must be a list of AttributeValue ids."]},
+            )
+        values = list(AttributeValue.objects.select_related("attribute").filter(pk__in=value_ids))
+        if len(values) != len(set(value_ids)):
+            return error_response(
+                "VALIDATION_ERROR",
+                "Invalid input.",
+                details={"attribute_value_ids": ["One or more ids do not exist."]},
+            )
+        try:
+            services.set_product_attribute_values(actor=request.user, product=product, attribute_values=values)
+        except InventoryError as exc:
+            return _domain_error(exc)
+        return success_response(ProductAdminDetailSerializer(selectors.get_product_admin(pk)).data)
+
+
+class RelatedProductView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request: Request, pk: str) -> Response:
+        _require_staff(request)
+        product = _get_or_404(Product, pk)
+        to_product_id = request.data.get("to_product")
+        relation = request.data.get("relation", "similar")
+        if relation not in ("accessory", "similar"):
+            return error_response(
+                "VALIDATION_ERROR", "Invalid input.", details={"relation": ["Must be 'accessory' or 'similar'."]}
+            )
+        to_product = _get_or_404(Product, to_product_id)
+        try:
+            link = services.link_related(
+                actor=request.user, from_product=product, to_product=to_product, relation=relation
+            )
+        except InventoryError as exc:
+            return _domain_error(exc)
+        return success_response(RelatedLinkSerializer(link).data, http_status=status.HTTP_201_CREATED)
+
+
+class RelatedProductDetailView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def delete(self, request: Request, pk: str) -> Response:
+        _require_staff(request)
+        link = _get_or_404(RelatedProduct, pk)
+        services.unlink_related(actor=request.user, link=link)
+        return success_response(message="Unlinked.")
+
+
+# ---------------------------------------------------------------------------
+# Admin — variants / images / stock
+# ---------------------------------------------------------------------------
+
+
+class VariantCreateView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request: Request, pk: str) -> Response:
+        _require_staff(request)
+        product = _get_or_404(Product, pk)
+        serializer = VariantWriteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = dict(serializer.validated_data)
+        attribute_values = data.pop("attribute_value_ids", None)
+        try:
+            variant = services.create_variant(
+                actor=request.user, product=product, attribute_values=attribute_values, **data
+            )
+        except InventoryError as exc:
+            return _domain_error(exc)
+        return success_response(
+            VariantAdminReadSerializer(selectors.get_variant_admin(variant.id)).data,
+            http_status=status.HTTP_201_CREATED,
+        )
+
+
+class VariantDetailView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def patch(self, request: Request, pk: str) -> Response:
+        _require_staff(request)
+        variant = _get_or_404(ProductVariant, pk)
+        serializer = VariantWriteSerializer(variant, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        data = dict(serializer.validated_data)
+        attribute_values = data.pop("attribute_value_ids", None)
+        try:
+            services.update_variant(actor=request.user, variant=variant, attribute_values=attribute_values, **data)
+        except InventoryError as exc:
+            return _domain_error(exc)
+        return success_response(VariantAdminReadSerializer(selectors.get_variant_admin(pk)).data)
+
+    def delete(self, request: Request, pk: str) -> Response:
+        _require_staff(request)
+        variant = _get_or_404(ProductVariant, pk)
+        try:
+            services.delete_variant(actor=request.user, variant=variant)
+        except InventoryError as exc:
+            return _domain_error(exc)
+        return success_response(message="Deleted.")
+
+
+class ProductImageView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request: Request, pk: str) -> Response:
+        _require_staff(request)
+        product = _get_or_404(Product, pk)
+        serializer = ImageUploadSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            image = services.add_image(actor=request.user, product=product, **serializer.validated_data)
+        except InventoryError as exc:
+            return _domain_error(exc)
+        return success_response(ImageReadSerializer(image).data, http_status=status.HTTP_201_CREATED)
+
+
+class ProductImageDetailView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def patch(self, request: Request, pk: str) -> Response:
+        _require_staff(request)
+        image = _get_or_404(ProductImage, pk)
+        serializer = ImageUpdateSerializer(image, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        image = services.update_image(actor=request.user, image=image, **serializer.validated_data)
+        return success_response(ImageReadSerializer(image).data)
+
+    def delete(self, request: Request, pk: str) -> Response:
+        _require_staff(request)
+        image = _get_or_404(ProductImage, pk)
+        try:
+            services.delete_image(actor=request.user, image=image)
+        except InventoryError as exc:
+            return _domain_error(exc)
+        return success_response(message="Deleted.")
+
+
+class StockMovementView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request: Request, pk: str) -> Response:
+        _require_staff(request)
+        variant = _get_or_404(ProductVariant, pk)
+        rows = selectors.list_stock_movements(variant)
+        paginator = StandardPagination()
+        page = paginator.paginate_queryset(rows, request)
+        return paginator.get_paginated_response(StockMovementReadSerializer(page, many=True).data)
+
+    def post(self, request: Request, pk: str) -> Response:
+        _require_staff(request)
+        variant = _get_or_404(ProductVariant, pk)
+        serializer = StockMovementCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            movement = services.record_stock_movement(actor=request.user, variant=variant, **serializer.validated_data)
+        except InventoryError as exc:
+            return _domain_error(exc)
+        return success_response(StockMovementReadSerializer(movement).data, http_status=status.HTTP_201_CREATED)
+
+
+class LowStockView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request: Request) -> Response:
+        _require_staff(request)
+        rows = selectors.list_low_stock_variants()
+        paginator = StandardPagination()
+        page = paginator.paginate_queryset(rows, request)
+        return paginator.get_paginated_response(VariantAdminReadSerializer(page, many=True).data)
+
+
+# ---------------------------------------------------------------------------
+# Public storefront
+# ---------------------------------------------------------------------------
+
+
+class StorefrontNavView(APIView):
+    """Public navigation: active departments with their active category trees."""
+
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "storefront_read"
+
+    def get(self, request: Request) -> Response:
+        rows = selectors.get_departments_public()
+        return success_response(DepartmentNavSerializer(rows, many=True).data)
+
+
+class BrandListPublicView(APIView):
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "storefront_read"
+
+    def get(self, request: Request) -> Response:
+        from inventory.serializers import BrandPublicSerializer
+
+        return success_response(BrandPublicSerializer(selectors.get_brands_public(), many=True).data)
+
+
+def _parse_public_filters(request: Request) -> tuple[dict[str, Any], dict[str, list[str]]]:
+    """Validate the storefront listing params; returns (selector kwargs, field errors)."""
+    params = request.query_params
+    kwargs: dict[str, Any] = {}
+    errors: dict[str, list[str]] = {}
+    category = None
+    if params.get("category"):
+        category = selectors.get_category_by_slug_public(params["category"])
+        if category is None:
+            errors["category"] = ["Unknown category."]
+    kwargs["category"] = category
+    if params.get("brands"):
+        kwargs["brand_slugs"] = [slug.strip() for slug in params["brands"].split(",") if slug.strip()]
+    for bound in ("price_min", "price_max"):
+        raw = params.get(bound)
+        if raw:
+            try:
+                value = Decimal(raw)
+                if value < 0:
+                    raise InvalidOperation
+                kwargs[bound] = value
+            except InvalidOperation:
+                errors[bound] = ["Must be a non-negative number."]
+    kwargs["in_stock_only"] = params.get("in_stock", "").lower() in ("true", "1")
+    kwargs["featured_only"] = params.get("featured", "").lower() in ("true", "1")
+    kwargs["query"] = params.get("q", "").strip()
+    ordering = params.get("ordering", "newest")
+    if ordering not in ("newest", "price_asc", "price_desc", "featured", "name"):
+        errors["ordering"] = ["Must be one of: newest, price_asc, price_desc, featured, name."]
+    kwargs["ordering"] = ordering
+    raw_values = params.get("values", "")
+    if raw_values:
+        value_ids: list[str] = []
+        for chunk in raw_values.split(","):
+            chunk = chunk.strip()
+            if not chunk:
+                continue
+            try:
+                uuid.UUID(chunk)
+                value_ids.append(chunk)
+            except ValueError:
+                errors["values"] = ["Must be a comma-separated list of attribute value ids."]
+                break
+        if "values" not in errors and value_ids:
+            grouped: dict[Any, list[Any]] = {}
+            for row in AttributeValue.objects.filter(pk__in=value_ids).values_list("attribute_id", "id"):
+                grouped.setdefault(row[0], []).append(row[1])
+            kwargs["attribute_filters"] = grouped
+    return kwargs, errors
+
+
+class ProductListPublicView(APIView):
+    """The storefront listing/search engine (published products only)."""
+
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "storefront_read"
+
+    def get(self, request: Request) -> Response:
+        kwargs, errors = _parse_public_filters(request)
+        if errors:
+            return error_response("VALIDATION_ERROR", "Invalid input.", details=errors)
+        rows = selectors.list_products_public(**kwargs)
+        paginator = StandardPagination()
+        page = paginator.paginate_queryset(rows, request)
+        response = paginator.get_paginated_response(ProductCardSerializer(page, many=True).data)
+        if request.query_params.get("include_facets", "").lower() in ("true", "1"):
+            facets = selectors.get_listing_facets(rows, category=kwargs.get("category"))
+            two_places = Decimal("0.01")
+            facets["price"] = {
+                bound: (str(value.quantize(two_places)) if value is not None else None)
+                for bound, value in facets["price"].items()
+            }
+            for brand_row in facets["brands"]:
+                brand_row["id"] = str(brand_row["id"])
+            for attribute_facet in facets["attributes"]:
+                attribute_facet["attribute_id"] = str(attribute_facet["attribute_id"])
+                for value_row in attribute_facet["values"]:
+                    value_row["id"] = str(value_row["id"])
+                    if value_row["value_number"] is not None:
+                        value_row["value_number"] = str(value_row["value_number"])
+            response.data["meta"]["facets"] = facets
+        return response
+
+
+class ProductDetailPublicView(APIView):
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "storefront_read"
+
+    def get(self, request: Request, slug: str) -> Response:
+        product = selectors.get_published_product_by_slug(slug)
+        if product is None:
+            raise NotFound
+        return success_response(ProductDetailPublicSerializer(product).data)
+
+
+class SearchAutocompleteView(APIView):
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "storefront_search"
+
+    def get(self, request: Request) -> Response:
+        query = request.query_params.get("q", "").strip()
+        if len(query) < 2:
+            return success_response([])
+        return success_response(selectors.search_autocomplete(query))
+
+
+class ProductImageFileView(APIView):
+    """Streams one product image. Public by design — product imagery is public
+    data; the storage volume itself is never web-served (core settings NOTE)."""
+
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "storefront_read"
+
+    def get(self, request: Request, pk: str) -> FileResponse:
+        image = _get_or_404(ProductImage, pk)
+        if image.product.status != ProductStatus.PUBLISHED:
+            raise NotFound
+        response = FileResponse(image.image.open("rb"))
+        response["Cache-Control"] = "public, max-age=86400"
+        return response
+
+
+class BrandLogoFileView(APIView):
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "storefront_read"
+
+    def get(self, request: Request, pk: str) -> FileResponse:
+        brand = _get_or_404(Brand, pk)
+        if not brand.is_active or not brand.logo:
+            raise NotFound
+        response = FileResponse(brand.logo.open("rb"))
+        response["Cache-Control"] = "public, max-age=86400"
+        return response

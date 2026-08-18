@@ -1,0 +1,390 @@
+"""Data models for the inventory app.
+
+See ``inventory/docs/DATA_CONTRACT.md`` for the authoritative contract.
+Price and stock live ONLY on ``ProductVariant``; stock on hand is the
+``StockMovement`` ledger sum, cached on the variant (never authored directly).
+"""
+
+from __future__ import annotations
+
+import uuid
+
+from core.models import BaseModel
+from django.conf import settings
+from django.contrib.postgres.indexes import GinIndex
+from django.db import models
+
+from inventory.constants import (
+    AttributeValueType,
+    ProductStatus,
+    RelatedProductRelation,
+    StockMovementReason,
+)
+from inventory.validators import (
+    validate_attribute_code,
+    validate_sku_format,
+    validate_slug_format,
+)
+
+
+class Department(BaseModel):
+    """Top-level storefront navigation split (flat, small, ordered)."""
+
+    name = models.CharField(max_length=100, unique=True)
+    slug = models.SlugField(max_length=120, unique=True, validators=[validate_slug_format])
+    description = models.TextField(blank=True)
+    display_order = models.PositiveSmallIntegerField(default=0)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ["display_order", "name"]
+
+    def __str__(self) -> str:
+        return self.name
+
+
+class ProductType(BaseModel):
+    """The kind of thing a product is; owns the attribute set. Admin-facing only."""
+
+    name = models.CharField(max_length=100, unique=True)
+    description = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ["name"]
+
+    def __str__(self) -> str:
+        return self.name
+
+
+class Category(BaseModel):
+    """Browsable tree beneath a department; leaves bind to a ProductType."""
+
+    department = models.ForeignKey(Department, on_delete=models.PROTECT, related_name="categories")
+    parent = models.ForeignKey("self", on_delete=models.PROTECT, related_name="children", null=True, blank=True)
+    product_type = models.ForeignKey(
+        ProductType, on_delete=models.PROTECT, related_name="categories", null=True, blank=True
+    )
+    name = models.CharField(max_length=100)
+    slug = models.SlugField(max_length=120, unique=True, validators=[validate_slug_format])
+    description = models.TextField(blank=True)
+    display_order = models.PositiveSmallIntegerField(default=0)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ["display_order", "name"]
+        constraints = [
+            models.UniqueConstraint(fields=["parent", "name"], name="uniq_category_name_per_parent"),
+        ]
+        indexes = [
+            # Tree walks: children of a parent within a department, in display order.
+            models.Index(fields=["department", "parent", "display_order"], name="idx_category_tree"),
+        ]
+
+    def __str__(self) -> str:
+        return self.name
+
+
+class Brand(BaseModel):
+    """Manufacturer — orthogonal to the category tree."""
+
+    name = models.CharField(max_length=100, unique=True)
+    slug = models.SlugField(max_length=120, unique=True, validators=[validate_slug_format])
+    logo = models.ImageField(upload_to="inventory/brands/", blank=True, null=True)
+    description = models.TextField(blank=True)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ["name"]
+        indexes = [
+            # Trigram search over brand names (§39.6).
+            GinIndex(fields=["name"], name="idx_brand_name_trgm", opclasses=["gin_trgm_ops"]),
+        ]
+
+    def __str__(self) -> str:
+        return self.name
+
+
+class Attribute(BaseModel):
+    """One typed axis of a product type (RAM, Colour). Drives facets and variant axes."""
+
+    product_type = models.ForeignKey(ProductType, on_delete=models.PROTECT, related_name="attributes")
+    name = models.CharField(max_length=100)
+    code = models.CharField(max_length=50, validators=[validate_attribute_code])
+    value_type = models.CharField(max_length=10, choices=AttributeValueType.choices)
+    unit = models.CharField(max_length=20, blank=True)
+    is_filterable = models.BooleanField(default=True)
+    is_variant_axis = models.BooleanField(default=False)
+    display_order = models.PositiveSmallIntegerField(default=0)
+
+    class Meta:
+        ordering = ["display_order", "name"]
+        constraints = [
+            models.UniqueConstraint(fields=["product_type", "code"], name="uniq_attribute_code_per_type"),
+        ]
+        indexes = [
+            models.Index(fields=["product_type", "display_order"], name="idx_attribute_type_order"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.name} ({self.product_type.name})"
+
+
+class AttributeValue(BaseModel):
+    """One allowed value of an attribute; numeric twin column powers range filters in SQL."""
+
+    attribute = models.ForeignKey(Attribute, on_delete=models.PROTECT, related_name="values")
+    value_text = models.CharField(max_length=100)
+    # Set by the service from value_text for integer/decimal attributes; null otherwise.
+    value_number = models.DecimalField(max_digits=12, decimal_places=3, null=True, blank=True)
+    display_order = models.PositiveSmallIntegerField(default=0)
+
+    class Meta:
+        ordering = ["display_order", "value_text"]
+        constraints = [
+            models.UniqueConstraint(fields=["attribute", "value_text"], name="uniq_value_per_attribute"),
+        ]
+        indexes = [
+            models.Index(fields=["attribute", "display_order"], name="idx_attrvalue_order"),
+            # Numeric range filters over typed values (future ?<code>_min= params).
+            models.Index(fields=["value_number"], name="idx_attrvalue_number"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.attribute.name}: {self.value_text}"
+
+
+class Product(BaseModel):
+    """The sellable concept. Price and stock live on its variants."""
+
+    name = models.CharField(max_length=255, unique=True)
+    slug = models.SlugField(max_length=280, unique=True, validators=[validate_slug_format])
+    brand = models.ForeignKey(Brand, on_delete=models.PROTECT, related_name="products")
+    category = models.ForeignKey(Category, on_delete=models.PROTECT, related_name="products")
+    # Copied from category.product_type by the service and kept equal (query-path denormalization).
+    product_type = models.ForeignKey(ProductType, on_delete=models.PROTECT, related_name="products")
+    short_description = models.CharField(max_length=500, blank=True)
+    description = models.TextField(blank=True)
+    tags = models.JSONField(default=list, blank=True)
+    warranty_months = models.PositiveSmallIntegerField(null=True, blank=True)
+    warranty_note = models.CharField(max_length=255, blank=True)
+    release_year = models.PositiveSmallIntegerField(null=True, blank=True)
+    is_featured = models.BooleanField(default=False)
+    status = models.CharField(max_length=10, choices=ProductStatus.choices, default=ProductStatus.DRAFT)
+    published_at = models.DateTimeField(null=True, blank=True)
+    meta_title = models.CharField(max_length=70, blank=True)
+    meta_description = models.CharField(max_length=160, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_products",
+    )
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [
+            # Public listing paths: category/brand pages filter on status.
+            models.Index(fields=["status", "is_featured"], name="idx_product_status_featured"),
+            models.Index(fields=["category", "status"], name="idx_product_category_status"),
+            models.Index(fields=["brand", "status"], name="idx_product_brand_status"),
+            # Trigram search over product names (§39.6).
+            GinIndex(fields=["name"], name="idx_product_name_trgm", opclasses=["gin_trgm_ops"]),
+        ]
+
+    def __str__(self) -> str:
+        return self.name
+
+
+class ProductVariant(BaseModel):
+    """The SKU-bearing purchasable unit; owns price and stock."""
+
+    product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name="variants")
+    sku = models.CharField(max_length=50, unique=True, validators=[validate_sku_format])
+    name_suffix = models.CharField(max_length=150, blank=True)
+    price = models.DecimalField(max_digits=12, decimal_places=2)
+    compare_at_price = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    # Admin-only; never serialized on public surfaces.
+    cost_price = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    # Sorted variant-axis AttributeValue UUIDs joined with "|"; service-derived.
+    coordinates_key = models.CharField(max_length=400, blank=True)
+    # Derived ledger sum (DATA_CONTRACT "Derived / cached values"); never endpoint-written.
+    stock_cached = models.IntegerField(default=0)
+    low_stock_threshold = models.PositiveSmallIntegerField(default=5)
+    is_default = models.BooleanField(default=False)
+    is_active = models.BooleanField(default=True)
+    barcode = models.CharField(max_length=64, blank=True)
+    weight_grams = models.PositiveIntegerField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-is_default", "name_suffix"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["product"],
+                condition=models.Q(is_default=True),
+                name="uniq_default_variant_per_product",
+            ),
+            models.UniqueConstraint(
+                fields=["product", "coordinates_key"], name="uniq_variant_coordinates_per_product"
+            ),
+            models.CheckConstraint(condition=models.Q(price__gt=0), name="chk_variant_price_positive"),
+            models.CheckConstraint(
+                condition=models.Q(compare_at_price__isnull=True) | models.Q(compare_at_price__gt=models.F("price")),
+                name="chk_variant_compare_at_above_price",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["price"], name="idx_variant_price"),
+            models.Index(fields=["stock_cached"], name="idx_variant_stock"),
+        ]
+
+    def __str__(self) -> str:
+        suffix = f" — {self.name_suffix}" if self.name_suffix else ""
+        return f"{self.product.name}{suffix} [{self.sku}]"
+
+
+class VariantAttributeValue(BaseModel):
+    """A variant's coordinate on one variant axis (through table)."""
+
+    variant = models.ForeignKey(ProductVariant, on_delete=models.CASCADE, related_name="coordinates")
+    # Denormalized from attribute_value.attribute for the one-value-per-axis rule.
+    attribute = models.ForeignKey(Attribute, on_delete=models.PROTECT, related_name="+")
+    attribute_value = models.ForeignKey(AttributeValue, on_delete=models.PROTECT, related_name="variant_links")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["variant", "attribute"], name="uniq_axis_per_variant"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.variant.sku}: {self.attribute_value}"
+
+
+class ProductAttributeValue(BaseModel):
+    """Product-level attribute assignment for non-variant-axis descriptors.
+
+    Variant-axis values live on ``VariantAttributeValue`` (per variant); this
+    table carries the product-wide facts facets filter on ("Panel: IPS").
+    A product matches a filter value if it is linked here OR on any active
+    variant's coordinates.
+    """
+
+    product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name="attribute_links")
+    # Denormalized from attribute_value.attribute for the uniqueness rule.
+    attribute = models.ForeignKey(Attribute, on_delete=models.PROTECT, related_name="+")
+    attribute_value = models.ForeignKey(AttributeValue, on_delete=models.PROTECT, related_name="product_links")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["product", "attribute_value"], name="uniq_product_attribute_value"),
+        ]
+        indexes = [
+            models.Index(fields=["attribute_value", "product"], name="idx_pav_value_product"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.product.name}: {self.attribute_value}"
+
+
+class ProductSpecification(BaseModel):
+    """One structured spec-sheet row (group / label / value), ordered. Plain text only."""
+
+    product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name="specifications")
+    group = models.CharField(max_length=100)
+    label = models.CharField(max_length=150)
+    value = models.CharField(max_length=500)
+    display_order = models.PositiveSmallIntegerField(default=0)
+
+    class Meta:
+        ordering = ["display_order"]
+        constraints = [
+            models.UniqueConstraint(fields=["product", "group", "label"], name="uniq_spec_row_per_product"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.product.name}: {self.group} / {self.label}"
+
+
+def product_image_path(instance: ProductImage, filename: str) -> str:
+    """`inventory/products/<product_id>/<uuid>.<ext>` — never the client's filename (§14)."""
+    extension = filename.rsplit(".", 1)[-1].lower() if "." in filename else "bin"
+    return f"inventory/products/{instance.product_id}/{uuid.uuid4().hex}.{extension}"
+
+
+class ProductImage(BaseModel):
+    """Positioned gallery entry; one primary per product; optional variant binding."""
+
+    product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name="images")
+    variant = models.ForeignKey(ProductVariant, on_delete=models.CASCADE, related_name="images", null=True, blank=True)
+    image = models.ImageField(upload_to=product_image_path)
+    alt_text = models.CharField(max_length=255)
+    display_order = models.PositiveSmallIntegerField(default=0)
+    is_primary = models.BooleanField(default=False)
+
+    class Meta:
+        ordering = ["display_order"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["product"],
+                condition=models.Q(is_primary=True),
+                name="uniq_primary_image_per_product",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["product", "display_order"], name="idx_image_order"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.product.name} image #{self.display_order}"
+
+
+class StockMovement(BaseModel):
+    """Append-only stock ledger row. Stock on hand = sum of a variant's movements."""
+
+    variant = models.ForeignKey(ProductVariant, on_delete=models.PROTECT, related_name="stock_movements")
+    quantity = models.IntegerField()
+    reason = models.CharField(max_length=20, choices=StockMovementReason.choices)
+    reference = models.CharField(max_length=100, blank=True)
+    note = models.CharField(max_length=255, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="stock_movements",
+    )
+
+    class Meta:
+        ordering = ["-created_at"]
+        constraints = [
+            models.CheckConstraint(condition=~models.Q(quantity=0), name="chk_movement_quantity_nonzero"),
+        ]
+        indexes = [
+            # Per-variant ledger reads, newest first.
+            models.Index(fields=["variant", "created_at"], name="idx_movement_variant_time"),
+        ]
+
+    def __str__(self) -> str:
+        sign = "+" if self.quantity > 0 else ""
+        return f"{self.variant.sku}: {sign}{self.quantity} ({self.reason})"
+
+
+class RelatedProduct(BaseModel):
+    """Manual cross-sell link, one-directional."""
+
+    from_product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name="related_links")
+    to_product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name="+")
+    relation = models.CharField(
+        max_length=10, choices=RelatedProductRelation.choices, default=RelatedProductRelation.SIMILAR
+    )
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["from_product", "to_product"], name="uniq_related_pair"),
+            models.CheckConstraint(
+                condition=~models.Q(from_product=models.F("to_product")), name="chk_related_not_self"
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.from_product.name} → {self.to_product.name} ({self.relation})"

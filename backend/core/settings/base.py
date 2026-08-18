@@ -33,6 +33,7 @@ INSTALLED_APPS = [
     "core.policy_engine",
     "authenticate",
     "audit",
+    "inventory",
 ]
 
 # Switch off every app's signal side effects for this process (§11). Set it for
@@ -271,6 +272,13 @@ REST_FRAMEWORK = {
         "auth_login_ip": "20/minute",
         "auth_login_user": "10/minute",
         "auth_refresh": "60/minute",
+        # Public storefront (inventory): browsing is bursty and unauthenticated —
+        # the global anon 100/hour would break a shopper mid-page. Scoped per-IP
+        # rates sized for page navigation (read) and search-as-you-type (search);
+        # the storefront views set these scopes explicitly instead of the
+        # default anon/user throttles.
+        "storefront_read": "120/minute",
+        "storefront_search": "60/minute",
     },
 }
 

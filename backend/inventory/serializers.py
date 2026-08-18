@@ -1,0 +1,606 @@
+"""Serializers for the inventory app.
+
+Explicit ``fields`` lists everywhere — never ``__all__`` (the legacy system
+leaked password hashes that way; LEGACY_ANALYSIS.md §1.2). User-entered text
+is Unicode-normalized on write (§39.2). Public serializers never expose
+``cost_price``, raw stock numbers, or draft/archived records.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from core.nepal.text import normalize_unicode
+from rest_framework import serializers
+
+from inventory.constants import (
+    IMAGE_MAX_BYTES,
+    LOGO_MAX_BYTES,
+    TAG_MAX_LENGTH,
+    TAGS_MAX_COUNT,
+    Availability,
+)
+from inventory.models import (
+    Attribute,
+    AttributeValue,
+    Brand,
+    Category,
+    Department,
+    Product,
+    ProductImage,
+    ProductSpecification,
+    ProductType,
+    ProductVariant,
+    RelatedProduct,
+    StockMovement,
+)
+from inventory.validators import validate_image_upload
+
+
+def _normalize(value: str | None) -> str | None:
+    return normalize_unicode(value) if value else value
+
+
+def image_file_url(image_id: Any) -> str:
+    """Public path of the image-streaming endpoint (inventory.productimage.file)."""
+    return f"/api/v1/inventory/images/{image_id}/file/"
+
+
+def variant_availability(variant: ProductVariant) -> str:
+    if variant.stock_cached <= 0:
+        return Availability.OUT_OF_STOCK
+    if variant.stock_cached <= variant.low_stock_threshold:
+        return Availability.LOW_STOCK
+    return Availability.IN_STOCK
+
+
+class NormalizedTextMixin:
+    """Normalizes the fields named in ``normalized_fields`` on validation (§39.2)."""
+
+    normalized_fields: tuple[str, ...] = ()
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        for field in self.normalized_fields:
+            if field in attrs and isinstance(attrs[field], str):
+                attrs[field] = _normalize(attrs[field])
+        return super().validate(attrs)
+
+
+# ---------------------------------------------------------------------------
+# Taxonomy — admin
+# ---------------------------------------------------------------------------
+
+
+class DepartmentSerializer(NormalizedTextMixin, serializers.ModelSerializer):
+    normalized_fields = ("name", "description")
+
+    class Meta:
+        model = Department
+        fields = ["id", "name", "slug", "description", "display_order", "is_active", "created_at", "updated_at"]
+        read_only_fields = ["id", "created_at", "updated_at"]
+
+
+class CategorySerializer(NormalizedTextMixin, serializers.ModelSerializer):
+    normalized_fields = ("name", "description")
+
+    class Meta:
+        model = Category
+        fields = [
+            "id",
+            "department",
+            "parent",
+            "product_type",
+            "name",
+            "slug",
+            "description",
+            "display_order",
+            "is_active",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["id", "created_at", "updated_at"]
+
+
+class BrandSerializer(NormalizedTextMixin, serializers.ModelSerializer):
+    normalized_fields = ("name", "description")
+
+    class Meta:
+        model = Brand
+        fields = ["id", "name", "slug", "logo", "description", "is_active", "created_at", "updated_at"]
+        read_only_fields = ["id", "created_at", "updated_at"]
+
+    def validate_logo(self, value: Any) -> Any:
+        if value is not None:
+            validate_image_upload(value, max_bytes=LOGO_MAX_BYTES)
+        return value
+
+
+class ProductTypeSerializer(NormalizedTextMixin, serializers.ModelSerializer):
+    normalized_fields = ("name", "description")
+
+    class Meta:
+        model = ProductType
+        fields = ["id", "name", "description", "created_at", "updated_at"]
+        read_only_fields = ["id", "created_at", "updated_at"]
+
+
+class AttributeSerializer(NormalizedTextMixin, serializers.ModelSerializer):
+    normalized_fields = ("name",)
+
+    class Meta:
+        model = Attribute
+        fields = [
+            "id",
+            "product_type",
+            "name",
+            "code",
+            "value_type",
+            "unit",
+            "is_filterable",
+            "is_variant_axis",
+            "display_order",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["id", "created_at", "updated_at"]
+
+
+class AttributeValueSerializer(NormalizedTextMixin, serializers.ModelSerializer):
+    normalized_fields = ("value_text",)
+
+    class Meta:
+        model = AttributeValue
+        fields = ["id", "attribute", "value_text", "value_number", "display_order", "created_at", "updated_at"]
+        read_only_fields = ["id", "value_number", "created_at", "updated_at"]
+
+
+# ---------------------------------------------------------------------------
+# Products — admin
+# ---------------------------------------------------------------------------
+
+
+class ProductWriteSerializer(NormalizedTextMixin, serializers.ModelSerializer):
+    normalized_fields = ("name", "short_description", "description", "warranty_note", "meta_title", "meta_description")
+
+    class Meta:
+        model = Product
+        fields = [
+            "id",
+            "name",
+            "slug",
+            "brand",
+            "category",
+            "short_description",
+            "description",
+            "tags",
+            "warranty_months",
+            "warranty_note",
+            "release_year",
+            "is_featured",
+            "meta_title",
+            "meta_description",
+        ]
+        read_only_fields = ["id"]
+
+    def validate_tags(self, value: list[Any]) -> list[str]:
+        if not isinstance(value, list) or len(value) > TAGS_MAX_COUNT:
+            raise serializers.ValidationError(f"tags must be a list of at most {TAGS_MAX_COUNT} strings.")
+        cleaned: list[str] = []
+        for tag in value:
+            if not isinstance(tag, str) or not tag.strip() or len(tag) > TAG_MAX_LENGTH:
+                raise serializers.ValidationError(
+                    f"Each tag must be a non-empty string of at most {TAG_MAX_LENGTH} characters."
+                )
+            cleaned.append(_normalize(tag.strip().lower()))
+        return cleaned
+
+    def validate_release_year(self, value: int | None) -> int | None:
+        if value is not None and not (1990 <= value <= 2100):
+            raise serializers.ValidationError("release_year must be between 1990 and 2100.")
+        return value
+
+
+class VariantWriteSerializer(NormalizedTextMixin, serializers.ModelSerializer):
+    normalized_fields = ("name_suffix",)
+
+    attribute_value_ids = serializers.PrimaryKeyRelatedField(
+        queryset=AttributeValue.objects.all(), many=True, required=False, write_only=True
+    )
+
+    class Meta:
+        model = ProductVariant
+        fields = [
+            "id",
+            "sku",
+            "name_suffix",
+            "price",
+            "compare_at_price",
+            "cost_price",
+            "low_stock_threshold",
+            "is_default",
+            "is_active",
+            "barcode",
+            "weight_grams",
+            "attribute_value_ids",
+        ]
+        read_only_fields = ["id"]
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        attrs = super().validate(attrs)
+        price = attrs.get("price", getattr(self.instance, "price", None))
+        compare_at = attrs.get("compare_at_price", getattr(self.instance, "compare_at_price", None))
+        if price is not None and price <= 0:
+            raise serializers.ValidationError({"price": ["Price must be greater than zero."]})
+        if compare_at is not None and price is not None and compare_at <= price:
+            raise serializers.ValidationError({"compare_at_price": ["compare_at_price must be greater than price."]})
+        return attrs
+
+
+class SpecificationRowSerializer(NormalizedTextMixin, serializers.Serializer):
+    normalized_fields = ("group", "label", "value")
+
+    group = serializers.CharField(max_length=100)
+    label = serializers.CharField(max_length=150)
+    value = serializers.CharField(max_length=500)
+
+
+class ImageUploadSerializer(NormalizedTextMixin, serializers.ModelSerializer):
+    normalized_fields = ("alt_text",)
+
+    class Meta:
+        model = ProductImage
+        fields = ["id", "variant", "image", "alt_text", "display_order", "is_primary"]
+        read_only_fields = ["id"]
+
+    def validate_image(self, value: Any) -> Any:
+        validate_image_upload(value, max_bytes=IMAGE_MAX_BYTES)
+        return value
+
+
+class ImageUpdateSerializer(NormalizedTextMixin, serializers.ModelSerializer):
+    """Metadata-only update — the file itself is immutable (delete + re-upload)."""
+
+    normalized_fields = ("alt_text",)
+
+    class Meta:
+        model = ProductImage
+        fields = ["alt_text", "display_order", "is_primary"]
+
+
+class StockMovementCreateSerializer(NormalizedTextMixin, serializers.ModelSerializer):
+    normalized_fields = ("note",)
+
+    class Meta:
+        model = StockMovement
+        fields = ["id", "quantity", "reason", "reference", "note"]
+        read_only_fields = ["id"]
+
+    def validate_reason(self, value: str) -> str:
+        # sale / cancellation_return rows are written by the orders app, not this endpoint.
+        if value in ("sale", "cancellation_return"):
+            raise serializers.ValidationError("This reason is reserved for order-driven movements.")
+        return value
+
+
+class RelatedLinkSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = RelatedProduct
+        fields = ["id", "from_product", "to_product", "relation"]
+        read_only_fields = ["id"]
+
+
+class StockMovementReadSerializer(serializers.ModelSerializer):
+    created_by_username = serializers.CharField(source="created_by.username", read_only=True, default=None)
+
+    class Meta:
+        model = StockMovement
+        fields = ["id", "quantity", "reason", "reference", "note", "created_by_username", "created_at"]
+        read_only_fields = fields
+
+
+class VariantAdminReadSerializer(serializers.ModelSerializer):
+    coordinates = serializers.SerializerMethodField()
+    availability = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ProductVariant
+        fields = [
+            "id",
+            "sku",
+            "name_suffix",
+            "price",
+            "compare_at_price",
+            "cost_price",
+            "stock_cached",
+            "low_stock_threshold",
+            "availability",
+            "is_default",
+            "is_active",
+            "barcode",
+            "weight_grams",
+            "coordinates",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = fields
+
+    def get_coordinates(self, obj: ProductVariant) -> list[dict[str, Any]]:
+        return [
+            {
+                "attribute_id": str(link.attribute_value.attribute_id),
+                "attribute_name": link.attribute_value.attribute.name,
+                "value_id": str(link.attribute_value_id),
+                "value": link.attribute_value.value_text,
+            }
+            for link in obj.coordinates.all()
+        ]
+
+    def get_availability(self, obj: ProductVariant) -> str:
+        return variant_availability(obj)
+
+
+class ImageReadSerializer(serializers.ModelSerializer):
+    url = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ProductImage
+        fields = ["id", "variant", "url", "alt_text", "display_order", "is_primary"]
+        read_only_fields = fields
+
+    def get_url(self, obj: ProductImage) -> str:
+        return image_file_url(obj.id)
+
+
+class SpecificationReadSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ProductSpecification
+        fields = ["group", "label", "value", "display_order"]
+        read_only_fields = fields
+
+
+class ProductAdminListSerializer(serializers.ModelSerializer):
+    brand_name = serializers.CharField(source="brand.name", read_only=True)
+    category_name = serializers.CharField(source="category.name", read_only=True)
+    variant_count = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Product
+        fields = [
+            "id",
+            "name",
+            "slug",
+            "brand",
+            "brand_name",
+            "category",
+            "category_name",
+            "status",
+            "is_featured",
+            "variant_count",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = fields
+
+    def get_variant_count(self, obj: Product) -> int:
+        return len(obj.variants.all())
+
+
+class ProductAdminDetailSerializer(ProductAdminListSerializer):
+    variants = VariantAdminReadSerializer(many=True, read_only=True)
+    images = ImageReadSerializer(many=True, read_only=True)
+    specifications = SpecificationReadSerializer(many=True, read_only=True)
+    attribute_links = serializers.SerializerMethodField()
+    related = serializers.SerializerMethodField()
+
+    class Meta(ProductAdminListSerializer.Meta):
+        fields = ProductAdminListSerializer.Meta.fields + [
+            "product_type",
+            "short_description",
+            "description",
+            "tags",
+            "warranty_months",
+            "warranty_note",
+            "release_year",
+            "published_at",
+            "meta_title",
+            "meta_description",
+            "variants",
+            "images",
+            "specifications",
+            "attribute_links",
+            "related",
+        ]
+        read_only_fields = fields
+
+    def get_attribute_links(self, obj: Product) -> list[dict[str, Any]]:
+        return [
+            {
+                "attribute_id": str(link.attribute_value.attribute_id),
+                "attribute_name": link.attribute_value.attribute.name,
+                "value_id": str(link.attribute_value_id),
+                "value": link.attribute_value.value_text,
+            }
+            for link in obj.attribute_links.all()
+        ]
+
+    def get_related(self, obj: Product) -> list[dict[str, Any]]:
+        return [
+            {
+                "link_id": str(link.id),
+                "product_id": str(link.to_product_id),
+                "name": link.to_product.name,
+                "slug": link.to_product.slug,
+                "relation": link.relation,
+            }
+            for link in obj.related_links.all()
+        ]
+
+
+# ---------------------------------------------------------------------------
+# Public storefront
+# ---------------------------------------------------------------------------
+
+
+class CategoryNavSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Category
+        fields = ["id", "name", "slug", "parent", "display_order"]
+        read_only_fields = fields
+
+
+class DepartmentNavSerializer(serializers.ModelSerializer):
+    categories = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Department
+        fields = ["id", "name", "slug", "display_order", "categories"]
+        read_only_fields = fields
+
+    def get_categories(self, obj: Department) -> list[dict[str, Any]]:
+        rows = getattr(obj, "active_categories", [])
+        return CategoryNavSerializer(rows, many=True).data
+
+
+class BrandPublicSerializer(serializers.ModelSerializer):
+    logo_url = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Brand
+        fields = ["id", "name", "slug", "logo_url"]
+        read_only_fields = fields
+
+    def get_logo_url(self, obj: Brand) -> str | None:
+        return f"/api/v1/inventory/brands/{obj.id}/logo/" if obj.logo else None
+
+
+class VariantPublicSerializer(serializers.ModelSerializer):
+    """Public variant shape: no cost price, no raw stock count — availability only."""
+
+    availability = serializers.SerializerMethodField()
+    coordinates = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ProductVariant
+        fields = ["id", "sku", "name_suffix", "price", "compare_at_price", "availability", "coordinates"]
+        read_only_fields = fields
+
+    def get_availability(self, obj: ProductVariant) -> str:
+        return variant_availability(obj)
+
+    def get_coordinates(self, obj: ProductVariant) -> list[dict[str, Any]]:
+        return [
+            {
+                "attribute": link.attribute_value.attribute.name,
+                "code": link.attribute_value.attribute.code,
+                "value": link.attribute_value.value_text,
+            }
+            for link in obj.coordinates.all()
+        ]
+
+
+class ProductCardSerializer(serializers.ModelSerializer):
+    """Listing card: primary image, brand, price range, availability."""
+
+    brand_name = serializers.CharField(source="brand.name", read_only=True)
+    category_slug = serializers.CharField(source="category.slug", read_only=True)
+    price = serializers.SerializerMethodField()
+    compare_at_price = serializers.SerializerMethodField()
+    availability = serializers.SerializerMethodField()
+    primary_image = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Product
+        fields = [
+            "id",
+            "name",
+            "slug",
+            "brand_name",
+            "category_slug",
+            "short_description",
+            "is_featured",
+            "price",
+            "compare_at_price",
+            "availability",
+            "primary_image",
+        ]
+        read_only_fields = fields
+
+    def _default_variant(self, obj: Product) -> ProductVariant | None:
+        variants = list(obj.variants.all())  # prefetched, active-only
+        if not variants:
+            return None
+        return next((variant for variant in variants if variant.is_default), variants[0])
+
+    def get_price(self, obj: Product) -> str | None:
+        variant = self._default_variant(obj)
+        return str(variant.price) if variant else None
+
+    def get_compare_at_price(self, obj: Product) -> str | None:
+        variant = self._default_variant(obj)
+        return str(variant.compare_at_price) if variant and variant.compare_at_price is not None else None
+
+    def get_availability(self, obj: Product) -> str:
+        variants = list(obj.variants.all())
+        if not variants:
+            return Availability.OUT_OF_STOCK
+        statuses = {variant_availability(variant) for variant in variants}
+        if Availability.IN_STOCK in statuses:
+            return Availability.IN_STOCK
+        if Availability.LOW_STOCK in statuses:
+            return Availability.LOW_STOCK
+        return Availability.OUT_OF_STOCK
+
+    def get_primary_image(self, obj: Product) -> dict[str, Any] | None:
+        images = list(obj.images.all())  # prefetched, display_order
+        if not images:
+            return None
+        primary = next((image for image in images if image.is_primary), images[0])
+        return {"url": image_file_url(primary.id), "alt_text": primary.alt_text}
+
+
+class ProductDetailPublicSerializer(ProductCardSerializer):
+    brand = BrandPublicSerializer(read_only=True)
+    variants = VariantPublicSerializer(many=True, read_only=True)
+    images = ImageReadSerializer(many=True, read_only=True)
+    specifications = SpecificationReadSerializer(many=True, read_only=True)
+    attributes = serializers.SerializerMethodField()
+    related = serializers.SerializerMethodField()
+
+    class Meta(ProductCardSerializer.Meta):
+        fields = ProductCardSerializer.Meta.fields + [
+            "brand",
+            "description",
+            "tags",
+            "warranty_months",
+            "warranty_note",
+            "release_year",
+            "variants",
+            "images",
+            "specifications",
+            "attributes",
+            "related",
+        ]
+        read_only_fields = fields
+
+    def get_attributes(self, obj: Product) -> list[dict[str, Any]]:
+        return [
+            {
+                "attribute": link.attribute_value.attribute.name,
+                "code": link.attribute_value.attribute.code,
+                "unit": link.attribute_value.attribute.unit,
+                "value": link.attribute_value.value_text,
+            }
+            for link in obj.attribute_links.all()
+        ]
+
+    def get_related(self, obj: Product) -> list[dict[str, Any]]:
+        return [
+            {
+                "product_id": str(link.to_product_id),
+                "name": link.to_product.name,
+                "slug": link.to_product.slug,
+                "brand_name": link.to_product.brand.name,
+                "relation": link.relation,
+            }
+            for link in obj.related_links.all()
+        ]
