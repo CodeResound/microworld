@@ -14,6 +14,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from core.pagination import StandardPagination
+from core.permissions import require_superadmin
 from core.responses import error_response, success_response
 from django.http import FileResponse
 from rest_framework import status
@@ -166,7 +167,9 @@ class _TaxonomyDetailView(APIView):
         return success_response(self.serializer_class(instance).data)
 
     def delete(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
+        # Taxonomy is the structure the whole catalogue hangs off: superadmin only
+        # (registry `requires_superadmin`). This one handler covers six endpoints.
+        require_superadmin(request)
         instance = _get_or_404(self.model, pk)
         try:
             if self.entity_type == "category":
@@ -311,7 +314,7 @@ class ProductAdminDetailView(APIView):
         return success_response(ProductAdminDetailSerializer(selectors.get_product_admin(pk)).data)
 
     def delete(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
+        require_superadmin(request)
         product = _get_or_404(Product, pk)
         try:
             services.delete_draft_product(actor=request.user, product=product)
@@ -464,7 +467,7 @@ class VariantDetailView(APIView):
         return success_response(VariantAdminReadSerializer(selectors.get_variant_admin(pk)).data)
 
     def delete(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
+        require_superadmin(request)
         variant = _get_or_404(ProductVariant, pk)
         try:
             services.delete_variant(actor=request.user, variant=variant)

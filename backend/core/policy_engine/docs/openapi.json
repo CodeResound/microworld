@@ -31,6 +31,7 @@
         ],
         "x-permission-key": "audit.event.list",
         "x-risk-level": "medium",
+        "x-requires-superadmin": false,
         "x-operation-type": "list",
         "responses": {
           "200": {
@@ -73,6 +74,7 @@
         ],
         "x-permission-key": "audit.event.facets",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "custom",
         "responses": {
           "200": {
@@ -115,6 +117,7 @@
         ],
         "x-permission-key": "audit.event.read",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "read",
         "responses": {
           "200": {
@@ -167,6 +170,7 @@
         ],
         "x-permission-key": "authenticate.session.login",
         "x-risk-level": "high",
+        "x-requires-superadmin": false,
         "x-operation-type": "custom",
         "responses": {
           "200": {
@@ -209,6 +213,7 @@
         ],
         "x-permission-key": "authenticate.session.logout",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "custom",
         "responses": {
           "200": {
@@ -251,6 +256,7 @@
         ],
         "x-permission-key": "authenticate.user.me",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "read",
         "responses": {
           "200": {
@@ -293,6 +299,7 @@
         ],
         "x-permission-key": "authenticate.mfa.disable",
         "x-risk-level": "high",
+        "x-requires-superadmin": false,
         "x-operation-type": "custom",
         "responses": {
           "200": {
@@ -335,6 +342,7 @@
         ],
         "x-permission-key": "authenticate.mfa.enroll",
         "x-risk-level": "medium",
+        "x-requires-superadmin": false,
         "x-operation-type": "custom",
         "responses": {
           "200": {
@@ -377,6 +385,7 @@
         ],
         "x-permission-key": "authenticate.mfa.verify",
         "x-risk-level": "medium",
+        "x-requires-superadmin": false,
         "x-operation-type": "custom",
         "responses": {
           "200": {
@@ -419,6 +428,7 @@
         ],
         "x-permission-key": "authenticate.user.change_password",
         "x-risk-level": "high",
+        "x-requires-superadmin": false,
         "x-operation-type": "custom",
         "responses": {
           "200": {
@@ -461,6 +471,7 @@
         ],
         "x-permission-key": "authenticate.session.refresh",
         "x-risk-level": "medium",
+        "x-requires-superadmin": false,
         "x-operation-type": "custom",
         "responses": {
           "200": {
@@ -503,6 +514,7 @@
         ],
         "x-permission-key": "authenticate.session.list",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "list",
         "responses": {
           "200": {
@@ -545,6 +557,7 @@
         ],
         "x-permission-key": "authenticate.session.revoke",
         "x-risk-level": "medium",
+        "x-requires-superadmin": false,
         "x-operation-type": "custom",
         "responses": {
           "200": {
@@ -587,6 +600,7 @@
         ],
         "x-permission-key": "authenticate.user.list",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "list",
         "responses": {
           "200": {
@@ -627,6 +641,7 @@
         ],
         "x-permission-key": "authenticate.user.create",
         "x-risk-level": "high",
+        "x-requires-superadmin": false,
         "x-operation-type": "create",
         "responses": {
           "200": {
@@ -669,6 +684,7 @@
         ],
         "x-permission-key": "authenticate.user.read",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "read",
         "responses": {
           "200": {
@@ -719,6 +735,7 @@
         ],
         "x-permission-key": "authenticate.user.update",
         "x-risk-level": "medium",
+        "x-requires-superadmin": false,
         "x-operation-type": "update",
         "responses": {
           "200": {
@@ -771,6 +788,7 @@
         ],
         "x-permission-key": "authenticate.user.block",
         "x-risk-level": "high",
+        "x-requires-superadmin": false,
         "x-operation-type": "custom",
         "responses": {
           "200": {
@@ -823,6 +841,7 @@
         ],
         "x-permission-key": "authenticate.user.list_events",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "list",
         "responses": {
           "200": {
@@ -875,6 +894,7 @@
         ],
         "x-permission-key": "authenticate.user.reset_mfa",
         "x-risk-level": "high",
+        "x-requires-superadmin": false,
         "x-operation-type": "custom",
         "responses": {
           "200": {
@@ -927,6 +947,7 @@
         ],
         "x-permission-key": "authenticate.user.reset_password",
         "x-risk-level": "high",
+        "x-requires-superadmin": false,
         "x-operation-type": "custom",
         "responses": {
           "200": {
@@ -979,6 +1000,7 @@
         ],
         "x-permission-key": "authenticate.user.restore",
         "x-risk-level": "medium",
+        "x-requires-superadmin": false,
         "x-operation-type": "custom",
         "responses": {
           "200": {
@@ -1031,6 +1053,7 @@
         ],
         "x-permission-key": "authenticate.user.list_sessions",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "list",
         "responses": {
           "200": {
@@ -1083,6 +1106,7 @@
         ],
         "x-permission-key": "authenticate.user.revoke_sessions",
         "x-risk-level": "high",
+        "x-requires-superadmin": false,
         "x-operation-type": "custom",
         "responses": {
           "200": {
@@ -1135,6 +1159,7 @@
         ],
         "x-permission-key": "company.business_hour.set",
         "x-risk-level": "medium",
+        "x-requires-superadmin": false,
         "x-operation-type": "update",
         "responses": {
           "200": {
@@ -1177,6 +1202,7 @@
         ],
         "x-permission-key": "company.profile.read",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "read",
         "responses": {
           "200": {
@@ -1217,6 +1243,7 @@
         ],
         "x-permission-key": "company.profile.update",
         "x-risk-level": "medium",
+        "x-requires-superadmin": false,
         "x-operation-type": "update",
         "responses": {
           "200": {
@@ -1259,6 +1286,7 @@
         ],
         "x-permission-key": "company.profile.media",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "custom",
         "responses": {
           "200": {
@@ -1311,6 +1339,7 @@
         ],
         "x-permission-key": "company.profile.read_public",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "read",
         "responses": {
           "200": {
@@ -1353,6 +1382,7 @@
         ],
         "x-permission-key": "customers.customer.list",
         "x-risk-level": "medium",
+        "x-requires-superadmin": false,
         "x-operation-type": "list",
         "responses": {
           "200": {
@@ -1395,6 +1425,7 @@
         ],
         "x-permission-key": "customers.review.moderation_queue",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "list",
         "responses": {
           "200": {
@@ -1437,6 +1468,7 @@
         ],
         "x-permission-key": "customers.review.moderate",
         "x-risk-level": "medium",
+        "x-requires-superadmin": false,
         "x-operation-type": "custom",
         "responses": {
           "200": {
@@ -1489,6 +1521,7 @@
         ],
         "x-permission-key": "customers.customer.read",
         "x-risk-level": "medium",
+        "x-requires-superadmin": false,
         "x-operation-type": "read",
         "responses": {
           "200": {
@@ -1541,6 +1574,7 @@
         ],
         "x-permission-key": "customers.activity_event.list",
         "x-risk-level": "medium",
+        "x-requires-superadmin": false,
         "x-operation-type": "list",
         "responses": {
           "200": {
@@ -1593,6 +1627,7 @@
         ],
         "x-permission-key": "customers.customer.block",
         "x-risk-level": "high",
+        "x-requires-superadmin": false,
         "x-operation-type": "custom",
         "responses": {
           "200": {
@@ -1645,6 +1680,7 @@
         ],
         "x-permission-key": "customers.customer.restore",
         "x-risk-level": "high",
+        "x-requires-superadmin": false,
         "x-operation-type": "custom",
         "responses": {
           "200": {
@@ -1697,6 +1733,7 @@
         ],
         "x-permission-key": "customers.session.login",
         "x-risk-level": "high",
+        "x-requires-superadmin": false,
         "x-operation-type": "create",
         "responses": {
           "200": {
@@ -1739,6 +1776,7 @@
         ],
         "x-permission-key": "customers.session.logout",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "custom",
         "responses": {
           "200": {
@@ -1781,6 +1819,7 @@
         ],
         "x-permission-key": "customers.customer.me",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "read",
         "responses": {
           "200": {
@@ -1821,6 +1860,7 @@
         ],
         "x-permission-key": "customers.customer.update_me",
         "x-risk-level": "medium",
+        "x-requires-superadmin": false,
         "x-operation-type": "update",
         "responses": {
           "200": {
@@ -1863,6 +1903,7 @@
         ],
         "x-permission-key": "customers.activity_event.track",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "create",
         "responses": {
           "200": {
@@ -1905,6 +1946,7 @@
         ],
         "x-permission-key": "customers.address.list",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "list",
         "responses": {
           "200": {
@@ -1945,6 +1987,7 @@
         ],
         "x-permission-key": "customers.address.create",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "create",
         "responses": {
           "200": {
@@ -1987,6 +2030,7 @@
         ],
         "x-permission-key": "customers.address.delete",
         "x-risk-level": "medium",
+        "x-requires-superadmin": false,
         "x-operation-type": "delete",
         "responses": {
           "200": {
@@ -2037,6 +2081,7 @@
         ],
         "x-permission-key": "customers.address.update",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "update",
         "responses": {
           "200": {
@@ -2089,6 +2134,7 @@
         ],
         "x-permission-key": "customers.customer.change_password",
         "x-risk-level": "high",
+        "x-requires-superadmin": false,
         "x-operation-type": "custom",
         "responses": {
           "200": {
@@ -2131,6 +2177,7 @@
         ],
         "x-permission-key": "customers.activity_event.recently_viewed",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "list",
         "responses": {
           "200": {
@@ -2173,6 +2220,7 @@
         ],
         "x-permission-key": "customers.review.list_own",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "list",
         "responses": {
           "200": {
@@ -2213,6 +2261,7 @@
         ],
         "x-permission-key": "customers.review.create",
         "x-risk-level": "medium",
+        "x-requires-superadmin": false,
         "x-operation-type": "create",
         "responses": {
           "200": {
@@ -2255,6 +2304,7 @@
         ],
         "x-permission-key": "customers.review.delete",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "delete",
         "responses": {
           "200": {
@@ -2305,6 +2355,7 @@
         ],
         "x-permission-key": "customers.review.update",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "update",
         "responses": {
           "200": {
@@ -2357,6 +2408,7 @@
         ],
         "x-permission-key": "customers.wishlist_item.list",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "list",
         "responses": {
           "200": {
@@ -2397,6 +2449,7 @@
         ],
         "x-permission-key": "customers.wishlist_item.create",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "create",
         "responses": {
           "200": {
@@ -2439,6 +2492,7 @@
         ],
         "x-permission-key": "customers.wishlist_item.delete",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "delete",
         "responses": {
           "200": {
@@ -2491,6 +2545,7 @@
         ],
         "x-permission-key": "customers.review.list_public",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "list",
         "responses": {
           "200": {
@@ -2533,6 +2588,7 @@
         ],
         "x-permission-key": "customers.session.refresh",
         "x-risk-level": "high",
+        "x-requires-superadmin": false,
         "x-operation-type": "custom",
         "responses": {
           "200": {
@@ -2575,6 +2631,7 @@
         ],
         "x-permission-key": "customers.customer.register",
         "x-risk-level": "medium",
+        "x-requires-superadmin": false,
         "x-operation-type": "create",
         "responses": {
           "200": {
@@ -2617,6 +2674,7 @@
         ],
         "x-permission-key": "inventory.attribute_value.list",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "list",
         "responses": {
           "200": {
@@ -2657,6 +2715,7 @@
         ],
         "x-permission-key": "inventory.attribute_value.create",
         "x-risk-level": "medium",
+        "x-requires-superadmin": false,
         "x-operation-type": "create",
         "responses": {
           "200": {
@@ -2688,7 +2747,7 @@
       "delete": {
         "operationId": "inventory.attribute_value.delete",
         "summary": "Delete Attribute Value",
-        "description": "Delete a attribute value (staff). Refused with 409 while referenced (PROTECT).\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
+        "description": "Delete a attribute value (SUPERADMIN ONLY). Refused with 409 while referenced (PROTECT).\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
         "tags": [
           "inventory"
         ],
@@ -2699,6 +2758,7 @@
         ],
         "x-permission-key": "inventory.attribute_value.delete",
         "x-risk-level": "high",
+        "x-requires-superadmin": true,
         "x-operation-type": "delete",
         "responses": {
           "200": {
@@ -2749,6 +2809,7 @@
         ],
         "x-permission-key": "inventory.attribute_value.update",
         "x-risk-level": "medium",
+        "x-requires-superadmin": false,
         "x-operation-type": "update",
         "responses": {
           "200": {
@@ -2801,6 +2862,7 @@
         ],
         "x-permission-key": "inventory.attribute.list",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "list",
         "responses": {
           "200": {
@@ -2841,6 +2903,7 @@
         ],
         "x-permission-key": "inventory.attribute.create",
         "x-risk-level": "medium",
+        "x-requires-superadmin": false,
         "x-operation-type": "create",
         "responses": {
           "200": {
@@ -2872,7 +2935,7 @@
       "delete": {
         "operationId": "inventory.attribute.delete",
         "summary": "Delete Attribute",
-        "description": "Delete a attribute (staff). Refused with 409 while referenced (PROTECT).\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
+        "description": "Delete a attribute (SUPERADMIN ONLY). Refused with 409 while referenced (PROTECT).\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
         "tags": [
           "inventory"
         ],
@@ -2883,6 +2946,7 @@
         ],
         "x-permission-key": "inventory.attribute.delete",
         "x-risk-level": "high",
+        "x-requires-superadmin": true,
         "x-operation-type": "delete",
         "responses": {
           "200": {
@@ -2933,6 +2997,7 @@
         ],
         "x-permission-key": "inventory.attribute.update",
         "x-risk-level": "medium",
+        "x-requires-superadmin": false,
         "x-operation-type": "update",
         "responses": {
           "200": {
@@ -2985,6 +3050,7 @@
         ],
         "x-permission-key": "inventory.brand.list",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "list",
         "responses": {
           "200": {
@@ -3025,6 +3091,7 @@
         ],
         "x-permission-key": "inventory.brand.create",
         "x-risk-level": "medium",
+        "x-requires-superadmin": false,
         "x-operation-type": "create",
         "responses": {
           "200": {
@@ -3056,7 +3123,7 @@
       "delete": {
         "operationId": "inventory.brand.delete",
         "summary": "Delete Brand",
-        "description": "Delete a brand (staff). Refused with 409 while referenced (PROTECT).\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
+        "description": "Delete a brand (SUPERADMIN ONLY). Refused with 409 while referenced (PROTECT).\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
         "tags": [
           "inventory"
         ],
@@ -3067,6 +3134,7 @@
         ],
         "x-permission-key": "inventory.brand.delete",
         "x-risk-level": "high",
+        "x-requires-superadmin": true,
         "x-operation-type": "delete",
         "responses": {
           "200": {
@@ -3117,6 +3185,7 @@
         ],
         "x-permission-key": "inventory.brand.update",
         "x-risk-level": "medium",
+        "x-requires-superadmin": false,
         "x-operation-type": "update",
         "responses": {
           "200": {
@@ -3169,6 +3238,7 @@
         ],
         "x-permission-key": "inventory.brand.logo",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "custom",
         "responses": {
           "200": {
@@ -3221,6 +3291,7 @@
         ],
         "x-permission-key": "inventory.category.list",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "list",
         "responses": {
           "200": {
@@ -3261,6 +3332,7 @@
         ],
         "x-permission-key": "inventory.category.create",
         "x-risk-level": "medium",
+        "x-requires-superadmin": false,
         "x-operation-type": "create",
         "responses": {
           "200": {
@@ -3292,7 +3364,7 @@
       "delete": {
         "operationId": "inventory.category.delete",
         "summary": "Delete Category",
-        "description": "Delete a category (staff). Refused with 409 while referenced (PROTECT).\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
+        "description": "Delete a category (SUPERADMIN ONLY). Refused with 409 while referenced (PROTECT).\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
         "tags": [
           "inventory"
         ],
@@ -3303,6 +3375,7 @@
         ],
         "x-permission-key": "inventory.category.delete",
         "x-risk-level": "high",
+        "x-requires-superadmin": true,
         "x-operation-type": "delete",
         "responses": {
           "200": {
@@ -3353,6 +3426,7 @@
         ],
         "x-permission-key": "inventory.category.update",
         "x-risk-level": "medium",
+        "x-requires-superadmin": false,
         "x-operation-type": "update",
         "responses": {
           "200": {
@@ -3405,6 +3479,7 @@
         ],
         "x-permission-key": "inventory.department.list",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "list",
         "responses": {
           "200": {
@@ -3445,6 +3520,7 @@
         ],
         "x-permission-key": "inventory.department.create",
         "x-risk-level": "medium",
+        "x-requires-superadmin": false,
         "x-operation-type": "create",
         "responses": {
           "200": {
@@ -3476,7 +3552,7 @@
       "delete": {
         "operationId": "inventory.department.delete",
         "summary": "Delete Department",
-        "description": "Delete a department (staff). Refused with 409 while referenced (PROTECT).\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
+        "description": "Delete a department (SUPERADMIN ONLY). Refused with 409 while referenced (PROTECT).\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
         "tags": [
           "inventory"
         ],
@@ -3487,6 +3563,7 @@
         ],
         "x-permission-key": "inventory.department.delete",
         "x-risk-level": "high",
+        "x-requires-superadmin": true,
         "x-operation-type": "delete",
         "responses": {
           "200": {
@@ -3537,6 +3614,7 @@
         ],
         "x-permission-key": "inventory.department.update",
         "x-risk-level": "medium",
+        "x-requires-superadmin": false,
         "x-operation-type": "update",
         "responses": {
           "200": {
@@ -3589,6 +3667,7 @@
         ],
         "x-permission-key": "inventory.image.delete",
         "x-risk-level": "medium",
+        "x-requires-superadmin": false,
         "x-operation-type": "delete",
         "responses": {
           "200": {
@@ -3639,6 +3718,7 @@
         ],
         "x-permission-key": "inventory.image.update",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "update",
         "responses": {
           "200": {
@@ -3691,6 +3771,7 @@
         ],
         "x-permission-key": "inventory.image.file",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "custom",
         "responses": {
           "200": {
@@ -3743,6 +3824,7 @@
         ],
         "x-permission-key": "inventory.product_type.list",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "list",
         "responses": {
           "200": {
@@ -3783,6 +3865,7 @@
         ],
         "x-permission-key": "inventory.product_type.create",
         "x-risk-level": "medium",
+        "x-requires-superadmin": false,
         "x-operation-type": "create",
         "responses": {
           "200": {
@@ -3814,7 +3897,7 @@
       "delete": {
         "operationId": "inventory.product_type.delete",
         "summary": "Delete Product Type",
-        "description": "Delete a product type (staff). Refused with 409 while referenced (PROTECT).\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
+        "description": "Delete a product type (SUPERADMIN ONLY). Refused with 409 while referenced (PROTECT).\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
         "tags": [
           "inventory"
         ],
@@ -3825,6 +3908,7 @@
         ],
         "x-permission-key": "inventory.product_type.delete",
         "x-risk-level": "high",
+        "x-requires-superadmin": true,
         "x-operation-type": "delete",
         "responses": {
           "200": {
@@ -3875,6 +3959,7 @@
         ],
         "x-permission-key": "inventory.product_type.update",
         "x-risk-level": "medium",
+        "x-requires-superadmin": false,
         "x-operation-type": "update",
         "responses": {
           "200": {
@@ -3927,6 +4012,7 @@
         ],
         "x-permission-key": "inventory.product.list",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "list",
         "responses": {
           "200": {
@@ -3967,6 +4053,7 @@
         ],
         "x-permission-key": "inventory.product.create",
         "x-risk-level": "medium",
+        "x-requires-superadmin": false,
         "x-operation-type": "create",
         "responses": {
           "200": {
@@ -3998,7 +4085,7 @@
       "delete": {
         "operationId": "inventory.product.delete",
         "summary": "Delete Draft Product",
-        "description": "Hard-delete a never-published draft with no stock history; anything else archives.\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
+        "description": "Hard-delete a never-published draft with no stock history (SUPERADMIN ONLY); anything else archives.\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
         "tags": [
           "inventory"
         ],
@@ -4009,6 +4096,7 @@
         ],
         "x-permission-key": "inventory.product.delete",
         "x-risk-level": "high",
+        "x-requires-superadmin": true,
         "x-operation-type": "delete",
         "responses": {
           "200": {
@@ -4059,6 +4147,7 @@
         ],
         "x-permission-key": "inventory.product.read",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "read",
         "responses": {
           "200": {
@@ -4109,6 +4198,7 @@
         ],
         "x-permission-key": "inventory.product.update",
         "x-risk-level": "medium",
+        "x-requires-superadmin": false,
         "x-operation-type": "update",
         "responses": {
           "200": {
@@ -4161,6 +4251,7 @@
         ],
         "x-permission-key": "inventory.product.archive",
         "x-risk-level": "high",
+        "x-requires-superadmin": false,
         "x-operation-type": "custom",
         "responses": {
           "200": {
@@ -4213,6 +4304,7 @@
         ],
         "x-permission-key": "inventory.product.set_attributes",
         "x-risk-level": "medium",
+        "x-requires-superadmin": false,
         "x-operation-type": "custom",
         "responses": {
           "200": {
@@ -4265,6 +4357,7 @@
         ],
         "x-permission-key": "inventory.image.create",
         "x-risk-level": "medium",
+        "x-requires-superadmin": false,
         "x-operation-type": "create",
         "responses": {
           "200": {
@@ -4317,6 +4410,7 @@
         ],
         "x-permission-key": "inventory.product.publish",
         "x-risk-level": "medium",
+        "x-requires-superadmin": false,
         "x-operation-type": "custom",
         "responses": {
           "200": {
@@ -4369,6 +4463,7 @@
         ],
         "x-permission-key": "inventory.related_product.create",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "create",
         "responses": {
           "200": {
@@ -4421,6 +4516,7 @@
         ],
         "x-permission-key": "inventory.product.set_specifications",
         "x-risk-level": "medium",
+        "x-requires-superadmin": false,
         "x-operation-type": "custom",
         "responses": {
           "200": {
@@ -4473,6 +4569,7 @@
         ],
         "x-permission-key": "inventory.variant.create",
         "x-risk-level": "medium",
+        "x-requires-superadmin": false,
         "x-operation-type": "create",
         "responses": {
           "200": {
@@ -4525,6 +4622,7 @@
         ],
         "x-permission-key": "inventory.storefront.brands",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "list",
         "responses": {
           "200": {
@@ -4567,6 +4665,7 @@
         ],
         "x-permission-key": "inventory.storefront.navigation",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "read",
         "responses": {
           "200": {
@@ -4609,6 +4708,7 @@
         ],
         "x-permission-key": "inventory.storefront.browse",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "list",
         "responses": {
           "200": {
@@ -4651,6 +4751,7 @@
         ],
         "x-permission-key": "inventory.storefront.detail",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "read",
         "responses": {
           "200": {
@@ -4703,6 +4804,7 @@
         ],
         "x-permission-key": "inventory.storefront.autocomplete",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "custom",
         "responses": {
           "200": {
@@ -4745,6 +4847,7 @@
         ],
         "x-permission-key": "inventory.related_product.delete",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "delete",
         "responses": {
           "200": {
@@ -4797,6 +4900,7 @@
         ],
         "x-permission-key": "inventory.variant.low_stock",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "custom",
         "responses": {
           "200": {
@@ -4828,7 +4932,7 @@
       "delete": {
         "operationId": "inventory.variant.delete",
         "summary": "Delete Variant",
-        "description": "Hard-delete a variant with no stock/order history; otherwise deactivate.\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
+        "description": "Hard-delete a variant with no stock/order history (SUPERADMIN ONLY); otherwise deactivate.\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
         "tags": [
           "inventory"
         ],
@@ -4839,6 +4943,7 @@
         ],
         "x-permission-key": "inventory.variant.delete",
         "x-risk-level": "high",
+        "x-requires-superadmin": true,
         "x-operation-type": "delete",
         "responses": {
           "200": {
@@ -4889,6 +4994,7 @@
         ],
         "x-permission-key": "inventory.variant.update",
         "x-risk-level": "medium",
+        "x-requires-superadmin": false,
         "x-operation-type": "update",
         "responses": {
           "200": {
@@ -4941,6 +5047,7 @@
         ],
         "x-permission-key": "inventory.stock_movement.list",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "list",
         "responses": {
           "200": {
@@ -4991,6 +5098,7 @@
         ],
         "x-permission-key": "inventory.stock_movement.create",
         "x-risk-level": "high",
+        "x-requires-superadmin": false,
         "x-operation-type": "create",
         "responses": {
           "200": {
@@ -5043,6 +5151,7 @@
         ],
         "x-permission-key": "orders.order.list",
         "x-risk-level": "medium",
+        "x-requires-superadmin": false,
         "x-operation-type": "list",
         "responses": {
           "200": {
@@ -5083,6 +5192,7 @@
         ],
         "x-permission-key": "orders.order.place",
         "x-risk-level": "high",
+        "x-requires-superadmin": false,
         "x-operation-type": "create",
         "responses": {
           "200": {
@@ -5125,6 +5235,7 @@
         ],
         "x-permission-key": "orders.order.read",
         "x-risk-level": "medium",
+        "x-requires-superadmin": false,
         "x-operation-type": "read",
         "responses": {
           "200": {
@@ -5175,6 +5286,7 @@
         ],
         "x-permission-key": "orders.order.set_fee",
         "x-risk-level": "medium",
+        "x-requires-superadmin": false,
         "x-operation-type": "update",
         "responses": {
           "200": {
@@ -5227,6 +5339,7 @@
         ],
         "x-permission-key": "orders.payment_record.create",
         "x-risk-level": "high",
+        "x-requires-superadmin": false,
         "x-operation-type": "create",
         "responses": {
           "200": {
@@ -5279,6 +5392,7 @@
         ],
         "x-permission-key": "orders.order.transition",
         "x-risk-level": "high",
+        "x-requires-superadmin": false,
         "x-operation-type": "custom",
         "responses": {
           "200": {
@@ -5331,6 +5445,7 @@
         ],
         "x-permission-key": "orders.cart.read",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "read",
         "responses": {
           "200": {
@@ -5373,6 +5488,7 @@
         ],
         "x-permission-key": "orders.cart_item.create",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "create",
         "responses": {
           "200": {
@@ -5415,6 +5531,7 @@
         ],
         "x-permission-key": "orders.cart_item.delete",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "delete",
         "responses": {
           "200": {
@@ -5465,6 +5582,7 @@
         ],
         "x-permission-key": "orders.cart_item.update",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "update",
         "responses": {
           "200": {
@@ -5517,6 +5635,7 @@
         ],
         "x-permission-key": "orders.order.checkout",
         "x-risk-level": "high",
+        "x-requires-superadmin": false,
         "x-operation-type": "create",
         "responses": {
           "200": {
@@ -5559,6 +5678,7 @@
         ],
         "x-permission-key": "orders.order.list_own",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "list",
         "responses": {
           "200": {
@@ -5601,6 +5721,7 @@
         ],
         "x-permission-key": "orders.order.read_own",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "read",
         "responses": {
           "200": {
@@ -5653,6 +5774,7 @@
         ],
         "x-permission-key": "orders.order.cancel",
         "x-risk-level": "medium",
+        "x-requires-superadmin": false,
         "x-operation-type": "custom",
         "responses": {
           "200": {
@@ -5705,6 +5827,7 @@
         ],
         "x-permission-key": "orders.order.request_return",
         "x-risk-level": "medium",
+        "x-requires-superadmin": false,
         "x-operation-type": "custom",
         "responses": {
           "200": {
@@ -5757,6 +5880,7 @@
         ],
         "x-permission-key": "policy_engine.application.list",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "list",
         "responses": {
           "200": {
@@ -5799,6 +5923,7 @@
         ],
         "x-permission-key": "policy_engine.application.read",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "read",
         "responses": {
           "200": {
@@ -5851,6 +5976,7 @@
         ],
         "x-permission-key": "policy_engine.endpoint.read",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "read",
         "responses": {
           "200": {
@@ -5903,6 +6029,7 @@
         ],
         "x-permission-key": "policy_engine.endpoint.read_changelog",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "custom",
         "responses": {
           "200": {
@@ -5955,6 +6082,7 @@
         ],
         "x-permission-key": "policy_engine.endpoint.read_dependencies",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "custom",
         "responses": {
           "200": {
@@ -6007,6 +6135,7 @@
         ],
         "x-permission-key": "policy_engine.endpoint.read_versions",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "custom",
         "responses": {
           "200": {
@@ -6059,6 +6188,7 @@
         ],
         "x-permission-key": "policy_engine.permission.tree",
         "x-risk-level": "low",
+        "x-requires-superadmin": false,
         "x-operation-type": "list",
         "responses": {
           "200": {

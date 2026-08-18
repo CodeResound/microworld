@@ -1,7 +1,7 @@
 # Roadmap — Microworld V2
 
 **Owner app:** `core`
-**Version:** 1.3.0
+**Version:** 1.4.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -14,6 +14,7 @@
 | 1.0.0 | 2026-08-18 | AI (Claude) | Initial version — V1 audit findings plus the mudita.com.np parity scope agreed with the owner on 2026-08-18 |
 | 1.1.0 | 2026-08-18 | AI (Claude Opus 5) | §3.1, §3.2 and §3.3 fixed and marked DONE; §1.1 records the owner's gateway selection |
 | 1.2.0 | 2026-08-18 | AI (Claude Opus 5) | Owner elected to remove the `staff` tier: §3.4 superseded, §4 reduced to the duplicated-helper cleanup, three decisions added to §1.1 |
+| 1.4.0 | 2026-08-18 | AI (Claude Opus 5) | Superadmin-only gate shipped for the 8 structural inventory deletes (`requires_superadmin` on the registry + `core.permissions.require_superadmin` + an enforcement test). §4 now closed except the duplicated-helper cleanup; the backup endpoint remains the one unbuilt piece of the authority model |
 | 1.3.0 | 2026-08-18 | AI (Claude Opus 5) | `staff` tier removed — §3.4 RESOLVED. §1.1 records the superadmin-only endpoint set (admin CRUD, 8 structural inventory deletes, backup trigger) and that audit logs stay undeletable by everyone |
 
 ---
@@ -53,9 +54,9 @@ its concept file (§36).
 | **The `staff` authority tier is removed.** `AuthorityType` becomes `superadmin` \| `admin`; each person keeps their own login and the user-management endpoints stay | §28 items 4, 5, 8 |
 | Account provisioning collapses onto superadmin — with `staff` gone the one-tier-deep ladder leaves `admin → None`, so admins run the store but manage no accounts | §28 item 5 |
 | `audit.ActorType.STAFF` is **retained**, marked historical-only — nothing writes it, but the append-only log stays able to decode it | §20 |
-| Admin does everything except: admin-account CRUD, the 8 **structural** inventory deletes (department, category, brand, product_type, attribute, attribute_value, product, variant), and triggering a database backup. Image delete and related-product unlink stay with admin as routine upkeep | §28 item 5 |
+| ✅ **Shipped 2026-08-18** — Admin does everything except: admin-account CRUD, the 8 **structural** inventory deletes (department, category, brand, product_type, attribute, attribute_value, product, variant), and triggering a database backup. Image delete and related-product unlink stay with admin as routine upkeep | §28 item 5 |
 | Audit logs stay **undeletable by everyone**, superadmin included — the log's value is that the most powerful account cannot edit it | §20 |
-| The database backup is a **trigger-only** endpoint: the dump is written server-side and is never downloadable over HTTP, so one leaked superadmin token cannot exfiltrate every password hash in a single request | §28 items 10, 15 |
+| ⏳ **Not built** — the database backup is a **trigger-only** endpoint: the dump is written server-side and is never downloadable over HTTP, so one leaked superadmin token cannot exfiltrate every password hash in a single request | §28 items 10, 15 |
 
 ---
 

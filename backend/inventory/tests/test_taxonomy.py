@@ -22,6 +22,7 @@ from inventory.tests.factories import make_taxonomy, make_user, token_for
 class TaxonomyEndpointTests(APITestCase):
     def setUp(self) -> None:
         self.admin = make_user("adminx", AuthorityType.ADMIN)
+        self.superadmin = make_user("rootx", AuthorityType.SUPERADMIN)
         self.taxonomy = make_taxonomy()
 
     def _auth(self, user) -> None:
@@ -62,17 +63,26 @@ class TaxonomyEndpointTests(APITestCase):
         self.assertIn("slug", response.data["error"]["details"])
 
     def test_department_delete_in_use_conflict(self) -> None:
-        self._auth(self.admin)
+        """Deleting structural catalogue records is superadmin-only since 2026-08-18
+        (registry `requires_superadmin`), so this drives the endpoint as the owner.
+        """
+        self._auth(self.superadmin)
         response = self.client.delete(reverse("v1:inventory:department-detail", args=[self.taxonomy["department"].id]))
         self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
         self.assertEqual(response.data["error"]["code"], ErrorCode.DEPARTMENT_IN_USE)
 
     def test_department_delete_unused_succeeds(self) -> None:
-        self._auth(self.admin)
+        self._auth(self.superadmin)
         empty = Department.objects.create(name="Empty", slug="empty")
         response = self.client.delete(reverse("v1:inventory:department-detail", args=[empty.id]))
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertFalse(Department.objects.filter(pk=empty.id).exists())
+
+    def test_admin_may_update_but_not_delete_a_department(self) -> None:
+        """The split the owner asked for: admin edits the catalogue, owner deletes from it."""
+        self._auth(self.admin)
+        refused = self.client.delete(reverse("v1:inventory:department-detail", args=[self.taxonomy["department"].id]))
+        self.assertEqual(refused.status_code, status.HTTP_403_FORBIDDEN)
 
     def test_department_patch_updates(self) -> None:
         self._auth(self.admin)

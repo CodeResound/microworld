@@ -22,6 +22,7 @@ from inventory.tests.factories import make_product, make_taxonomy, make_user, to
 class ProductAdminEndpointTests(APITestCase):
     def setUp(self) -> None:
         self.admin = make_user("adminp", AuthorityType.ADMIN)
+        self.superadmin = make_user("rootp", AuthorityType.SUPERADMIN)
         self.taxonomy = make_taxonomy()
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token_for(self.admin)}")
 
@@ -130,7 +131,11 @@ class ProductAdminEndpointTests(APITestCase):
         self.assertEqual(response.data["error"]["code"], ErrorCode.PRODUCT_STATUS_INVALID)
 
     def test_delete_published_product_blocked(self) -> None:
+        """Deleting structural catalogue records is superadmin-only since 2026-08-18
+        (registry `requires_superadmin`), so this drives the endpoint as the owner.
+        """
         product, _ = make_product(self.taxonomy, self.admin)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token_for(self.superadmin)}")
         response = self.client.delete(reverse("v1:inventory:product-detail", args=[product.id]))
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(response.data["error"]["code"], ErrorCode.PRODUCT_DELETE_BLOCKED)
@@ -143,6 +148,7 @@ class ProductAdminEndpointTests(APITestCase):
             brand=self.taxonomy["brand"],
             category=self.taxonomy["category"],
         )
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token_for(self.superadmin)}")
         response = self.client.delete(reverse("v1:inventory:product-detail", args=[product.id]))
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertFalse(Product.objects.filter(slug="gone-soon").exists())

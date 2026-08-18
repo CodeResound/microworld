@@ -1,13 +1,13 @@
 # API Documentation — Inventory
 
 **Owner app:** `inventory`
-**Version:** 1.1.0
+**Version:** 1.2.0
 **Status:** Active
 **Created:** 2026-08-18
 **Base prefix:** `/api/v1/inventory/`
-**Auth:** Admin endpoints: Bearer access token AND `is_staff` — interim access pattern (`CLAUDE.md` §9). Public storefront endpoints: no auth (`AllowAny`), explicitly documented as public per endpoint below.
+**Auth:** Admin endpoints: Bearer access token AND `is_staff` — interim access pattern (`CLAUDE.md` §9). **The eight structural deletes are superadmin-only** (`department`, `category`, `brand`, `product_type`, `attribute`, `attribute_value`, `product`, `variant`): an admin receives `PERMISSION_DENIED` (403). Image delete and related-product unlink stay with admin as routine upkeep. Public storefront endpoints: no auth (`AllowAny`), explicitly documented as public per endpoint below.
 **Throttle:** Admin endpoints: project defaults (`AnonRateThrottle`/`UserRateThrottle`). Public endpoints: `ScopedRateThrottle` — scope `storefront_read` (120/minute/IP) on browse/detail/media, `storefront_search` (60/minute/IP) on autocomplete.
-**Access level:** Mixed — staff-only admin surface + public read-only storefront surface.
+**Access level:** Mixed — staff-only admin surface (with eight superadmin-only deletes) + public read-only storefront surface.
 
 ---
 
@@ -17,6 +17,7 @@
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial API docs for the inventory rebuild — 51 endpoints: taxonomy CRUD, product/variant/image/stock admin, public storefront |
 | 1.0.1 | 2026-08-18 | AI (Claude Fable 5) | Staff (`is_staff`) may stream draft/archived products' images and inactive brands' logos (admin preview); public product detail now carries `meta_title`/`meta_description` for SSR/SEO; spec bulk-set rejects duplicate rows with `INVENTORY_PRODUCT_SPEC_DUPLICATE` (400) |
+| 1.2.0 | 2026-08-18 | AI (Claude Opus 5) | The eight structural deletes are superadmin-only — an admin gets 403. Declared as `requires_superadmin` in `registry.py`, enforced by `core.permissions.require_superadmin`, and held in agreement by `core/policy_engine/tests/test_superadmin_enforcement.py` |
 | 1.1.0 | 2026-08-18 | AI (Claude Opus 5) | Public listing §5.3: `price_min`/`price_max`/`in_stock` are now enforced against a single variant rather than across variants (they were three independent joins), and the rule is stated explicitly; query access pattern updated to the `Exists()` subquery |
 
 ---

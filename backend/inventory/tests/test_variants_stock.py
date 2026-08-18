@@ -25,6 +25,7 @@ from inventory.tests.factories import make_product, make_taxonomy, make_user, to
 class VariantTests(APITestCase):
     def setUp(self) -> None:
         self.admin = make_user("adminv", AuthorityType.ADMIN)
+        self.superadmin = make_user("rootv", AuthorityType.SUPERADMIN)
         self.taxonomy = make_taxonomy()
         self.product, self.variant = make_product(self.taxonomy, self.admin)
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token_for(self.admin)}")
@@ -98,6 +99,8 @@ class VariantTests(APITestCase):
         self.assertFalse(self.variant.is_default)
 
     def test_delete_variant_with_history_blocked(self) -> None:
+        """Variant delete is superadmin-only since 2026-08-18 (registry `requires_superadmin`)."""
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token_for(self.superadmin)}")
         response = self.client.delete(reverse("v1:inventory:variant-detail", args=[self.variant.id]))
         self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
         self.assertEqual(response.data["error"]["code"], ErrorCode.VARIANT_DELETE_BLOCKED)
@@ -110,6 +113,7 @@ class VariantTests(APITestCase):
             price=Decimal("290000.00"),
             attribute_values=[self.taxonomy["ram_32"]],
         )
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token_for(self.superadmin)}")
         response = self.client.delete(reverse("v1:inventory:variant-detail", args=[clean.id]))
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertFalse(ProductVariant.objects.filter(pk=clean.id).exists())

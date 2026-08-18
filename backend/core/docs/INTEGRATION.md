@@ -165,6 +165,13 @@ events may still carry `actor_type: "staff"` from before that date. An admin rea
 admin-portal client needs; what it cannot reach is account management (403). Do not assume a higher
 tier inherits a lower tier's access.
 
+**Superadmin-only actions.** A short, enumerated set of endpoints is reserved to `superadmin`:
+account management (`/api/v1/auth/users/*`) and the eight structural catalogue deletes in
+`inventory`. Each declares `requires_superadmin` in its app's registry, so the set is discoverable
+from `registry_export.json` (field `requires_superadmin`) and `openapi.json` (`x-requires-superadmin`)
+— an admin portal should read it rather than hardcode the list. This is not a permission engine:
+there are no roles or grants, only one authority comparison.
+
 **Authorization today.** `authenticate`'s own protected endpoints (`logout`, `me`, `password/change`)
 are authenticated self-service (any signed-in user, acting on their own account). `core.policy_engine`
 and `audit` use the interim check: authenticated **and** `is_staff` — which since the tier removal

@@ -69,6 +69,7 @@ def _normalize_endpoint(config: dict[str, Any]) -> dict[str, Any]:
         "version": config.get("version", "1.0.0"),
         "category_key": config.get("category_key", ""),
         "is_dependency_root": bool(config.get("is_dependency_root", False)),
+        "requires_superadmin": bool(config.get("requires_superadmin", False)),
         "dependencies": dependencies,
     }
 
@@ -131,6 +132,7 @@ def _operation_object(endpoint: dict[str, Any], openapi_path: str) -> dict[str, 
         "security": [{"bearerAuth": []}],
         "x-permission-key": endpoint["permission_key"],
         "x-risk-level": endpoint["risk_level"],
+        "x-requires-superadmin": endpoint["requires_superadmin"],
         "x-operation-type": endpoint["operation_type"],
         "responses": {
             "200": {
