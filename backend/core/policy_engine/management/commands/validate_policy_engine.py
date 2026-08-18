@@ -309,7 +309,7 @@ class Command(BaseCommand):
         for ep in PolicyEndpoint.objects.all():
             if ep.is_deprecated and ep.deprecated_at is None:
                 errors.append(
-                    f"ERROR: Endpoint '{ep.permission_key}' is deprecated but has no " "deprecated_at timestamp."
+                    f"ERROR: Endpoint '{ep.permission_key}' is deprecated but has no deprecated_at timestamp."
                 )
             if not ep.is_deprecated and ep.deprecated_at is not None:
                 errors.append(

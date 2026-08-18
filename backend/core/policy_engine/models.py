@@ -297,11 +297,7 @@ class PolicyDependency(BaseModel):
         verbose_name_plural = "Policy Dependencies"
 
     def __str__(self) -> str:
-        return (
-            f"{self.source_endpoint.permission_key} "
-            f"-{self.dependency_type}→ "
-            f"{self.target_endpoint.permission_key}"
-        )
+        return f"{self.source_endpoint.permission_key} -{self.dependency_type}→ {self.target_endpoint.permission_key}"
 
 
 class PolicyChangeLog(BaseModel):

@@ -184,9 +184,7 @@ class Command(BaseCommand):
             # Check 5 — mandatory depth fields.
             requires_body = _extract_section(doc_text, "2. Requires").strip()
             if not requires_body:
-                errors.append(
-                    f"{rel}: §2 Requires is empty. State the app-level dependencies, " f"or the literal 'none'."
-                )
+                errors.append(f"{rel}: §2 Requires is empty. State the app-level dependencies, or the literal 'none'.")
 
             endpoints_body = _extract_section(doc_text, "7. Endpoints")
             for field in REQUIRED_ENDPOINT_FIELDS:

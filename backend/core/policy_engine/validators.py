@@ -20,7 +20,7 @@ def validate_permission_key_format(key: str) -> None:
     """Raise PolicyInvalidPermissionKey if key does not match app.model.action format."""
     if not _PERMISSION_KEY_RE.match(key):
         raise PolicyInvalidPermissionKeyError(
-            f"Invalid permission key '{key}'. " "Must be lowercase 'app.model.action' with snake_case segments."
+            f"Invalid permission key '{key}'. Must be lowercase 'app.model.action' with snake_case segments."
         )
 
 

@@ -59,6 +59,26 @@ python backend/manage.py bootstrap_superadmin --username <name>
 python backend/manage.py runserver
 ```
 
+## Editor setup
+
+The Django project root is `backend/`, not the repository root — `manage.py` and
+`pytest.ini` (`pythonpath = backend`) both put it on `sys.path`, so imports read
+`from core.models import ...`. An editor that doesn't know this reports every
+first-party *and* third-party import as unresolved.
+
+Two tracked files fix that for a fresh clone, so no per-developer setup is needed:
+
+- `pyrightconfig.json` — points Pylance/pyright at `.venv` and adds `backend` as a
+  source root. Type inference is deliberately `off` (Django needs `django-stubs`
+  for it to mean anything; without stubs it reported 2242 false positives here),
+  while `reportMissingImports` stays at **error** — the one static signal that
+  reliably indicates a real problem.
+- `.vscode/settings.json` — interpreter path, pytest integration, and ruff as the
+  formatter. Personal files (`launch.json`, `tasks.json`) remain gitignored.
+
+Install the recommended extensions when VS Code offers them (`.vscode/extensions.json`),
+and select `.venv/bin/python` if the interpreter prompt appears.
+
 ## Integrating a client
 
 Start at `backend/core/docs/INTEGRATION.md` (project entry point), then each app's

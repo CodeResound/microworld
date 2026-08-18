@@ -1,0 +1,25 @@
+{
+  "//": "Static-analysis config for Pylance / pyright. Editor-agnostic and the single source of truth: when this file exists, Pylance ignores python.analysis.* in .vscode/settings.json, so extraPaths must live HERE.",
+  "include": ["backend"],
+  "exclude": [
+    "**/__pycache__",
+    "**/migrations",
+    ".venv",
+    "logs",
+    "backend/mediafiles",
+    "backend/staticfiles"
+  ],
+  "//extraPaths": "The Django project root is backend/, not the repo root — manage.py and pytest.ini (pythonpath=backend) both put it on sys.path, so imports read `from core.models import ...`, not `from backend.core.models import ...`. Without this, every first-party import shows as unresolved.",
+  "extraPaths": ["backend"],
+  "//venv": "Resolves third-party imports (django, rest_framework, ...) to the project virtualenv instead of the system interpreter.",
+  "venvPath": ".",
+  "venv": ".venv",
+  "pythonVersion": "3.12",
+  "typeCheckingMode": "off",
+  "//reportMissingImports": "Kept at error even with inference off: an unresolvable import is the one static signal that reliably means a real problem (bad path, missing dependency, wrong interpreter).",
+  "reportMissingImports": "error",
+  "//typeCheckingMode": "off, deliberately. It still reports unresolved imports and syntax errors — the signals that actually catch mistakes — while skipping type inference. Django needs django-stubs for inference to be meaningful (without it, every @transaction.atomic-decorated service reads as a call to Atomic(func), and basic mode reported 2242 false positives across this codebase). django-stubs is not an approved dependency (CLAUDE.md 28); adopt it and raise this to basic in the same change if type checking is wanted.",
+  "reportAttributeAccessIssue": "none",
+  "reportIncompatibleVariableOverride": "none",
+  "reportIncompatibleMethodOverride": "none"
+}
