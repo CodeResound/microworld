@@ -1,0 +1,71 @@
+CONCEPT — Company
+=================
+
+Purpose
+-------
+The company app is the store's own face and settings: the single store
+profile (identity, contacts, location, logos), business hours, and the small
+set of store-level operational settings other apps read (e.g. the flat
+delivery fee if orders adopts it). Public read for the storefront's
+about/contact/footer; Admin write. The legacy version modelled this but
+required a JWT to read it — the one thing the public site actually needed.
+
+
+Actors / Users
+--------------
+- Anonymous visitor / Customer: reads the profile, contacts, location, and
+  hours (about page, footer, contact page).
+- Admin: edits everything here. All writes audited.
+- Staff: read-only.
+- Other apps (system): read settings values through company's selectors
+  (never their own copies).
+
+
+Core entities
+-------------
+- Company: enforced singleton — the store profile: name, tagline,
+  description, PAN/registration number, contact emails (general, support),
+  phone numbers, address, map location (lat/lng), logos (light/dark/mark)
+  and a storefront hero image, social links, traffic/parking notes.
+  Singleton is enforced in code (a get-or-create service; no list/create
+  endpoint), fixing the legacy "singleton by convention, N rows possible".
+- BusinessHour: one row per weekday with real TimeFields (open, close,
+  closed-all-day flag), unique per day — replacing the legacy free-text
+  day/opentime strings and duplicate-Monday possibility.
+- StoreSetting (maybe): a small typed key-value table for operational knobs
+  (delivery fee, low-stock alert default). Only if orders/inventory decide
+  they need it — otherwise skipped (minimalism rule).
+
+
+Key user flows
+--------------
+1. Visitor reads: storefront loads company profile + today's hours (NPT
+   "today", §39.5) for header/footer/about/contact.
+2. Admin edits: profile form -> save -> audit event; hours grid (7 rows) ->
+   save.
+
+
+UI screens & wireframe notes
+----------------------------
+- Store / About & Contact: profile fields, map embed from lat/lng, hours
+  table with "open now" derived in NPT.
+- Admin / Store settings: profile form with logo/hero uploads, hours grid,
+  (settings knobs if StoreSetting ships).
+
+
+Constraints / Out of scope
+--------------------------
+- Exactly one company row; no multi-branch in V1 (would be a schema change
+  with its own gate).
+- Logo/hero images follow the same media-serving decision as inventory
+  images (public data).
+- No CMS/banner/landing-page builder in V1 — the legacy website app's
+  aspirations stay out until a real requirement lands.
+
+
+Open questions
+--------------
+- Whether StoreSetting ships in V1 and which knobs it holds (depends on the
+  orders delivery-fee decision).
+- Public "contact us" message submission (an inbox) — out of V1 unless the
+  owner wants it; drafted out.
