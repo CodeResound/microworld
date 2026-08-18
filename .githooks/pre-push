@@ -60,8 +60,10 @@ fail() {
 # Database-less stages: ruff, policy-artifact drift, pytest.
 bash scripts/ci.sh lint export test || fail "lint/export/test"
 
-# The `policy` stage (migrate -> sync -> validate) needs a reachable PostgreSQL.
-# Read the connection target from .env.development so this follows the real config.
+# The `policy` stage (migrate -> sync -> validate) and `test-postgres` (the suite
+# on the production engine, where the transaction/lock regression tests actually
+# run) both need a reachable PostgreSQL. Read the connection target from
+# .env.development so this follows the real config.
 db_host="localhost"
 db_port="5432"
 if [[ -f "$REPO_ROOT/.env.development" ]]; then
@@ -75,11 +77,13 @@ fi
 if (exec 3<>"/dev/tcp/${db_host}/${db_port}") 2>/dev/null; then
   exec 3>&- 2>/dev/null || true
   bash scripts/ci.sh policy || fail "policy"
+  bash scripts/ci.sh test-postgres || fail "test-postgres"
 else
   echo "" >&2
-  echo "pre-push: WARNING — PostgreSQL unreachable at ${db_host}:${db_port}; skipping the 'policy' stage." >&2
-  echo "  Start it with:  docker start grandway-postgres" >&2
-  echo "  Policy-engine drift is still enforced by GitHub Actions after this push lands." >&2
+  echo "pre-push: WARNING — PostgreSQL unreachable at ${db_host}:${db_port}; skipping the" >&2
+  echo "  'policy' and 'test-postgres' stages." >&2
+  echo "  Start it with:  docker start microworld-postgres" >&2
+  echo "  Both are still enforced by GitHub Actions after this push lands." >&2
 fi
 
 echo "" >&2

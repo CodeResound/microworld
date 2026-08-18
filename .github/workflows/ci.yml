@@ -48,8 +48,8 @@ jobs:
             backend/core/policy_engine/docs/registry_schema.json
 
   # Full test suite on in-memory SQLite (core.settings.testing) — no database
-  # service required. Switch to a Postgres service + Postgres test settings if you
-  # add Postgres-only features later.
+  # service required. The PostgreSQL-only regression tests skip themselves here;
+  # the `test-postgres` job below is where they actually run.
   test:
     runs-on: ubuntu-latest
     env:
@@ -65,6 +65,46 @@ jobs:
         run: pip install -r requirements/development.txt
       - name: Test
         run: bash scripts/ci.sh test
+
+  # The same suite on PostgreSQL (core.settings.testing_postgres). SQLite does not
+  # reproduce a failed statement aborting the enclosing transaction, nor row-level
+  # SELECT ... FOR UPDATE, so authenticate/tests/test_transaction_safety.py guards
+  # on connection.vendor and only executes here. See CLAUDE.md §18 and that app's
+  # docs/DEBUG_HISTORY.md (2026-08-01, savepoint + rotation-lock entries).
+  test-postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: microworld_ci
+          POSTGRES_USER: microworld_ci
+          POSTGRES_PASSWORD: microworld_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U microworld_ci"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      SECRET_KEY: ci-dummy-secret-key-not-for-production
+      DB_NAME: microworld_ci
+      DB_USER: microworld_ci
+      DB_PASSWORD: microworld_ci
+      DB_HOST: localhost
+      DB_PORT: "5432"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements/development.txt
+      - name: Install dependencies
+        run: pip install -r requirements/development.txt
+      - name: Test on PostgreSQL
+        run: bash scripts/ci.sh test-postgres
 
   # Policy-engine registry gate: migrate -> sync_policy_registry ->
   # validate_policy_engine --strict, as three separate manage.py processes

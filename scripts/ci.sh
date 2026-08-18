@@ -25,16 +25,22 @@
 #             have drifted from the registry declarations. Pure registry read, no
 #             database (uses core.settings.testing for a clean import).
 #   test    — pytest (core.settings.testing, in-memory SQLite). Needs NO database
-#             service. Add a Postgres-backed test settings module if you introduce
-#             Postgres-only features (e.g. pg_trgm indexes) later.
+#             service. This is the fast, always-run suite.
+#   test-postgres
+#           — the same suite on PostgreSQL (core.settings.testing_postgres). SQLite
+#             does not reproduce two semantics this project depends on: a failed
+#             statement aborting the enclosing transaction until a savepoint is
+#             rolled back, and SELECT ... FOR UPDATE actually locking a row. Tests
+#             for those guard on connection.vendor and skip under `test`, so this
+#             stage is the only place they execute (CLAUDE.md §18).
 #   policy  — migrate -> sync_policy_registry -> validate_policy_engine --strict.
 #             Runs as three separate manage.py processes, so it needs a *persistent*
 #             database (in-memory SQLite cannot be shared across processes) —
 #             a reachable PostgreSQL.
 #
-# Only the `policy` stage needs a reachable PostgreSQL: supply DB_* + SECRET_KEY
-# via the environment (CI) or a local .env.development file. The `lint`, `export`,
-# `docs`, and `test` stages run without a database.
+# The `policy` and `test-postgres` stages need a reachable PostgreSQL: supply
+# DB_* + SECRET_KEY via the environment (CI) or a local .env.development file.
+# The `lint`, `export`, `docs`, and `test` stages run without a database.
 #
 # Run from the repository root. Uses `python`/`ruff`/`pytest` from PATH — in CI
 # they are installed into the system environment; locally, activate your .venv
@@ -58,6 +64,15 @@ run_lint() {
 run_test() {
     echo "==> [test] pytest (SQLite, core.settings.testing)"
     pytest
+}
+
+run_test_postgres() {
+    # The transaction- and lock-sensitive regression tests skip themselves on any
+    # backend that is not PostgreSQL, so without this stage they never run at all.
+    # Django creates (and drops) a `test_`-prefixed database, so a developer's own
+    # DB_NAME is never touched.
+    echo "==> [test-postgres] pytest (PostgreSQL, core.settings.testing_postgres)"
+    pytest --ds=core.settings.testing_postgres
 }
 
 run_export() {
@@ -90,7 +105,7 @@ run_policy() {
 
 # Default to all stages, in a fail-fast order (cheap lint/export first, tests last).
 if [ "$#" -eq 0 ]; then
-    stages="lint export docs policy test"
+    stages="lint export docs policy test test-postgres"
 else
     stages="$*"
 fi
@@ -101,9 +116,10 @@ for stage in $stages; do
         export) run_export ;;
         docs) run_docs ;;
         test) run_test ;;
+        test-postgres) run_test_postgres ;;
         policy) run_policy ;;
         *)
-            echo "Unknown stage: '$stage' (valid: lint, export, docs, test, policy)" >&2
+            echo "Unknown stage: '$stage' (valid: lint, export, docs, test, test-postgres, policy)" >&2
             exit 2
             ;;
     esac
