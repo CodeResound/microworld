@@ -1,7 +1,7 @@
 # Roadmap — Microworld V2
 
 **Owner app:** `core`
-**Version:** 1.1.0
+**Version:** 1.2.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -13,6 +13,7 @@
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude) | Initial version — V1 audit findings plus the mudita.com.np parity scope agreed with the owner on 2026-08-18 |
 | 1.1.0 | 2026-08-18 | AI (Claude Opus 5) | §3.1, §3.2 and §3.3 fixed and marked DONE; §1.1 records the owner's gateway selection |
+| 1.2.0 | 2026-08-18 | AI (Claude Opus 5) | Owner elected to remove the `staff` tier: §3.4 superseded, §4 reduced to the duplicated-helper cleanup, three decisions added to §1.1 |
 
 ---
 
@@ -48,6 +49,9 @@ its concept file (§36).
 | The `staff`-tier lockout (§3.4) is a live defect, to be fixed properly rather than documented away | §28 item 5 |
 | All four parity areas — payments/EMI, promotions, content, service/RMA — rank high | §36 |
 | Gateways to integrate: **eSewa**, **Khalti**, and **Fonepay / ConnectIPS** | §24 per library, before install |
+| **The `staff` authority tier is removed.** `AuthorityType` becomes `superadmin` \| `admin`; each person keeps their own login and the user-management endpoints stay | §28 items 4, 5, 8 |
+| Account provisioning collapses onto superadmin — with `staff` gone the one-tier-deep ladder leaves `admin → None`, so admins run the store but manage no accounts | §28 item 5 |
+| `audit.ActorType.STAFF` is **retained**, marked historical-only — nothing writes it, but the append-only log stays able to decode it | §20 |
 
 ---
 
@@ -106,7 +110,12 @@ read-modify-write with no lock, so N parallel wrong-password attempts increment 
 the deliberate non-atomicity documented at `customers/services.py:210-212` — the increment must
 survive the raise, so it must not move inside a transaction that the raise would roll back.
 
-### 3.4 P0 — The `staff` authority tier can reach zero endpoints
+### 3.4 P0 — The `staff` authority tier can reach zero endpoints — **SUPERSEDED 2026-08-18**
+
+> The owner elected to **remove the `staff` tier entirely** rather than fix its access. With no
+> `staff` tier, `is_staff` is unconditionally `True` and nobody is locked out — the defect dissolves
+> instead of being repaired, and `is_staff` reverts to meaning only "may open the Django admin".
+> Impact analysis complete; awaiting the go-ahead to implement. Original description below.
 
 `authenticate/managers.py:56` sets `is_staff = authority_type != AuthorityType.STAFF`, while all 36
 protected views gate on `is_staff`. The tier the store actually employs is the one tier locked out,
@@ -232,14 +241,18 @@ One Django boolean currently guards `GET /api/v1/inventory/departments/` and
 `permission_key`, `risk_level` and dependency edges for all 130 endpoints — the metadata exists and
 nothing consults it.
 
-1. Build the `permissions` app that `CLAUDE.md` §9 describes as existing but which is **not present
+**Substantially reduced 2026-08-18.** Removing the `staff` tier (§3.4) takes items 1–3 off the table:
+a two-tier system with an inline ladder does not need a role/grant engine, and there is no longer a
+locked-out tier to unlock. What survives is item 4, which is a genuine defect independent of tiers.
+Items 1–3 are retained below as the design to revisit only if per-endpoint authority is ever wanted.
+
+1. ~~Build the `permissions` app that `CLAUDE.md` §9 describes as existing but which is **not present
    in this repository**: `PermissionRole` / `PermissionRolePermission` / `PermissionRoleBinding` /
    `PermissionGrant` / `PermissionDeny`, and `check_permission()` / `explain_permission()` enforcing
-   each target key's strict `requires` dependencies at grant time.
-2. Add a `RequiresPermission` DRF permission class; each view declares its `permission_key`.
-3. Redefine access: `is_staff` reverts to meaning *Django-admin access only*, and API reachability
-   becomes an authority-tier plus permission-key decision. This is what unlocks the `staff` tier.
-4. Replace the six byte-identical `_require_staff` copies (`inventory/views.py:67`,
+   each target key's strict `requires` dependencies at grant time.~~ (deferred — see above)
+2. ~~Add a `RequiresPermission` DRF permission class; each view declares its `permission_key`.~~ (deferred)
+3. ~~Redefine access: `is_staff` reverts to meaning *Django-admin access only*.~~ (achieved by §3.4's removal instead)
+4. **Still required.** Replace the six byte-identical `_require_staff` copies (`inventory/views.py:67`,
    `customers/views.py:67`, `orders/views.py:51`, `company/views.py:27`, `audit/views.py:30`,
    `core/policy_engine/views.py:30`) and the two `_require_customer` copies (`customers/views.py:61`,
    `orders/views.py:45`) with `IsStaff` / `IsCustomer` classes.
