@@ -157,6 +157,22 @@ class PublicStorefrontTests(APITestCase):
         response = self.client.get(reverse("v1:inventory:image-file", args=[draft_image.id]))
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
+    def test_staff_can_preview_draft_images(self) -> None:
+        from inventory.tests.factories import token_for
+
+        draft_image = self.draft.images.first()
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token_for(self.admin)}")
+        response = self.client.get(reverse("v1:inventory:image-file", args=[draft_image.id]))
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.client.credentials()
+
+    def test_public_detail_includes_seo_fields(self) -> None:
+        response = self.client.get(
+            reverse("v1:inventory:public-product-detail", args=["zephyrus-g14"])
+        )
+        self.assertIn("meta_title", response.data["data"])
+        self.assertIn("meta_description", response.data["data"])
+
     def test_public_endpoints_require_no_auth(self) -> None:
         for name, args in (
             ("public-navigation", []),

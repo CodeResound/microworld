@@ -1,7 +1,7 @@
 # Integration — Microworld Backend
 
 **Owner app:** `core`
-**Version:** 1.1.0
+**Version:** 1.2.0
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** The entry point for anyone — human or AI — integrating a client against this backend from outside the repository. Read this file first, then the per-app `INTEGRATION.md` for each app you consume.
@@ -14,6 +14,7 @@
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial project-level integration entry point for the Microworld remake: platform infrastructure ported (core + policy engine) with `authenticate` and `audit`; inventory reset to those three apps. The commerce apps (`inventory`, `customers`, `orders`, `company`) are rebuilt in subsequent sessions and join this inventory as they ship |
 | 1.1.0 | 2026-08-18 | AI (Claude Fable 5) | Added `inventory` (`/api/v1/inventory/`) to the app inventory and dependency graph — the first commerce app, and **the first app with a public (unauthenticated) surface**: the storefront endpoints under `/api/v1/inventory/public/` plus two media-streaming routes. §10's "no public API surface" gap is corrected accordingly |
+| 1.2.0 | 2026-08-18 | AI (Claude Fable 5) | Two corrections from the §19.5 consumer review of the inventory contract: **the "rate-limit state is not exposed in headers" claim was false** — every 429 in this project carries `Retry-After` (guarded by `core/tests/test_error_headers.py`); and §5 now states that a scoped throttle **replaces** the global anon/user defaults rather than stacking, resolving an irreconcilable reading of the storefront's 120/minute against the 100/hour anonymous default |
 
 ---
 
@@ -168,7 +169,7 @@ Every endpoint denies by default. Any public endpoint is explicitly marked as su
 
 ## 5. Rate limiting
 
-Project defaults: 100 requests/hour for anonymous callers, 1000/hour for authenticated ones. Exceeding them returns 429. Limits are not currently surfaced in response headers — treat 429 as the signal and back off.
+Project defaults: 100 requests/hour for anonymous callers, 1000/hour for authenticated ones. **An endpoint that declares its own throttle scope replaces these defaults entirely** — the inventory storefront endpoints (including the two media routes) are governed solely by `storefront_read` (120/minute/IP) and `storefront_search` (60/minute/IP); the 100/hour anonymous default does not stack on top of them. Exceeding a limit returns 429 **with a `Retry-After` header (seconds)**; remaining-quota state is not otherwise exposed.
 
 ## 6. App inventory
 
@@ -227,4 +228,4 @@ Generated from the endpoint registry, committed, and CI-checked for drift — th
 - **`superadmin` is not a superset of `admin`.** A superadmin administers accounts and sessions, and reaches `core.policy_engine` and `audit` (which gate on `is_staff`). Business apps will define their own tier rules as they ship — do not build navigation that assumes tier inheritance.
 - No host is published here. Every path in this documentation set is relative to a base URL you must obtain from the deploying team (locally, `http://localhost:8000`). There is no public sandbox environment.
 - The first account requires shell access (`bootstrap_superadmin`, §4); there is no self-service signup for staff.
-- Rate-limit state is not exposed in response headers — 429 is the only signal (§5).
+- A 429 carries `Retry-After`; remaining-quota state is not otherwise exposed in headers (§5).

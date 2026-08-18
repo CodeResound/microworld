@@ -1,7 +1,7 @@
 # Integration — Inventory
 
 **Owner app:** `inventory`
-**Version:** 1.0.0
+**Version:** 1.0.1
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -12,6 +12,7 @@
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial integration contract — 51 endpoints: admin taxonomy/product/variant/image/stock surface + public storefront |
+| 1.0.1 | 2026-08-18 | AI (Claude Fable 5) | §19.5 consumer-review fixes: throttle-replacement semantics and `Retry-After` stated; `is_staff`-vs-`staff`-tier terminology disambiguated; write statuses (201/200) and slug rules stated; `in_stock` semantics defined; staff draft-image preview and public `meta_title`/`meta_description` documented (code changed in the same commit); eight residual unknowns added to §9 |
 
 ---
 
@@ -47,7 +48,10 @@
 ```
 
 - **Auth failures:** `AUTHENTICATION_REQUIRED` (401) — no/invalid token; `PERMISSION_DENIED` (403) — authenticated but not an administrator. Public endpoints never return these.
-- **Throttling:** public endpoints return `RATE_LIMIT_EXCEEDED` (429) with a `Retry-After` header when the per-IP scope limit trips (`storefront_read` 120/minute; autocomplete `storefront_search` 60/minute).
+- **Throttling:** the seven public endpoints **and both media routes** are governed by their per-IP scopes alone (`storefront_read` 120/minute; autocomplete `storefront_search` 60/minute) — the scoped throttle **replaces** the project's 100/hour anonymous default, which does not stack. A trip returns `RATE_LIMIT_EXCEEDED` (429) with a `Retry-After` header (seconds). Admin endpoints use the project default (1000/hour authenticated).
+- **Who can call the admin surface:** every admin endpoint is gated on the Django `is_staff` flag, which only the `superadmin` and `admin` authority tiers carry. **The `staff` authority tier is currently locked out of this entire app** (see the project `INTEGRATION.md` §10); where this contract says "staff" it means "an account with `is_staff`", not the `staff` tier.
+- **Write statuses:** every create returns **201** with the created resource in `data`; updates and the lifecycle/bulk-set actions return **200**; deletes return **200** with an empty `data` and a confirmation `message` (never 204). Slugs are client-supplied (never auto-generated from the name); a duplicate slug or SKU returns `VALIDATION_ERROR` (400) from the uniqueness validator, not a domain code.
+- **`?in_stock=true` includes `low_stock`** — the filter is "any active variant with stock above zero", so low-stock products still appear. Boolean filter params activate only on `true`/`1`; any other value (including `false`) deactivates the filter rather than inverting it.
 - **Pagination:** exactly four endpoints paginate — admin product list, stock movement list, low-stock list, and the public product listing: `?page=` / `?page_size=` (default 20, max 100); paginated `data` is a **bare array** (not nested under `results`) with `meta` carrying `count`, `page`, `page_size`, `next`, `previous`. **Every other list endpoint returns an unpaginated bare array in `data`.**
 - **Facets:** on the public product listing, passing `?include_facets=true` adds a `facets` object to `meta` (shape in §4) alongside the pagination keys.
 - **IDs:** UUID strings. Public product detail is addressed by **slug**, not UUID; public listing filters use category/brand **slugs**.
@@ -104,7 +108,7 @@
 **ProductCard (public)** — `{ id, name, slug, brand_name, category_slug, short_description, is_featured, price?, compare_at_price?, availability:[enum], primary_image?:json }`
 - `price`/`compare_at_price` come from the default variant (null when no active variant); `availability` is the best across active variants; `primary_image` is `{ url, alt_text }` or null.
 
-**ProductDetailPublic** — ProductCard plus `{ brand:BrandPublic, description, tags:json, warranty_months?, warranty_note, release_year?, variants:[VariantPublic], images:[Image], specifications:[SpecificationRow], attributes:json, related:json }`
+**ProductDetailPublic** — ProductCard plus `{ brand:BrandPublic, description, tags:json, warranty_months?, warranty_note, release_year?, meta_title, meta_description, variants:[VariantPublic], images:[Image], specifications:[SpecificationRow], attributes:json, related:json }`
 - `attributes` items: `{ attribute, code, unit, value }`. `related` items (published targets only): `{ product_id, name, slug, brand_name, relation:[enum] }`.
 - Never contains `cost_price`, `stock_cached`, or draft/archived data.
 
@@ -114,7 +118,7 @@
 **Facets** — `{ brands:json, price:json, attributes:json }` (delivered under `meta.facets`, only when `include_facets=true`)
 - `brands` items: `{ id, name, slug, product_count }`. `price`: `{ min?, max? }` (decimal strings or null). `attributes` items: `{ attribute_id, name, code, value_type:[enum], unit, values: [ { id, value_text, value_number?, product_count } ] }` — present only when the listing is scoped by `?category=` to a category bound to a product type.
 
-**Autocomplete result** — a bare array of product **name strings** (max 10), not objects.
+**Autocomplete result** — `data` is a bare array of product **name strings** (max 10), not objects, inside the standard envelope.
 
 ### Worked examples
 
@@ -183,7 +187,7 @@
 `POST /variants/<id>/stock-movements/` → 201, **StockMovement** (as `data`):
 
 ```json
-{ "id": "0a1b2c3d-4e5f-4a60-8b70-9c8d7e6f5a4b", "quantity": 10, "reason": "goods_received", "reference": "", "note": "Shipment #42", "created_by_username": "sita.staff", "created_at": "2026-08-18T09:30:00Z" }
+{ "id": "0a1b2c3d-4e5f-4a60-8b70-9c8d7e6f5a4b", "quantity": 10, "reason": "goods_received", "reference": "", "note": "Shipment #42", "created_by_username": "ram.admin", "created_at": "2026-08-18T09:30:00Z" }
 ```
 
 ## 5. Enums
@@ -518,7 +522,7 @@
 **Methods:**
 - `GET /api/v1/inventory/public/search/autocomplete/?q=<term>` — no auth; throttle `storefront_search` (permission: `inventory.storefront.autocomplete`, risk: low)
 **Send (create/update):** none.
-**Returns:** a bare array of up to 10 published product name strings; `q` under 2 characters returns `[]` (200).
+**Returns:** the standard envelope with `data` as a bare array of up to 10 published product name strings; `q` under 2 characters returns `data: []` (200).
 **Requires state:** none.
 **Side effects:** none.
 **Errors:** none beyond `RATE_LIMIT_EXCEEDED` (429).
@@ -527,7 +531,7 @@
 
 **Use it when:** rendering any image the JSON referenced — every `url`/`logo_url`/`primary_image.url` points here.
 **Methods:**
-- `GET /api/v1/inventory/images/<id>/file/` — product image bytes (permission: `inventory.image.file`, risk: low)
+- `GET /api/v1/inventory/images/<id>/file/` — product image bytes (permission: `inventory.image.file`, risk: low). Public for published products; **an `is_staff` Bearer token may additionally fetch draft/archived products' images** (admin editor preview) — the public cannot distinguish those from absent.
 - `GET /api/v1/inventory/brands/<id>/logo/` — brand logo bytes (permission: `inventory.brand.logo`, risk: low)
 **Send (create/update):** none.
 **Returns:** raw file bytes with `Cache-Control: public, max-age=86400` — **not** the JSON envelope.
@@ -570,10 +574,17 @@
 ## 9. Gaps
 
 - **Numeric attribute range filters are not implemented.** `AttributeValue.value_number` exists to power them, but the public listing accepts only the `values` id-multiselect; there is no `?attr.<code>_min=` style param yet despite internal references to that prefix.
-- **Permission keys are descriptive, not enforced.** The real gate on every admin endpoint is `is_authenticated` + `is_staff`; the `inventory.*` keys describe the surface for the policy registry. There is also no Staff-vs-Admin split yet — any staff account can do everything, including taxonomy writes the concept drafts as Admin-only.
+- **Permission keys are descriptive, not enforced.** The real gate on every admin endpoint is `is_authenticated` + `is_staff`; the `inventory.*` keys describe the surface for the policy registry. There is no per-tier split within the gate yet — every `is_staff` account (superadmin/admin) can do everything, including taxonomy writes the concept drafts as Admin-only, and the `staff` tier can do nothing (§3).
 - **No machine-readable request-body schemas.** Writable fields are listed in §7 prose; the registry export/OpenAPI artifacts cover routes and methods, not body shapes.
-- **Image URLs are relative paths.** Every `url`/`logo_url` is origin-less (`/api/v1/inventory/…`); the consumer must prefix its API origin. Bytes are only reachable while the owning product is published / brand active.
+- **Image URLs are relative paths.** Every `url`/`logo_url` is origin-less (`/api/v1/inventory/…`); the consumer must prefix its API origin. Publicly, bytes are only reachable while the owning product is published / brand active; an `is_staff` token may fetch any (admin preview).
 - **Some declared error codes never fire.** Missing products/variants return generic `NOT_FOUND` (404), a taken SKU returns `VALIDATION_ERROR` (400), and a rejected image file returns `VALIDATION_ERROR` — the specific `INVENTORY_*` codes for those cases exist in constants but are unused. Match on what actually returns.
 - **Taxonomy resources have no single-record GET** — read from the list.
 - **Facet availability is conditional.** Attribute facets require `?category=` scoping to a type-bound category; an unscoped or search-only listing gets brand/price facets only.
 - **Autocomplete returns bare strings** — no ids/slugs; a selected suggestion must round-trip through `?q=` on the listing.
+- **CORS and the base URL are deployment configuration**, not part of this contract — obtain allowed origins and the host from whoever runs the backend.
+- **No image derivatives.** The stream serves the uploaded original (≤ 5 MB); there are no thumbnail/resize params. A grid-heavy storefront should cache aggressively (the endpoints send `Cache-Control: public, max-age=86400`) or front the API with a resizing proxy.
+- **An out-of-range `?page=` returns the generic `NOT_FOUND` (404)** (DRF paginator behaviour), not an empty page.
+- **Money input** is accepted as a decimal string or JSON number; responses always serialize strings. Send strings to avoid client float damage.
+- **Variant-axis coverage is not enforced on create** — a variant may omit an axis (its `coordinates_key` simply reflects the values given); duplicate combinations are what is rejected. Complete coordinates are a client-side authoring concern for now.
+- **The stock-movement list has no filters** (no `?reason=`/date range yet); `ordering=featured` sorts featured first then newest; `ordering=name` is plain alphabetical.
+- **JSON storefront responses carry no cache headers** (only the media routes do).

@@ -574,6 +574,8 @@ class ProductDetailPublicSerializer(ProductCardSerializer):
             "warranty_months",
             "warranty_note",
             "release_year",
+            "meta_title",
+            "meta_description",
             "variants",
             "images",
             "specifications",

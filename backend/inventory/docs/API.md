@@ -1,7 +1,7 @@
 # API Documentation — Inventory
 
 **Owner app:** `inventory`
-**Version:** 1.0.0
+**Version:** 1.0.1
 **Status:** Active
 **Created:** 2026-08-18
 **Base prefix:** `/api/v1/inventory/`
@@ -16,6 +16,7 @@
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial API docs for the inventory rebuild — 51 endpoints: taxonomy CRUD, product/variant/image/stock admin, public storefront |
+| 1.0.1 | 2026-08-18 | AI (Claude Fable 5) | Staff (`is_staff`) may stream draft/archived products' images and inactive brands' logos (admin preview); public product detail now carries `meta_title`/`meta_description` for SSR/SEO; spec bulk-set rejects duplicate rows with `INVENTORY_PRODUCT_SPEC_DUPLICATE` (400) |
 
 ---
 
@@ -56,7 +57,7 @@
 | Storage location | `MEDIA_ROOT/inventory/products/<product_id>/` | `MEDIA_ROOT/inventory/brands/` |
 | Filename rule | `<uuid4>.<ext>` (`models.product_image_path`) — the client's original filename is never stored or reused (only its extension, lowercased) | Django default name under the brands folder |
 | Ownership | `ProductImage` row (FK product, optional FK variant) | `Brand.logo` field |
-| Access control | Upload/update/delete: staff-only. Read: public streaming endpoint (§13.1), published products only | Upload via brand create/update (staff). Read: public streaming endpoint (§13.2), active brands only |
+| Access control | Upload/update/delete: staff-only. Read: public streaming endpoint (§13.1) — published products publicly; drafts/archived additionally readable with an `is_staff` token (editor preview) | Upload via brand create/update (staff). Read: public streaming endpoint (§13.2) — active brands publicly; inactive additionally readable with an `is_staff` token |
 | Deletion rule | Image delete removes the row AND the file bytes (`image.delete(save=False)`); draft-product hard delete removes all its image files; a published product may never lose its last image (§10.3) | Logo replaced/cleared via brand update |
 | Checksum | Not required | Not required |
 

@@ -690,7 +690,10 @@ class ProductImageFileView(APIView):
 
     def get(self, request: Request, pk: str) -> FileResponse:
         image = _get_or_404(ProductImage, pk)
-        if image.product.status != ProductStatus.PUBLISHED:
+        if image.product.status != ProductStatus.PUBLISHED and not (
+            request.user.is_authenticated and request.user.is_staff
+        ):
+            # Staff may preview drafts/archived; the public cannot tell them from absent.
             raise NotFound
         response = FileResponse(image.image.open("rb"))
         response["Cache-Control"] = "public, max-age=86400"
@@ -704,7 +707,9 @@ class BrandLogoFileView(APIView):
 
     def get(self, request: Request, pk: str) -> FileResponse:
         brand = _get_or_404(Brand, pk)
-        if not brand.is_active or not brand.logo:
+        if not brand.logo:
+            raise NotFound
+        if not brand.is_active and not (request.user.is_authenticated and request.user.is_staff):
             raise NotFound
         response = FileResponse(brand.logo.open("rb"))
         response["Cache-Control"] = "public, max-age=86400"
