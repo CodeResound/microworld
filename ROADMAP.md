@@ -1,7 +1,7 @@
 # Roadmap — Microworld V2
 
 **Owner app:** `core`
-**Version:** 1.4.0
+**Version:** 1.5.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -11,6 +11,7 @@
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
+| 1.5.0 | 2026-09-14 | AI (Claude Opus 5) | §12 `grandway_ci` leftovers marked DONE — the CI job and `scripts/ci.sh` no longer name another project, and the long-standing CI failure was fixed in the same session |
 | 1.0.0 | 2026-08-18 | AI (Claude) | Initial version — V1 audit findings plus the mudita.com.np parity scope agreed with the owner on 2026-08-18 |
 | 1.1.0 | 2026-08-18 | AI (Claude Opus 5) | §3.1, §3.2 and §3.3 fixed and marked DONE; §1.1 records the owner's gateway selection |
 | 1.2.0 | 2026-08-18 | AI (Claude Opus 5) | Owner elected to remove the `staff` tier: §3.4 superseded, §4 reduced to the duplicated-helper cleanup, three decisions added to §1.1 |
@@ -522,9 +523,14 @@ hours unset.
   rotating file.
 - **No background worker or scheduler**, which is why `prune_activity_events` has nothing invoking it
   and why an auto-cancel window for stale unpaid orders cannot be built. Track 2 introduces this.
-- **`grandway_ci` leftovers** in the `policy-engine` job of `.github/workflows/ci.yml` — the database,
-  user and password are all still named after a different project. Cosmetic, but it is exactly the
-  cross-project bleed the platform port was meant to avoid.
+- ~~**`grandway_ci` leftovers** in the `policy-engine` job of `.github/workflows/ci.yml`.~~
+  **DONE 2026-09-14.** The job's database, user and password are now `ci_db`/`ci`/`ci`, and
+  `scripts/ci.sh`'s header no longer names another project. Fixed while initializing the re-pasted
+  `.claude/`+`.github/` governance (`chore/initialize_git_cycle_20260914_1212`, PR #3). That same
+  session also found and fixed the reason CI had never once been green on this repository: §10 keeps
+  every `.env` out of git, but `core/settings/development.py` opened `.env.development`
+  unconditionally and `test_settings_selection.py` asserted a repo-root `.env` fallback that cannot
+  exist in CI. See `core/docs/DEBUG_HISTORY.md` (2026-09-14).
 - **Unrotated leaked credentials.** AWS keys and an SMTP password remain in GitHub history on `main`
   per `LEGACY_ANALYSIS.md` §1. See §5's sequencing note.
 
