@@ -33,8 +33,12 @@ leaves it, or retires it with a reason. Silent deletion is forbidden.
   instantiated from (§41.7). The first `/release` must author both. Until then
   `staging.yml` and `production.yml` upload their release bundles without those
   paths. (MINOR)
-- `main` still holds the pre-remake 2024 codebase (`ba10af0`). The first
-  `/release` merging `dev` into `main` is therefore a full replacement rather
-  than an incremental diff, and should be reviewed as such. (MAJOR)
+- `dev` does not contain `main`: pull requests #1 and #2 were merged on GitHub
+  on 2026-08-18, so `main` carries two merge commits (`a69be60`, `65916cc`) that
+  are not ancestors of `dev`. §41.5 step 1 preflights exactly this and will block
+  the first `/release` until a `main` → `dev` merge-back pull request lands
+  (§34's merge-back row). No content is at stake — `dev` already holds every
+  change those merges brought in, and carries `orders` and `company` on top —
+  only the ancestry. Do the merge-back before cutting anything. (PATCH)
 
 [Unreleased]: https://github.com/CodeResound/microworld/compare/main...dev
