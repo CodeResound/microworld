@@ -4,10 +4,20 @@ name: CI
 # interactive Claude Code session, so the same checks run on every push and PR
 # regardless of how the commit was produced. The .claude protocol guides the AI;
 # this pipeline enforces the project. See CLAUDE.md §1, §18, §35 and scripts/ci.sh.
+#
+# Job ids `lint`, `test`, `policy-engine` are the status-check names GitHub branch
+# protection references (where the plan allows it) — do not rename them.
 
 on:
   push:
+    # ci.yml owns branches: the push trigger is deliberately unfiltered so that
+    # release/* and hotfix/* get CI before their PR into main is even opened.
+    # production.yml owns tags (v*); staging.yml owns the dev release candidate.
+    # Without tags-ignore, pushing a release tag would run this suite twice.
+    tags-ignore:
+      - "**"
   pull_request:
+    branches: [dev, main]
 
 jobs:
   # Ruff lint + format check, and the generated-artifact freshness check.
@@ -32,6 +42,8 @@ jobs:
         run: bash scripts/ci.sh export
       - name: Check consumer INTEGRATION.md contracts match the registry
         run: bash scripts/ci.sh docs
+      - name: Check every model change has a migration
+        run: bash scripts/ci.sh migrations
       - name: Regenerate artifacts for upload
         run: |
           python backend/manage.py export_policy_registry --format registry \
@@ -68,30 +80,35 @@ jobs:
 
   # The same suite on PostgreSQL (core.settings.testing_postgres). SQLite does not
   # reproduce a failed statement aborting the enclosing transaction, nor row-level
-  # SELECT ... FOR UPDATE, so authenticate/tests/test_transaction_safety.py guards
-  # on connection.vendor and only executes here. See CLAUDE.md §18 and that app's
-  # docs/DEBUG_HISTORY.md (2026-08-01, savepoint + rotation-lock entries).
+  # SELECT ... FOR UPDATE, so the three test_transaction_safety.py suites
+  # (authenticate, customers, orders) guard on connection.vendor and only execute
+  # here. Without this job they never run at all. See CLAUDE.md §18 and those apps'
+  # docs/DEBUG_HISTORY.md.
+  #
+  # Project-specific: this job is NOT part of the platform template's ci.yml. Keep
+  # it when re-syncing governance from the template, or the concurrency coverage
+  # added on 2026-08-18 silently disappears.
   test-postgres:
     runs-on: ubuntu-latest
     services:
       postgres:
         image: postgres:16
         env:
-          POSTGRES_DB: microworld_ci
-          POSTGRES_USER: microworld_ci
-          POSTGRES_PASSWORD: microworld_ci
+          POSTGRES_DB: ci_db
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U microworld_ci"
+          --health-cmd "pg_isready -U ci"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
     env:
       SECRET_KEY: ci-dummy-secret-key-not-for-production
-      DB_NAME: microworld_ci
-      DB_USER: microworld_ci
-      DB_PASSWORD: microworld_ci
+      DB_NAME: ci_db
+      DB_USER: ci
+      DB_PASSWORD: ci
       DB_HOST: localhost
       DB_PORT: "5432"
     steps:
@@ -115,22 +132,22 @@ jobs:
       postgres:
         image: postgres:16
         env:
-          POSTGRES_DB: grandway_ci
-          POSTGRES_USER: grandway_ci
-          POSTGRES_PASSWORD: grandway_ci
+          POSTGRES_DB: ci_db
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U grandway_ci"
+          --health-cmd "pg_isready -U ci"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
     env:
       SECRET_KEY: ci-dummy-secret-key-not-for-production
       ENVIRONMENT: development
-      DB_NAME: grandway_ci
-      DB_USER: grandway_ci
-      DB_PASSWORD: grandway_ci
+      DB_NAME: ci_db
+      DB_USER: ci
+      DB_PASSWORD: ci
       DB_HOST: localhost
       DB_PORT: "5432"
     steps:
