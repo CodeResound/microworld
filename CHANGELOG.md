@@ -19,6 +19,18 @@ tag (§41.2).
 
 - Nothing yet.
 
+### Fixed
+
+- `core.settings.development` raised `FileNotFoundError` when `.env.development`
+  was absent, instead of falling back to the process environment the way
+  `production.py` and `staging.py` already did. This broke the `policy-engine`
+  CI job on every run since 2026-08-18. The `test` and `test-postgres` jobs
+  failed for the same underlying reason — `test_settings_selection.py` asserted
+  a repo-root `.env` fallback that cannot exist in CI, since §10 keeps every
+  `.env` out of git. The test is now split on the fixture, so CI verifies the
+  fail-closed half of the property rather than failing on the convenience half.
+  See `backend/core/docs/DEBUG_HISTORY.md` (2026-09-14).
+
 ### Deferred
 
 <!--
