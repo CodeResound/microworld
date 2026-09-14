@@ -50,10 +50,15 @@ class UserManager(BaseUserManager):
         self,
         username: str,
         password: str | None = None,
-        authority_type: str = AuthorityType.STAFF,
+        authority_type: str = AuthorityType.ADMIN,
         **extra_fields: Any,
     ) -> User:
-        extra_fields.setdefault("is_staff", authority_type != AuthorityType.STAFF)
+        # Every surviving authority reaches the admin surface, so ``is_staff`` is
+        # unconditionally True and carries only its Django meaning ("may open the
+        # admin site"). Until 2026-08-18 it doubled as the interim §9 API gate
+        # while being False for the staff tier — which locked that tier out of
+        # every endpoint in the project. Removing the tier removed the collision.
+        extra_fields.setdefault("is_staff", True)
         extra_fields.setdefault("is_superuser", authority_type == AuthorityType.SUPERADMIN)
         return self._create_user(username, password, authority_type, **extra_fields)
 

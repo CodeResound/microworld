@@ -108,10 +108,37 @@ Constraints / Out of scope
   always be rendered.
 
 
+V2 couplings (added 2026-08-18)
+-------------------------------
+The V1 order is self-contained. Four new apps change that, and the couplings
+are named here so they are not discovered during implementation:
+
+- payments: checkout gains a payment step. PaymentRecord is NOT replaced —
+  gateway settlement produces one, so the derived payment_status logic and
+  the staff offline path both stay as they are. COD gains a prepayment rule
+  that gates dispatch, and EMI attaches a plan and monthly figure to the
+  order, snapshotted at placement like every other price fact.
+- promotions: checkout gains a discount step. The order gains a
+  discount_amount and a snapshot of what applied — recomputing against a live
+  campaign after placement is exactly the mistake the price snapshots exist
+  to prevent.
+- service: return_requested and returned stay as the order-level summary, but
+  the per-item detail (which items, why, what inspection found) moves to the
+  service app. The order reports the summary; it stops being the whole story.
+- notifications: every transition that matters to a customer emits a message.
+  Today none do, because there is no channel.
+
+
 Open questions
 --------------
-- Anonymous/guest checkout (drafted: login required in V1).
-- Delivery fee rules (drafted: single flat fee configured in company app?
-  or per-order staff-entered? leaning staff-entered field at confirm).
+- Anonymous/guest checkout (drafted: login required in V1). Still open — and
+  now sharper, since a gateway makes a guest purchase technically possible.
+- Delivery fee rules — V1 resolved as a per-order staff-entered flat fee, and
+  that shipped. V2 reopens it: parity requires a delivery *method* (free
+  delivery vs store pickup) with a tracking number, which the current flat
+  fee cannot express. Zones remain out of scope.
 - Auto-cancel window for unpaid pending orders (drafted: none in V1 —
-  staff-managed).
+  staff-managed). A gateway makes this live: an abandoned payment leaves a
+  pending order holding stock, and something has to release it.
+- Order lookup by order_number — the customer is given MW-2026-000042 and
+  cannot search by it. An oversight rather than a decision.

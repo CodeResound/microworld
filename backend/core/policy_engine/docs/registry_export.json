@@ -11,12 +11,20 @@
       "display_name": "Authenticate"
     },
     {
+      "app_key": "company",
+      "display_name": "Company"
+    },
+    {
       "app_key": "customers",
       "display_name": "Customers"
     },
     {
       "app_key": "inventory",
       "display_name": "Inventory"
+    },
+    {
+      "app_key": "orders",
+      "display_name": "Orders"
     },
     {
       "app_key": "policy_engine",
@@ -53,6 +61,10 @@
       "display_name": "Customer Shopping"
     },
     {
+      "category_key": "order_fulfilment",
+      "display_name": "Order Fulfilment"
+    },
+    {
       "category_key": "policy_engine_administration",
       "display_name": "Policy Engine Administration"
     },
@@ -65,11 +77,15 @@
       "display_name": "Stock Management"
     },
     {
+      "category_key": "store_profile",
+      "display_name": "Store Profile"
+    },
+    {
       "category_key": "storefront",
       "display_name": "Public Storefront"
     }
   ],
-  "endpoint_count": 110,
+  "endpoint_count": 130,
   "endpoints": [
     {
       "permission_key": "audit.event.facets",
@@ -85,6 +101,7 @@
       "version": "1.0.0",
       "category_key": "audit_review",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "audit.event.list",
@@ -109,6 +126,7 @@
       "version": "1.1.0",
       "category_key": "audit_review",
       "is_dependency_root": true,
+      "requires_superadmin": false,
       "dependencies": []
     },
     {
@@ -125,6 +143,7 @@
       "version": "1.1.0",
       "category_key": "audit_review",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "audit.event.list",
@@ -149,6 +168,7 @@
       "version": "1.0.0",
       "category_key": "authentication",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "authenticate.mfa.verify",
@@ -173,6 +193,7 @@
       "version": "1.0.0",
       "category_key": "authentication",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "authenticate.session.login",
@@ -197,6 +218,7 @@
       "version": "1.0.0",
       "category_key": "authentication",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "authenticate.mfa.enroll",
@@ -221,6 +243,7 @@
       "version": "1.0.0",
       "category_key": "session_management",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "authenticate.session.login",
@@ -245,6 +268,7 @@
       "version": "1.0.0",
       "category_key": "authentication",
       "is_dependency_root": true,
+      "requires_superadmin": false,
       "dependencies": []
     },
     {
@@ -261,6 +285,7 @@
       "version": "1.0.0",
       "category_key": "authentication",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "authenticate.session.login",
@@ -285,6 +310,7 @@
       "version": "1.0.0",
       "category_key": "authentication",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "authenticate.session.login",
@@ -309,6 +335,7 @@
       "version": "1.0.0",
       "category_key": "session_management",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "authenticate.session.list",
@@ -333,6 +360,7 @@
       "version": "1.0.0",
       "category_key": "account_management",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "authenticate.user.read",
@@ -357,6 +385,7 @@
       "version": "1.0.0",
       "category_key": "authentication",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "authenticate.session.login",
@@ -381,6 +410,7 @@
       "version": "1.0.0",
       "category_key": "account_management",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "authenticate.user.list",
@@ -405,6 +435,7 @@
       "version": "1.0.0",
       "category_key": "account_management",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "authenticate.session.login",
@@ -429,6 +460,7 @@
       "version": "1.0.0",
       "category_key": "account_management",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "authenticate.user.read",
@@ -453,6 +485,7 @@
       "version": "1.0.0",
       "category_key": "account_management",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "authenticate.user.read",
@@ -477,6 +510,7 @@
       "version": "1.0.0",
       "category_key": "authentication",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "authenticate.session.login",
@@ -501,6 +535,7 @@
       "version": "1.0.0",
       "category_key": "account_management",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "authenticate.user.list",
@@ -525,6 +560,7 @@
       "version": "1.0.0",
       "category_key": "account_management",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "authenticate.user.read",
@@ -549,6 +585,7 @@
       "version": "1.0.0",
       "category_key": "account_management",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "authenticate.user.read",
@@ -573,6 +610,7 @@
       "version": "1.0.0",
       "category_key": "account_management",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "authenticate.user.read",
@@ -597,6 +635,7 @@
       "version": "1.0.0",
       "category_key": "account_management",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "authenticate.user.list_sessions",
@@ -621,6 +660,7 @@
       "version": "1.0.0",
       "category_key": "account_management",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "authenticate.user.read",
@@ -628,6 +668,107 @@
           "dependency_type": "requires",
           "enforcement_mode": "strict",
           "reason": "Editing requires read access to the account."
+        }
+      ]
+    },
+    {
+      "permission_key": "company.business_hour.set",
+      "app_key": "company",
+      "model_key": "business_hour",
+      "endpoint_key": "admin-hours-set",
+      "display_name": "Set Business Hours",
+      "description": "Replace the weekly hours wholesale (exactly 7 rows, weekday-validated); audited.",
+      "http_method": "PUT",
+      "route_pattern": "/api/v1/company/admin/hours/",
+      "operation_type": "update",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "store_profile",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "company.profile.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use company.profile.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "company.profile.media",
+      "app_key": "company",
+      "model_key": "profile",
+      "endpoint_key": "media",
+      "display_name": "Store Media File",
+      "description": "PUBLIC. Streams logo_light / logo_dark / hero_image bytes (cacheable, 1 day).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/company/media/<field>/",
+      "operation_type": "custom",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "storefront",
+      "is_dependency_root": true,
+      "requires_superadmin": false,
+      "dependencies": []
+    },
+    {
+      "permission_key": "company.profile.read",
+      "app_key": "company",
+      "model_key": "profile",
+      "endpoint_key": "admin-profile-read",
+      "display_name": "Store Profile (Admin)",
+      "description": "Full profile including PAN and media fields (staff).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/company/admin/profile/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "store_profile",
+      "is_dependency_root": true,
+      "requires_superadmin": false,
+      "dependencies": []
+    },
+    {
+      "permission_key": "company.profile.read_public",
+      "app_key": "company",
+      "model_key": "profile",
+      "endpoint_key": "public-profile",
+      "display_name": "Store Profile (Public)",
+      "description": "PUBLIC. Profile + weekly hours + is_open_now (derived in NPT).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/company/public/profile/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "storefront",
+      "is_dependency_root": true,
+      "requires_superadmin": false,
+      "dependencies": []
+    },
+    {
+      "permission_key": "company.profile.update",
+      "app_key": "company",
+      "model_key": "profile",
+      "endpoint_key": "admin-profile-update",
+      "display_name": "Update Store Profile",
+      "description": "Partial update incl. logo/hero uploads (Pillow-validated); audited.",
+      "http_method": "PATCH",
+      "route_pattern": "/api/v1/company/admin/profile/",
+      "operation_type": "update",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "store_profile",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "company.profile.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use company.profile.read."
         }
       ]
     },
@@ -645,6 +786,7 @@
       "version": "1.0.0",
       "category_key": "customer_oversight",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "customers.customer.read",
@@ -669,6 +811,7 @@
       "version": "1.0.0",
       "category_key": "customer_shopping",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "customers.activity_event.track",
@@ -693,6 +836,7 @@
       "version": "1.0.0",
       "category_key": "customer_shopping",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "customers.session.login",
@@ -717,6 +861,7 @@
       "version": "1.0.0",
       "category_key": "customer_account",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "customers.address.list",
@@ -741,6 +886,7 @@
       "version": "1.0.0",
       "category_key": "customer_account",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "customers.address.list",
@@ -765,6 +911,7 @@
       "version": "1.0.0",
       "category_key": "customer_account",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "customers.session.login",
@@ -789,6 +936,7 @@
       "version": "1.0.0",
       "category_key": "customer_account",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "customers.address.list",
@@ -813,6 +961,7 @@
       "version": "1.0.0",
       "category_key": "customer_oversight",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "customers.customer.read",
@@ -837,6 +986,7 @@
       "version": "1.0.0",
       "category_key": "customer_account",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "customers.customer.me",
@@ -861,6 +1011,7 @@
       "version": "1.0.0",
       "category_key": "customer_oversight",
       "is_dependency_root": true,
+      "requires_superadmin": false,
       "dependencies": []
     },
     {
@@ -877,6 +1028,7 @@
       "version": "1.0.0",
       "category_key": "customer_account",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "customers.session.login",
@@ -901,6 +1053,7 @@
       "version": "1.0.0",
       "category_key": "customer_oversight",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "customers.customer.list",
@@ -925,6 +1078,7 @@
       "version": "1.0.0",
       "category_key": "customer_account",
       "is_dependency_root": true,
+      "requires_superadmin": false,
       "dependencies": []
     },
     {
@@ -941,6 +1095,7 @@
       "version": "1.0.0",
       "category_key": "customer_oversight",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "customers.customer.read",
@@ -965,6 +1120,7 @@
       "version": "1.0.0",
       "category_key": "customer_account",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "customers.customer.me",
@@ -989,6 +1145,7 @@
       "version": "1.0.0",
       "category_key": "customer_shopping",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "customers.review.list_own",
@@ -1013,6 +1170,7 @@
       "version": "1.0.0",
       "category_key": "customer_shopping",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "customers.review.list_own",
@@ -1037,6 +1195,7 @@
       "version": "1.0.0",
       "category_key": "customer_shopping",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "customers.session.login",
@@ -1061,6 +1220,7 @@
       "version": "1.0.0",
       "category_key": "storefront",
       "is_dependency_root": true,
+      "requires_superadmin": false,
       "dependencies": []
     },
     {
@@ -1077,6 +1237,7 @@
       "version": "1.0.0",
       "category_key": "customer_oversight",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "customers.review.moderation_queue",
@@ -1101,6 +1262,7 @@
       "version": "1.0.0",
       "category_key": "customer_oversight",
       "is_dependency_root": true,
+      "requires_superadmin": false,
       "dependencies": []
     },
     {
@@ -1117,6 +1279,7 @@
       "version": "1.0.0",
       "category_key": "customer_shopping",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "customers.review.list_own",
@@ -1141,6 +1304,7 @@
       "version": "1.0.0",
       "category_key": "customer_account",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "customers.customer.register",
@@ -1165,6 +1329,7 @@
       "version": "1.0.0",
       "category_key": "customer_account",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "customers.session.login",
@@ -1189,6 +1354,7 @@
       "version": "1.0.0",
       "category_key": "customer_account",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "customers.session.login",
@@ -1213,6 +1379,7 @@
       "version": "1.0.0",
       "category_key": "customer_shopping",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "customers.wishlist_item.list",
@@ -1237,6 +1404,7 @@
       "version": "1.0.0",
       "category_key": "customer_shopping",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "customers.wishlist_item.list",
@@ -1261,6 +1429,7 @@
       "version": "1.0.0",
       "category_key": "customer_shopping",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "customers.session.login",
@@ -1285,6 +1454,7 @@
       "version": "1.0.0",
       "category_key": "catalogue_management",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "inventory.attribute.list",
@@ -1301,7 +1471,7 @@
       "model_key": "attribute",
       "endpoint_key": "attribute-delete",
       "display_name": "Delete Attribute",
-      "description": "Delete a attribute (staff). Refused with 409 while referenced (PROTECT).",
+      "description": "Delete a attribute (SUPERADMIN ONLY). Refused with 409 while referenced (PROTECT).",
       "http_method": "DELETE",
       "route_pattern": "/api/v1/inventory/attributes/<pk>/",
       "operation_type": "delete",
@@ -1309,6 +1479,7 @@
       "version": "1.0.0",
       "category_key": "catalogue_management",
       "is_dependency_root": false,
+      "requires_superadmin": true,
       "dependencies": [
         {
           "target_permission_key": "inventory.attribute.list",
@@ -1333,6 +1504,7 @@
       "version": "1.0.0",
       "category_key": "catalogue_management",
       "is_dependency_root": true,
+      "requires_superadmin": false,
       "dependencies": []
     },
     {
@@ -1349,6 +1521,7 @@
       "version": "1.0.0",
       "category_key": "catalogue_management",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "inventory.attribute.list",
@@ -1373,6 +1546,7 @@
       "version": "1.0.0",
       "category_key": "catalogue_management",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "inventory.attribute_value.list",
@@ -1389,7 +1563,7 @@
       "model_key": "attribute_value",
       "endpoint_key": "attribute-value-delete",
       "display_name": "Delete Attribute Value",
-      "description": "Delete a attribute value (staff). Refused with 409 while referenced (PROTECT).",
+      "description": "Delete a attribute value (SUPERADMIN ONLY). Refused with 409 while referenced (PROTECT).",
       "http_method": "DELETE",
       "route_pattern": "/api/v1/inventory/attribute-values/<pk>/",
       "operation_type": "delete",
@@ -1397,6 +1571,7 @@
       "version": "1.0.0",
       "category_key": "catalogue_management",
       "is_dependency_root": false,
+      "requires_superadmin": true,
       "dependencies": [
         {
           "target_permission_key": "inventory.attribute_value.list",
@@ -1421,6 +1596,7 @@
       "version": "1.0.0",
       "category_key": "catalogue_management",
       "is_dependency_root": true,
+      "requires_superadmin": false,
       "dependencies": []
     },
     {
@@ -1437,6 +1613,7 @@
       "version": "1.0.0",
       "category_key": "catalogue_management",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "inventory.attribute_value.list",
@@ -1461,6 +1638,7 @@
       "version": "1.0.0",
       "category_key": "catalogue_management",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "inventory.brand.list",
@@ -1477,7 +1655,7 @@
       "model_key": "brand",
       "endpoint_key": "brand-delete",
       "display_name": "Delete Brand",
-      "description": "Delete a brand (staff). Refused with 409 while referenced (PROTECT).",
+      "description": "Delete a brand (SUPERADMIN ONLY). Refused with 409 while referenced (PROTECT).",
       "http_method": "DELETE",
       "route_pattern": "/api/v1/inventory/brands/<pk>/",
       "operation_type": "delete",
@@ -1485,6 +1663,7 @@
       "version": "1.0.0",
       "category_key": "catalogue_management",
       "is_dependency_root": false,
+      "requires_superadmin": true,
       "dependencies": [
         {
           "target_permission_key": "inventory.brand.list",
@@ -1509,6 +1688,7 @@
       "version": "1.0.0",
       "category_key": "catalogue_management",
       "is_dependency_root": true,
+      "requires_superadmin": false,
       "dependencies": []
     },
     {
@@ -1525,6 +1705,7 @@
       "version": "1.0.0",
       "category_key": "storefront",
       "is_dependency_root": true,
+      "requires_superadmin": false,
       "dependencies": []
     },
     {
@@ -1541,6 +1722,7 @@
       "version": "1.0.0",
       "category_key": "catalogue_management",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "inventory.brand.list",
@@ -1565,6 +1747,7 @@
       "version": "1.0.0",
       "category_key": "catalogue_management",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "inventory.category.list",
@@ -1581,7 +1764,7 @@
       "model_key": "category",
       "endpoint_key": "category-delete",
       "display_name": "Delete Category",
-      "description": "Delete a category (staff). Refused with 409 while referenced (PROTECT).",
+      "description": "Delete a category (SUPERADMIN ONLY). Refused with 409 while referenced (PROTECT).",
       "http_method": "DELETE",
       "route_pattern": "/api/v1/inventory/categories/<pk>/",
       "operation_type": "delete",
@@ -1589,6 +1772,7 @@
       "version": "1.0.0",
       "category_key": "catalogue_management",
       "is_dependency_root": false,
+      "requires_superadmin": true,
       "dependencies": [
         {
           "target_permission_key": "inventory.category.list",
@@ -1613,6 +1797,7 @@
       "version": "1.0.0",
       "category_key": "catalogue_management",
       "is_dependency_root": true,
+      "requires_superadmin": false,
       "dependencies": []
     },
     {
@@ -1629,6 +1814,7 @@
       "version": "1.0.0",
       "category_key": "catalogue_management",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "inventory.category.list",
@@ -1653,6 +1839,7 @@
       "version": "1.0.0",
       "category_key": "catalogue_management",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "inventory.department.list",
@@ -1669,7 +1856,7 @@
       "model_key": "department",
       "endpoint_key": "department-delete",
       "display_name": "Delete Department",
-      "description": "Delete a department (staff). Refused with 409 while referenced (PROTECT).",
+      "description": "Delete a department (SUPERADMIN ONLY). Refused with 409 while referenced (PROTECT).",
       "http_method": "DELETE",
       "route_pattern": "/api/v1/inventory/departments/<pk>/",
       "operation_type": "delete",
@@ -1677,6 +1864,7 @@
       "version": "1.0.0",
       "category_key": "catalogue_management",
       "is_dependency_root": false,
+      "requires_superadmin": true,
       "dependencies": [
         {
           "target_permission_key": "inventory.department.list",
@@ -1701,6 +1889,7 @@
       "version": "1.0.0",
       "category_key": "catalogue_management",
       "is_dependency_root": true,
+      "requires_superadmin": false,
       "dependencies": []
     },
     {
@@ -1717,6 +1906,7 @@
       "version": "1.0.0",
       "category_key": "catalogue_management",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "inventory.department.list",
@@ -1741,6 +1931,7 @@
       "version": "1.0.0",
       "category_key": "catalogue_management",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "inventory.product.read",
@@ -1765,6 +1956,7 @@
       "version": "1.0.0",
       "category_key": "catalogue_management",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "inventory.product.read",
@@ -1789,6 +1981,7 @@
       "version": "1.0.0",
       "category_key": "storefront",
       "is_dependency_root": true,
+      "requires_superadmin": false,
       "dependencies": []
     },
     {
@@ -1805,6 +1998,7 @@
       "version": "1.0.0",
       "category_key": "catalogue_management",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "inventory.product.read",
@@ -1829,6 +2023,7 @@
       "version": "1.0.0",
       "category_key": "catalogue_management",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "inventory.product.read",
@@ -1853,6 +2048,7 @@
       "version": "1.0.0",
       "category_key": "catalogue_management",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "inventory.product.list",
@@ -1869,7 +2065,7 @@
       "model_key": "product",
       "endpoint_key": "product-delete",
       "display_name": "Delete Draft Product",
-      "description": "Hard-delete a never-published draft with no stock history; anything else archives.",
+      "description": "Hard-delete a never-published draft with no stock history (SUPERADMIN ONLY); anything else archives.",
       "http_method": "DELETE",
       "route_pattern": "/api/v1/inventory/products/<pk>/",
       "operation_type": "delete",
@@ -1877,6 +2073,7 @@
       "version": "1.0.0",
       "category_key": "catalogue_management",
       "is_dependency_root": false,
+      "requires_superadmin": true,
       "dependencies": [
         {
           "target_permission_key": "inventory.product.read",
@@ -1901,6 +2098,7 @@
       "version": "1.0.0",
       "category_key": "catalogue_management",
       "is_dependency_root": true,
+      "requires_superadmin": false,
       "dependencies": []
     },
     {
@@ -1917,6 +2115,7 @@
       "version": "1.0.0",
       "category_key": "catalogue_management",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "inventory.product.read",
@@ -1941,6 +2140,7 @@
       "version": "1.0.0",
       "category_key": "catalogue_management",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "inventory.product.list",
@@ -1965,6 +2165,7 @@
       "version": "1.0.0",
       "category_key": "catalogue_management",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "inventory.product.read",
@@ -1989,6 +2190,7 @@
       "version": "1.0.0",
       "category_key": "catalogue_management",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "inventory.product.read",
@@ -2013,6 +2215,7 @@
       "version": "1.0.0",
       "category_key": "catalogue_management",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "inventory.product.read",
@@ -2037,6 +2240,7 @@
       "version": "1.0.0",
       "category_key": "catalogue_management",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "inventory.product_type.list",
@@ -2053,7 +2257,7 @@
       "model_key": "product_type",
       "endpoint_key": "product-type-delete",
       "display_name": "Delete Product Type",
-      "description": "Delete a product type (staff). Refused with 409 while referenced (PROTECT).",
+      "description": "Delete a product type (SUPERADMIN ONLY). Refused with 409 while referenced (PROTECT).",
       "http_method": "DELETE",
       "route_pattern": "/api/v1/inventory/product-types/<pk>/",
       "operation_type": "delete",
@@ -2061,6 +2265,7 @@
       "version": "1.0.0",
       "category_key": "catalogue_management",
       "is_dependency_root": false,
+      "requires_superadmin": true,
       "dependencies": [
         {
           "target_permission_key": "inventory.product_type.list",
@@ -2085,6 +2290,7 @@
       "version": "1.0.0",
       "category_key": "catalogue_management",
       "is_dependency_root": true,
+      "requires_superadmin": false,
       "dependencies": []
     },
     {
@@ -2101,6 +2307,7 @@
       "version": "1.0.0",
       "category_key": "catalogue_management",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "inventory.product_type.list",
@@ -2125,6 +2332,7 @@
       "version": "1.0.0",
       "category_key": "catalogue_management",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "inventory.product.read",
@@ -2149,6 +2357,7 @@
       "version": "1.0.0",
       "category_key": "catalogue_management",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "inventory.product.read",
@@ -2173,6 +2382,7 @@
       "version": "1.0.0",
       "category_key": "stock_management",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "inventory.stock_movement.list",
@@ -2197,6 +2407,7 @@
       "version": "1.0.0",
       "category_key": "stock_management",
       "is_dependency_root": true,
+      "requires_superadmin": false,
       "dependencies": []
     },
     {
@@ -2213,6 +2424,7 @@
       "version": "1.0.0",
       "category_key": "storefront",
       "is_dependency_root": true,
+      "requires_superadmin": false,
       "dependencies": []
     },
     {
@@ -2229,6 +2441,7 @@
       "version": "1.0.0",
       "category_key": "storefront",
       "is_dependency_root": true,
+      "requires_superadmin": false,
       "dependencies": []
     },
     {
@@ -2245,6 +2458,7 @@
       "version": "1.0.0",
       "category_key": "storefront",
       "is_dependency_root": true,
+      "requires_superadmin": false,
       "dependencies": []
     },
     {
@@ -2261,6 +2475,7 @@
       "version": "1.0.0",
       "category_key": "storefront",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "inventory.storefront.browse",
@@ -2285,6 +2500,7 @@
       "version": "1.0.0",
       "category_key": "storefront",
       "is_dependency_root": true,
+      "requires_superadmin": false,
       "dependencies": []
     },
     {
@@ -2301,6 +2517,7 @@
       "version": "1.0.0",
       "category_key": "catalogue_management",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "inventory.product.read",
@@ -2317,7 +2534,7 @@
       "model_key": "variant",
       "endpoint_key": "variant-delete",
       "display_name": "Delete Variant",
-      "description": "Hard-delete a variant with no stock/order history; otherwise deactivate.",
+      "description": "Hard-delete a variant with no stock/order history (SUPERADMIN ONLY); otherwise deactivate.",
       "http_method": "DELETE",
       "route_pattern": "/api/v1/inventory/variants/<pk>/",
       "operation_type": "delete",
@@ -2325,6 +2542,7 @@
       "version": "1.0.0",
       "category_key": "catalogue_management",
       "is_dependency_root": false,
+      "requires_superadmin": true,
       "dependencies": [
         {
           "target_permission_key": "inventory.product.read",
@@ -2349,6 +2567,7 @@
       "version": "1.0.0",
       "category_key": "stock_management",
       "is_dependency_root": true,
+      "requires_superadmin": false,
       "dependencies": []
     },
     {
@@ -2365,6 +2584,7 @@
       "version": "1.0.0",
       "category_key": "catalogue_management",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "inventory.product.read",
@@ -2372,6 +2592,357 @@
           "dependency_type": "requires",
           "enforcement_mode": "strict",
           "reason": "Meaningful only for a caller who can already use inventory.product.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "orders.cart.read",
+      "app_key": "orders",
+      "model_key": "cart",
+      "endpoint_key": "cart-view",
+      "display_name": "My Cart",
+      "description": "The calling customer's cart with live prices and availability.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/orders/cart/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "customer_shopping",
+      "is_dependency_root": true,
+      "requires_superadmin": false,
+      "dependencies": []
+    },
+    {
+      "permission_key": "orders.cart_item.create",
+      "app_key": "orders",
+      "model_key": "cart_item",
+      "endpoint_key": "cart-item-add",
+      "display_name": "Add to Cart",
+      "description": "Adds an orderable variant (or sets its quantity, 1–20).",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/orders/cart/items/",
+      "operation_type": "create",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "customer_shopping",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "orders.cart.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use orders.cart.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "orders.cart_item.delete",
+      "app_key": "orders",
+      "model_key": "cart_item",
+      "endpoint_key": "cart-item-remove",
+      "display_name": "Remove from Cart",
+      "description": "Removes an own cart line.",
+      "http_method": "DELETE",
+      "route_pattern": "/api/v1/orders/cart/items/<pk>/",
+      "operation_type": "delete",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "customer_shopping",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "orders.cart.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use orders.cart.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "orders.cart_item.update",
+      "app_key": "orders",
+      "model_key": "cart_item",
+      "endpoint_key": "cart-item-update",
+      "display_name": "Update Cart Quantity",
+      "description": "Sets an own cart line's quantity.",
+      "http_method": "PATCH",
+      "route_pattern": "/api/v1/orders/cart/items/<pk>/",
+      "operation_type": "update",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "customer_shopping",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "orders.cart.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use orders.cart.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "orders.order.cancel",
+      "app_key": "orders",
+      "model_key": "order",
+      "endpoint_key": "my-order-cancel",
+      "display_name": "Cancel My Order",
+      "description": "Customer cancel while pending/confirmed; restores stock; logged.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/orders/mine/<pk>/cancel/",
+      "operation_type": "custom",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "customer_shopping",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "orders.order.read_own",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use orders.order.read_own."
+        }
+      ]
+    },
+    {
+      "permission_key": "orders.order.checkout",
+      "app_key": "orders",
+      "model_key": "order",
+      "endpoint_key": "checkout",
+      "display_name": "Checkout",
+      "description": "Turns the cart into an order: snapshots prices/address, consumes stock (oversell aborts), clears the cart, logs order_placed activity.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/orders/checkout/",
+      "operation_type": "create",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "customer_shopping",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "orders.cart.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use orders.cart.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "orders.order.list",
+      "app_key": "orders",
+      "model_key": "order",
+      "endpoint_key": "admin-list",
+      "display_name": "Order Queue (Admin)",
+      "description": "Paginated queue: ?status= tabs, ?payment_status=, search (?q=).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/orders/admin/",
+      "operation_type": "list",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "order_fulfilment",
+      "is_dependency_root": true,
+      "requires_superadmin": false,
+      "dependencies": []
+    },
+    {
+      "permission_key": "orders.order.list_own",
+      "app_key": "orders",
+      "model_key": "order",
+      "endpoint_key": "my-orders",
+      "display_name": "My Orders",
+      "description": "The calling customer's orders, paginated, newest first.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/orders/mine/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "customer_shopping",
+      "is_dependency_root": true,
+      "requires_superadmin": false,
+      "dependencies": []
+    },
+    {
+      "permission_key": "orders.order.place",
+      "app_key": "orders",
+      "model_key": "order",
+      "endpoint_key": "admin-place",
+      "display_name": "Place Order for Customer",
+      "description": "Staff-placed phone/walk-in order with an inline shipping address; audited.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/orders/admin/",
+      "operation_type": "create",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "order_fulfilment",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "orders.order.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use orders.order.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "orders.order.read",
+      "app_key": "orders",
+      "model_key": "order",
+      "endpoint_key": "admin-detail",
+      "display_name": "Order Detail (Admin)",
+      "description": "Full order: items, timeline, payments, staff internals.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/orders/admin/<pk>/",
+      "operation_type": "read",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "order_fulfilment",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "orders.order.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use orders.order.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "orders.order.read_own",
+      "app_key": "orders",
+      "model_key": "order",
+      "endpoint_key": "my-order-detail",
+      "display_name": "My Order Detail",
+      "description": "One own order: items, tracking timeline, payment summary.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/orders/mine/<pk>/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "customer_shopping",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "orders.order.list_own",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use orders.order.list_own."
+        }
+      ]
+    },
+    {
+      "permission_key": "orders.order.request_return",
+      "app_key": "orders",
+      "model_key": "order",
+      "endpoint_key": "my-order-return",
+      "display_name": "Request Return",
+      "description": "Customer return request while delivered; logged.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/orders/mine/<pk>/return/",
+      "operation_type": "custom",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "customer_shopping",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "orders.order.read_own",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use orders.order.read_own."
+        }
+      ]
+    },
+    {
+      "permission_key": "orders.order.set_fee",
+      "app_key": "orders",
+      "model_key": "order",
+      "endpoint_key": "admin-fee",
+      "display_name": "Set Delivery Fee",
+      "description": "Sets the delivery fee while pending/confirmed; recomputes the total; logged + audited.",
+      "http_method": "PATCH",
+      "route_pattern": "/api/v1/orders/admin/<pk>/",
+      "operation_type": "update",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "order_fulfilment",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "orders.order.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use orders.order.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "orders.order.transition",
+      "app_key": "orders",
+      "model_key": "order",
+      "endpoint_key": "admin-transition",
+      "display_name": "Transition Order",
+      "description": "Drives the status machine (whitelist-enforced): confirm/process/ship/deliver/cancel/return; cancelled and returned restore stock; logged + audited.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/orders/admin/<pk>/transition/",
+      "operation_type": "custom",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "order_fulfilment",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "orders.order.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use orders.order.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "orders.payment_record.create",
+      "app_key": "orders",
+      "model_key": "payment_record",
+      "endpoint_key": "admin-payment-record",
+      "display_name": "Record Payment Fact",
+      "description": "Appends a staff-entered payment fact (negative = refund); payment_status re-derives; audited.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/orders/admin/<pk>/payments/",
+      "operation_type": "create",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "order_fulfilment",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "orders.order.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use orders.order.read."
         }
       ]
     },
@@ -2389,6 +2960,7 @@
       "version": "1.0.0",
       "category_key": "policy_engine_administration",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": []
     },
     {
@@ -2405,6 +2977,7 @@
       "version": "1.0.0",
       "category_key": "policy_engine_administration",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "policy_engine.application.list",
@@ -2429,6 +3002,7 @@
       "version": "1.0.0",
       "category_key": "policy_engine_administration",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "policy_engine.application.read",
@@ -2453,6 +3027,7 @@
       "version": "1.0.0",
       "category_key": "policy_engine_administration",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "policy_engine.endpoint.read",
@@ -2477,6 +3052,7 @@
       "version": "1.0.0",
       "category_key": "policy_engine_administration",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "policy_engine.endpoint.read",
@@ -2501,6 +3077,7 @@
       "version": "1.0.0",
       "category_key": "policy_engine_administration",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "policy_engine.endpoint.read",
@@ -2525,6 +3102,7 @@
       "version": "1.0.0",
       "category_key": "policy_engine_administration",
       "is_dependency_root": false,
+      "requires_superadmin": false,
       "dependencies": [
         {
           "target_permission_key": "policy_engine.application.list",

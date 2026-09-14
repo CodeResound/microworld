@@ -33,32 +33,43 @@ The mechanical gates in this project are enforced in two places:
 Both call the single shared runner **`scripts/ci.sh`** so local and CI enforcement can never drift:
 
 ```bash
-scripts/ci.sh            # all stages: lint, export, docs, policy, test
-scripts/ci.sh lint       # ruff check + ruff format --check on backend/
-scripts/ci.sh export     # export_policy_registry --check (registry + OpenAPI artifacts)
-scripts/ci.sh docs       # validate_integration_docs --strict
-scripts/ci.sh test       # pytest (core.settings.testing — in-memory SQLite)
-scripts/ci.sh policy     # migrate -> sync_policy_registry -> validate_policy_engine --strict
+scripts/ci.sh                  # all stages: lint, export, docs, policy, test, test-postgres
+scripts/ci.sh lint             # ruff check + ruff format --check on backend/
+scripts/ci.sh export           # export_policy_registry --check (registry + OpenAPI artifacts)
+scripts/ci.sh docs             # validate_integration_docs --strict
+scripts/ci.sh test             # pytest (core.settings.testing — in-memory SQLite)
+scripts/ci.sh test-postgres    # pytest (core.settings.testing_postgres — real PostgreSQL)
+scripts/ci.sh policy           # migrate -> sync_policy_registry -> validate_policy_engine --strict
 ```
 
-**Only the `policy` stage needs a database.** `lint`, `export`, `docs`, and `test` all run without
-one. Supply `DB_*` + `SECRET_KEY` via the environment or your local `.env.development` for `policy`.
-Run `scripts/ci.sh` from the repo root with your `.venv` activated before opening a PR.
+**The `policy` and `test-postgres` stages need a database;** `lint`, `export`, `docs`, and `test`
+all run without one. Supply `DB_*` + `SECRET_KEY` via the environment or your local
+`.env.development`. `test-postgres` creates and drops a `test_`-prefixed database, so your own
+`DB_NAME` is never touched. Run `scripts/ci.sh` from the repo root with your `.venv` activated
+before opening a PR.
 
-> **The test suite runs on SQLite, not PostgreSQL, and that is a real coverage gap.**
-> `pytest.ini` sets `DJANGO_SETTINGS_MODULE = core.settings.testing`, which is in-memory SQLite.
-> Production is PostgreSQL, and the two differ on things the suite therefore cannot see:
-> `select_for_update` compiles to nothing on SQLite (so row-locking bugs and their fixes are both
-> invisible), a failed statement does not abort the surrounding transaction, and `pg_trgm`,
-> collation, and `FOR UPDATE ... OF` behaviour have no SQLite equivalent. An authorization and
-> correctness audit on 2026-08-01 found two defects of exactly this shape that a green suite had
-> been reporting as healthy. Treat a passing run as necessary, not sufficient, for anything touching
-> locking or transaction state; the `policy` stage against real Postgres is the only stage that
-> exercises the production engine.
+> **The suite runs twice, on two engines, and both runs matter.**
+> `pytest.ini` defaults to `core.settings.testing` (in-memory SQLite) — fast, no service, and what
+> the `test` stage and the `test` CI job use. But production is PostgreSQL, and the two engines
+> differ on things SQLite cannot express: `select_for_update` compiles to nothing there (so a
+> row-locking bug and its fix are equally invisible), a failed statement does not abort the
+> surrounding transaction (so a missing savepoint looks harmless), and `pg_trgm`, collation, and
+> `FOR UPDATE ... OF` have no equivalent at all. An authorization and correctness audit on
+> 2026-08-01 found two defects of exactly that shape which a green suite had been reporting as
+> healthy — and neither fix could be proven by the suite that missed it.
+>
+> `core.settings.testing_postgres` closes that. It is the same suite against a real PostgreSQL,
+> run by `scripts/ci.sh test-postgres`, the `test-postgres` CI job, and the pre-push hook whenever
+> a database is reachable. Tests whose behaviour only exists on PostgreSQL guard themselves with
+> `connection.vendor == "postgresql"` and **skip** under the SQLite run rather than passing
+> vacuously, so that stage is the only place they execute —
+> `backend/authenticate/tests/test_transaction_safety.py` is the worked instance. Write new
+> transaction- or lock-sensitive tests the same way, and treat a green SQLite-only run as
+> necessary but not sufficient for anything touching locking or transaction state.
 >
 > *This section previously described the `test` stage as running "against PostgreSQL (via the
-> `core.settings.ci` settings module)". No such module exists, and no stage has ever run the suite
-> on Postgres — the claim would have retired exactly the suspicion this gap warrants.*
+> `core.settings.ci` settings module)". No such module ever existed. The correction is kept here
+> because the false claim is the reason the gap survived as long as it did.*
 
 ## Deployment environment variables
 
@@ -105,6 +116,7 @@ python manage.py migrate
 python manage.py bootstrap_superadmin
 python manage.py sync_policy_registry --by ai --identifier "claude-fable-5"
 python manage.py validate_policy_engine --strict
+python manage.py seed_demo_data          # optional: demo catalogue + shopper + store profile
 ```
 
 | Command | App | Purpose |
@@ -116,5 +128,6 @@ python manage.py validate_policy_engine --strict
 | `validate_integration_docs` | `core` | Validates that every app exposing endpoints publishes a consumer-facing `docs/INTEGRATION.md` (`CLAUDE.md` §19.1) whose endpoint inventory matches the registry. Reads registry declarations only — no database — so it runs in the DB-less CI job (`scripts/ci.sh docs`). Not part of fresh-init. Flag: `--strict`. |
 | `reset_superadmin_password` | `authenticate` | Resets the password of an existing superadmin when the original bootstrap password is lost — disaster recovery, not part of the fresh-init sequence above. Forces a change at next login, revokes sessions, writes an `admin_password_reset` auth event. Refuses to run against a non-superadmin account. Flags: `--username`, `--password` (env-var fallbacks as for bootstrap). |
 | `reset_superadmin_mfa` | `authenticate` | Deployment-level MFA recovery for a superadmin who has lost their authenticator: removes their TOTP device(s) and revokes their sessions so they can log in with password alone and re-enroll. The only superadmin MFA recovery path (no backup codes by design). Not part of fresh-init. Flag: `--username`. |
+| `seed_demo_data` | `core` | Seeds a small coherent demo dataset through the owning apps' services (so it obeys the same rules as API-created data): department/category/brand/product type with typed attributes, three published products (one deliberately out of stock), a demo shopper with an address, and the store profile + hours. Optional final step of fresh-environment initialization — requires a staff account, so run `bootstrap_superadmin` first. **Idempotent**: existing rows are found by natural key and left untouched. Flag: `--customer-password`. |
 | `prune_activity_events` | `customers` | Deletes customer `ActivityEvent` rows older than the retention window (default 365 days; refuses under 30) — the one sanctioned delete path for the otherwise append-only behaviour log (`customers/docs/DATA_CONTRACT.md` §6). Intended to run from cron; idempotent. Not part of fresh-init. Flag: `--days`. |
 | `rebuild_stock_cache` | `inventory` | Recomputes every variant's `stock_cached` from the `StockMovement` ledger (the source of truth; see `inventory/docs/DATA_CONTRACT.md` "Derived / cached values"). Disaster recovery / post-import correction — the service layer maintains the cache in normal operation. Idempotent; only rows whose cache drifted are written. No flags. |

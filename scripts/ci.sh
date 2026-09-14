@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# ci.sh — single source of truth for Grandway's mechanical enforcement.
+# ci.sh — single source of truth for Microworld's mechanical enforcement.
 #
 # This mirrors the checks that the .claude/hooks/* scripts run during an
 # interactive Claude Code session, so the same gates apply in CI (GitHub Actions)
@@ -9,13 +9,17 @@
 # change. See CLAUDE.md §1, §18, §33, §35.
 #
 # Usage:
-#   scripts/ci.sh                 # run all stages (lint, export, docs, policy, test)
+#   scripts/ci.sh                 # run all stages (lint, migrations, export, docs, policy, test)
 #   scripts/ci.sh lint            # run only the lint stage
 #   scripts/ci.sh lint export     # run a subset, in the order given
 #   scripts/ci.sh policy          # run only the policy-engine stage
 #
 # Stages:
 #   lint    — ruff check + ruff format --check on backend/ (non-mutating)
+#   migrations
+#           — makemigrations --check --dry-run; fails if a model change was made
+#             without generating its migration (CLAUDE.md §20). Pure model import,
+#             no database (uses core.settings.testing).
 #   docs    — validate_integration_docs --strict; every app exposing endpoints must
 #             publish a consumer-facing docs/INTEGRATION.md whose endpoint inventory
 #             matches the registry (CLAUDE.md §19.1). Registry declarations only, no
@@ -25,16 +29,22 @@
 #             have drifted from the registry declarations. Pure registry read, no
 #             database (uses core.settings.testing for a clean import).
 #   test    — pytest (core.settings.testing, in-memory SQLite). Needs NO database
-#             service. Add a Postgres-backed test settings module if you introduce
-#             Postgres-only features (e.g. pg_trgm indexes) later.
+#             service. This is the fast, always-run suite.
+#   test-postgres
+#           — the same suite on PostgreSQL (core.settings.testing_postgres). SQLite
+#             does not reproduce two semantics this project depends on: a failed
+#             statement aborting the enclosing transaction until a savepoint is
+#             rolled back, and SELECT ... FOR UPDATE actually locking a row. Tests
+#             for those guard on connection.vendor and skip under `test`, so this
+#             stage is the only place they execute (CLAUDE.md §18).
 #   policy  — migrate -> sync_policy_registry -> validate_policy_engine --strict.
 #             Runs as three separate manage.py processes, so it needs a *persistent*
 #             database (in-memory SQLite cannot be shared across processes) —
 #             a reachable PostgreSQL.
 #
-# Only the `policy` stage needs a reachable PostgreSQL: supply DB_* + SECRET_KEY
-# via the environment (CI) or a local .env.development file. The `lint`, `export`,
-# `docs`, and `test` stages run without a database.
+# The `policy` and `test-postgres` stages need a reachable PostgreSQL: supply
+# DB_* + SECRET_KEY via the environment (CI) or a local .env.development file.
+# The `lint`, `export`, `docs`, and `test` stages run without a database.
 #
 # Run from the repository root. Uses `python`/`ruff`/`pytest` from PATH — in CI
 # they are installed into the system environment; locally, activate your .venv
@@ -58,6 +68,23 @@ run_lint() {
 run_test() {
     echo "==> [test] pytest (SQLite, core.settings.testing)"
     pytest
+}
+
+run_test_postgres() {
+    # The transaction- and lock-sensitive regression tests skip themselves on any
+    # backend that is not PostgreSQL, so without this stage they never run at all.
+    # Django creates (and drops) a `test_`-prefixed database, so a developer's own
+    # DB_NAME is never touched.
+    echo "==> [test-postgres] pytest (PostgreSQL, core.settings.testing_postgres)"
+    pytest --ds=core.settings.testing_postgres
+}
+
+run_migrations() {
+    # Every model change must ship with its migration (CLAUDE.md §20). --check
+    # exits non-zero when changes are detected; --dry-run keeps it from writing a
+    # file. No database is touched, so this runs in the DB-less lint job.
+    echo "==> [migrations] manage.py makemigrations --check --dry-run"
+    python backend/manage.py makemigrations --check --dry-run --settings=core.settings.testing
 }
 
 run_export() {
@@ -90,7 +117,7 @@ run_policy() {
 
 # Default to all stages, in a fail-fast order (cheap lint/export first, tests last).
 if [ "$#" -eq 0 ]; then
-    stages="lint export docs policy test"
+    stages="lint migrations export docs policy test test-postgres"
 else
     stages="$*"
 fi
@@ -98,12 +125,14 @@ fi
 for stage in $stages; do
     case "$stage" in
         lint) run_lint ;;
+        migrations) run_migrations ;;
         export) run_export ;;
         docs) run_docs ;;
         test) run_test ;;
+        test-postgres) run_test_postgres ;;
         policy) run_policy ;;
         *)
-            echo "Unknown stage: '$stage' (valid: lint, export, docs, test, policy)" >&2
+            echo "Unknown stage: '$stage' (valid: lint, migrations, export, docs, test, test-postgres, policy)" >&2
             exit 2
             ;;
     esac

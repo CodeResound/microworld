@@ -1,0 +1,137 @@
+"""Core Policy Engine endpoint declarations for the company app (§35)."""
+
+from typing import Any
+
+_CATEGORY = {"category_key": "store_profile", "category_display_name": "Store Profile"}
+_STOREFRONT = {"category_key": "storefront", "category_display_name": "Public Storefront"}
+
+
+def _entry(
+    *,
+    model_key: str,
+    model_display_name: str,
+    endpoint_key: str,
+    action: str,
+    operation_type: str,
+    display_name: str,
+    description: str,
+    http_method: str,
+    route_pattern: str,
+    view: str,
+    risk_level: str,
+    category: dict[str, str],
+    requires: str | None = None,
+) -> dict[str, Any]:
+    entry: dict[str, Any] = {
+        "app_key": "company",
+        "app_display_name": "Company",
+        "model_key": model_key,
+        "model_display_name": model_display_name,
+        "endpoint_key": endpoint_key,
+        "permission_key": f"company.{model_key}.{action}",
+        "operation_type": operation_type,
+        "display_name": display_name,
+        "description": description,
+        "http_method": http_method,
+        "route_pattern": route_pattern,
+        "view_import_path": f"company.views.{view}",
+        "risk_level": risk_level,
+        "version": "1.0.0",
+        "is_internal": False,
+        "change_summary": "Initial registration (company rebuild).",
+        "change_reason": (
+            "First registration of the rebuilt company app per concepts/company.txt; "
+            "no prior consumers, no compatibility impact (§22)."
+        ),
+        **category,
+    }
+    if requires:
+        entry["dependencies"] = [
+            {
+                "target_permission_key": requires,
+                "direction": "forward",
+                "dependency_type": "requires",
+                "enforcement_mode": "strict",
+                "reason": f"Meaningful only for a caller who can already use {requires}.",
+            }
+        ]
+    else:
+        entry["is_dependency_root"] = True
+        entry["dependencies"] = []
+    return entry
+
+
+POLICY_ENDPOINTS: list[dict[str, Any]] = [
+    _entry(
+        model_key="profile",
+        model_display_name="Store Profile",
+        endpoint_key="public-profile",
+        action="read_public",
+        operation_type="read",
+        display_name="Store Profile (Public)",
+        description="PUBLIC. Profile + weekly hours + is_open_now (derived in NPT).",
+        http_method="GET",
+        route_pattern="/api/v1/company/public/profile/",
+        view="CompanyPublicView",
+        risk_level="low",
+        category=_STOREFRONT,
+    ),
+    _entry(
+        model_key="profile",
+        model_display_name="Store Profile",
+        endpoint_key="admin-profile-read",
+        action="read",
+        operation_type="read",
+        display_name="Store Profile (Admin)",
+        description="Full profile including PAN and media fields (staff).",
+        http_method="GET",
+        route_pattern="/api/v1/company/admin/profile/",
+        view="CompanyAdminView",
+        risk_level="low",
+        category=_CATEGORY,
+    ),
+    _entry(
+        model_key="profile",
+        model_display_name="Store Profile",
+        endpoint_key="admin-profile-update",
+        action="update",
+        operation_type="update",
+        display_name="Update Store Profile",
+        description="Partial update incl. logo/hero uploads (Pillow-validated); audited.",
+        http_method="PATCH",
+        route_pattern="/api/v1/company/admin/profile/",
+        view="CompanyAdminView",
+        risk_level="medium",
+        category=_CATEGORY,
+        requires="company.profile.read",
+    ),
+    _entry(
+        model_key="business_hour",
+        model_display_name="Business Hours",
+        endpoint_key="admin-hours-set",
+        action="set",
+        operation_type="update",
+        display_name="Set Business Hours",
+        description="Replace the weekly hours wholesale (exactly 7 rows, weekday-validated); audited.",
+        http_method="PUT",
+        route_pattern="/api/v1/company/admin/hours/",
+        view="BusinessHoursAdminView",
+        risk_level="medium",
+        category=_CATEGORY,
+        requires="company.profile.read",
+    ),
+    _entry(
+        model_key="profile",
+        model_display_name="Store Profile",
+        endpoint_key="media",
+        action="media",
+        operation_type="custom",
+        display_name="Store Media File",
+        description="PUBLIC. Streams logo_light / logo_dark / hero_image bytes (cacheable, 1 day).",
+        http_method="GET",
+        route_pattern="/api/v1/company/media/<field>/",
+        view="CompanyMediaView",
+        risk_level="low",
+        category=_STOREFRONT,
+    ),
+]

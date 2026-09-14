@@ -4,6 +4,16 @@ from django.db import models
 
 
 class ActorType(models.TextChoices):
+    """Who performed an audited action. Mirrors ``authenticate.AuthorityType``
+    plus the two non-human actors.
+
+    ``STAFF`` is **historical only** — the staff authority tier was removed on
+    2026-08-18 and nothing writes this value any more. It is retained because
+    ``AuditEvent`` is append-only and refuses deletion, so a value that was ever
+    writable must stay decodable; dropping it would leave any surviving row
+    undisplayable in a log that by design cannot be corrected.
+    """
+
     SUPERADMIN = "superadmin", "Superadmin"
     ADMIN = "admin", "Admin"
     STAFF = "staff", "Staff"

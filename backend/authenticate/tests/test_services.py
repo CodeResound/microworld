@@ -19,11 +19,11 @@ STRONG_PW = "Str0ng-Passphrase-17"
 NEW_PW = "An0ther-Str0ng-Phrase-42"
 
 
-def make_user(username: str = "leadmgr", password: str = STRONG_PW, must_change: bool = False) -> User:
+def make_user(username: str = "storeadmin", password: str = STRONG_PW, must_change: bool = False) -> User:
     user = services.create_account(
         username=username,
         password=password,
-        authority_type=AuthorityType.STAFF,
+        authority_type=AuthorityType.ADMIN,
         provisioned_via="admin_created",
         must_change_password=must_change,
         display_name="Staff",

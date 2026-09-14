@@ -22,7 +22,7 @@ from inventory.tests.factories import make_product, make_taxonomy, make_user, to
 class ProductAdminEndpointTests(APITestCase):
     def setUp(self) -> None:
         self.admin = make_user("adminp", AuthorityType.ADMIN)
-        self.staff = make_user("staffp", AuthorityType.STAFF)
+        self.superadmin = make_user("rootp", AuthorityType.SUPERADMIN)
         self.taxonomy = make_taxonomy()
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token_for(self.admin)}")
 
@@ -90,10 +90,19 @@ class ProductAdminEndpointTests(APITestCase):
         response = self.client.get(reverse("v1:inventory:product-list"), {"q": "zephyrus"})
         self.assertEqual(response.data["meta"]["count"], 1)
 
-    def test_staff_tier_forbidden(self) -> None:
-        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token_for(self.staff)}")
-        response = self.client.get(reverse("v1:inventory:product-list"))
-        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+    def test_admin_surface_rejects_anonymous_and_admits_admin(self) -> None:
+        """The staff tier was removed on 2026-08-18, so no authenticated authority is
+        refused here any more — this asserts the two facts that remain: an
+        anonymous caller is rejected, and an admin gets through. The tier that
+        used to fail this gate is the one the store actually employs.
+        """
+        self.client.credentials()
+        anonymous = self.client.get(reverse("v1:inventory:product-list"))
+        self.assertEqual(anonymous.status_code, status.HTTP_401_UNAUTHORIZED)
+
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token_for(self.admin)}")
+        allowed = self.client.get(reverse("v1:inventory:product-list"))
+        self.assertEqual(allowed.status_code, status.HTTP_200_OK)
 
     def test_publish_blocked_without_variant_and_image(self) -> None:
         product = create_product(
@@ -122,7 +131,11 @@ class ProductAdminEndpointTests(APITestCase):
         self.assertEqual(response.data["error"]["code"], ErrorCode.PRODUCT_STATUS_INVALID)
 
     def test_delete_published_product_blocked(self) -> None:
+        """Deleting structural catalogue records is superadmin-only since 2026-08-18
+        (registry `requires_superadmin`), so this drives the endpoint as the owner.
+        """
         product, _ = make_product(self.taxonomy, self.admin)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token_for(self.superadmin)}")
         response = self.client.delete(reverse("v1:inventory:product-detail", args=[product.id]))
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(response.data["error"]["code"], ErrorCode.PRODUCT_DELETE_BLOCKED)
@@ -135,6 +148,7 @@ class ProductAdminEndpointTests(APITestCase):
             brand=self.taxonomy["brand"],
             category=self.taxonomy["category"],
         )
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token_for(self.superadmin)}")
         response = self.client.delete(reverse("v1:inventory:product-detail", args=[product.id]))
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertFalse(Product.objects.filter(slug="gone-soon").exists())

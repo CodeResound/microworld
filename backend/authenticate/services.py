@@ -807,7 +807,8 @@ def create_managed_account(
     user_agent: str = "",
     **profile: Any,
 ) -> tuple[User, str | None]:
-    """Create a subordinate account (superadmin→admin, admin→staff).
+    """Create a subordinate account. Superadmin→admin is the only rung left;
+    an admin manages no one, so this always raises for an admin actor.
 
     Returns ``(user, temp_password_or_None)`` — the temp password is returned once
     only when generated. Raises ``InvalidAuthorityError``/``UsernameTakenError``.

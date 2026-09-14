@@ -35,6 +35,8 @@ INSTALLED_APPS = [
     "audit",
     "inventory",
     "customers",
+    "orders",
+    "company",
 ]
 
 # Switch off every app's signal side effects for this process (§11). Set it for
@@ -286,6 +288,9 @@ REST_FRAMEWORK = {
         "customer_login_ip": "20/minute",
         "customer_refresh": "60/minute",
         "customer_activity": "120/minute",
+        # orders app: checkout consumes stock, so it gets its own per-customer
+        # ceiling rather than falling back to the global user 1000/hour.
+        "orders_checkout": "20/minute",
     },
 }
 

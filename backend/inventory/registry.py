@@ -29,6 +29,7 @@ def _entry(
     category: dict[str, str],
     requires: str | None = None,
     is_dependency_root: bool = False,
+    requires_superadmin: bool = False,
 ) -> dict[str, Any]:
     entry: dict[str, Any] = {
         "app_key": "inventory",
@@ -46,6 +47,7 @@ def _entry(
         "risk_level": risk_level,
         "version": "1.0.0",
         "is_internal": False,
+        "requires_superadmin": requires_superadmin,
         "change_summary": "Initial registration (inventory rebuild).",
         "change_reason": (
             "First registration of the rebuilt inventory app per concepts/inventory.txt; "
@@ -137,7 +139,8 @@ def _crud(
             operation_type="delete",
             display_name=f"Delete {model_display_name}",
             description=(
-                f"Delete a {model_display_name.lower()} (staff). Refused with 409 while referenced (PROTECT)."
+                f"Delete a {model_display_name.lower()} (SUPERADMIN ONLY). "
+                "Refused with 409 while referenced (PROTECT)."
             ),
             http_method="DELETE",
             route_pattern=f"{base_route}<pk>/",
@@ -145,6 +148,7 @@ def _crud(
             risk_level=delete_risk,
             category=_CATALOGUE,
             requires=list_key,
+            requires_superadmin=True,
         ),
     ]
 
@@ -261,13 +265,16 @@ POLICY_ENDPOINTS: list[dict[str, Any]] = [
         action="delete",
         operation_type="delete",
         display_name="Delete Draft Product",
-        description="Hard-delete a never-published draft with no stock history; anything else archives.",
+        description=(
+            "Hard-delete a never-published draft with no stock history (SUPERADMIN ONLY); anything else archives."
+        ),
         http_method="DELETE",
         route_pattern="/api/v1/inventory/products/<pk>/",
         view="ProductAdminDetailView",
         risk_level="high",
         category=_CATALOGUE,
         requires="inventory.product.read",
+        requires_superadmin=True,
     ),
     _entry(
         model_key="product",
@@ -398,13 +405,14 @@ POLICY_ENDPOINTS: list[dict[str, Any]] = [
         action="delete",
         operation_type="delete",
         display_name="Delete Variant",
-        description="Hard-delete a variant with no stock/order history; otherwise deactivate.",
+        description=("Hard-delete a variant with no stock/order history (SUPERADMIN ONLY); otherwise deactivate."),
         http_method="DELETE",
         route_pattern="/api/v1/inventory/variants/<pk>/",
         view="VariantDetailView",
         risk_level="high",
         category=_CATALOGUE,
         requires="inventory.product.read",
+        requires_superadmin=True,
     ),
     # ---------------------------------------------------------------- images
     _entry(

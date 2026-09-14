@@ -1,0 +1,126 @@
+"""Serializers for the company app. Public shape exposes media as streaming
+endpoint paths; admin shape mirrors it plus PAN."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from core.nepal.text import normalize_unicode
+from inventory.constants import IMAGE_MAX_BYTES, LOGO_MAX_BYTES
+from inventory.validators import validate_image_upload
+from rest_framework import serializers
+
+from company.constants import MEDIA_FIELDS
+from company.models import BusinessHour, Company
+
+
+def _normalize(value: str | None) -> str | None:
+    return normalize_unicode(value) if value else value
+
+
+def _media_urls(company: Company) -> dict[str, str | None]:
+    return {field: (f"/api/v1/company/media/{field}/" if getattr(company, field) else None) for field in MEDIA_FIELDS}
+
+
+class BusinessHourSerializer(serializers.ModelSerializer):
+    """Read shape."""
+
+    class Meta:
+        model = BusinessHour
+        fields = ["weekday", "opens_at", "closes_at", "is_closed"]
+
+
+class BusinessHourWriteSerializer(serializers.Serializer):
+    """Write shape for the bulk set.
+
+    Deliberately NOT a ModelSerializer: ``BusinessHour.weekday`` is unique, so a
+    ModelSerializer would attach a ``UniqueValidator`` that runs *before* the
+    service deletes the existing rows — making the weekly hours writable exactly
+    once and every later save a 400. The service owns the replace-and-validate
+    rules (`services.set_business_hours`).
+    """
+
+    weekday = serializers.IntegerField(min_value=0, max_value=6)
+    opens_at = serializers.TimeField(required=False, allow_null=True, default=None)
+    closes_at = serializers.TimeField(required=False, allow_null=True, default=None)
+    is_closed = serializers.BooleanField(required=False, default=False)
+
+
+class CompanyPublicSerializer(serializers.ModelSerializer):
+    media = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Company
+        fields = [
+            "name",
+            "tagline",
+            "description",
+            "contact_email",
+            "support_email",
+            "phone_primary",
+            "phone_secondary",
+            "address",
+            "latitude",
+            "longitude",
+            "facebook_url",
+            "instagram_url",
+            "tiktok_url",
+            "traffic_note",
+            "media",
+        ]
+        read_only_fields = fields
+
+    def get_media(self, obj: Company) -> dict[str, str | None]:
+        return _media_urls(obj)
+
+
+class CompanyAdminSerializer(serializers.ModelSerializer):
+    media = serializers.SerializerMethodField(read_only=True)
+
+    class Meta:
+        model = Company
+        fields = [
+            "id",
+            "name",
+            "tagline",
+            "description",
+            "pan_number",
+            "contact_email",
+            "support_email",
+            "phone_primary",
+            "phone_secondary",
+            "address",
+            "latitude",
+            "longitude",
+            "logo_light",
+            "logo_dark",
+            "hero_image",
+            "facebook_url",
+            "instagram_url",
+            "tiktok_url",
+            "traffic_note",
+            "media",
+            "updated_at",
+        ]
+        read_only_fields = ["id", "media", "updated_at"]
+        extra_kwargs = {
+            "logo_light": {"write_only": True, "required": False},
+            "logo_dark": {"write_only": True, "required": False},
+            "hero_image": {"write_only": True, "required": False},
+        }
+
+    def get_media(self, obj: Company) -> dict[str, str | None]:
+        return _media_urls(obj)
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        for field in ("name", "tagline", "description", "address", "traffic_note"):
+            if field in attrs and isinstance(attrs[field], str):
+                attrs[field] = _normalize(attrs[field])
+        for field, cap in (
+            ("logo_light", LOGO_MAX_BYTES),
+            ("logo_dark", LOGO_MAX_BYTES),
+            ("hero_image", IMAGE_MAX_BYTES),
+        ):
+            if attrs.get(field) is not None:
+                validate_image_upload(attrs[field], max_bytes=cap)
+        return attrs

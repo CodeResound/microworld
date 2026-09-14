@@ -34,7 +34,9 @@ The concept file (`concepts/authenticate.txt`) and the initial session plan are 
 
 **Purpose:** The permanent login account and its authority level. Username is the immutable login identifier; the account carries a single English `full_name` and a required `display_name` (§39.1).
 **Table:** `authenticate_user`
-**`authority_type` choices:** `superadmin`, `admin`, `staff`
+**`authority_type` choices:** `superadmin`, `admin`
+
+A third value, `staff`, existed until 2026-08-18 and was removed: the store owner holds `superadmin` and everyone who works in the store holds `admin`, each with their own login. The migration promotes any surviving `staff` row to `admin` and sets `is_staff=True` on it. `audit.AuditEvent.actor_type` deliberately keeps its `staff` value — that log is append-only, so a value that was ever writable must stay decodable.
 
 | Field | Type | Required | Nullable | Generated | Description |
 |-------|------|----------|----------|-----------|--------------|
@@ -46,7 +48,7 @@ The concept file (`concepts/authenticate.txt`) and the initial session plan are 
 | email | EmailField | No | No | No | Optional contact email (blank allowed); not a login field |
 | phone | CharField(32) | No | No | No | Optional contact phone (blank allowed) |
 | is_active | Boolean | — | No | No | `False` == blocked; blocking never deletes |
-| is_staff | Boolean | — | No | No | Django-admin access; `True` for superadmin/admin |
+| is_staff | Boolean | — | No | No | Django-admin access; `True` for every account since 2026-08-18. Carries only its Django meaning — it is **not** an authority level |
 | is_superuser | Boolean | — | No | No | PermissionsMixin; `True` for superadmin |
 | last_login | DateTime | No | Yes | Yes | Set on successful login |
 | created_at | DateTime | — | No | Yes | Creation timestamp (UTC) |
@@ -56,9 +58,9 @@ The concept file (`concepts/authenticate.txt`) and the initial session plan are 
 - `username`: ASCII-only (no Devanagari), normalized (case-folded, trimmed) before uniqueness check; immutable — write serializers reject changes.
 - `full_name` / `full_name` / `display_name`: `normalize_unicode` applied on write (§39.2).
 - `full_name`: a single optional English field, Unicode-normalized on write (§39.2).
-- `authority_type`: must be one of the three choices; only a higher authority may create a lower one (enforced in service, later phases).
+- `authority_type`: must be one of the two choices. Only a higher authority may create a lower one, and the ladder is one rung deep — superadmin creates admins, an admin creates no one.
 
-**Indexes:** `username` (unique); `authority_type` (filtering); trigram GIN on `full_name`/`full_name`/`full_name` deferred to the search phase.
+**Indexes:** `username` (unique); `authority_type` (filtering); trigram GIN on `full_name` deferred to the search phase.
 
 **Soft Delete:** N/A — accounts are never deleted; blocking sets `is_active=False` (see `UserSecurityState` block metadata). Historical attribution is preserved.
 

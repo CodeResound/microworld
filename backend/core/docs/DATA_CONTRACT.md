@@ -35,6 +35,7 @@
 ```python
 from core.models import BaseModel
 
+
 class MyModel(BaseModel):
     name = models.CharField(max_length=255)
 

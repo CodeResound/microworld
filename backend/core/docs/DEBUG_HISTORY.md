@@ -1,5 +1,18 @@
 # Debug History — Core
 
+## 2026-09-14 — `development.py` could not be imported without `.env.development`, breaking CI
+
+**Endpoint/module:** `core.settings.development`, `core.tests.test_settings_selection`
+**Problem:** Three of the four CI jobs had failed on every run since 2026-08-18, including on `main`. `policy-engine` died on import with `FileNotFoundError: .../.env.development`; `test` and `test-postgres` failed `test_settings_selection.py::test_unset_environment_falls_back_to_repo_root_dotenv` with `ImproperlyConfigured: ENVIRONMENT is unset or invalid (got None)`.
+**Root cause:** One cause with two faces — §10 keeps every `.env` out of git, examples included, so no env file exists in CI, but two places assumed one did. `development.py` called `decouple.Config(decouple.RepositoryEnv(_env_file))` unconditionally, which opens the file eagerly and raises when it is absent; its siblings `production.py` and `staging.py` had already solved this, guarding with `if _env_file.exists()` and falling back to `RepositoryEmpty()` (OS environment only). `development.py` was simply never given the same guard, and nothing caught it because every developer machine has the file. The test, separately, asserted the repo-root `.env` fallback resolves — true locally, impossible in CI.
+**Changed files:** `settings/development.py` (env-file guard), `tests/test_settings_selection.py` (split the unset-`ENVIRONMENT` case)
+**Fix summary:** `development.py` now uses the same present/absent guard as `production.py` and `staging.py`, so an absent `.env.development` falls back to the process environment instead of raising. The test was split on the fixture rather than skipped: `test_unset_environment_falls_back_to_repo_root_dotenv` runs only where a repo-root `.env` exists, and a new `test_unset_environment_without_dotenv_refuses_to_boot` runs only where it does not, asserting the S4 fail-closed property — so CI now actively verifies the security-relevant half instead of failing on the convenience half.
+**Contract impact:** None. No endpoint, model, or envelope changed. Behaviour on a machine that has `.env.development` is byte-identical; only the previously-fatal absent-file path changed.
+**Tests added/updated:** `core/tests/test_settings_selection.py` — added `test_unset_environment_without_dotenv_refuses_to_boot`; gated the existing fallback test on the fixture. Verified in a `.env`-free copy of the tree (3 passed, 1 skipped, the fail-closed case passing) and locally with the files present (3 passed, 1 skipped, the fallback case passing).
+**Notes for future AI:** When one settings module in a family is missing a guard its siblings have, treat it as a bug rather than a style difference — `production.py` and `staging.py` both carried the comment explaining exactly why the guard is needed. Also: a test that depends on a gitignored file passes forever locally and fails forever in CI, and nobody looking at a green local run will see it.
+
+---
+
 ## 2026-08-01 — The standard error envelope discarded `WWW-Authenticate` and `Retry-After`
 
 **Endpoint/module:** `core.exceptions.global_exception_handler`

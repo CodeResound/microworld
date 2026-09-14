@@ -37,7 +37,13 @@ mediafiles/
 *.env.local
 
 # IDE
-.vscode/
+.vscode/*
+# ...but the two shared project files are tracked on purpose: they carry the
+# interpreter path and the recommended extensions, which is what makes Pylance
+# resolve imports in a fresh clone. Personal files (launch.json, tasks.json)
+# stay ignored by the rule above.
+!.vscode/settings.json
+!.vscode/extensions.json
 .idea/
 *.swp
 *.swo

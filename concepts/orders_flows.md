@@ -1,0 +1,237 @@
+# FLOWS — Orders
+
+**Owner app:** `orders`
+**Updated:** 2026-08-18
+**Purpose:** The user-flow binding layer for the orders app — connects the product intent in
+`concepts/orders.txt` to the callable endpoints in `backend/orders/docs/INTEGRATION.md`.
+Authored and updated by the backend author in the same commit as any endpoint change (CLAUDE.md §36).
+
+> **A first for this project:** orders is the first app whose flows **write another app's ledger**.
+> Placement consumes stock and cancellation/return restores it through the inventory app's services —
+> every step marked `(cross-app: inventory)` below leaves real `StockMovement` rows in inventory's
+> ledger, referenced by the order number. The frontend never calls an inventory endpoint for this;
+> it happens server-side inside the orders calls — but inventory's admin stock screens will show the
+> movements, and stock numbers on the storefront change as a consequence of these flows.
+
+---
+
+## Flow: Build a cart and place the order
+
+- **Actor:** Customer
+- **Goal:** Turn browsed products into a placed order with a confirmed address and a locked price, surviving stock races and price drift.
+- **Entry point:** Store / Cart
+
+**Steps:**
+
+1. **Store / Cart** — add a variant from the storefront (or bump a stepper) →
+   `POST /api/v1/orders/cart/items/` (`orders.cart_item.create`)
+   - **Requires state:** signed-in customer; the variant is active on a published product **(cross-app: inventory** — variant ids come from the storefront product detail**)**.
+   - **Side effects:** first add creates the cart; adding an already-carted variant sets (not increments) its quantity. Nothing is reserved.
+   - *Failure — `ORDERS_CART_ITEM_UNAVAILABLE`:* disable the add control — the product left the storefront.
+   - *Failure — `ORDERS_CART_QUANTITY_INVALID`:* clamp the stepper to 1–20.
+2. **Store / Cart** — render lines with availability + price warnings and the totals preview →
+   `GET /api/v1/orders/cart/` (`orders.cart.read`)
+   - **Requires state:** signed-in customer.
+   - **Side effects:** none. Prices are live — keep the returned `total` for step 5's drift guard; flag `is_available: false` lines (checkout will refuse them).
+3. **Store / Cart** — adjust or drop a line →
+   `PATCH /api/v1/orders/cart/items/<id>/` (`orders.cart_item.update`) /
+   `DELETE /api/v1/orders/cart/items/<id>/` (`orders.cart_item.delete`)
+   - **Requires state:** the line belongs to the caller.
+   - **Side effects:** none beyond the line itself.
+   - *Failure — `NOT_FOUND`:* the line vanished (another tab) — refresh the cart.
+4. **Store / Checkout** — address picker reads the customer's saved address book →
+   `GET /api/v1/customers/me/addresses/` (`customers.address.list`) **(cross-app: customers** — the picker *is* the customers address book; orders snapshots the chosen address at placement and never references it again**)**
+   - **Requires state:** signed-in customer; at least one saved address (route to the address form in Store / Account if empty).
+   - **Side effects:** none.
+5. **Store / Checkout** — place the order →
+   `POST /api/v1/orders/checkout/` (`orders.order.checkout`) with `{ address, customer_note?, expected_total: <total from step 2> }`
+   - **Requires state:** non-empty cart, every line still orderable, the address belongs to the caller.
+   - **Side effects:** one transaction — order number allocated, prices + address snapshotted, **stock consumed line-by-line in inventory's ledger (reference = order number)** **(cross-app: inventory)**, opening timeline row written, an `order_placed` activity event appended to the customer's timeline **(cross-app: customers)**, and the cart emptied. Show the confirmation screen from the response (`order_number` is the headline).
+   - *Failure — `ORDERS_CHECKOUT_STOCK_INSUFFICIENT` (409):* flag the `details.sku` line in the cart, let the shopper adjust, retry — nothing was placed.
+   - *Failure — `ORDERS_CHECKOUT_PRICE_CHANGED` (409):* show the old vs new total (`details.current_total`), re-confirm, retry with the new `expected_total`.
+   - *Failure — `ORDERS_CART_EMPTY`:* placed in another tab — refresh to Store / My orders.
+   - *Failure — `ORDERS_CHECKOUT_ADDRESS_INVALID`:* re-open the picker (the address was deleted meanwhile).
+
+## Flow: Fulfil an order to delivery
+
+- **Actor:** Staff
+- **Goal:** Move a fresh order through confirm → processing → shipped → delivered, setting the delivery fee while it is still settable.
+- **Entry point:** Admin / Order queue
+
+**Steps:**
+
+1. **Admin / Order queue** — work the status tabs (age, customer, total, payment badge; search by order number / customer) →
+   `GET /api/v1/orders/admin/?status=pending` (`orders.order.list`)
+   - **Requires state:** an administrator (`is_staff`) token.
+   - **Side effects:** none. Tabs map to the `Order.status` enum; `?payment_status=` drives the payment badge filter; `?q=` searches order number, customer email, name.
+   - *Failure — `VALIDATION_ERROR`:* bad tab value — build tabs from the enum, not free text.
+2. **Admin / Order detail** — open the order: items, snapshots, timeline, payments →
+   `GET /api/v1/orders/admin/<id>/` (`orders.order.read`)
+   - **Requires state:** an administrator token.
+   - **Side effects:** none.
+3. **Admin / Order detail** — set the delivery fee (confirm-time judgment; no zones in V1) →
+   `PATCH /api/v1/orders/admin/<id>/` (`orders.order.set_fee`)
+   - **Requires state:** the order is still `pending`/`confirmed` — render the field read-only afterwards.
+   - **Side effects:** `grand_total` recomputed; `payment_status` re-derived; a customer-visible timeline row written; audit event **(cross-app: audit)**.
+   - *Failure — `ORDERS_ORDER_FEE_LOCKED`:* processing already started — refresh the detail.
+4. **Admin / Order detail** — one-click transitions with optional note: confirm → processing → shipped (courier note) → delivered →
+   `POST /api/v1/orders/admin/<id>/transition/` (`orders.order.transition`), one call per step
+   - **Requires state:** each edge allowed by the status machine from the current status — render only the buttons the machine offers.
+   - **Side effects:** one timeline row + one audit event per step **(cross-app: audit)**; `delivered` stamps `delivered_at` (BS twin included for the customer).
+   - *Failure — `ORDERS_ORDER_TRANSITION_INVALID`:* a colleague moved it first — refresh the detail; never retry blind.
+
+## Flow: Cancel an order
+
+- **Actor:** Customer (while cancellable), Staff (afterwards)
+- **Goal:** Undo an order before it ships, with the stock back on the shelf and the reason on the timeline.
+- **Entry point:** Store / My orders + Order detail
+
+**Steps:**
+
+1. **Store / My orders + Order detail** — cancel button (rendered only while `pending`/`confirmed`) →
+   `POST /api/v1/orders/mine/<id>/cancel/` (`orders.order.cancel`) with `{ reason? }`
+   - **Requires state:** the order belongs to the caller and is `pending` or `confirmed`.
+   - **Side effects:** status → `cancelled`; **stock restored line-by-line in inventory's ledger** **(cross-app: inventory)**; `closed_at` stamped; `payment_status` re-derived; the reason lands in the customer-visible timeline.
+   - *Failure — `ORDERS_ORDER_TRANSITION_FORBIDDEN`:* the order reached `processing` — show a support path; cancellation is now a staff decision.
+   - *Failure — `ORDERS_ORDER_TRANSITION_INVALID`:* already shipped/delivered — hide the button, refresh.
+2. **Admin / Order detail** — staff cancel (customer phoned in, or a `processing` order must be pulled) →
+   `POST /api/v1/orders/admin/<id>/transition/` (`orders.order.transition`) with `{ to_status: "cancelled", note }`
+   - **Requires state:** an administrator token; the order is `pending`, `confirmed`, or `processing`.
+   - **Side effects:** as step 1, plus an audit event **(cross-app: audit)**.
+3. **Admin / Order detail** — if money had been received, record the refund fact (see "Record payments") →
+   `POST /api/v1/orders/admin/<id>/payments/` (`orders.payment_record.create`) with a negative `amount` → `payment_status: "refunded"`.
+
+## Flow: Return a delivered order
+
+- **Actor:** Customer (requests), Staff (completes)
+- **Goal:** Whole-order return: request → goods back → stock restored → refund fact recorded.
+- **Entry point:** Store / My orders + Order detail
+
+**Steps:**
+
+1. **Store / My orders + Order detail** — request-return action on a `delivered` order →
+   `POST /api/v1/orders/mine/<id>/return/` (`orders.order.request_return`) with `{ reason? }`
+   - **Requires state:** the order belongs to the caller and is `delivered`.
+   - **Side effects:** status → `return_requested`, timeline row written — nothing moves yet (no stock, no money).
+   - *Failure — `ORDERS_ORDER_TRANSITION_INVALID`:* not delivered (or already in the return path) — refresh.
+2. **Admin / Order queue** — the `return_requested` tab surfaces it →
+   `GET /api/v1/orders/admin/?status=return_requested` (`orders.order.list`)
+3. **Admin / Order detail** — goods inspected, complete the return →
+   `POST /api/v1/orders/admin/<id>/transition/` (`orders.order.transition`) with `{ to_status: "returned", note }`
+   - **Requires state:** the order is `return_requested`.
+   - **Side effects:** **stock restored in inventory's ledger** **(cross-app: inventory)**; `closed_at` stamped; `payment_status` re-derived; audit event **(cross-app: audit)**.
+4. **Admin / Order detail** — record the refund fact →
+   `POST /api/v1/orders/admin/<id>/payments/` (`orders.payment_record.create`) with `{ amount: -<net paid>, method }`
+   - **Side effects:** net payments reach ≤ 0 on a returned order → `payment_status: "refunded"` — which the customer sees on their order detail.
+
+## Flow: Record payments
+
+- **Actor:** Staff
+- **Goal:** Keep the order's payment state true as money arrives (or leaves) in the real world — advances, balances, COD, refunds.
+- **Entry point:** Admin / Order detail
+
+**Steps:**
+
+1. **Admin / Order detail (payment records + add form)** — record a fact: amount, method, reference →
+   `POST /api/v1/orders/admin/<id>/payments/` (`orders.payment_record.create`)
+   - **Requires state:** an administrator token; any order status (COD lands after delivery, refunds after cancel/return).
+   - **Side effects:** `payment_status` re-derives from the net sum — partial payments accumulate (`unpaid` → `partial` → `paid`; the legacy Advance/Partial concept kept as derived math); audit event **(cross-app: audit)**. Refresh the detail for the new status and `amount_paid`.
+   - *Failure — `ORDERS_PAYMENT_AMOUNT_INVALID`:* zero amount — reject in the form before posting.
+2. **Admin / Order detail** — a mistaken entry is corrected by a **compensating record** (the negative of the error), never an edit — the form should offer "reverse this entry" rather than delete.
+
+## Flow: Track my order
+
+- **Actor:** Customer
+- **Goal:** See order history and follow one order's journey — timeline, items, totals, payment state — in both calendars.
+- **Entry point:** Store / My orders + Order detail
+
+**Steps:**
+
+1. **Store / My orders + Order detail (list)** — order history with status chips →
+   `GET /api/v1/orders/mine/` (`orders.order.list_own`)
+   - **Requires state:** signed-in customer.
+   - **Side effects:** none. Paginated, newest first; chips from `status` + `payment_status`; dates render Gregorian + BS (`placed_at_bs`).
+2. **Store / My orders + Order detail (detail)** — open an order: timeline, items, totals, payments summary, cancel/return button while allowed →
+   `GET /api/v1/orders/mine/<id>/` (`orders.order.read_own`)
+   - **Requires state:** the order belongs to the caller.
+   - **Side effects:** none. The timeline is the status log (fee changes appear as same-status rows with a note); payment state is `payment_status` + net `amount_paid` — individual records are staff-only.
+   - *Failure — `NOT_FOUND`:* unknown or not the caller's order — back to the list.
+
+## Flow: Place an order for a customer
+
+- **Actor:** Staff
+- **Goal:** Capture a phone or walk-in sale as a real order under the customer's account, with a dictated address.
+- **Entry point:** Admin / Order queue
+
+**Steps:**
+
+1. **Admin / Order queue (new order form)** — find the customer →
+   `GET /api/v1/customers/admin/?q=<term>` (`customers.customer.list`) **(cross-app: customers)**
+   - **Requires state:** an administrator token.
+   - **Side effects:** none — pick the customer `id`.
+2. **Admin / Order queue (new order form)** — enter lines (variant + quantity), channel (`phone` / `walk_in`), and the dictated shipping address →
+   `POST /api/v1/orders/admin/` (`orders.order.place`)
+   - **Requires state:** the customer exists; every variant active, published, in stock **(cross-app: inventory)**. The address is typed inline — the customer's saved book is *not* consulted.
+   - **Side effects:** same placement core as checkout — stock consumed **(cross-app: inventory)**, `order_placed` activity on the customer's timeline **(cross-app: customers)** — plus the staff placer recorded on the order and an audit event **(cross-app: audit)**. No cart, no price-drift guard.
+   - *Failure — `ORDERS_PLACE_ITEMS_INVALID`:* a variant id was mistyped (`details.variant`) — fix the line.
+   - *Failure — `ORDERS_CHECKOUT_STOCK_INSUFFICIENT` (409):* `details.sku` short — adjust with the customer on the phone; nothing was placed.
+3. Continue in the "Fulfil an order to delivery" and "Record payments" flows (an advance often lands immediately at step 1 of the latter).
+
+---
+
+## Endpoint coverage
+
+| `permission_key` | `METHOD /path` | Used by flow(s) | Notes |
+|------------------|----------------|-----------------|-------|
+| `orders.cart.read` | `GET /api/v1/orders/cart/` | Build a cart and place the order | Live prices; `total` feeds the drift guard |
+| `orders.cart_item.create` | `POST /api/v1/orders/cart/items/` | Build a cart and place the order | Sets quantity on duplicates |
+| `orders.cart_item.update` | `PATCH /api/v1/orders/cart/items/<id>/` | Build a cart and place the order | Quantity 1–20 |
+| `orders.cart_item.delete` | `DELETE /api/v1/orders/cart/items/<id>/` | Build a cart and place the order | |
+| `orders.order.checkout` | `POST /api/v1/orders/checkout/` | Build a cart and place the order | Consumes inventory stock; clears the cart |
+| `orders.order.list_own` | `GET /api/v1/orders/mine/` | Track my order | Paginated; BS date twins |
+| `orders.order.read_own` | `GET /api/v1/orders/mine/<id>/` | Track my order | Timeline + net payments only |
+| `orders.order.cancel` | `POST /api/v1/orders/mine/<id>/cancel/` | Cancel an order | `pending`/`confirmed` only; restores stock |
+| `orders.order.request_return` | `POST /api/v1/orders/mine/<id>/return/` | Return a delivered order | `delivered` only; moves nothing yet |
+| `orders.order.list` | `GET /api/v1/orders/admin/` | Fulfil an order to delivery; Return a delivered order | Status tabs, payment badge, search |
+| `orders.order.place` | `POST /api/v1/orders/admin/` | Place an order for a customer | `phone`/`walk_in`; inline address |
+| `orders.order.read` | `GET /api/v1/orders/admin/<id>/` | Fulfil an order to delivery | Full staff view incl. payments |
+| `orders.order.set_fee` | `PATCH /api/v1/orders/admin/<id>/` | Fulfil an order to delivery | `pending`/`confirmed` only; recomputes total |
+| `orders.order.transition` | `POST /api/v1/orders/admin/<id>/transition/` | Fulfil an order to delivery; Cancel an order; Return a delivered order | Whitelist-enforced; `cancelled`/`returned` restore stock |
+| `orders.payment_record.create` | `POST /api/v1/orders/admin/<id>/payments/` | Record payments; Cancel an order; Return a delivered order | Append-only; negative = refund |
+
+## Cross-app dependencies
+
+- **This app references (outbound):**
+  - **inventory** — the flows above are the first in the project to write another app's ledger:
+    checkout, staff placement, cancellation, and return completion create inventory `StockMovement`
+    rows server-side (consume at placement, restore on cancel/return, order number as reference).
+    No inventory endpoint is called by the frontend for this; variant ids come from the inventory
+    storefront (`inventory.storefront.detail`) **(cross-app: inventory)**.
+  - **customers** — Store / Checkout's address picker is the customers address book
+    (`customers.address.list`); staff placement finds the buyer via `customers.customer.list`;
+    every placement logs an `order_placed` activity event into the customer's behavioural timeline
+    (service-level, no endpoint) **(cross-app: customers)**.
+  - **audit** — every staff-side placement, transition, fee change, and payment fact emits a central
+    audit event through the audit `record_event` service — visible in the audit app's log screen,
+    not through an orders endpoint **(cross-app: audit)**.
+- **Referenced by other apps (inbound):** none yet — no other flow file references an orders
+  endpoint. (`concepts/customers_flows.md` anticipated this app's arrival in its inbound section:
+  the `order_placed` activity events and the checkout address-book read described there are now live.)
+
+When an endpoint here is added, changed, or deprecated, grep `concepts/*_flows.md` for its
+`permission_key` and update every referencing flow in the same commit (the CLAUDE.md §36 ripple rule) —
+not just this file.
+
+## Open questions
+
+- Guest/anonymous checkout is drafted out of V1 (login required to cart); if it lands, the cart flow
+  gains a guest identity and a merge-at-login step — owner to confirm.
+- Delivery-fee rules: V1 is a staff-entered per-order amount at confirm (the concept's leaning);
+  a configured flat fee or zone table would move fee-setting out of the fulfilment flow.
+- Auto-cancel window for stale unpaid `pending` orders: none in V1 (staff-managed) — if introduced,
+  the queue flow gains a system-actor cancellation branch.
+- Admin overrides beyond the machine (the concept drafts Admin cancelling a *shipped* order as a
+  return): the current whitelist has no such edge, and the interim `is_staff` gate cannot separate
+  Staff from Admin anyway — resolves when views enforce permission keys.
+- The concept's blocked-account failure branch on checkout is enforced upstream: a blocked customer
+  cannot hold a valid session, so checkout never sees them.

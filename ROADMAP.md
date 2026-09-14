@@ -1,0 +1,590 @@
+# Roadmap — Microworld V2
+
+**Owner app:** `core`
+**Version:** 1.5.0
+**Status:** Active
+**Created:** 2026-08-18
+
+---
+
+## Change History
+
+| Version | Date | Author | Summary |
+|---------|------|--------|---------|
+| 1.5.0 | 2026-09-14 | AI (Claude Opus 5) | §12 `grandway_ci` leftovers marked DONE — the CI job and `scripts/ci.sh` no longer name another project, and the long-standing CI failure was fixed in the same session |
+| 1.0.0 | 2026-08-18 | AI (Claude) | Initial version — V1 audit findings plus the mudita.com.np parity scope agreed with the owner on 2026-08-18 |
+| 1.1.0 | 2026-08-18 | AI (Claude Opus 5) | §3.1, §3.2 and §3.3 fixed and marked DONE; §1.1 records the owner's gateway selection |
+| 1.2.0 | 2026-08-18 | AI (Claude Opus 5) | Owner elected to remove the `staff` tier: §3.4 superseded, §4 reduced to the duplicated-helper cleanup, three decisions added to §1.1 |
+| 1.4.0 | 2026-08-18 | AI (Claude Opus 5) | Superadmin-only gate shipped for the 8 structural inventory deletes (`requires_superadmin` on the registry + `core.permissions.require_superadmin` + an enforcement test). §4 now closed except the duplicated-helper cleanup; the backup endpoint remains the one unbuilt piece of the authority model |
+| 1.3.0 | 2026-08-18 | AI (Claude Opus 5) | `staff` tier removed — §3.4 RESOLVED. §1.1 records the superadmin-only endpoint set (admin CRUD, 8 structural inventory deletes, backup trigger) and that audit logs stay undeletable by everyone |
+
+---
+
+## 1. Why this document exists
+
+V1 is complete: six apps, 130 registered endpoints, 551 tests, every endpoint policy-registered,
+contract-documented and CI-gated. The commerce loop closes end to end — browse, cart, checkout,
+stock consumption, status machine, delivery, return, payment facts.
+
+Two things then changed the picture on 2026-08-18:
+
+1. A structural audit of the commerce apps found defects that V1's test suite could not have
+   caught, because the suite contained **no concurrency test for any commerce app**. §3 lists them;
+   the three P0s marked DONE were fixed on 2026-08-18, together with the first such tests.
+2. The owner set a new bar — feature parity with **`mudita.com.np`**, a Kathmandu tech store. That
+   reverses four of the V1 non-goals recorded in `concepts/project_overview.txt` and introduces
+   0% EMI, which V1 has no representation for at all.
+
+This file is the backlog. It is deliberately **not** in `concepts/` — `CLAUDE.md` §36 states that
+concept files are "a living draft, not a rulebook, and not a backlog", and this is precisely a
+backlog. Concept files for the new apps live alongside the existing six and carry the product
+thinking; this file carries sequence and priority.
+
+**This document does not authorize any build.** Each track still passes the §25/§26 pre-coding
+gates, and each new app additionally needs the `new-app` compatibility review and owner sign-off on
+its concept file (§36).
+
+### 1.1 Owner decisions of record (2026-08-18)
+
+| Decision | Rulebook gate |
+|---|---|
+| Payment-gateway integration approved **in direction**; specific gateways and libraries still require ratification before install | §28 item 10, then §24 |
+| The `staff`-tier lockout (§3.4) is a live defect, to be fixed properly rather than documented away | §28 item 5 |
+| All four parity areas — payments/EMI, promotions, content, service/RMA — rank high | §36 |
+| Gateways to integrate: **eSewa**, **Khalti**, and **Fonepay / ConnectIPS** | §24 per library, before install |
+| **The `staff` authority tier is removed.** `AuthorityType` becomes `superadmin` \| `admin`; each person keeps their own login and the user-management endpoints stay | §28 items 4, 5, 8 |
+| Account provisioning collapses onto superadmin — with `staff` gone the one-tier-deep ladder leaves `admin → None`, so admins run the store but manage no accounts | §28 item 5 |
+| `audit.ActorType.STAFF` is **retained**, marked historical-only — nothing writes it, but the append-only log stays able to decode it | §20 |
+| ✅ **Shipped 2026-08-18** — Admin does everything except: admin-account CRUD, the 8 **structural** inventory deletes (department, category, brand, product_type, attribute, attribute_value, product, variant), and triggering a database backup. Image delete and related-product unlink stay with admin as routine upkeep | §28 item 5 |
+| Audit logs stay **undeletable by everyone**, superadmin included — the log's value is that the most powerful account cannot edit it | §20 |
+| ⏳ **Not built** — the database backup is a **trigger-only** endpoint: the dump is written server-side and is never downloadable over HTTP, so one leaked superadmin token cannot exfiltrate every password hash in a single request | §28 items 10, 15 |
+
+---
+
+## 2. How to read the priority levels
+
+**P0** — wrong behaviour reachable by a normal user today. Fix before building anything new.
+**P1** — correctness or availability risk under concurrency or load, not yet observed in production.
+**P2** — contract inconsistencies and papercuts; fold into whichever session touches the file.
+
+Every reference in §3 was read at source and confirmed, not inferred from a summary.
+
+---
+
+## 3. Track 0 — Live defects
+
+### 3.1 P0 — Double-checkout places two orders and consumes stock twice — **DONE 2026-08-18**
+
+> Fixed on `fix_commerce_p0_defects_20260818_2003`. The cart is locked with `select_for_update()`
+> for the whole placement and `CheckoutView` carries a scoped 20/minute throttle. Guarded by
+> `orders/tests/test_transaction_safety.py` (PostgreSQL-only, verified to fail against the old code).
+> See `orders/docs/DEBUG_HISTORY.md`. Original description retained below.
+
+`orders/services.py:227-228` — `checkout()` reads `cart.items` with no lock. Two concurrent
+`POST /api/v1/orders/checkout/` (a double-click, a client retry) both see the same items and both
+run `_build_order`. There is no throttle and no idempotency key on `orders/views.py:132`.
+
+**Fix:** `select_for_update()` on the `Cart` row as the first statement of `checkout()`; add a
+scoped throttle; accept an optional idempotency key on the request.
+
+### 3.2 P0 — The storefront price filter returns wrong products — **DONE 2026-08-18**
+
+> Fixed on `fix_commerce_p0_defects_20260818_2003`. Price and availability now bind to one variant
+> via a correlated `Exists()` subquery. Guarded by `inventory/tests/test_public.py::MultiVariantFilterTests`
+> (2 of 4 verified to fail against the old code). See `inventory/docs/DEBUG_HISTORY.md`.
+
+`inventory/selectors.py:182-187` — `price_min`, `price_max` and `in_stock_only` are three separate
+`.filter()` calls on the multi-valued `variants` relation, so each opens its own SQL JOIN. A product
+with a 50,000 variant and a 500,000 variant matches `?price_min=100000&price_max=200000`, and a
+product can satisfy "in stock" on a different variant than the one that satisfied the price bound.
+
+**Fix:** one combined `.filter(Q(...) & Q(...) & Q(...))`, or an `Exists()` subquery over active
+variants. The existing test at `inventory/tests/test_public.py:68` uses single-variant products only
+and structurally cannot catch this — the regression test must use a multi-variant product.
+
+### 3.3 P0 — The customer brute-force limiter is defeatable — **DONE 2026-08-18**
+
+> Fixed on `fix_commerce_p0_defects_20260818_2003`. The counter increments database-side with `F()`.
+> Guarded by `customers/tests/test_transaction_safety.py` (PostgreSQL-only, verified to fail against
+> the old code). See `customers/docs/DEBUG_HISTORY.md`.
+
+`customers/services.py:222-229` — `customer.failed_login_count += 1` is a Python-side
+read-modify-write with no lock, so N parallel wrong-password attempts increment the counter once.
+`LOCKOUT_FAILURE_LIMIT` is 5 (`customers/constants.py:81`).
+
+**Fix:** `F("failed_login_count") + 1` plus a `refresh_from_db` to evaluate the threshold. Preserve
+the deliberate non-atomicity documented at `customers/services.py:210-212` — the increment must
+survive the raise, so it must not move inside a transaction that the raise would roll back.
+
+### 3.4 P0 — The `staff` authority tier can reach zero endpoints — **RESOLVED 2026-08-18**
+
+> The owner elected to **remove the `staff` tier entirely** rather than fix its access, and it is
+> now removed on `remove_staff_tier_20260818_2057`. `AuthorityType` is `superadmin | admin`,
+> `is_staff` is unconditionally `True` and carries only its Django meaning, and nobody is locked
+> out. Migration `authenticate/0006_remove_staff_authority_tier` promotes any surviving `staff`
+> row to `admin` **and sets `is_staff=True` on it** — promoting the tier without the flag would
+> have left the account holding `admin` on paper and still unable to reach an endpoint.
+> Consequence accepted: all account provisioning now sits with superadmin.
+> Original description below.
+
+`authenticate/managers.py:56` sets `is_staff = authority_type != AuthorityType.STAFF`, while all 36
+protected views gate on `is_staff`. The tier the store actually employs is the one tier locked out,
+and the helper it fails against reports "Staff access required."
+
+Two meanings of `is_staff` have collided: Django's ("may open the admin site") and this project's
+interim §9 access gate. Both are load-bearing, so this is not a one-line fix — see §4.
+
+### 3.5 P1 — Every checkout in the system serializes on one row
+
+`orders/services.py:164-165` calls `_allocate_order_number()` as the first argument to
+`Order.objects.create()`. That takes `select_for_update()` on the `OrderCounter` row
+(`orders/services.py:127`) and holds it until the enclosing transaction commits — after all stock
+consumption, item creation, the status log and the activity row.
+
+**Fix:** allocate the number last, or move to a PostgreSQL sequence.
+
+### 3.6 P1 — Public facet computation is a request-amplification surface
+
+`inventory/selectors.py:271-293` issues one aggregate per filterable attribute inside a loop, and
+re-executes the full filtered listing subquery for the brand facet, the price bounds, and each
+attribute iteration. On a category with 12 filterable attributes that is 14+ executions of the
+listing query per request, on an unauthenticated endpoint throttled at 120/min/IP.
+
+**Fix:** a single grouped aggregate over the attribute-value join.
+
+### 3.7 P1 — `rebuild_stock_cache` can corrupt the value it repairs
+
+`inventory/services.py:624-627` — one aggregate then one update per variant, with no lock. A
+concurrent `record_stock_movement` landing between them is silently overwritten by the repair tool.
+
+**Fix:** a single `annotate(Subquery(...)).update(...)`, or take the same row lock
+`record_stock_movement` takes at `inventory/services.py:566`.
+
+### 3.8 P1 — The company "singleton" is not a singleton
+
+`company/models.py:13` has no unique constraint and no `Meta.ordering`; `company/services.py:36` is
+`Company.objects.first()` on an unordered queryset. Two concurrent first-time `PATCH`es both take
+the `None` branch and create two rows, after which the public profile served at
+`company/selectors.py:20` is non-deterministic.
+
+**Fix:** a check constraint pinning a fixed pk, or `get_or_create(pk=<fixed>)`, plus `Meta.ordering`.
+
+### 3.9 P1 — `delete_draft_product` deletes image files before the database delete
+
+`inventory/services.py:297-313` removes files from disk at lines 310-311, then calls
+`product.delete()` at line 312 with no enclosing transaction. A `ProtectedError` leaves the files
+irrecoverably gone and the product still present.
+
+**Fix:** `atomic()`, and delete files on commit rather than before.
+
+### 3.10 P1 — Audit records the proxy IP for every shopper
+
+`customers/views.py:86-90` reads `request.META["REMOTE_ADDR"]` directly. `core/network.py:16` exists
+specifically because that records the proxy rather than the client on audit surfaces — its docstring
+cites the 2026-08-17 finding — and `authenticate/views.py:67` uses it correctly. The customer session
+table therefore records the wrong IP behind a load balancer while the staff session table records
+the right one.
+
+**Fix:** one line; call `core.network.client_ip`.
+
+### 3.11 P1 — Check-then-create races surface as 500s
+
+Concurrent duplicates reach a database unique constraint that nothing catches, so the loser gets an
+unhandled `IntegrityError` instead of the app's domain error:
+
+| Path | Constraint |
+|---|---|
+| `customers/services.py:107` `register_customer` | `Customer.email` unique |
+| `customers/services.py:382` `add_to_wishlist` | `uniq_wishlist_pair` |
+| `customers/services.py:405` `submit_review` | `uniq_review_per_customer_product` |
+| `customers/services.py:341` `create_address` | address cap bypassable; default-flag partial uniques |
+| `inventory/services.py:371` first-variant default | `uniq_default_variant_per_product` |
+| `inventory/services.py:528` `link_related` | `uniq_related_pair` |
+
+**Fix:** catch `IntegrityError` and re-raise as the owning app's domain error. Separately, wrap the
+multi-table service functions that currently write without one in `atomic()` —
+`inventory/services.py` (taxonomy create/update/delete, `delete_category`, `delete_variant`,
+`link_related`/`unlink_related`), `orders/services.py:107-115`, `customers/services.py:369,429`,
+`company/services.py:34-39`.
+
+### 3.12 P1 — Missing indexes on fields filtered at scale
+
+| Field | Query site | Status |
+|---|---|---|
+| `Product.published_at` | `inventory/selectors.py:205` — the default sort for **every** storefront page | no index |
+| `Order.payment_status` | `orders/selectors.py:63-64` | no index (only `(status, created_at)` and `(customer, created_at)`) |
+| `Customer.email`, `Customer.phone` | `customers/selectors.py:152`, `orders/selectors.py:67` — `icontains` | only `name` has a trigram GIN; a unique btree cannot serve `icontains` |
+
+### 3.13 P2 — Contract inconsistencies
+
+1. `?ordering=price_asc` sorts by `Min(variants__price)` (`inventory/selectors.py:149`) but the card
+   renders the **default** variant's price (`inventory/serializers.py:534`) — a multi-variant list is
+   visibly not in price order.
+2. An empty cart returns `"total": "0"` where every non-empty cart returns a 2-decimal string
+   (`orders/views.py:82`).
+3. `set_delivery_fee` writes an `OrderStatusLog` row with `from_status == to_status`
+   (`orders/services.py:369`). A fee change is not a transition and should not appear in the
+   customer-facing timeline.
+4. `to_status` is a bare `CharField` (`orders/serializers.py:239`) where every other status parameter
+   in the project is a `ChoiceField`; `PaymentCreateSerializer.amount` has no upper bound
+   (`orders/serializers.py:255`), so a mistyped figure is accepted.
+5. `edit_review` takes a `customer` argument it never references (`customers/services.py:416`) —
+   it reads as ownership enforcement that is not there. Either assert it or drop it.
+6. `reset_dev_data`'s docstring claims no `PROTECT` relationships exist outside `policy_engine`
+   (`core/management/commands/reset_dev_data.py:34`). There are 16, so the command raises
+   `ProtectedError` partway and leaves the database half-wiped. The same docstring references an
+   `organization` app that does not exist in this repository — text carried over from the template.
+7. Duplicate registration returns a **case-dependent** error code: DRF's `UniqueValidator` runs on the
+   raw value before `validate_email` lowercases it (`customers/serializers.py:46-59`), so a
+   differently-cased duplicate yields `CUSTOMERS_EMAIL_TAKEN` and a same-cased one yields
+   `VALIDATION_ERROR`.
+8. `core/settings/base.py:129` cites a guard test `core/tests/test_throttle_backend.py`; the file is
+   `core/tests/test_production_throttle_cache.py`.
+
+---
+
+## 4. Track 1 — Authorization
+
+One Django boolean currently guards `GET /api/v1/inventory/departments/` and
+`POST /api/v1/orders/admin/<id>/payments/` alike. Admin and superadmin are indistinguishable at all
+36 gated endpoints, and `staff` reaches none of them (§3.4). The policy engine already records
+`permission_key`, `risk_level` and dependency edges for all 130 endpoints — the metadata exists and
+nothing consults it.
+
+**Substantially reduced 2026-08-18.** Removing the `staff` tier (§3.4) takes items 1–3 off the table:
+a two-tier system with an inline ladder does not need a role/grant engine, and there is no longer a
+locked-out tier to unlock. What survives is item 4, which is a genuine defect independent of tiers.
+Items 1–3 are retained below as the design to revisit only if per-endpoint authority is ever wanted.
+
+1. ~~Build the `permissions` app that `CLAUDE.md` §9 describes as existing but which is **not present
+   in this repository**: `PermissionRole` / `PermissionRolePermission` / `PermissionRoleBinding` /
+   `PermissionGrant` / `PermissionDeny`, and `check_permission()` / `explain_permission()` enforcing
+   each target key's strict `requires` dependencies at grant time.~~ (deferred — see above)
+2. ~~Add a `RequiresPermission` DRF permission class; each view declares its `permission_key`.~~ (deferred)
+3. ~~Redefine access: `is_staff` reverts to meaning *Django-admin access only*.~~ (achieved by §3.4's removal instead)
+4. **Still required.** Replace the six byte-identical `_require_staff` copies (`inventory/views.py:67`,
+   `customers/views.py:67`, `orders/views.py:51`, `company/views.py:27`, `audit/views.py:30`,
+   `core/policy_engine/views.py:30`) and the two `_require_customer` copies (`customers/views.py:61`,
+   `orders/views.py:45`) with `IsStaff` / `IsCustomer` classes.
+
+Item 4 carries its own risk worth stating: the customer surface sets `permission_classes =
+[AllowAny]` across roughly 30 handlers and depends on each one remembering a manual gate call as its
+first statement. A handler that forgets the line is a silently public endpoint, and no test would
+fail.
+
+**Gate:** §28 item 5. This needs its own session and explicit approval before any view changes.
+
+---
+
+## 5. Track 2 — Notifications
+
+There is no `EMAIL_BACKEND`, no `send_mail`, no SMS channel and no queue anywhere in the project.
+That single absence cascades into six documented gaps: no order confirmation, no shipment notice, no
+email verification, **no password reset for customers or staff**, no return status updates, and no
+payment receipts. `customers/docs/INTEGRATION.md` §9 states the consequence plainly — the
+forgot-password screen cannot be built against the current API.
+
+A `notifications` app: a template registry, channel adapters (SMTP first, SMS later), an append-only
+delivery log carrying provenance, idempotency keys, and retry behaviour.
+
+Per §1 this crosses the Celery threshold on all three counts — external I/O, retry required, outside
+the request cycle — so this track also introduces the project's first background worker. That in turn
+unblocks the scheduled work the system currently cannot run at all, including the existing
+`customers/management/commands/prune_activity_events.py`, which has nothing invoking it.
+
+**Gates:** §28 item 15 (adding a queue/worker), §28 item 9 (environment configuration for SMTP),
+§24 for every new dependency.
+
+**Sequencing note:** the leaked SMTP password recorded in `LEGACY_ANALYSIS.md` §1 is still
+unrotated in GitHub history. Rotate before this track introduces live SMTP credentials, not after.
+
+---
+
+## 6. Track 3 — Payments & EMI
+
+`mudita.com.np`'s headline is 0% EMI on selected ASUS and Dell laptops, with a dedicated landing page
+and a category filter. Microworld has no customer payment path at all: `PaymentRecord` is a
+staff-entered fact with methods `cash | bank_transfer | cod | other`, created only through
+`POST /api/v1/orders/admin/<id>/payments/`.
+
+A new `payments` app:
+
+- **Gateway boundary.** One client class per provider under `payments/integrations/`, never called
+  from a view, serializer or model (§16). Candidates for §24 review: **eSewa**, **Khalti**,
+  **Fonepay** (QR and interbank), **ConnectIPS** (real-time bank transfer), and card. Nothing is
+  installed until that review lands.
+- **Payment intents** with idempotency keys, and a **webhook surface** with signature verification
+  and replay protection. §15 requires the idempotency rule, retry behaviour and failure behaviour to
+  be documented before implementation.
+- **Reconciliation** against the existing `PaymentRecord`, which stays as the audit-side fact table.
+  It is not replaced — the gateway records what a processor said, `PaymentRecord` records what the
+  store recognises, and those are different facts.
+- **COD with prepayment.** Mudita requires NPR 2,000 prepaid before a COD dispatch. Model this as a
+  configurable rule, not a constant.
+- **EMI.** `EmiPlan` (bank or partner, tenure in months, interest rate, zero-interest flag, the
+  eligible product/variant/brand set, minimum cart value) and `EmiApplication` against an order. It
+  surfaces as a storefront filter and a product-detail "from NPR X/month" line — that visibility is
+  the reason the parity matters commercially.
+
+**Depends on:** Track 2 (receipts and failure notices), Track 1 (who may issue a refund).
+**Gates:** §28 items 10 and 4, §21 if any new store is proposed, §24 per library.
+
+---
+
+## 7. Track 4 — Promotions & deals
+
+Mudita runs a weekly-offer page. Microworld has only `ProductVariant.compare_at_price` — a static
+strike-through with no schedule and no campaign. There is no occurrence of coupon, voucher or
+promotion anywhere in the codebase.
+
+A new `promotions` app: `Campaign` (time-boxed, NPT-aware start and end per §39.5), `CampaignRule`
+(percent / fixed / bundle, scoped to product, variant, category or brand), `Coupon` (code, usage caps
+both global and per-customer, minimum cart value, stacking policy) and `CouponRedemption`
+(append-only). Checkout gains a validated discount step, and `Order` gains a `discount_amount` plus a
+snapshot of what was applied — consistent with how it already snapshots prices and addresses.
+
+`compare_at_price` is deliberately left alone. It remains the manually-entered "was/now" price, and
+campaign pricing is derived on top of it. Two mechanisms is the correct answer here; collapsing them
+would lose the distinction between a permanent price position and a scheduled offer.
+
+`concepts/inventory.txt` anticipated this: "no scheduled campaign/coupon engine in V1 … a promotions
+module would be its own app later."
+
+---
+
+## 8. Track 5 — Content & CMS
+
+Mudita publishes a blog and five policy pages that a storefront needs both practically and legally:
+`shipping-information`, `return-policy`, `warranty-policy`, `terms-and-conditions` and an about page.
+Microworld's `company` app is a profile and business hours, and `concepts/company.txt` explicitly
+drafts CMS out of V1.
+
+A new `content` app: `Page` (slug, title, body, SEO meta, published state), `Post` and `PostCategory`
+(the blog), `Banner` (homepage slider with schedule and placement), `FaqItem`,
+`NewsletterSubscriber`, and `ContactMessage` — which answers the "public contact-us inbox" open
+question left in `concepts/company.txt`.
+
+Grouped into this track because it is the same consumer surface: **`sitemap.xml`**, an RSS feed, and
+SEO metadata on `Category` and `Brand`. Only `Product` carries `meta_title` and `meta_description`
+today (`inventory/models.py:174-175`).
+
+---
+
+## 9. Track 6 — Service, RMA & warranty
+
+Mudita runs a repair counter and publishes a 5-day DOA window. Microworld's return path is
+order-level only — `return_requested → returned`, all items at once, with no window rule, no per-item
+granularity, no RMA record, and no connection to the `warranty_months` already on
+`inventory.Product` (`inventory/models.py:168`).
+
+A new `service` app:
+
+- `ReturnRequest` and `ReturnItem` — per-item, distinguishing DOA from warranty, with an eligibility
+  window computed from `Order.delivered_at`.
+- `WarrantyClaim` — anchored to the order item's serial and `Product.warranty_months`.
+- `ServiceJob` — intake → diagnosis → repair → ready → collected, with its own enforced status
+  machine mirroring the one in `orders/constants.py`.
+
+`orders`' existing `return_requested` and `returned` statuses remain the order-level summary; the
+service app owns the detail. Refunds route through Track 3. This needs a documented cross-app
+boundary in both apps' `DATA_CONTRACT.md` and in `service`'s `INTEGRATION.md` §2 `Requires` (§4).
+
+---
+
+## 10. Track 7 — Parity gaps inside the existing apps
+
+No new app required; high storefront visibility.
+
+- **Product compare.** Mudita carries it in the main navigation. Microworld has a wishlist but no
+  compare. `ProductSpecification` already has the group/label/value shape an aligned comparison needs.
+- **Numeric attribute range filters.** `AttributeValue.value_number` exists and is indexed, but the
+  public listing accepts only id-multiselect — there is no `?attr.ram_min=16`. This is exactly the
+  "all 16GB laptops under 150k, in stock, any brand" question that `concepts/inventory.txt` names as
+  the legacy system's core defect.
+- **Delivery methods.** Mudita offers free 2-day delivery *and* store pickup, with a tracking number
+  on dispatch. Microworld has a flat staff-entered `delivery_fee`, no method, no zones, no tracking
+  field.
+- **Order lookup by `order_number`.** The customer receives `MW-2026-000042` and cannot search by it.
+- **Date-range and fiscal-year filters on order lists.** Absent, despite
+  `core.nepal.calendar.fiscal_year_gregorian_range()` existing for exactly this (§39.4).
+- **`billing_address` is never captured** — the column exists and is always null.
+- **`staff_note` has no write path** — the field serializes but only Django admin can set it.
+- **Invoice and receipt rendering.** `vat_amount` is a JSON line; nothing produces a document.
+- **Image derivatives.** The storefront is served originals up to 5 MB through a Django worker.
+- **Sales and analytics.** No revenue-by-period, no best-sellers, no admin dashboard aggregate.
+- **Account deletion / erasure path.** Named as undesigned in `customers/docs/INTEGRATION.md` §9.
+
+---
+
+## 11. Track 8 — Engineering hygiene
+
+### 11.1 Duplication to consolidate into `core/`
+
+| Duplicated | Copies |
+|---|---|
+| `_require_staff` | 6 (see §4 item 4) |
+| `_require_customer` | 2 |
+| `_normalize` helper | 6 sites across four apps |
+| `NormalizedTextMixin` | 2 identical class definitions (`inventory/serializers.py:57`, `customers/serializers.py:25`) |
+| `_domain_error` | 4 near-copies |
+| Audit-emitter wrapper | 4 near-copies |
+| `validate_image_upload` + `IMAGE_MAX_BYTES` / `LOGO_MAX_BYTES` | used by two apps, owned by one |
+
+The last one inverts a dependency: `company/serializers.py:9-10` imports `inventory`'s validator and
+constants, so `company` cannot function without `inventory`. §2's "shared utilities used by 2+ apps"
+rule exists precisely for this case, and `core/` is where it belongs.
+
+### 11.2 Dead code asserting dependencies that do not exist
+
+- `core/querying.py` — 120 lines, zero call sites. `narrow_to_window` is never called; `resolve_window`
+  is called only from within the same file. Its docstring justifies its place in `core/` by claiming
+  it is needed identically in seven apps and prevents duplication across seven `selectors.py` files.
+  Neither is true today.
+- `core/validators.py` — all three exports unused. `validate_contact_number` sits idle while
+  `Customer.phone`, `Address.phone` and both `Company` phone fields are bare `CharField`s with no
+  validation at all; `validate_fiscal_year_label` sits idle while `audit/views.py:27` and
+  `audit/selectors.py:61-63` re-implement fiscal-year resolution inline — the exact duplication that
+  module's own docstring says it exists to prevent.
+
+Either delete both, or wire them to the call sites their docstrings claim. Leaving them as-is is the
+worse option: they are load-bearing in documentation and inert in fact.
+
+### 11.3 Cross-app coupling to correct (§4)
+
+Six `models.py` imports that are not ForeignKey references — `orders/services.py:18,25`,
+`orders/selectors.py:7`, `orders/views.py:14`, `customers/services.py:23`, and
+`customers/selectors.py:8`, the last of which builds a queryset directly against `inventory`'s table.
+Additionally `customers/serializers.py:14` imports `inventory`'s `ProductCardSerializer`, so a change
+to inventory's card shape silently changes the wishlist and recently-viewed payloads.
+
+### 11.4 App-specific logic in `core/`
+
+`core/management/commands/seed_demo_data.py` is 241 lines importing `authenticate`, `company`,
+`customers` and `inventory`. That is commerce seeding living in `core/`, which §2 forbids. Both
+`inventory/management/commands/` and `customers/management/commands/` already exist; the orchestrator
+can stay in `core/` as a thin command that calls per-app ones.
+
+### 11.5 Tests
+
+551 methods, but the distribution is inverted against risk:
+
+| App | Tests | Endpoints |
+|---|---|---|
+| `core/policy_engine` | 230 | 7 |
+| `authenticate` | 101 | 21 |
+| `inventory` | 73 | 51 |
+| `core` | 40 | 2 (health/ready) |
+| `customers` | 37 | 28 |
+| `audit` | 30 | 3 |
+| `orders` | 30 | 15 |
+| `company` | 10 | 5 |
+
+`orders` owns checkout, money and the status machine and has 30 tests. As of 2026-08-18 the first commerce concurrency tests exist —
+`orders/tests/test_transaction_safety.py` and `customers/tests/test_transaction_safety.py`, covering
+§3.1 and §3.3. The remaining concurrency defects (§3.5, §3.7, §3.8, §3.11) are still untested. `authenticate/tests/test_transaction_safety.py` is the
+model to copy, and the `test-postgres` CI job added on 2026-08-18 is already in place to run them —
+SQLite cannot reproduce `SELECT … FOR UPDATE`.
+
+Named untested paths: `update_image` and image primary-replacement, `unlink_related`,
+`BrandListPublicView`, `BrandLogoFileView`, variant coordinate replacement, the empty-cart response
+shape, payment re-derivation after a delivery-fee change, refund behaviour on a non-closed order,
+`LogoutView`, `delete_review`, `CompanyMediaView` with an unknown field, and `is_open_now()` with
+hours unset.
+
+### 11.6 Smaller items
+
+- Enum values re-hardcoded as string literals in five places: `orders/serializers.py:66`,
+  `inventory/serializers.py:280`, `inventory/views.py:399`, `core/policy_engine/selectors.py:140`
+  (and four sibling lines), `core/policy_engine/selectors.py:248`.
+- Business logic in views (§6): `inventory/views.py:574-622` `_parse_public_filters` is 49 lines of
+  parsing, coercion, validation and a database query that belongs in a serializer; cart total
+  arithmetic at `orders/views.py:82` duplicates `orders/services.py:160-162`.
+- The public-listing ordering vocabulary is defined twice — `inventory/views.py:601` and
+  `inventory/selectors.py:204-210`. Adding a sort option to one and not the other either 400s or
+  silently falls back.
+- `core/policy_engine/selectors.py:258-266` `get_duplicate_permission_keys()` groups by a column
+  declared `unique=True` (`core/policy_engine/models.py:95`) and can never return a non-empty list.
+- **Throttling gaps:** no scoped throttle on any of the 36 staff endpoints; none on
+  `PasswordChangeView`, which verifies the current password with no failure counter (1000
+  guesses/hour against a valid session); none on `CheckoutView`; and the media-streaming endpoints
+  permit roughly 600 MB/min/IP of blocking I/O through the application process.
+- **Documentation debt:** `DEBUG_HISTORY.md` missing for `audit`, `customers` and `inventory`;
+  `SECURITY.md` missing for `orders`, the app that owns money and the status machine.
+
+---
+
+## 12. Track 9 — Operations
+
+- **No Dockerfile, no compose file, no deploy script.** `gunicorn` is the entire production runtime
+  dependency. A compose stack (app + PostgreSQL 16 + Redis) would also resolve the fact that
+  `core/settings/production.py:40` *requires* a shared cache backend that nothing in `requirements/`
+  provides.
+- **No error tracking, no metrics, no structured JSON logging** — plain text to console and a
+  rotating file.
+- **No background worker or scheduler**, which is why `prune_activity_events` has nothing invoking it
+  and why an auto-cancel window for stale unpaid orders cannot be built. Track 2 introduces this.
+- ~~**`grandway_ci` leftovers** in the `policy-engine` job of `.github/workflows/ci.yml`.~~
+  **DONE 2026-09-14.** The job's database, user and password are now `ci_db`/`ci`/`ci`, and
+  `scripts/ci.sh`'s header no longer names another project. Fixed while initializing the re-pasted
+  `.claude/`+`.github/` governance (`chore/initialize_git_cycle_20260914_1212`, PR #3). That same
+  session also found and fixed the reason CI had never once been green on this repository: §10 keeps
+  every `.env` out of git, but `core/settings/development.py` opened `.env.development`
+  unconditionally and `test_settings_selection.py` asserted a repo-root `.env` fallback that cannot
+  exist in CI. See `core/docs/DEBUG_HISTORY.md` (2026-09-14).
+- **Unrotated leaked credentials.** AWS keys and an SMTP password remain in GitHub history on `main`
+  per `LEGACY_ANALYSIS.md` §1. See §5's sequencing note.
+
+---
+
+## 13. Sequencing
+
+```
+Track 0 (defects)   ──┐
+Track 1 (authz)     ──┼──→ Track 2 (notifications + worker) ──┬──→ Track 3 (payments/EMI)
+                      │                                       └──→ Track 6 (service/RMA)
+                      └──→ Track 4 (promotions)
+                           Track 5 (content/CMS) — independent, may run in parallel
+Track 7 / 8 / 9 — continuous; fold into whichever session touches the app
+```
+
+Track 0 and the credential rotation in §12 have no prerequisite and should start first.
+Track 2 gates Tracks 3 and 6.
+
+Track 1 should land before Tracks 3–6 so the new apps are built against real permission enforcement
+rather than retrofitted. Retrofitting authorization across four more apps is how the existing six
+ended up with six copies of the same helper.
+
+---
+
+## 14. Parity scorecard — `mudita.com.np`
+
+| Capability | Microworld today | Track |
+|---|---|---|
+| Catalogue, brands, categories, specs, gallery | **Built** — stronger: typed attributes, SKU variants, stock ledger | — |
+| Search, autocomplete, facets | **Built** — pg_trgm | §10 (range filters) |
+| Accounts, wishlist, cart, orders | **Built** | — |
+| Reviews and ratings | **Built** — moderated | — |
+| Store profile, hours, location | **Built** | — |
+| Compare products | Absent | §10 |
+| 0% EMI / installments | Absent | §6 |
+| eSewa / Khalti / Fonepay / ConnectIPS / card | Absent | §6 |
+| COD with NPR 2,000 prepayment | Partial — COD is a method label only | §6 |
+| Weekly deals, coupons, bundles | Absent | §7 |
+| Free 2-day delivery, store pickup, tracking number | Partial — flat fee, no method | §10 |
+| 5-day DOA, RMA, warranty claims, repair jobs | Partial — order-level return only | §9 |
+| Blog, policy pages, FAQ, banners, newsletter | Absent | §8 |
+| `sitemap.xml`, RSS, category and brand SEO meta | Absent — product meta only | §8 |
+| Order confirmation email, password reset | Absent | §5 |
+
+The comparison was assembled from search results and the site's URL structure; `mudita.com.np`
+returns HTTP 403 to automated fetches, so the inventory above is not a page-by-page audit. Confirm
+the payment-method list and the exact EMI partner terms with the owner before Track 3 is specified.
+
+---
+
+## 15. What this document does not do
+
+It does not authorize a build. Each new app in §6–§9 requires, in order: an owner-reviewed
+`concepts/<app_name>.txt` (§36), the `new-app` compatibility review, the §25 pre-coding gates, and
+the §28 approvals named in each track. Each track in §3 and §10–§12 requires the §25/§26 gates
+appropriate to its scope classification.

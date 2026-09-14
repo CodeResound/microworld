@@ -1,7 +1,7 @@
 # Integration — Customers
 
 **Owner app:** `customers`
-**Version:** 1.0.0
+**Version:** 1.0.1
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -12,6 +12,7 @@
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial integration contract — 28 endpoints: public account/session surface, customer self-service (profile, consents, addresses, wishlist, reviews, activity), public product reviews, staff admin oversight and review moderation |
+| 1.0.1 | 2026-08-18 | AI (Claude Fable 5) | §19.5 consumer-review fixes: session lifetimes and the 5-device ceiling stated; lockout semantics (per-account, no `Retry-After`) stated; password validator set listed; `meta.rating.count` declared authoritative for the aggregate; refresh single-flight guidance; three residuals added to §9 |
 
 ---
 
@@ -400,6 +401,8 @@
 3. `POST /api/v1/customers/admin/<id>/block/` `{ reason }` → all sessions revoked, audit event `(audit module)`.
 4. Later: `POST /api/v1/customers/admin/<id>/restore/` → the customer may log in again.
 
+**Session numbers (stated here because the §19.5 review could not find them):** customer sessions share the staff lifetimes — 7-day absolute, 12-hour idle (pushed forward on refresh); access tokens live 15 minutes (24 hours in development); at most **5** active devices per customer, the least-recently-used evicted on the 6th. The login lockout is **per account** (5 consecutive failures → 15 minutes), independent of the per-IP throttle, and its 429 carries **no** `Retry-After`. Password rules: minimum 12 characters, not entirely numeric, not a common password, not similar to the account's attributes. `device_id` is a client-chosen stable string (≤ 100 chars); re-login with the same id replaces that device's session. **Serialize refresh calls (single-flight)** — there is no grace window for concurrent rotation, and a race trips reuse detection, revoking the whole family. In `meta`, `rating.count` is the aggregate's own count of published reviews; `meta.count` is the paginator's row count — they coincide on page requests but only `rating.count` is the aggregate.
+
 ## 9. Gaps
 
 - **No email verification and no password reset.** There is no outbound email channel yet — accounts are live immediately after registration, and a forgotten password has no self-service recovery (a staff-side path also does not exist). The forgot-password screen cannot be built against this version.
@@ -414,3 +417,6 @@
 - **`?status=` on the admin customer list is not validated** — values other than `active`/`blocked` silently mean "all", not an error.
 - **`meta.rating.count` vs `meta.count`:** both count published reviews for the product; they diverge only in that `count` reflects the paginator (they should always match — no filter params exist).
 - **Recently-viewed product cards may include products no longer published** — the tracker accepts any existing product id, and the recall path does not re-check status; render defensively (a card whose detail 404s).
+- **No account-deletion / data-erasure endpoint** — a privacy path is not designed yet (concept-level open question; customers are never hard-deleted today because orders/reviews reference them).
+- **Published reviews of an archived product remain in the public list** — harmless (the storefront no longer links the product page), but the rows are reachable by product id.
+- **Moderation `note` on approval** is stored but only surfaces to the customer on rejection; nothing exposes approval notes.

@@ -4,10 +4,20 @@ name: CI
 # interactive Claude Code session, so the same checks run on every push and PR
 # regardless of how the commit was produced. The .claude protocol guides the AI;
 # this pipeline enforces the project. See CLAUDE.md §1, §18, §35 and scripts/ci.sh.
+#
+# Job ids `lint`, `test`, `policy-engine` are the status-check names GitHub branch
+# protection references (where the plan allows it) — do not rename them.
 
 on:
   push:
+    # ci.yml owns branches: the push trigger is deliberately unfiltered so that
+    # release/* and hotfix/* get CI before their PR into main is even opened.
+    # production.yml owns tags (v*); staging.yml owns the dev release candidate.
+    # Without tags-ignore, pushing a release tag would run this suite twice.
+    tags-ignore:
+      - "**"
   pull_request:
+    branches: [dev, main]
 
 jobs:
   # Ruff lint + format check, and the generated-artifact freshness check.
@@ -32,6 +42,8 @@ jobs:
         run: bash scripts/ci.sh export
       - name: Check consumer INTEGRATION.md contracts match the registry
         run: bash scripts/ci.sh docs
+      - name: Check every model change has a migration
+        run: bash scripts/ci.sh migrations
       - name: Regenerate artifacts for upload
         run: |
           python backend/manage.py export_policy_registry --format registry \
@@ -48,8 +60,8 @@ jobs:
             backend/core/policy_engine/docs/registry_schema.json
 
   # Full test suite on in-memory SQLite (core.settings.testing) — no database
-  # service required. Switch to a Postgres service + Postgres test settings if you
-  # add Postgres-only features later.
+  # service required. The PostgreSQL-only regression tests skip themselves here;
+  # the `test-postgres` job below is where they actually run.
   test:
     runs-on: ubuntu-latest
     env:
@@ -66,6 +78,51 @@ jobs:
       - name: Test
         run: bash scripts/ci.sh test
 
+  # The same suite on PostgreSQL (core.settings.testing_postgres). SQLite does not
+  # reproduce a failed statement aborting the enclosing transaction, nor row-level
+  # SELECT ... FOR UPDATE, so the three test_transaction_safety.py suites
+  # (authenticate, customers, orders) guard on connection.vendor and only execute
+  # here. Without this job they never run at all. See CLAUDE.md §18 and those apps'
+  # docs/DEBUG_HISTORY.md.
+  #
+  # Project-specific: this job is NOT part of the platform template's ci.yml. Keep
+  # it when re-syncing governance from the template, or the concurrency coverage
+  # added on 2026-08-18 silently disappears.
+  test-postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: ci_db
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      SECRET_KEY: ci-dummy-secret-key-not-for-production
+      DB_NAME: ci_db
+      DB_USER: ci
+      DB_PASSWORD: ci
+      DB_HOST: localhost
+      DB_PORT: "5432"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements/development.txt
+      - name: Install dependencies
+        run: pip install -r requirements/development.txt
+      - name: Test on PostgreSQL
+        run: bash scripts/ci.sh test-postgres
+
   # Policy-engine registry gate: migrate -> sync_policy_registry ->
   # validate_policy_engine --strict, as three separate manage.py processes
   # against a persistent PostgreSQL.
@@ -75,22 +132,22 @@ jobs:
       postgres:
         image: postgres:16
         env:
-          POSTGRES_DB: grandway_ci
-          POSTGRES_USER: grandway_ci
-          POSTGRES_PASSWORD: grandway_ci
+          POSTGRES_DB: ci_db
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U grandway_ci"
+          --health-cmd "pg_isready -U ci"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
     env:
       SECRET_KEY: ci-dummy-secret-key-not-for-production
       ENVIRONMENT: development
-      DB_NAME: grandway_ci
-      DB_USER: grandway_ci
-      DB_PASSWORD: grandway_ci
+      DB_NAME: ci_db
+      DB_USER: ci
+      DB_PASSWORD: ci
       DB_HOST: localhost
       DB_PORT: "5432"
     steps:

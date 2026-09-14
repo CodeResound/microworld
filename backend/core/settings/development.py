@@ -3,10 +3,21 @@ from pathlib import Path
 
 import decouple
 
-# Point decouple at .env.development before base settings are loaded.
-# This must happen before `from .base import *` so config() reads the right file.
+# Same env-file rule as production.py and staging.py, pointed at .env.development:
+# read the file when present, otherwise OS environment only (RepositoryEmpty) --
+# never decouple's default search path. Must run before `from .base import *` so
+# base.py's config() reads the right source.
+#
+# The absent-file branch is not hypothetical: §10 keeps every .env out of git
+# ("not even examples"), so CI has no .env.development and supplies SECRET_KEY and
+# the DB_* values as process environment instead. Without the guard this module
+# raised FileNotFoundError on import and took the whole policy-engine job with it.
 _env_file = Path(__file__).resolve().parents[3] / ".env.development"
-decouple.config = decouple.Config(decouple.RepositoryEnv(str(_env_file)))
+if _env_file.exists():
+    decouple.config = decouple.Config(decouple.RepositoryEnv(str(_env_file)))
+else:
+    decouple.config = decouple.Config(decouple.RepositoryEmpty())
+config = decouple.config
 
 from .base import *  # noqa: F401, F403, E402
 

@@ -9,9 +9,12 @@ from django.urls import reverse
 from rest_framework import status
 from rest_framework.test import APITestCase
 
+from inventory.constants import StockMovementReason
 from inventory.models import Department
 from inventory.services import (
+    create_variant,
     link_related,
+    record_stock_movement,
     set_product_attribute_values,
 )
 from inventory.tests.factories import make_product, make_taxonomy, make_user
@@ -167,9 +170,7 @@ class PublicStorefrontTests(APITestCase):
         self.client.credentials()
 
     def test_public_detail_includes_seo_fields(self) -> None:
-        response = self.client.get(
-            reverse("v1:inventory:public-product-detail", args=["zephyrus-g14"])
-        )
+        response = self.client.get(reverse("v1:inventory:public-product-detail", args=["zephyrus-g14"]))
         self.assertIn("meta_title", response.data["data"])
         self.assertIn("meta_description", response.data["data"])
 
@@ -192,3 +193,69 @@ class PublicStorefrontTests(APITestCase):
         self.assertNotIn("zephyrus-g14", slugs)
         response = self.client.get(reverse("v1:inventory:public-product-detail", args=["zephyrus-g14"]))
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+
+class MultiVariantFilterTests(APITestCase):
+    """Price and availability must be satisfied by a single variant.
+
+    Regression for the 2026-08-18 defect: ``price_min``, ``price_max`` and
+    ``in_stock`` were three chained ``.filter()`` calls on the multi-valued
+    ``variants`` relation, so each opened its own JOIN and the conditions could
+    be met by three different variants of the same product. Every pre-existing
+    listing test used single-variant products, where the bug is invisible.
+    """
+
+    def setUp(self) -> None:
+        self.admin = make_user("adminmv", AuthorityType.ADMIN)
+        self.taxonomy = make_taxonomy()
+        # One product straddling the range: a cheap variant and an expensive
+        # one, with nothing in between. No single variant is priced 100k–200k.
+        self.straddler, self.cheap_variant = make_product(
+            self.taxonomy,
+            self.admin,
+            name="Straddler",
+            slug="straddler",
+            sku="STR-16",
+            price="50000.00",
+            stock=0,
+            ram_value=self.taxonomy["ram_16"],
+        )
+        self.dear_variant = create_variant(
+            actor=self.admin,
+            product=self.straddler,
+            sku="STR-32",
+            price=Decimal("500000.00"),
+            attribute_values=[self.taxonomy["ram_32"]],
+        )
+        record_stock_movement(
+            actor=self.admin,
+            variant=self.dear_variant,
+            quantity=5,
+            reason=StockMovementReason.INITIAL,
+        )
+
+    def _slugs(self, **params: str) -> list[str]:
+        response = self.client.get(reverse("v1:inventory:public-product-list"), params)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        return [row["slug"] for row in response.data["data"]]
+
+    def test_range_spanning_two_variants_does_not_match(self) -> None:
+        """50,000 + 500,000 must not satisfy a 100,000–200,000 filter."""
+        self.assertNotIn("straddler", self._slugs(price_min="100000", price_max="200000"))
+
+    def test_range_containing_one_variant_matches(self) -> None:
+        self.assertIn("straddler", self._slugs(price_min="40000", price_max="60000"))
+        self.assertIn("straddler", self._slugs(price_min="450000", price_max="550000"))
+
+    def test_open_ended_bounds_still_match(self) -> None:
+        self.assertIn("straddler", self._slugs(price_min="450000"))
+        self.assertIn("straddler", self._slugs(price_max="60000"))
+
+    def test_price_and_stock_must_hold_on_the_same_variant(self) -> None:
+        """The cheap variant is out of stock; the in-stock one costs 500,000.
+
+        Asking for "in stock under 60,000" must not be satisfied by pairing the
+        cheap variant's price with the expensive variant's stock.
+        """
+        self.assertNotIn("straddler", self._slugs(price_max="60000", in_stock="true"))
+        self.assertIn("straddler", self._slugs(price_min="450000", in_stock="true"))

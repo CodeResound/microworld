@@ -67,7 +67,7 @@ def _protocol_headers(exc: Exception) -> dict[str, str]:
         headers["WWW-Authenticate"] = auth_header
     wait = getattr(exc, "wait", None)
     if wait:
-        headers["Retry-After"] = "%d" % wait
+        headers["Retry-After"] = f"{int(wait)}"
     return headers
 
 

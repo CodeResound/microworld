@@ -1,0 +1,25 @@
+"""URL routes for the orders app (mounted at /api/v1/orders/)."""
+
+from django.urls import path
+
+from orders import views
+
+app_name = "orders"
+
+urlpatterns = [
+    # Customer — cart & checkout
+    path("cart/", views.CartView.as_view(), name="cart"),
+    path("cart/items/", views.CartItemsView.as_view(), name="cart-items"),
+    path("cart/items/<uuid:pk>/", views.CartItemDetailView.as_view(), name="cart-item-detail"),
+    path("checkout/", views.CheckoutView.as_view(), name="checkout"),
+    # Customer — my orders
+    path("mine/", views.MyOrdersView.as_view(), name="my-orders"),
+    path("mine/<uuid:pk>/", views.MyOrderDetailView.as_view(), name="my-order-detail"),
+    path("mine/<uuid:pk>/cancel/", views.MyOrderCancelView.as_view(), name="my-order-cancel"),
+    path("mine/<uuid:pk>/return/", views.MyOrderReturnView.as_view(), name="my-order-return"),
+    # Staff — fulfilment
+    path("admin/", views.OrderAdminListView.as_view(), name="admin-list"),
+    path("admin/<uuid:pk>/", views.OrderAdminDetailView.as_view(), name="admin-detail"),
+    path("admin/<uuid:pk>/transition/", views.OrderTransitionView.as_view(), name="admin-transition"),
+    path("admin/<uuid:pk>/payments/", views.OrderPaymentsView.as_view(), name="admin-payments"),
+]

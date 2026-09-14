@@ -1,0 +1,56 @@
+"""Data models for the company app.
+
+See ``company/docs/DATA_CONTRACT.md``. One Company row (enforced in code —
+``services.get_or_create_company``), seven BusinessHour rows.
+"""
+
+from __future__ import annotations
+
+from core.models import BaseModel
+from django.db import models
+
+
+class Company(BaseModel):
+    """The one store profile row."""
+
+    name = models.CharField(max_length=150)
+    tagline = models.CharField(max_length=200, blank=True)
+    description = models.TextField(blank=True)
+    pan_number = models.CharField(max_length=20, blank=True)
+    contact_email = models.EmailField(blank=True)
+    support_email = models.EmailField(blank=True)
+    phone_primary = models.CharField(max_length=20, blank=True)
+    phone_secondary = models.CharField(max_length=20, blank=True)
+    address = models.CharField(max_length=255, blank=True)
+    latitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
+    longitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
+    logo_light = models.ImageField(upload_to="company/", null=True, blank=True)
+    logo_dark = models.ImageField(upload_to="company/", null=True, blank=True)
+    hero_image = models.ImageField(upload_to="company/", null=True, blank=True)
+    facebook_url = models.URLField(blank=True)
+    instagram_url = models.URLField(blank=True)
+    tiktok_url = models.URLField(blank=True)
+    traffic_note = models.CharField(max_length=255, blank=True)
+
+    def __str__(self) -> str:
+        return self.name
+
+
+class BusinessHour(BaseModel):
+    """One row per weekday (0=Monday … 6=Sunday), real times, unique day."""
+
+    weekday = models.PositiveSmallIntegerField(unique=True)
+    opens_at = models.TimeField(null=True, blank=True)
+    closes_at = models.TimeField(null=True, blank=True)
+    is_closed = models.BooleanField(default=False)
+
+    class Meta:
+        ordering = ["weekday"]
+        constraints = [
+            models.CheckConstraint(condition=models.Q(weekday__lte=6), name="chk_hour_weekday_range"),
+        ]
+
+    def __str__(self) -> str:
+        if self.is_closed:
+            return f"Day {self.weekday}: closed"
+        return f"Day {self.weekday}: {self.opens_at}–{self.closes_at}"

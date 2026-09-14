@@ -424,10 +424,11 @@ class AccountListCreateView(APIView):
     def get(self, request: Request) -> Response:
         if managed_tier_for(request.user) is None:
             # An authority that manages nobody is refused, not handed an empty
-            # page. `get_manageable_users` returns none() for a Staff, so
+            # page. `get_manageable_users` returns none() for such an actor, so
             # this used to answer 200 with `[]` — indistinguishable to a client
             # from "you may list accounts, there just are none", and the only
-            # endpoint in the app whose denial looked like a success.
+            # endpoint in the app whose denial looked like a success. Since the
+            # staff tier was removed this is the path every Admin takes.
             raise PermissionDenied("This authority may not manage accounts.")
         queryset = get_manageable_users(request.user)
         paginator = StandardPagination()

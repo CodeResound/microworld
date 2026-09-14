@@ -99,6 +99,7 @@ def _run_lifecycle_in_transaction(
     view_import_path: str = config.get("view_import_path", "")
     is_internal: bool = config.get("is_internal", False)
     is_dependency_root: bool = config.get("is_dependency_root", False)
+    requires_superadmin: bool = config.get("requires_superadmin", False)
     category_key: str | None = config.get("category_key")
     category_display_name: str = config.get("category_display_name", category_key or "")
     dependencies: list[dict] = config.get("dependencies", [])
@@ -143,6 +144,7 @@ def _run_lifecycle_in_transaction(
         risk_level=risk_level,
         is_internal=is_internal,
         is_dependency_root=is_dependency_root,
+        requires_superadmin=requires_superadmin,
         change_summary=change_summary,
         change_reason=change_reason,
         migration_reference=migration_reference,

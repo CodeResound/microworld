@@ -1,0 +1,267 @@
+# API Documentation — Orders
+
+**Owner app:** `orders`
+**Version:** 1.1.0
+**Status:** Active
+**Created:** 2026-08-18
+**Base prefix:** `/api/v1/orders/`
+**Auth:** Two surfaces. (1) **Customer cart/checkout/tracking** (`/cart/…`, `/checkout/`, `/mine/…`): Bearer customer access token via the customers app's `CustomerJWTAuthentication` — every query is ownership-scoped, so another customer's order or cart item is a 404, never a 403. (2) **Staff fulfilment** (`/admin/…`): Bearer staff access token AND `is_staff` — interim access pattern (`CLAUDE.md` §9). The two token kinds are disjoint: a staff token is rejected on the customer surface (wrong `token_kind`) and a customer token is rejected on the staff surface.
+**Throttle:** Project defaults (`AnonRateThrottle` 100/hour, `UserRateThrottle` 1000/hour) everywhere except checkout, which carries a scoped `orders_checkout` throttle at **20/minute** (§2.1) — it is the one customer endpoint that consumes stock.
+**Access level:** Mixed — customer-owned shopping surface, staff-only fulfilment surface. No public endpoints.
+
+---
+
+## Change History
+
+| Version | Date | Author | Summary |
+|---------|------|--------|---------|
+| 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial API docs for the orders rebuild — 15 endpoints: cart, checkout with stock/price guards, my-orders tracking with cancel/return, staff fulfilment queue with the status machine, delivery fee, staff placement, and payment facts |
+| 1.1.0 | 2026-08-18 | AI (Claude Opus 5) | Checkout: the cart is now row-locked for the whole placement, so a duplicate submission returns `ORDERS_CART_EMPTY` instead of placing a second order; new scoped `orders_checkout` throttle (20/minute) makes 429 reachable on this endpoint |
+
+---
+
+## Generic envelopes (referenced throughout)
+
+**Success:**
+```json
+{ "success": true, "message": "...", "data": { ... }, "meta": {} }
+```
+
+**Error:**
+```json
+{ "success": false, "error": { "code": "ERROR_CODE", "message": "...", "details": {} }, "meta": {} }
+```
+
+**Paginated success** (`data` is a bare array; only §3.1 "My orders" and §4.1 the admin queue paginate — every other endpoint returns a single object):
+```json
+{ "success": true, "message": "", "data": [ ... ], "meta": { "count": 100, "page": 1, "page_size": 20, "next": "…", "previous": null } }
+```
+
+**AI debugging notes (app-wide):**
+- All business logic lives in `services.py`; views only translate. Domain errors (`OrdersError` subclasses — `CartError`, `CheckoutError`, `TransitionError` in `orders/exceptions.py`) map onto the envelope in `views._domain_error`: `ORDERS_CHECKOUT_STOCK_INSUFFICIENT` and `ORDERS_CHECKOUT_PRICE_CHANGED` → HTTP **409**, every other `ORDERS_*` code → **400**. Serializer failures surface as the generic `VALIDATION_ERROR` (400) with per-field messages in `error.details`.
+- Missing records surface as the core generic `NOT_FOUND` (404). On the customer surface this includes records that exist but belong to a **different** customer — `selectors.get_own_order` and `selectors.get_cart_item` filter on the authenticated customer first, so "not mine" and "does not exist" are deliberately indistinguishable.
+- Placement (checkout §2.1 and staff placement §4.2) runs as **one transaction**: order-number allocation, snapshots, stock consumption, order + items + opening log row, activity event. Any failure — including a single out-of-stock line — rolls back the whole placement; no partial orders exist.
+- Stock never moves through this app's own code: placement calls `inventory.services.consume_stock_for_sale` per line and the `cancelled`/`returned` transitions call `restore_stock` — one inventory `StockMovement` ledger row per line, with the **order number** as `order_reference`. To trace an order in the stock ledger, search inventory movements by the order number.
+- Customer self-service placements log an `order_placed` activity event through `customers.services.log_activity` (staff placements do too — the event belongs to the customer). Staff actions (place, transition, fee, payment) additionally emit one central audit event via the audit app's `record_event`.
+- Customer-surface auth failures behave exactly as documented in `customers/docs/API.md`: `AUTHENTICATION_REQUIRED` (401 — no token), `AUTHENTICATION_FAILED` (401 — bad/expired token, revoked session, wrong token kind, blocked account), and staff-surface failures add `PERMISSION_DENIED` (403 — authenticated but not `is_staff`).
+- User-entered text (`customer_note`, transition/fee `note`, payment `reference`, staff-entered address fields) is Unicode-normalized on write (§39.2) in the serializers' `validate_<field>()` hooks. The `reason` body field on §3.3/§3.4 goes through `ReasonSerializer` on the same terms.
+
+---
+
+## The order model (applies to §2–§4)
+
+### Status machine
+
+`Order.status` moves only along the whitelist in `constants.STATUS_MACHINE` — any other edge is rejected with `ORDERS_ORDER_TRANSITION_INVALID`. Each edge names who may drive it: a **customer** edge may be driven by the owning customer *or* staff; a **staff** edge is staff-only (a customer attempting it gets `ORDERS_ORDER_TRANSITION_FORBIDDEN`). Placement itself creates the order at `pending` (the opening timeline row has an empty `from_status`).
+
+| From | To | Who may drive it | Side effects on entry |
+|------|----|------------------|-----------------------|
+| `pending` | `confirmed` | staff only | — |
+| `pending` | `cancelled` | customer or staff | stock restored; `closed_at` set; `payment_status` re-derived |
+| `confirmed` | `processing` | staff only | — |
+| `confirmed` | `cancelled` | customer or staff | stock restored; `closed_at` set; `payment_status` re-derived |
+| `processing` | `shipped` | staff only | — |
+| `processing` | `cancelled` | staff only | stock restored; `closed_at` set; `payment_status` re-derived |
+| `shipped` | `delivered` | staff only | `delivered_at` set |
+| `delivered` | `return_requested` | customer or staff | — |
+| `return_requested` | `returned` | staff only | stock restored; `closed_at` set; `payment_status` re-derived |
+
+Every transition writes one append-only `OrderStatusLog` row (`DATA_CONTRACT.md §5`) — the customer's tracking timeline. The transition runs under `select_for_update` on the order row, so concurrent transitions serialize. Stock restoration on `cancelled`/`returned` emits one `restore_stock` ledger row per order line, referenced by the order number.
+
+### Money
+
+- Displayed prices are **VAT-inclusive** (Nepali retail convention). `subtotal` is the sum of snapshot line totals; `vat_amount` is the extracted **13/113 share** of `subtotal` (`VAT_RATE` 0.13, `ROUND_HALF_UP` to 2 places) — an informational invoice line, **not** tax accounting (`DATA_CONTRACT.md` Deliberate Deviations).
+- `grand_total = subtotal + delivery_fee`. The fee starts at 0 and is staff-settable only while `pending`/`confirmed` (§4.4); everything else is frozen at placement.
+- `payment_status` is **derived, never client-set**, recomputed after every payment record, fee change, and stock-restoring transition (`services._derive_payment_status`): net payment sum ≤ 0 with at least one prior positive payment on a `cancelled`/`returned` order → `refunded`; net ≤ 0 otherwise → `unpaid`; net < `grand_total` → `partial`; else `paid`.
+
+### Order number
+
+`MW-<year>-<6-digit sequence>` (e.g. `MW-2026-000042`) — allocated at placement from the per-year `OrderCounter` under a `select_for_update` row lock, so concurrent placements never collide (`DATA_CONTRACT.md §7`). It is the human-readable handle and the `order_reference` on every inventory stock-ledger row this order causes.
+
+### BS date twins (§39.4)
+
+Placement and delivery times are user-facing, so they carry Bikram Sambat twins: `placed_at`/`placed_at_bs` (placement = `created_at`), `delivered_at`/`delivered_at_bs`, and each timeline row's `created_at`/`created_at_bs`. The BS object is `{ "year": 2083, "month": 5, "day": 2, "month_name": "Bhadra", "display": "2083 Bhadra 2" }`; the `_bs` twin is `null` when the Gregorian value is null.
+
+---
+
+## 1. Cart (customer)
+
+### 1.1 View cart — `GET /api/v1/orders/cart/`
+
+**Policy key(s):** `orders.cart.read` (risk: low)
+**Response:** `data` = `{ "items": [ …CartItem… ], "total": "250000.00" }`. Each CartItem: `id`, `variant`, `product_name`, `product_slug`, `sku`, `variant_suffix`, `unit_price`, `quantity`, `line_total`, `is_available` — prices are **live** (nothing is locked in a cart; they lock at placement, `DATA_CONTRACT.md §2`). `is_available` is true only when the variant is active, its product `published`, and cached stock covers the quantity.
+**Error codes:** none beyond the global auth failures. A customer who has never carted gets `{ "items": [], "total": "0" }` — the cart row itself is created lazily on first add.
+**Business rules:** `total` is the live sum of `unit_price × quantity` over **all** lines, including ones currently flagged `is_available: false` — the client should surface unavailable lines before checkout, which will refuse them.
+**Query access pattern:** `selectors.get_cart_with_items` — `prefetch_related` through variant → product → brand so the whole cart serializes without N+1.
+
+### 1.2 Add item — `POST /api/v1/orders/cart/items/`
+
+**Policy key(s):** `orders.cart_item.create` (risk: low)
+**Request:** `{ "variant": "<variant uuid>", "quantity": 2 }`
+**Response:** 201, the CartItem row (§1.1 shape).
+**Validation rules:** quantity 1–20 (`CART_ITEM_MAX_QUANTITY`); the variant must be active on a `published` product.
+**Error codes:** `ORDERS_CART_ITEM_UNAVAILABLE` (400 — variant inactive or product not published); `ORDERS_CART_QUANTITY_INVALID` (400 — outside 1–20); `VALIDATION_ERROR` (400); `NOT_FOUND` (404 — no such variant); global auth failures.
+**Business rules:** unique `(cart, variant)` — POSTing a variant already in the cart **sets** its quantity to the sent value (idempotent set, not an increment). Creates the customer's cart row if this is their first add. Returns 201 in both the created and the quantity-set case.
+
+### 1.3 Update quantity — `PATCH /api/v1/orders/cart/items/<pk>/`
+
+**Policy key(s):** `orders.cart_item.update` (risk: low)
+**Request:** `{ "quantity": 3 }`
+**Response:** the updated CartItem row.
+**Error codes:** `ORDERS_CART_QUANTITY_INVALID` (400); `VALIDATION_ERROR` (400); `NOT_FOUND` (404 — unknown id **or another customer's cart line**); global auth failures.
+**Business rules:** quantity only — the variant of a line never changes (remove and re-add). Availability is *not* re-checked here; a line that went unorderable simply renders `is_available: false` and blocks at checkout.
+
+### 1.4 Remove item — `DELETE /api/v1/orders/cart/items/<pk>/`
+
+**Policy key(s):** `orders.cart_item.delete` (risk: low)
+**Response:** `{ "success": true, "message": "Removed." }`
+**Error codes:** `NOT_FOUND` (404); global auth failures.
+**Business rules:** hard delete — cart lines are disposable staging rows (`DATA_CONTRACT.md §2`).
+
+---
+
+## 2. Checkout (customer)
+
+### 2.1 Checkout — `POST /api/v1/orders/checkout/`
+
+**Policy key(s):** `orders.order.checkout` (risk: high)
+**Throttle:** `orders_checkout` — 20/minute, scoped per authenticated customer. Exceeding it returns `RATE_LIMIT_EXCEEDED` (429) with `Retry-After`.
+**Request:** `{ "address": "<address uuid>", "customer_note": "Ring the bell", "expected_total": "250000.00" }` — `address` (an id from the customer's own address book, `customers.address.list`) required; `customer_note` (≤ 500, normalized) and `expected_total` optional.
+**Response:** 201, `data` = the full customer OrderDetail (§3.2 shape) at `status: "pending"`, message `"Order MW-2026-000042 placed."`.
+**Validation rules:** the cart must be non-empty; the address must belong to the caller; every line's variant must still be active on a published product.
+**Error codes:** `ORDERS_CART_EMPTY` (400); `ORDERS_CHECKOUT_ADDRESS_INVALID` (400 — address not in the caller's book, or not a valid choice); `ORDERS_CART_ITEM_UNAVAILABLE` (400 — a line's variant left the catalogue; `details.sku` names it); `ORDERS_CHECKOUT_STOCK_INSUFFICIENT` (**409** — oversell; `details.sku` names the losing line); `ORDERS_CHECKOUT_PRICE_CHANGED` (**409** — see below; `details.current_total` carries the live total); `VALIDATION_ERROR` (400); global auth failures.
+**Business rules:**
+- **The `expected_total` price-drift guard:** the client sends the cart total it last showed the shopper. If any live price drifted so the totals no longer match (compared at 2 decimal places), placement is refused with 409 `ORDERS_CHECKOUT_PRICE_CHANGED` and the current total in `details.current_total` — the client re-renders the cart and the shopper re-confirms. Omitting `expected_total` skips the guard.
+- One transaction: allocate the order number (row-locked counter) → snapshot prices and the chosen address into the order (`shipping_address` JSON; `billing_address` stays null = same as shipping) → consume stock per line via `inventory.services.consume_stock_for_sale` with the order number as ledger reference (lines processed in stable variant-id order to prevent deadlock between concurrent placements; **any** insufficient line aborts everything, 409) → create order items + the opening timeline row (`"" → pending`, actor customer) → log the `order_placed` activity event → **clear the cart**.
+- **Duplicate submissions are refused, not duplicated.** The cart row is held under `SELECT … FOR UPDATE` for the whole placement, so two concurrent checkouts of the same cart serialize: the first places the order, the second wakes to an emptied cart and gets 400 `ORDERS_CART_EMPTY`. A client that double-submits therefore sees one `201` and one `400`, never two orders. Clients should still disable the button on submit — the guarantee here is correctness, not a substitute for UI state.
+- Channel is `online`; `placed_by` stays null. VAT, totals, and the order number behave per "The order model" above.
+**Query access pattern:** the response re-reads through `selectors.get_own_order` (order + items + timeline + payments prefetched).
+**AI debugging notes:** address resolution happens in the view via `customers.selectors.get_address` (ownership-scoped) *and* is re-checked in the service — a `ORDERS_CHECKOUT_ADDRESS_INVALID` from the service means a caller bypassed the view path.
+
+---
+
+## 3. My Orders (customer)
+
+### 3.1 List — `GET /api/v1/orders/mine/`
+
+**Policy key(s):** `orders.order.list_own` (risk: low)
+**Access:** customer. **Paginated.**
+**Response:** paginated `data` = OrderRow rows, newest first: `id`, `order_number`, `status`, `payment_status`, `grand_total`, `item_count`, `placed_at`, `placed_at_bs`.
+**Error codes:** none beyond the global auth failures.
+**Query access pattern:** `selectors.get_own_orders` — the caller's rows off `idx_order_customer_time`, items prefetched for `item_count`.
+
+### 3.2 Detail — `GET /api/v1/orders/mine/<pk>/`
+
+**Policy key(s):** `orders.order.read_own` (risk: low)
+**Response:** `data` = OrderDetail: every §3.1 field plus `channel`, `shipping_address` (the placement snapshot), `billing_address` (null = same as shipping), `subtotal`, `vat_amount`, `delivery_fee`, `customer_note`, `delivered_at`, `delivered_at_bs`, `items` (frozen OrderItem snapshots — `DATA_CONTRACT.md §4`), `timeline` (the status log, oldest first: `from_status`, `to_status`, `actor_type`, `actor_label`, `note`, `created_at`, `created_at_bs`), and `amount_paid` (the net sum of payment facts, as a decimal string). **Never** `staff_note`, individual payment records, or `placed_by` — those are staff-only internals.
+**Error codes:** `NOT_FOUND` (404 — unknown id or another customer's order); global auth failures.
+**Query access pattern:** `selectors.get_own_order` — `_order_base`: customer `select_related`; items, status logs, and payments prefetched.
+
+### 3.3 Cancel — `POST /api/v1/orders/mine/<pk>/cancel/`
+
+**Policy key(s):** `orders.order.cancel` (risk: medium)
+**Request:** `{ "reason": "Ordered by mistake" }` — optional, max 255 (over-length is rejected with `VALIDATION_ERROR`, not truncated). The reason lands in the timeline row's customer-visible `note`.
+**Response:** the updated OrderDetail (§3.2) with `status: "cancelled"`.
+**Error codes:** `ORDERS_ORDER_TRANSITION_INVALID` (400 — the order is not in a state with a `cancelled` edge, e.g. already `shipped`); `ORDERS_ORDER_TRANSITION_FORBIDDEN` (400 — the order is `processing`, where cancellation is staff-only); `NOT_FOUND` (404); global auth failures.
+**Business rules:** drives the same status machine as §4.5 with `actor_type: "customer"` — so it succeeds only while `pending`/`confirmed`. Entry into `cancelled` restores every line's stock (ledger reference = order number), sets `closed_at`, and re-derives `payment_status` (→ `refunded` once a refund fact brings the net to ≤ 0, § "Money"). After `processing` starts, cancellation is a staff conversation.
+**AI debugging notes:** `reason` is deserialized by `ReasonSerializer` — omitted means empty string, over-length returns `VALIDATION_ERROR` (400) with `reason` in `error.details`, and the value is Unicode-normalized (§39.2) before it reaches the timeline.
+
+### 3.4 Request return — `POST /api/v1/orders/mine/<pk>/return/`
+
+**Policy key(s):** `orders.order.request_return` (risk: medium)
+**Request:** `{ "reason": "Dead pixels" }` — optional, max 255 (over-length is rejected, not truncated).
+**Response:** the updated OrderDetail (§3.2) with `status: "return_requested"`.
+**Error codes:** `ORDERS_ORDER_TRANSITION_INVALID` (400 — the order is not `delivered`); `NOT_FOUND` (404); global auth failures.
+**Business rules:** only a `delivered` order can enter `return_requested`; nothing moves yet — stock restores and `payment_status` flips to `refunded` only when staff complete the return (§4.5, `returned` + a negative payment fact §4.6). The whole order returns; per-item returns do not exist.
+
+---
+
+## 4. Fulfilment (staff)
+
+All §4 endpoints require a **staff** Bearer token (`is_staff` — interim §9 gate). Auth failures: `AUTHENTICATION_REQUIRED` (401), `AUTHENTICATION_FAILED` (401), `PERMISSION_DENIED` (403).
+
+### 4.1 Order queue — `GET /api/v1/orders/admin/`
+
+**Policy key(s):** `orders.order.list` (risk: medium)
+**Access:** staff. **Paginated.**
+**Request:** `?status=<OrderStatus>` (the queue's tabs), `?payment_status=<PaymentStatus>` (the payment badge filter) — both validated against their enums, invalid values are a `VALIDATION_ERROR`; `?q=<term>` — case-insensitive substring over order number, customer email, or customer name; standard `?page=`/`?page_size=`.
+**Response:** paginated `data` = OrderAdminRow rows, newest first: every §3.1 field plus `customer` (UUID), `customer_email`, `customer_name`, `channel`.
+**Error codes:** `VALIDATION_ERROR` (400 — bad `status`/`payment_status` value); auth codes.
+**Query access pattern:** `selectors.list_orders_admin` — status/payment filters ride `idx_order_status_time`; search is `icontains` OR across `order_number`, `customer__email`, `customer__name` (the name leg rides the customers app's trigram index, §39.6).
+
+### 4.2 Place order for customer — `POST /api/v1/orders/admin/`
+
+**Policy key(s):** `orders.order.place` (risk: high)
+**Request:**
+```json
+{
+  "customer": "<customer uuid>",
+  "channel": "phone",
+  "items": [ { "variant": "<uuid>", "quantity": 1 } ],
+  "shipping_address": { "label": "", "recipient_name": "Sita Sharma", "phone": "98XXXXXXXX", "street": "Baluwatar-4", "city": "Kathmandu", "district": "Kathmandu", "landmark": "" },
+  "customer_note": "Called at 14:00"
+}
+```
+`channel` must be `phone` or `walk_in` (`online` is reserved for checkout); `items` non-empty; `shipping_address` is an **inline** snapshot-shaped address (staff type what the caller dictates — the customer's saved book is not consulted); `label`/`landmark`/`customer_note` optional; all text normalized.
+**Response:** 201, `data` = the full OrderAdminDetail (§4.3) at `status: "pending"`, message `"Order MW-2026-000043 placed."`.
+**Validation rules:** per line: quantity 1–20, variant active on a published product.
+**Error codes:** `ORDERS_PLACE_ITEMS_INVALID` (400 — empty items list, or a variant id that does not exist; `details.variant` names it); `ORDERS_CART_QUANTITY_INVALID` (400); `ORDERS_CART_ITEM_UNAVAILABLE` (400 — `details.sku`); `ORDERS_CHECKOUT_STOCK_INSUFFICIENT` (**409** — `details.sku`); `VALIDATION_ERROR` (400); `NOT_FOUND` (404 — unknown customer); auth codes.
+**Business rules:** the same one-transaction placement core as checkout (§2.1) — order number, snapshots, per-line stock consumption, opening timeline row (actor staff), and the customer's `order_placed` activity event — plus: `placed_by` records the staff actor, the opening log's `actor_type` is `staff`, no cart is involved, no `expected_total` guard exists (staff quote live prices), and one central audit event (`order_placed_by_staff`) is emitted.
+
+### 4.3 Order detail — `GET /api/v1/orders/admin/<pk>/`
+
+**Policy key(s):** `orders.order.read` (risk: medium)
+**Response:** `data` = OrderAdminDetail: every customer OrderDetail field (§3.2, including `amount_paid`) plus `customer` (UUID), `customer_email`, `customer_name`, `staff_note`, `placed_by_username` (null for online orders), and `payments` — the full append-only PaymentRecord list: `id`, `amount`, `method`, `reference`, `recorded_by_username`, `created_at`.
+**Error codes:** `NOT_FOUND` (404); auth codes.
+**Query access pattern:** `selectors.get_order_admin` — `_order_base` plus `placed_by` `select_related`.
+
+### 4.4 Set delivery fee — `PATCH /api/v1/orders/admin/<pk>/`
+
+**Policy key(s):** `orders.order.set_fee` (risk: medium)
+**Request:** `{ "delivery_fee": "300.00", "note": "Outside ring road" }` — fee ≥ 0 required; `note` (≤ 255, normalized) optional.
+**Response:** the updated OrderAdminDetail (§4.3) with the recomputed `grand_total`.
+**Error codes:** `ORDERS_ORDER_FEE_LOCKED` (400 — the order has left `pending`/`confirmed`); `VALIDATION_ERROR` (400 — negative or malformed fee); `NOT_FOUND` (404); auth codes.
+**Business rules:** settable (and re-settable) only while `pending`/`confirmed` — the fee locks once processing starts. Recomputes `grand_total = subtotal + delivery_fee` and **re-derives `payment_status`** (a fee change can flip `paid` ↔ `partial`). Writes a customer-visible timeline row (same from/to status, note defaults to `"Delivery fee set to <amount>."`) and emits an `order_fee_set` audit event. There is no delivery-fee zone table — the amount is staff judgment (V1, `concepts/orders.txt`).
+
+### 4.5 Transition — `POST /api/v1/orders/admin/<pk>/transition/`
+
+**Policy key(s):** `orders.order.transition` (risk: high)
+**Request:** `{ "to_status": "confirmed", "note": "" }` — `to_status` required (validated against the machine, not the serializer); `note` (≤ 255, normalized) optional, lands in the customer-visible timeline.
+**Response:** the updated OrderAdminDetail (§4.3).
+**Error codes:** `ORDERS_ORDER_TRANSITION_INVALID` (400 — the edge is not in the whitelist from the order's current status, including unknown `to_status` values); `VALIDATION_ERROR` (400 — missing `to_status`); `NOT_FOUND` (404); auth codes.
+**Business rules:** drives every staff edge of the status machine (§ "Status machine") — confirm, process, ship, deliver, cancel, and completing a return (`return_requested → returned`). Staff may also drive the customer edges (cancel while cancellable, `delivered → return_requested` on a phone request). Side effects per the machine table: `delivered` stamps `delivered_at`; `cancelled`/`returned` restore stock line-by-line (ledger reference = order number), stamp `closed_at`, and re-derive `payment_status`. Every transition writes one timeline row and one `order_transitioned` audit event (the note as reason). `ORDERS_ORDER_TRANSITION_FORBIDDEN` cannot occur on this endpoint (the actor is always staff); it belongs to §3.3/§3.4.
+**AI debugging notes:** the order row is `select_for_update`-locked and its status re-read inside the transaction — a stale queue screen posting an already-applied transition gets `ORDERS_ORDER_TRANSITION_INVALID`, not a double apply.
+
+### 4.6 Record payment — `POST /api/v1/orders/admin/<pk>/payments/`
+
+**Policy key(s):** `orders.payment_record.create` (risk: high)
+**Request:** `{ "amount": "100000.00", "method": "bank_transfer", "reference": "NIC-dep-7781" }` — `amount` (≠ 0; **negative records a refund**) and `method` (`cash` | `bank_transfer` | `cod` | `other`) required; `reference` (≤ 100, normalized) optional.
+**Response:** 201, `data` = the created PaymentRecord (§4.3 `payments` shape).
+**Error codes:** `ORDERS_PAYMENT_AMOUNT_INVALID` (400 — zero amount); `VALIDATION_ERROR` (400); `NOT_FOUND` (404); auth codes.
+**Business rules:** append-only facts — there is no update or delete; a mistake is corrected by a compensating record (`DATA_CONTRACT.md §6`). Partial payments accumulate: `payment_status` re-derives from the net sum after every record (§ "Money"), so two half payments read `partial` then `paid`, and a full negative refund on a cancelled/returned order reads `refunded`. No gateway, no webhooks, no idempotency key — a human types what happened. Emits a `payment_recorded` audit event (the reference in metadata). Any order status accepts payment facts (COD is recorded after delivery).
+
+---
+
+## Error code reference
+
+All `ORDERS_*` codes are defined in `orders/constants.py` (`ErrorCode`). Domain errors map to HTTP status in `views._domain_error`: `ORDERS_CHECKOUT_STOCK_INSUFFICIENT` and `ORDERS_CHECKOUT_PRICE_CHANGED` → **409 Conflict** (the request was well-formed; the world changed underneath it), everything else → 400. Generic codes come from `core/constants.py` via serializer validation and the global exception handler.
+
+| Code | HTTP | Notes |
+|---|---|---|
+| `ORDERS_CART_ITEM_UNAVAILABLE` | 400 | Variant inactive or product unpublished — on cart add, at checkout, or on staff placement (`details.sku` at placement) |
+| `ORDERS_CART_QUANTITY_INVALID` | 400 | Quantity outside 1–20 (cart add/update, staff placement lines) |
+| `ORDERS_CART_EMPTY` | 400 | Checkout with an empty cart |
+| `ORDERS_CHECKOUT_ADDRESS_INVALID` | 400 | Address id not in the caller's own address book |
+| `ORDERS_CHECKOUT_STOCK_INSUFFICIENT` | 409 | A line lost the stock race — whole placement rolled back; `details.sku` names the line |
+| `ORDERS_CHECKOUT_PRICE_CHANGED` | 409 | Live total ≠ `expected_total` — `details.current_total` carries the live total for re-confirmation |
+| `ORDERS_ORDER_TRANSITION_INVALID` | 400 | The requested edge is not in the status-machine whitelist from the current status |
+| `ORDERS_ORDER_TRANSITION_FORBIDDEN` | 400 | A customer attempted a staff-only edge (e.g. cancelling a `processing` order) |
+| `ORDERS_ORDER_FEE_LOCKED` | 400 | Delivery fee change after the order left `pending`/`confirmed` |
+| `ORDERS_PAYMENT_AMOUNT_INVALID` | 400 | Payment fact with amount 0 |
+| `ORDERS_PLACE_ITEMS_INVALID` | 400 | Staff placement with no items, or a nonexistent variant id (`details.variant`) |
+| `VALIDATION_ERROR` | 400 | Serializer/param validation failure; per-field messages in `error.details` |
+| `AUTHENTICATION_REQUIRED` | 401 | No token on an authenticated endpoint |
+| `AUTHENTICATION_FAILED` | 401 | Bad/expired token, revoked session, wrong token kind, blocked account |
+| `PERMISSION_DENIED` | 403 | Authenticated but not `is_staff` on a fulfilment endpoint |
+| `NOT_FOUND` | 404 | Unknown record — including another customer's order or cart line |
+| `RATE_LIMIT_EXCEEDED` | 429 | Project default throttle tripped; carries `Retry-After` |

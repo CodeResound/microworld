@@ -58,7 +58,6 @@ class TestRecordAndImmutability(TestCase):
 class TestAuditReadEndpoints(APITestCase):
     def setUp(self) -> None:
         self.admin = make("adminx", AuthorityType.ADMIN)
-        self.lead = make("leadmgr", AuthorityType.STAFF)
         audit_services.record_event(
             app_label="authenticate", action="login_success", entity_type="authenticate.user", actor_label="a"
         )
@@ -67,11 +66,6 @@ class TestAuditReadEndpoints(APITestCase):
     def test_requires_auth(self) -> None:
         resp = self.client.get(reverse("v1:audit:event-list"))
         self.assertEqual(resp.status_code, status.HTTP_401_UNAUTHORIZED)
-
-    def test_staff_forbidden(self) -> None:
-        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token_for(self.lead)}")
-        resp = self.client.get(reverse("v1:audit:event-list"))
-        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
 
     def test_admin_lists_paginated(self) -> None:
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token_for(self.admin)}")
@@ -235,7 +229,6 @@ class TestOrdering(APITestCase):
 class TestFacetsEndpoint(APITestCase):
     def setUp(self) -> None:
         self.admin = make("adminfacet", AuthorityType.ADMIN)
-        self.lead = make("leadfacet", AuthorityType.STAFF)
         audit_services.record_event(app_label="leads", action="lead_created", entity_type="lead")
         audit_services.record_event(app_label="offers", action="offer_issued", entity_type="offer")
         audit_services.record_event(app_label="leads", action="lead_created", entity_type="lead")
@@ -243,11 +236,6 @@ class TestFacetsEndpoint(APITestCase):
     def test_requires_auth(self) -> None:
         resp = self.client.get(reverse("v1:audit:event-facets"))
         self.assertEqual(resp.status_code, status.HTTP_401_UNAUTHORIZED)
-
-    def test_staff_forbidden(self) -> None:
-        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token_for(self.lead)}")
-        resp = self.client.get(reverse("v1:audit:event-facets"))
-        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
 
     def test_returns_distinct_observed_values_and_the_full_actor_enum(self) -> None:
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token_for(self.admin)}")
@@ -293,11 +281,11 @@ class TestEntityTimelineSelector(TestCase):
 
 class TestAuthenticateEmitsToAudit(APITestCase):
     def test_login_creates_central_audit_event(self) -> None:
-        make("leadmgr", AuthorityType.STAFF)
+        make("storeadmin", AuthorityType.ADMIN)
         before = AuditEvent.objects.filter(app_label="authenticate").count()
         resp = self.client.post(
             reverse("v1:auth:login"),
-            {"username": "leadmgr", "password": STRONG_PW, "device_id": "d1"},
+            {"username": "storeadmin", "password": STRONG_PW, "device_id": "d1"},
             format="json",
         )
         self.assertEqual(resp.status_code, status.HTTP_200_OK)

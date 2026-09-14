@@ -4,14 +4,25 @@ from django.db import models
 
 
 class AuthorityType(models.TextChoices):
+    """The two operational authorities.
+
+    A ``staff`` tier existed until 2026-08-18 and was removed: the owner holds
+    ``superadmin`` and everyone who works in the store holds ``admin``, each with
+    their own login. Admin does everything except manage accounts, delete
+    structural catalogue records, and trigger a database backup — see
+    ``docs/SECURITY.md``. Nothing here grades a *person's* seniority; it grades
+    what the account may reach.
+    """
+
     SUPERADMIN = "superadmin", "Superadmin"
     ADMIN = "admin", "Admin"
-    STAFF = "staff", "Staff"
 
 
 class ProvisionedVia(models.TextChoices):
     BOOTSTRAP_COMMAND = "bootstrap_command", "Bootstrap Command"
     SUPERADMIN_CREATED = "superadmin_created", "Created by Superadmin"
+    # Nothing writes ADMIN_CREATED since the staff tier was removed (an admin
+    # manages no one). Retained so historical rows stay decodable.
     ADMIN_CREATED = "admin_created", "Created by Admin"
 
 

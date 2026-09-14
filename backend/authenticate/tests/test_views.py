@@ -13,11 +13,11 @@ STRONG_PW = "Str0ng-Passphrase-17"
 NEW_PW = "An0ther-Str0ng-Phrase-42"
 
 
-def make_user(username: str = "leadmgr", password: str = STRONG_PW, must_change: bool = False) -> object:
+def make_user(username: str = "storeadmin", password: str = STRONG_PW, must_change: bool = False) -> object:
     return services.create_account(
         username=username,
         password=password,
-        authority_type=AuthorityType.STAFF,
+        authority_type=AuthorityType.ADMIN,
         provisioned_via="admin_created",
         must_change_password=must_change,
         display_name="Staff",
@@ -30,7 +30,7 @@ class TestLoginEndpoint(APITestCase):
         self.user = make_user()
 
     def _login(self, **overrides: object) -> object:
-        payload = {"username": "leadmgr", "password": STRONG_PW, "device_id": "dev-a"}
+        payload = {"username": "storeadmin", "password": STRONG_PW, "device_id": "dev-a"}
         payload.update(overrides)
         return self.client.post(self.url, payload, format="json")
 
@@ -40,7 +40,7 @@ class TestLoginEndpoint(APITestCase):
         self.assertTrue(resp.data["success"])
         self.assertIn("access", resp.data["data"])
         self.assertIn("refresh", resp.data["data"])  # body mode in dev/testing
-        self.assertEqual(resp.data["data"]["user"]["username"], "leadmgr")
+        self.assertEqual(resp.data["data"]["user"]["username"], "storeadmin")
         self.assertIn("meta", resp.data)
 
     def test_wrong_password_is_uniform_401(self) -> None:
@@ -55,7 +55,7 @@ class TestLoginEndpoint(APITestCase):
         self.assertEqual(resp.data["error"]["code"], ErrorCode.CREDENTIALS_INVALID)
 
     def test_missing_device_id_is_validation_error(self) -> None:
-        resp = self.client.post(self.url, {"username": "leadmgr", "password": STRONG_PW}, format="json")
+        resp = self.client.post(self.url, {"username": "storeadmin", "password": STRONG_PW}, format="json")
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(resp.data["error"]["code"], "VALIDATION_ERROR")
 
@@ -83,7 +83,7 @@ class TestForcedPasswordChange(APITestCase):
     def test_login_reports_must_change(self) -> None:
         resp = self.client.post(
             reverse("v1:auth:login"),
-            {"username": "leadmgr", "password": STRONG_PW, "device_id": "dev-a"},
+            {"username": "storeadmin", "password": STRONG_PW, "device_id": "dev-a"},
             format="json",
         )
         self.assertTrue(resp.data["data"]["must_change_password"])
@@ -91,7 +91,7 @@ class TestForcedPasswordChange(APITestCase):
     def test_change_clears_flag_and_revokes_sessions(self) -> None:
         login = self.client.post(
             reverse("v1:auth:login"),
-            {"username": "leadmgr", "password": STRONG_PW, "device_id": "dev-a"},
+            {"username": "storeadmin", "password": STRONG_PW, "device_id": "dev-a"},
             format="json",
         )
         access = login.data["data"]["access"]
@@ -109,7 +109,7 @@ class TestForcedPasswordChange(APITestCase):
     def test_weak_new_password_rejected(self) -> None:
         login = self.client.post(
             reverse("v1:auth:login"),
-            {"username": "leadmgr", "password": STRONG_PW, "device_id": "dev-a"},
+            {"username": "storeadmin", "password": STRONG_PW, "device_id": "dev-a"},
             format="json",
         )
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {login.data['data']['access']}")
@@ -124,7 +124,7 @@ class TestForcedPasswordChange(APITestCase):
     def test_wrong_current_password_rejected(self) -> None:
         login = self.client.post(
             reverse("v1:auth:login"),
-            {"username": "leadmgr", "password": STRONG_PW, "device_id": "dev-a"},
+            {"username": "storeadmin", "password": STRONG_PW, "device_id": "dev-a"},
             format="json",
         )
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {login.data['data']['access']}")
@@ -153,7 +153,7 @@ class TestSessionLifecycleEndpoints(APITestCase):
         make_user()
         self.login = self.client.post(
             reverse("v1:auth:login"),
-            {"username": "leadmgr", "password": STRONG_PW, "device_id": "dev-a"},
+            {"username": "storeadmin", "password": STRONG_PW, "device_id": "dev-a"},
             format="json",
         )
         self.access = self.login.data["data"]["access"]
@@ -166,7 +166,7 @@ class TestSessionLifecycleEndpoints(APITestCase):
         self._auth()
         resp = self.client.get(reverse("v1:auth:me"))
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
-        self.assertEqual(resp.data["data"]["username"], "leadmgr")
+        self.assertEqual(resp.data["data"]["username"], "storeadmin")
         self.assertFalse(resp.data["data"]["must_change_password"])
 
     def test_refresh_rotates(self) -> None:

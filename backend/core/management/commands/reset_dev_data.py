@@ -83,8 +83,7 @@ class Command(BaseCommand):
         environment = os.environ.get("ENVIRONMENT", "development")
         if environment != "development":
             raise CommandError(
-                f"Refusing to run: ENVIRONMENT={environment!r}. "
-                "reset_dev_data only runs when ENVIRONMENT=development."
+                f"Refusing to run: ENVIRONMENT={environment!r}. reset_dev_data only runs when ENVIRONMENT=development."
             )
 
         dry_run = options["dry_run"]

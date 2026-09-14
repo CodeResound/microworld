@@ -1,0 +1,165 @@
+"""Data models for the orders app.
+
+See ``orders/docs/DATA_CONTRACT.md`` for the authoritative contract. Orders
+snapshot everything volatile (prices, address, variant identity) at placement;
+stock moves only through the inventory app's services; payment facts are
+append-only and ``payment_status`` derives from them.
+"""
+
+from __future__ import annotations
+
+from core.models import BaseModel
+from django.conf import settings
+from django.db import models
+
+from orders.constants import (
+    LogActorType,
+    OrderChannel,
+    OrderStatus,
+    PaymentMethod,
+    PaymentStatus,
+)
+
+
+class Cart(BaseModel):
+    """The one open pre-order staging area per customer."""
+
+    customer = models.OneToOneField("customers.Customer", on_delete=models.CASCADE, related_name="cart")
+
+    def __str__(self) -> str:
+        return f"Cart of {self.customer.email}"
+
+
+class CartItem(BaseModel):
+    """One variant in the cart. Prices are not locked here — they lock at placement."""
+
+    cart = models.ForeignKey(Cart, on_delete=models.CASCADE, related_name="items")
+    variant = models.ForeignKey("inventory.ProductVariant", on_delete=models.CASCADE, related_name="+")
+    quantity = models.PositiveSmallIntegerField()
+
+    class Meta:
+        ordering = ["created_at"]
+        constraints = [
+            models.UniqueConstraint(fields=["cart", "variant"], name="uniq_cart_variant"),
+            models.CheckConstraint(condition=models.Q(quantity__gte=1), name="chk_cartitem_quantity_min"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.variant.sku} × {self.quantity}"
+
+
+class Order(BaseModel):
+    """The order of record; totals and addresses frozen at placement."""
+
+    order_number = models.CharField(max_length=20, unique=True)
+    customer = models.ForeignKey("customers.Customer", on_delete=models.PROTECT, related_name="orders")
+    status = models.CharField(max_length=20, choices=OrderStatus.choices, default=OrderStatus.PENDING)
+    payment_status = models.CharField(max_length=10, choices=PaymentStatus.choices, default=PaymentStatus.UNPAID)
+    channel = models.CharField(max_length=10, choices=OrderChannel.choices, default=OrderChannel.ONLINE)
+    shipping_address = models.JSONField()
+    billing_address = models.JSONField(null=True, blank=True)
+    subtotal = models.DecimalField(max_digits=12, decimal_places=2)
+    vat_amount = models.DecimalField(max_digits=12, decimal_places=2)
+    delivery_fee = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    grand_total = models.DecimalField(max_digits=12, decimal_places=2)
+    customer_note = models.CharField(max_length=500, blank=True)
+    # Internal; never serialized to customers.
+    staff_note = models.CharField(max_length=500, blank=True)
+    placed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="placed_orders",
+    )
+    delivered_at = models.DateTimeField(null=True, blank=True)
+    closed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [
+            # Admin queue tabs (status), newest first.
+            models.Index(fields=["status", "created_at"], name="idx_order_status_time"),
+            # "My orders", newest first.
+            models.Index(fields=["customer", "created_at"], name="idx_order_customer_time"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.order_number} ({self.status})"
+
+
+class OrderItem(BaseModel):
+    """One order line, immutable after placement."""
+
+    order = models.ForeignKey(Order, on_delete=models.CASCADE, related_name="items")
+    variant = models.ForeignKey("inventory.ProductVariant", on_delete=models.PROTECT, related_name="order_items")
+    product_name = models.CharField(max_length=255)
+    variant_suffix = models.CharField(max_length=150, blank=True)
+    sku = models.CharField(max_length=50)
+    unit_price = models.DecimalField(max_digits=12, decimal_places=2)
+    quantity = models.PositiveSmallIntegerField()
+    line_total = models.DecimalField(max_digits=12, decimal_places=2)
+
+    class Meta:
+        ordering = ["created_at"]
+
+    def __str__(self) -> str:
+        return f"{self.order.order_number}: {self.sku} × {self.quantity}"
+
+
+class OrderStatusLog(BaseModel):
+    """Append-only transition log — the customer's tracking timeline."""
+
+    order = models.ForeignKey(Order, on_delete=models.CASCADE, related_name="status_logs")
+    from_status = models.CharField(max_length=20, blank=True)
+    to_status = models.CharField(max_length=20)
+    actor_type = models.CharField(max_length=10, choices=LogActorType.choices)
+    actor_label = models.CharField(max_length=150, blank=True)
+    note = models.CharField(max_length=255, blank=True)
+
+    class Meta:
+        ordering = ["created_at"]
+        indexes = [
+            models.Index(fields=["order", "created_at"], name="idx_statuslog_order_time"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.order.order_number}: {self.from_status or '∅'} → {self.to_status}"
+
+
+class PaymentRecord(BaseModel):
+    """One staff-entered payment fact; negative amounts record refunds. Append-only."""
+
+    order = models.ForeignKey(Order, on_delete=models.CASCADE, related_name="payments")
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    method = models.CharField(max_length=15, choices=PaymentMethod.choices)
+    reference = models.CharField(max_length=100, blank=True)
+    recorded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="recorded_payments",
+    )
+
+    class Meta:
+        ordering = ["created_at"]
+        constraints = [
+            models.CheckConstraint(condition=~models.Q(amount=0), name="chk_payment_amount_nonzero"),
+        ]
+        indexes = [
+            models.Index(fields=["order", "created_at"], name="idx_payment_order_time"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.order.order_number}: {self.amount} ({self.method})"
+
+
+class OrderCounter(BaseModel):
+    """Per-year sequential order-number allocator (internal; row-locked)."""
+
+    year = models.PositiveSmallIntegerField(unique=True)
+    last_value = models.PositiveIntegerField(default=0)
+
+    def __str__(self) -> str:
+        return f"{self.year}: {self.last_value}"

@@ -1,7 +1,7 @@
 # Integration — Inventory
 
 **Owner app:** `inventory`
-**Version:** 1.0.1
+**Version:** 1.2.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -13,6 +13,8 @@
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial integration contract — 51 endpoints: admin taxonomy/product/variant/image/stock surface + public storefront |
 | 1.0.1 | 2026-08-18 | AI (Claude Fable 5) | §19.5 consumer-review fixes: throttle-replacement semantics and `Retry-After` stated; `is_staff`-vs-`staff`-tier terminology disambiguated; write statuses (201/200) and slug rules stated; `in_stock` semantics defined; staff draft-image preview and public `meta_title`/`meta_description` documented (code changed in the same commit); eight residual unknowns added to §9 |
+| 1.2.0 | 2026-08-18 | AI (Claude Opus 5) | The eight structural deletes are superadmin-only: an admin gets 403 `PERMISSION_DENIED`. An admin portal should not render a delete control for taxonomy, products, or variants on an admin session — the endpoint's `requires_superadmin` flag in the exported registry and `x-requires-superadmin` in the OpenAPI doc say which |
+| 1.1.0 | 2026-08-18 | AI (Claude Opus 5) | §3: the single-variant rule for `price_min`/`price_max`/`in_stock` stated, with the caveat that card `price` is the default variant's and may fall outside a filtered range |
 
 ---
 
@@ -51,7 +53,9 @@
 - **Throttling:** the seven public endpoints **and both media routes** are governed by their per-IP scopes alone (`storefront_read` 120/minute; autocomplete `storefront_search` 60/minute) — the scoped throttle **replaces** the project's 100/hour anonymous default, which does not stack. A trip returns `RATE_LIMIT_EXCEEDED` (429) with a `Retry-After` header (seconds). Admin endpoints use the project default (1000/hour authenticated).
 - **Who can call the admin surface:** every admin endpoint is gated on the Django `is_staff` flag, which only the `superadmin` and `admin` authority tiers carry. **The `staff` authority tier is currently locked out of this entire app** (see the project `INTEGRATION.md` §10); where this contract says "staff" it means "an account with `is_staff`", not the `staff` tier.
 - **Write statuses:** every create returns **201** with the created resource in `data`; updates and the lifecycle/bulk-set actions return **200**; deletes return **200** with an empty `data` and a confirmation `message` (never 204). Slugs are client-supplied (never auto-generated from the name); a duplicate slug or SKU returns `VALIDATION_ERROR` (400) from the uniqueness validator, not a domain code.
+- **Eight deletes are superadmin-only** — taxonomy (`department`, `category`, `brand`, `product_type`, `attribute`, `attribute_value`), `product`, and `variant`. An admin session gets `PERMISSION_DENIED` (403) on those and should not be shown the control at all; check `requires_superadmin` on the endpoint in the exported registry, or `x-requires-superadmin` in the OpenAPI doc, rather than hardcoding the list. Image delete and related-product unlink remain available to an admin.
 - **`?in_stock=true` includes `low_stock`** — the filter is "any active variant with stock above zero", so low-stock products still appear. Boolean filter params activate only on `true`/`1`; any other value (including `false`) deactivates the filter rather than inverting it.
+- **`price_min`, `price_max` and `in_stock` are judged against a single variant**, not across a product's variants. A product with a 50,000 and a 500,000 variant does not match a 100,000–200,000 range, and "in stock under 60,000" is not satisfied by pairing a cheap out-of-stock variant with an expensive in-stock one. Card `price` still shows the **default** variant's price, which may sit outside the range you filtered by when a product has several variants — filter and display answer different questions.
 - **Pagination:** exactly four endpoints paginate — admin product list, stock movement list, low-stock list, and the public product listing: `?page=` / `?page_size=` (default 20, max 100); paginated `data` is a **bare array** (not nested under `results`) with `meta` carrying `count`, `page`, `page_size`, `next`, `previous`. **Every other list endpoint returns an unpaginated bare array in `data`.**
 - **Facets:** on the public product listing, passing `?include_facets=true` adds a `facets` object to `meta` (shape in §4) alongside the pagination keys.
 - **IDs:** UUID strings. Public product detail is addressed by **slug**, not UUID; public listing filters use category/brand **slugs**.
@@ -220,7 +224,7 @@
 - `GET /api/v1/inventory/departments/` — all departments, active and inactive (permission: `inventory.department.list`, risk: low)
 - `POST /api/v1/inventory/departments/` — create (permission: `inventory.department.create`, risk: medium)
 - `PATCH /api/v1/inventory/departments/<id>/` — update (permission: `inventory.department.update`, risk: medium)
-- `DELETE /api/v1/inventory/departments/<id>/` — delete while unreferenced (permission: `inventory.department.delete`, risk: high)
+- `DELETE /api/v1/inventory/departments/<id>/` — delete while unreferenced (permission: `inventory.department.delete`, risk: high) — **superadmin only**
 **Send (create/update):**
 - `name`, `slug`, `description`, `display_order`, `is_active`
 **Returns:** list[Department (admin)] (unpaginated) | Department (admin); delete returns a message-only envelope.
@@ -238,7 +242,7 @@
 - `GET /api/v1/inventory/categories/` — the full tree, flat, active and inactive (permission: `inventory.category.list`, risk: low)
 - `POST /api/v1/inventory/categories/` — create (permission: `inventory.category.create`, risk: medium)
 - `PATCH /api/v1/inventory/categories/<id>/` — update (permission: `inventory.category.update`, risk: medium)
-- `DELETE /api/v1/inventory/categories/<id>/` — delete while unreferenced (permission: `inventory.category.delete`, risk: high)
+- `DELETE /api/v1/inventory/categories/<id>/` — delete while unreferenced (permission: `inventory.category.delete`, risk: high) — **superadmin only**
 **Send (create/update):**
 - `department`, `parent`, `product_type`, `name`, `slug`, `description`, `display_order`, `is_active`
 **Returns:** list[Category (admin)] (unpaginated) | Category (admin).
@@ -258,7 +262,7 @@
 - `GET /api/v1/inventory/brands/` — all brands, active and inactive (permission: `inventory.brand.list`, risk: low)
 - `POST /api/v1/inventory/brands/` — create, multipart when sending a logo (permission: `inventory.brand.create`, risk: medium)
 - `PATCH /api/v1/inventory/brands/<id>/` — update (permission: `inventory.brand.update`, risk: medium)
-- `DELETE /api/v1/inventory/brands/<id>/` — delete while unreferenced (permission: `inventory.brand.delete`, risk: high)
+- `DELETE /api/v1/inventory/brands/<id>/` — delete while unreferenced (permission: `inventory.brand.delete`, risk: high) — **superadmin only**
 **Send (create/update):**
 - `name`, `slug`, `logo` (file: JPEG/PNG/WEBP, ≤ 2 MB, content-validated), `description`, `is_active`
 **Returns:** list[Brand (admin)] (unpaginated) | Brand (admin).
@@ -275,7 +279,7 @@
 - `GET /api/v1/inventory/product-types/` (permission: `inventory.product_type.list`, risk: low)
 - `POST /api/v1/inventory/product-types/` (permission: `inventory.product_type.create`, risk: medium)
 - `PATCH /api/v1/inventory/product-types/<id>/` (permission: `inventory.product_type.update`, risk: medium)
-- `DELETE /api/v1/inventory/product-types/<id>/` (permission: `inventory.product_type.delete`, risk: high)
+- `DELETE /api/v1/inventory/product-types/<id>/` (permission: `inventory.product_type.delete`, risk: high) — **superadmin only**
 **Send (create/update):**
 - `name`, `description`
 **Returns:** list[ProductType] (unpaginated) | ProductType.
@@ -293,7 +297,7 @@
 - `GET /api/v1/inventory/attributes/` — optionally `?product_type=<id>` (permission: `inventory.attribute.list`, risk: low)
 - `POST /api/v1/inventory/attributes/` (permission: `inventory.attribute.create`, risk: medium)
 - `PATCH /api/v1/inventory/attributes/<id>/` (permission: `inventory.attribute.update`, risk: medium)
-- `DELETE /api/v1/inventory/attributes/<id>/` (permission: `inventory.attribute.delete`, risk: high)
+- `DELETE /api/v1/inventory/attributes/<id>/` (permission: `inventory.attribute.delete`, risk: high) — **superadmin only**
 **Send (create/update):**
 - `product_type`, `name`, `code` (ASCII snake_case, unique per type), `value_type`, `unit`, `is_filterable`, `is_variant_axis`, `display_order`
 **Returns:** list[Attribute] (unpaginated) | Attribute.
@@ -312,7 +316,7 @@
 - `GET /api/v1/inventory/attribute-values/` — optionally `?attribute=<id>` (permission: `inventory.attribute_value.list`, risk: low)
 - `POST /api/v1/inventory/attribute-values/` (permission: `inventory.attribute_value.create`, risk: medium)
 - `PATCH /api/v1/inventory/attribute-values/<id>/` (permission: `inventory.attribute_value.update`, risk: medium)
-- `DELETE /api/v1/inventory/attribute-values/<id>/` (permission: `inventory.attribute_value.delete`, risk: high)
+- `DELETE /api/v1/inventory/attribute-values/<id>/` (permission: `inventory.attribute_value.delete`, risk: high) — **superadmin only**
 **Send (create/update):**
 - `attribute`, `value_text`, `display_order` (`value_number` is server-derived, read-only)
 **Returns:** list[AttributeValue] (unpaginated) | AttributeValue.
@@ -330,7 +334,7 @@
 - `POST /api/v1/inventory/products/` — create a draft (permission: `inventory.product.create`, risk: medium)
 - `GET /api/v1/inventory/products/<id>/` — full admin detail (permission: `inventory.product.read`, risk: low)
 - `PATCH /api/v1/inventory/products/<id>/` — update basics/SEO/tags (permission: `inventory.product.update`, risk: medium)
-- `DELETE /api/v1/inventory/products/<id>/` — hard-delete a never-published draft (permission: `inventory.product.delete`, risk: high)
+- `DELETE /api/v1/inventory/products/<id>/` — hard-delete a never-published draft (permission: `inventory.product.delete`, risk: high) — **superadmin only**
 **Send (create/update):**
 - create/update: `name`, `slug`, `brand`, `category`, `short_description`, `description`, `tags` (≤ 20 strings, each ≤ 30 chars, lowercased), `warranty_months`, `warranty_note`, `release_year` (1990–2100), `is_featured`, `meta_title`, `meta_description`
 **Returns:** paginated list[ProductAdminRow] | ProductAdminDetail (create, read, update); delete returns a message-only envelope.
@@ -406,7 +410,7 @@
 **Methods:**
 - `POST /api/v1/inventory/products/<id>/variants/` — create (permission: `inventory.variant.create`, risk: medium)
 - `PATCH /api/v1/inventory/variants/<id>/` — update (permission: `inventory.variant.update`, risk: medium)
-- `DELETE /api/v1/inventory/variants/<id>/` — hard-delete while unreferenced (permission: `inventory.variant.delete`, risk: high)
+- `DELETE /api/v1/inventory/variants/<id>/` — hard-delete while unreferenced (permission: `inventory.variant.delete`, risk: high) — **superadmin only**
 **Send (create/update):**
 - `sku` (unique, uppercased server-side), `name_suffix`, `price` (> 0), `compare_at_price` (> `price` when set), `cost_price`, `low_stock_threshold`, `is_default`, `is_active`, `barcode`, `weight_grams`, `attribute_value_ids` (variant-axis coordinates; on update, replaces wholesale when present)
 **Returns:** VariantAdmin.

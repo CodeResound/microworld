@@ -1,0 +1,12 @@
+# Debug History — Customers
+
+## 2026-08-18 — The login lockout counter was defeatable by sending guesses in parallel
+
+**Endpoint/module:** `POST /api/v1/customers/login/` (`customers.services.login_customer`)
+**Problem:** `failed_login_count` advanced by one no matter how many wrong-password attempts arrived at once. Four concurrent guesses left the counter at 1, not 4, so `LOCKOUT_FAILURE_LIMIT` (5) was never reached and the account never locked. The control that exists to stop credential stuffing was bypassed by the single technique credential stuffing always uses.
+**Root cause:** `customer.failed_login_count += 1` is a read-modify-write in Python. Every concurrent request loaded the same row, incremented its own in-memory copy from the same starting value, and wrote back the same number. Sequential testing — which is what `test_auth.LoginTests.test_lockout_after_five_failures` does, correctly — cannot observe this.
+**Changed files:** `customers/services.py`, `customers/tests/test_transaction_safety.py` (new)
+**Fix summary:** The increment moved into the database as `F("failed_login_count") + 1` via a queryset `.update()`, followed by a targeted `refresh_from_db` to evaluate the threshold. `.update()` bypasses `auto_now`, so `updated_at` is written explicitly. The deliberate decision *not* to wrap this path in `atomic()` is preserved and still documented on `login_customer` — the counter write has to COMMIT even though the call ends in a raise, or the lockout could never engage.
+**Contract impact:** None. No request or response shape changes; the endpoint simply enforces the limit it already documented.
+**Tests added/updated:** `customers/tests/test_transaction_safety.py::ConcurrentLockoutCounterTests` — PostgreSQL-only. Four threads synchronized on a `threading.Barrier` inside the password check, so every thread provably holds its own stale copy before any writes; asserts the counter reaches 4. A second test asserts the lockout still engages at the limit. Verified to fail against the pre-fix code.
+**Notes for future AI:** A residual race remains and is benign: two threads can both observe the count crossing the threshold and both write the same `lockout_until`. That is idempotent, so it is left alone rather than serialized with a row lock the login path does not otherwise need. Separately — `mock.patch` inside worker threads races on the restore and leaks into the next test; patch from the main thread around the thread lifecycle.

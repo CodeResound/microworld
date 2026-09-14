@@ -138,7 +138,11 @@ Constraints / Out of scope
 - No supplier/purchase-order management in V1 (goods_received carries a free
   note instead); no multi-warehouse; no per-customer pricing; no scheduled
   campaign/coupon engine in V1 (a variant's compare-at price covers simple
-  discounts) — a promotions module would be its own app later.
+  discounts) — a promotions module would be its own app later. UPDATE
+  2026-08-18: that later arrived. concepts/promotions.txt owns campaigns and
+  coupons. This app keeps ownership of price: promotions never writes to
+  ProductVariant, and compare_at_price stays the manual "was/now" position
+  with campaign pricing derived on top of it.
 - Product hard-delete exists only for drafts that never published; anything
   referenced by an order line archives instead (PROTECT on order lines).
 
@@ -157,4 +161,27 @@ Open questions
   stock Staff-and-up. Owner to confirm.
 - Variant axis changes after publication (adding "Colour" to a product that
   already has variants) — allowed with explicit re-coordinate flow, or
-  locked? Drafted as locked once any variant exists; owner to confirm.
+  locked? Drafted as locked once any variant exists; owner to confirm. Note
+  it is not currently enforced either way, and axis coverage is not validated
+  on variant create.
+- Numeric attribute range filters. AttributeValue.value_number exists and is
+  indexed precisely so "RAM >= 16" resolves in SQL, but the public listing
+  accepts only id-multiselect — so the flagship question this app was built
+  to answer ("all 16GB laptops under 150k, in stock, any brand") still cannot
+  be asked. The column is there; the parameter is not.
+
+
+V2 couplings (added 2026-08-18)
+-------------------------------
+- promotions reads this app's taxonomy to scope campaign rules, and its
+  computed price is what the storefront displays. The discount badge slot the
+  compare-at price already uses is reused rather than duplicated.
+- payments surfaces EMI eligibility on the product card and detail page ("from
+  NPR X/month"). That placement is the parity-critical one — it belongs on the
+  product, not only in checkout — but the plans and their arithmetic are owned
+  by payments, not here.
+- content may reference products from posts. The direction is one-way:
+  content points at products; products do not point at content.
+- service reads warranty_months, which has sat unused on Product since it was
+  added. Whether per-unit serials are captured at fulfilment is the open
+  question that decides how well warranty claims can work.

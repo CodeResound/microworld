@@ -106,6 +106,17 @@ class PolicyEndpoint(BaseModel):
         default=RiskLevel.LOW,
     )
     is_internal = models.BooleanField(default=False)
+    requires_superadmin = models.BooleanField(
+        default=False,
+        help_text=(
+            "The endpoint is reachable only by the superadmin authority. Declared here so the "
+            "authority model is discoverable from the exported registry and OpenAPI — an admin "
+            "portal must know not to render an action its session cannot perform. This is "
+            "metadata, not the gate: enforcement lives in the view via "
+            "core.permissions.require_superadmin, and the two are held in agreement by "
+            "core/policy_engine/tests/test_superadmin_enforcement.py."
+        ),
+    )
     is_dependency_root = models.BooleanField(
         default=False,
         help_text=(
@@ -297,11 +308,7 @@ class PolicyDependency(BaseModel):
         verbose_name_plural = "Policy Dependencies"
 
     def __str__(self) -> str:
-        return (
-            f"{self.source_endpoint.permission_key} "
-            f"-{self.dependency_type}→ "
-            f"{self.target_endpoint.permission_key}"
-        )
+        return f"{self.source_endpoint.permission_key} -{self.dependency_type}→ {self.target_endpoint.permission_key}"
 
 
 class PolicyChangeLog(BaseModel):

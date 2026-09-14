@@ -6,13 +6,13 @@
 |-------|-------|
 | **Name** | Django |
 | **Purpose** | Web framework |
-| **Package** | `Django==5.2.17` |
-| **Docs** | https://docs.djangoproject.com/en/5.2/ |
+| **Package** | `Django==6.1` |
+| **Docs** | https://docs.djangoproject.com/en/6.1/ |
 | **Files used** | All |
 | **Alternatives considered** | FastAPI (rejected: less mature ORM + admin ecosystem for this use case) |
 | **Redundancy check** | None — foundational dependency |
 | **Security concerns** | Keep up-to-date; subscribe to Django security advisories |
-| **Maintenance status** | Active, LTS (5.2 receives security patches until April 2028; upgraded from EOL 5.1.9 in the 2026-08-17 security-audit remediation) |
+| **Maintenance status** | Active. **Note the support-window trade-off made on 2026-08-18:** the project moved 5.2 LTS → 6.1 (current feature release). 6.1 gets fixes for roughly eight months, whereas 5.2 LTS is patched until April 2028. 6.1 was chosen because the whole test suite (537 tests) and `check --deploy` pass on it with **zero deprecation warnings**, so the codebase is already 6.x-clean. Reverting to LTS is a one-line pin change (`Django==5.2.*`) if a longer window is preferred; the next LTS is 6.2. |
 | **Final decision** | Approved — explicitly in architecture spec |
 
 ---
@@ -23,7 +23,7 @@
 |-------|-------|
 | **Name** | Django REST Framework |
 | **Purpose** | API layer — serializers, views, authentication, throttling |
-| **Package** | `djangorestframework==3.16.1` |
+| **Package** | `djangorestframework==3.18.0` |
 | **Docs** | https://www.django-rest-framework.org/ |
 | **Files used** | `core/exceptions.py`, `core/pagination.py`, `core/responses.py`, `core/views.py`, all app views/serializers |
 | **Alternatives considered** | None — standard Django API library |
@@ -57,7 +57,7 @@
 |-------|-------|
 | **Name** | psycopg |
 | **Purpose** | PostgreSQL database adapter for Python |
-| **Package** | `psycopg[binary]==3.2.13` |
+| **Package** | `psycopg[binary]==3.3.4` |
 | **Docs** | https://www.psycopg.org/psycopg3/docs/ |
 | **Files used** | Used by Django's database backend |
 | **Alternatives considered** | `psycopg2-binary` (rejected: no pre-built wheel for Python 3.14 on ARM Mac) |
@@ -91,7 +91,7 @@
 |-------|-------|
 | **Name** | ruff |
 | **Purpose** | Fast Python linter and formatter (dev-only) |
-| **Package** | `ruff==0.4.10` (dev dependency) |
+| **Package** | `ruff==0.16.3` (dev dependency) |
 | **Docs** | https://docs.astral.sh/ruff/ |
 | **Files used** | All Python files via CI and pre-commit |
 | **Alternatives considered** | `black` + `flake8` + `isort` (replaced by ruff which does all three) |
@@ -108,7 +108,7 @@
 |-------|-------|
 | **Name** | pytest / pytest-django |
 | **Purpose** | Test runner (dev-only) |
-| **Package** | `pytest==8.2.2`, `pytest-django==4.8.0` (dev dependency) |
+| **Package** | `pytest==9.1.1`, `pytest-django==4.14.0` (dev dependency) |
 | **Docs** | https://docs.pytest.org / https://pytest-django.readthedocs.io/ |
 | **Files used** | All test files |
 | **Alternatives considered** | Django's built-in test runner (pytest-django extends it, no conflict) |
@@ -125,7 +125,7 @@
 |-------|-------|
 | **Name** | gunicorn |
 | **Purpose** | Production WSGI server (production-only) |
-| **Package** | `gunicorn==23.0.0` (prod dependency) |
+| **Package** | `gunicorn==26.0.0` (prod dependency) |
 | **Docs** | https://gunicorn.org/ |
 | **Files used** | `core/wsgi.py` (via deployment config) |
 | **Alternatives considered** | `uvicorn` (async; preferred if ASGI is adopted later) |

@@ -16,7 +16,7 @@ from authenticate.models import User
 STRONG_PW = "Str0ng-Passphrase-17"
 
 
-def make_user(username: str = "leadmgr", authority: str = AuthorityType.STAFF) -> User:
+def make_user(username: str = "storeadmin", authority: str = AuthorityType.ADMIN) -> User:
     return services.create_account(
         username=username,
         password=STRONG_PW,

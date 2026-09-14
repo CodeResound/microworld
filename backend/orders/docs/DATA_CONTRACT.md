@@ -1,0 +1,243 @@
+# Data Contract — Orders
+
+**Owner app:** `orders`
+**Version:** 1.0.0
+**Status:** Active
+**Created:** 2026-08-18
+**Purpose:** Owns the order lifecycle: the pre-order cart (`Cart`, `CartItem`), the order of record (`Order`, `OrderItem` — snapshots of price and address at placement), the enforced status machine with its append-only customer-visible log (`OrderStatusLog`), staff-entered payment facts (`PaymentRecord` — **no gateway, no accounting**), and the per-year order-number counter (`OrderCounter`, internal). It does NOT own products or stock (`inventory` — stock moves only through inventory's `consume_stock_for_sale`/`restore_stock` services), customer identity or addresses (`customers` — orders snapshot addresses, never reference them), or payment processing (out of scope by design; project overview Non-goals).
+
+---
+
+## Change History
+
+| Version | Date | Author | Summary |
+|---------|------|--------|---------|
+| 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial contract for the orders rebuild (concepts/orders.txt) |
+
+---
+
+## Deliberate Deviations
+
+Deviations from the legacy `orders` models (`LEGACY_ANALYSIS.md` §6), all deliberate:
+
+- The legacy app was dead code with no cart, no order number, no state machine, and CASCADE from products through order history. The rebuild adds all four; `OrderItem.variant` is PROTECT so history outlives the catalogue.
+- `PaymentHistory` (free-text, non-unique transaction ids, gateway-shaped) becomes `PaymentRecord`: an append-only staff-entered fact with `payment_status` **derived** from the records, never hand-set.
+- Addresses are JSON snapshots taken from the customer's address book at placement — editing the book never rewrites an order (the legacy copied one free-text string).
+- Prices are VAT-inclusive as displayed (Nepali retail convention); `vat_amount` is the extracted 13/113 share, presented for the invoice line — this is information, not tax accounting.
+
+---
+
+## 1. Cart
+
+**Purpose:** The one open pre-order staging area per customer. Prices are NOT locked in the cart; they lock at placement.
+**Table:** `orders_cart`
+
+| Field | Type | Required | Nullable | Generated | Description |
+|-------|------|----------|----------|-----------|--------------|
+| id | UUID | — | No | Yes | Primary key |
+| customer | OneToOne → customers.Customer, CASCADE | Yes | No | No | One cart per customer, created on first use |
+| created_at / updated_at | DateTimeField | — | No | Yes | |
+
+**Validation Rules:** none beyond the one-to-one.
+
+**Soft Delete:** N/A — the cart persists; checkout empties its items.
+
+**Example:**
+```json
+{ "id": "…", "customer": "…" }
+```
+
+**Cross-App Dependencies:** `customers.Customer` (OneToOne, CASCADE).
+
+---
+
+## 2. CartItem
+
+**Purpose:** One variant in the cart with a quantity.
+**Table:** `orders_cartitem`
+
+| Field | Type | Required | Nullable | Generated | Description |
+|-------|------|----------|----------|-----------|--------------|
+| id | UUID | — | No | Yes | Primary key |
+| cart | FK → Cart, CASCADE | Yes | No | No | |
+| variant | FK → inventory.ProductVariant, CASCADE | Yes | No | No | Cart rows are disposable; a removed variant clears them |
+| quantity | PositiveSmallIntegerField | Yes | No | No | 1–20 |
+| created_at / updated_at | DateTimeField | — | No | Yes | |
+
+**Validation Rules:** unique `(cart, variant)` (adding again adjusts quantity via the endpoint); 1 ≤ quantity ≤ 20; the variant must be active on a published product at add time.
+
+**Soft Delete:** N/A — removed rows are deleted; checkout clears the cart.
+
+**Example:**
+```json
+{ "id": "…", "variant": "…", "quantity": 2 }
+```
+
+**Cross-App Dependencies:** `inventory.ProductVariant` (FK, CASCADE).
+
+---
+
+## 3. Order
+
+**Purpose:** The order of record. Totals and addresses are frozen at placement; only `delivery_fee` may be set/adjusted by staff while the order is still `pending`/`confirmed` (recomputing `grand_total`, logged).
+**Table:** `orders_order`
+**`status` choices:** `pending`, `confirmed`, `processing`, `shipped`, `delivered`, `cancelled`, `return_requested`, `returned`
+**`payment_status` choices:** `unpaid`, `partial`, `paid`, `refunded`
+**`channel` choices:** `online`, `phone`, `walk_in`
+
+| Field | Type | Required | Nullable | Generated | Description |
+|-------|------|----------|----------|-----------|--------------|
+| id | UUID | — | No | Yes | Primary key |
+| order_number | CharField(20), unique | — | No | Yes | `MW-<year>-<6-digit seq>` from `OrderCounter` |
+| customer | FK → customers.Customer, PROTECT | Yes | No | No | Order history outlives everything |
+| status | CharField(20), choices, default `pending` | — | No | Auto | **Choices above.** Transitions only through the whitelist (§ machine below) |
+| payment_status | CharField(10), choices, default `unpaid` | — | No | Auto | **Choices above.** Derived from `PaymentRecord` sums; never client-set |
+| channel | CharField(10), choices, default `online` | No | No | No | **Choices above.** `phone`/`walk_in` are staff-placed |
+| shipping_address | JSONField | Yes | No | Auto | Snapshot of the chosen address (label, recipient_name, phone, street, city, district, landmark) |
+| billing_address | JSONField | No | Yes | Auto | Snapshot; null = same as shipping |
+| subtotal | DecimalField(12,2) | — | No | Auto | Sum of line totals at placement (VAT-inclusive prices) |
+| vat_amount | DecimalField(12,2) | — | No | Auto | The 13/113 share of `subtotal`, presented as an invoice line |
+| delivery_fee | DecimalField(12,2), default 0 | — | No | No | Staff-entered while `pending`/`confirmed` |
+| grand_total | DecimalField(12,2) | — | No | Auto | `subtotal + delivery_fee` |
+| customer_note | CharField(500), blank | No | No | No | |
+| staff_note | CharField(500), blank | No | No | No | Internal; never serialized to customers |
+| placed_by | FK → authenticate.User, SET_NULL | No | Yes | Auto | Staff actor for `phone`/`walk_in`; null for online |
+| delivered_at | DateTimeField | No | Yes | Auto | Set on the `delivered` transition |
+| closed_at | DateTimeField | No | Yes | Auto | Set on `cancelled`/`returned` |
+| created_at / updated_at | DateTimeField | — | No | Yes | `created_at` is placement time (user-facing → BS exposed, §39.4) |
+
+**The status machine (whitelist — anything else is rejected):**
+- `pending` → `confirmed` (staff) | `cancelled` (customer or staff)
+- `confirmed` → `processing` (staff) | `cancelled` (customer or staff)
+- `processing` → `shipped` (staff) | `cancelled` (staff only)
+- `shipped` → `delivered` (staff; sets `delivered_at`)
+- `delivered` → `return_requested` (customer or staff)
+- `return_requested` → `returned` (staff)
+
+**Stock:** consumed at placement through `inventory.services.consume_stock_for_sale` (one ledger row per line, order number as reference; oversell aborts the whole placement); restored through `restore_stock` on `cancelled` and `returned`.
+
+**Validation Rules:** every transition writes one `OrderStatusLog` row; `delivery_fee` editable only while `pending`/`confirmed`; `payment_status` recomputed after every `PaymentRecord` write and on `cancelled`/`returned`.
+
+**Indexes:** `order_number` (unique), `(status, created_at)` — the admin queue; `(customer, created_at)` — "my orders".
+
+**Soft Delete:** N/A — orders are never deleted; terminal states are `delivered` (with `returned` beyond it) and `cancelled`.
+
+**Example:**
+```json
+{ "id": "…", "order_number": "MW-2026-000042", "status": "confirmed", "payment_status": "partial", "channel": "online", "subtotal": "250000.00", "vat_amount": "28761.06", "delivery_fee": "300.00", "grand_total": "250300.00" }
+```
+
+**Cross-App Dependencies:** `customers.Customer` (FK, PROTECT), `authenticate.User` (`placed_by`, SET_NULL), `inventory` (service calls — stock; recorded in both `INTEGRATION.md` §2s). Placement logs an `order_placed` `ActivityEvent` through `customers.services.log_activity`.
+
+---
+
+## 4. OrderItem
+
+**Purpose:** One order line with the variant's identity and price frozen at placement.
+**Table:** `orders_orderitem`
+
+| Field | Type | Required | Nullable | Generated | Description |
+|-------|------|----------|----------|-----------|--------------|
+| id | UUID | — | No | Yes | Primary key |
+| order | FK → Order, CASCADE | Yes | No | No | |
+| variant | FK → inventory.ProductVariant, PROTECT | Yes | No | No | History outlives the catalogue |
+| product_name | CharField(255) | — | No | Auto | Snapshot |
+| variant_suffix | CharField(150), blank | — | No | Auto | Snapshot |
+| sku | CharField(50) | — | No | Auto | Snapshot |
+| unit_price | DecimalField(12,2) | — | No | Auto | Snapshot at placement |
+| quantity | PositiveSmallIntegerField | Yes | No | No | |
+| line_total | DecimalField(12,2) | — | No | Auto | `unit_price × quantity` |
+| created_at / updated_at | DateTimeField | — | No | Yes | |
+
+**Validation Rules:** immutable after placement — no update path exists.
+
+**Soft Delete:** N/A — lives and dies with the order (which never dies).
+
+**Example:**
+```json
+{ "id": "…", "product_name": "Zephyrus G14", "sku": "ZEP-G14-16", "unit_price": "250000.00", "quantity": 1, "line_total": "250000.00" }
+```
+
+**Cross-App Dependencies:** `inventory.ProductVariant` (FK, PROTECT — recorded in inventory's contract).
+
+---
+
+## 5. OrderStatusLog
+
+**Purpose:** Append-only transition log — the customer's tracking timeline and the staff audit spine. Mirrored to the central audit for staff actions.
+**Table:** `orders_orderstatuslog`
+**`actor_type` choices:** `customer`, `staff`, `system`
+
+| Field | Type | Required | Nullable | Generated | Description |
+|-------|------|----------|----------|-----------|--------------|
+| id | UUID | — | No | Yes | Primary key |
+| order | FK → Order, CASCADE | Yes | No | No | |
+| from_status | CharField(20), blank | — | No | Auto | Empty on the placement row |
+| to_status | CharField(20) | — | No | Auto | |
+| actor_type | CharField(10), choices | — | No | Auto | **Choices above.** |
+| actor_label | CharField(150), blank | — | No | Auto | Username / customer email / "system" |
+| note | CharField(255), blank | No | No | No | Transition reason (customer-visible) |
+| created_at / updated_at | DateTimeField | — | No | Yes | `created_at` is the transition time (user-facing → BS exposed) |
+
+**Validation Rules:** append-only — no update/delete path.
+
+**Indexes:** `(order, created_at)`.
+
+**Soft Delete:** N/A — append-only.
+
+**Example:**
+```json
+{ "from_status": "pending", "to_status": "confirmed", "actor_type": "staff", "actor_label": "ram.admin", "note": "" }
+```
+
+---
+
+## 6. PaymentRecord
+
+**Purpose:** One staff-entered payment fact (positive = received, negative = refunded). No gateway, no webhooks, no idempotency dance — a human records what happened; `Order.payment_status` derives from the net sum.
+**Table:** `orders_paymentrecord`
+**`method` choices:** `cash`, `bank_transfer`, `cod`, `other`
+
+| Field | Type | Required | Nullable | Generated | Description |
+|-------|------|----------|----------|-----------|--------------|
+| id | UUID | — | No | Yes | Primary key |
+| order | FK → Order, CASCADE | Yes | No | No | |
+| amount | DecimalField(12,2) | Yes | No | No | ≠ 0; negative records a refund |
+| method | CharField(15), choices | Yes | No | No | **Choices above.** |
+| reference | CharField(100), blank | No | No | No | Free-text (deposit slip no., etc.) |
+| recorded_by | FK → authenticate.User, SET_NULL | No | Yes | Auto | |
+| created_at / updated_at | DateTimeField | — | No | Yes | |
+
+**Validation Rules:** append-only (corrections are compensating records); `payment_status` derivation: net ≤ 0 with prior payments on a `cancelled`/`returned` order → `refunded`; net ≤ 0 → `unpaid`; net < `grand_total` → `partial`; else `paid`.
+
+**Indexes:** `(order, created_at)`.
+
+**Soft Delete:** N/A — append-only.
+
+**Example:**
+```json
+{ "id": "…", "amount": "100000.00", "method": "bank_transfer", "reference": "NIC-dep-7781" }
+```
+
+**Cross-App Dependencies:** `authenticate.User` (`recorded_by`, SET_NULL).
+
+---
+
+## 7. OrderCounter (internal)
+
+**Purpose:** Per-year sequential order-number allocator (`MW-<year>-<seq>`), incremented under a row lock so concurrent placements never collide. Never serialized; no endpoint.
+**Table:** `orders_ordercounter`
+
+| Field | Type | Required | Nullable | Generated | Description |
+|-------|------|----------|----------|-----------|--------------|
+| id | UUID | — | No | Yes | Primary key |
+| year | PositiveSmallIntegerField, unique | Yes | No | No | Gregorian year |
+| last_value | PositiveIntegerField, default 0 | — | No | Auto | Last allocated sequence number |
+| created_at / updated_at | DateTimeField | — | No | Yes | |
+
+**Soft Delete:** N/A — one row per year, permanent.
+
+**Example:**
+```json
+{ "year": 2026, "last_value": 42 }
+```

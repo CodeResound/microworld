@@ -186,6 +186,7 @@ def register_endpoint(
     risk_level: str = RiskLevel.LOW,
     is_internal: bool = False,
     is_dependency_root: bool = False,
+    requires_superadmin: bool = False,
     change_summary: str = "",
     change_reason: str = "",
     migration_reference: str = "",
@@ -216,6 +217,7 @@ def register_endpoint(
             "risk_level": risk_level,
             "is_internal": is_internal,
             "is_dependency_root": is_dependency_root,
+            "requires_superadmin": requires_superadmin,
         },
     )
 
@@ -254,6 +256,7 @@ def register_endpoint(
             risk_level=risk_level,
             is_internal=is_internal,
             is_dependency_root=is_dependency_root,
+            requires_superadmin=requires_superadmin,
             version=version,
             policy_model=policy_model,
             change_summary=change_summary,
@@ -307,6 +310,7 @@ def _update_endpoint_if_changed(
     risk_level: str,
     is_internal: bool,
     is_dependency_root: bool,
+    requires_superadmin: bool,
     version: str,
     policy_model: PolicyModel | None,
     created_by_type: str,
@@ -320,6 +324,7 @@ def _update_endpoint_if_changed(
     version_changed = version != endpoint.current_version
     dependency_root_changed = endpoint.is_dependency_root != is_dependency_root
     internal_changed = endpoint.is_internal != is_internal
+    superadmin_changed = endpoint.requires_superadmin != requires_superadmin
     policy_model_changed = policy_model is not None and endpoint.policy_model_id != policy_model.id
     metadata_changed = (
         (display_name and endpoint.display_name != display_name)
@@ -329,6 +334,7 @@ def _update_endpoint_if_changed(
         or (view_import_path and endpoint.view_import_path != view_import_path)
         or dependency_root_changed
         or internal_changed
+        or superadmin_changed
         or policy_model_changed
     )
 
@@ -355,6 +361,8 @@ def _update_endpoint_if_changed(
         endpoint.is_dependency_root = is_dependency_root
     if internal_changed:
         endpoint.is_internal = is_internal
+    if superadmin_changed:
+        endpoint.requires_superadmin = requires_superadmin
     if policy_model_changed:
         endpoint.policy_model = policy_model
     if version_changed:
@@ -497,9 +505,23 @@ def register_category(
         if icon_key and category.icon_key != icon_key:
             category.icon_key = icon_key
             changed = True
-        if app is not None and category.application_id != app.id:
-            category.application = app
+        # `application` is a creation-time ownership *hint*, not identity: `PermissionCategory.key` is globally unique, so one category may
+        # legitimately be declared by several apps — `storefront` spans inventory,
+        # customers, and company. Re-pointing the row at whichever app declared it
+        # last made every `sync_policy_registry` rewrite it and append a changelog
+        # entry, forever, with no registry change at all (DEBUG_HISTORY 2026-08-18).
+        # A category claimed by a second, different owner is by definition shared, so
+        # it converges to global (NULL) once and is then left alone — which also makes
+        # the stored data honest instead of arbitrary last-writer-wins.
+        if app is not None and category.application_id is not None and category.application_id != app.id:
+            category.application = None
             changed = True
+        # `policy_model` deliberately keeps last-writer-wins reconciliation: no
+        # production caller passes `model_key` (`lifecycle.run_endpoint_lifecycle`
+        # omits it), so it cannot oscillate today, and a prior session added that
+        # reconciliation on purpose. If a future caller ever declares one shared
+        # category against two models, this line will loop exactly as `application`
+        # did — apply the same convergence rule then.
         if policy_model is not None and category.policy_model_id != policy_model.id:
             category.policy_model = policy_model
             changed = True

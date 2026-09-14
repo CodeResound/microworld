@@ -1,0 +1,158 @@
+CONCEPT — Payments
+==================
+
+Status note (2026-08-18): drafted after the owner approved payment-gateway
+integration in direction (§28) and set mudita.com.np as the parity bar. Pending
+the owner's review (§36). Not authorization to build — see ROADMAP.md §6. The
+specific gateways and any library still need §24 ratification before install.
+
+
+Purpose
+-------
+Today a shopper cannot pay through Microworld. The orders app records payment
+as a staff-entered fact — PaymentRecord, with methods cash / bank_transfer /
+cod / other, created only through a staff endpoint after the money has already
+moved somewhere else. That was a deliberate V1 boundary and it worked for a
+counter-first store.
+
+It stops working the moment the storefront is the front door. This app gives
+the customer a way to pay, and gives the store the thing mudita.com.np leads
+with: EMI — instalments, including 0% offers on selected laptops, shown on the
+product page as "from NPR X/month" rather than buried in checkout.
+
+The boundary that does NOT change: Microworld still is not an accounting
+system. A gateway records that a processor moved money. PaymentRecord records
+what the store recognises. Those are different facts and both are kept.
+
+
+Actors / Users
+--------------
+- Customer: chooses how to pay at checkout, completes the payment on the
+  gateway, and sees the result. For EMI, picks a plan and sees the monthly
+  figure before committing.
+- Admin: configures which gateways are live, which EMI plans exist and what
+  they apply to, and issues refunds.
+- Staff: reads payment state on an order; records offline settlement as
+  today. Does not configure gateways.
+- Gateway (external system): calls the webhook surface. Treated as untrusted
+  input — signature-verified, replay-protected, and never the sole source of
+  truth without reconciliation.
+- Orders app (system): asks payments whether an order may proceed, and is told
+  the result; it does not talk to any provider.
+
+
+Core entities
+-------------
+- PaymentMethodConfig: which providers are enabled, in what order they appear,
+  and their per-provider settings. Credentials come from the environment, not
+  this table (§10).
+- PaymentIntent: one attempt to collect a specific amount for a specific
+  order — provider, amount, currency (NPR), an idempotency key, a status
+  (created / redirected / succeeded / failed / expired / cancelled), and the
+  provider's own reference. An order may accumulate several; only one may be
+  in flight.
+- WebhookEvent: append-only record of every inbound provider callback —
+  raw payload, signature verification result, whether it was a replay, and
+  what it was matched to. Kept whether or not it was acted on, because
+  "we never received it" and "we received it and ignored it" are different
+  incidents.
+- Refund: a customer-facing reversal, linked to the intent it reverses and to
+  the order. Nets into the existing derived payment_status rather than
+  replacing it.
+- EmiPlan: a partner bank or financier, a tenure in months, an interest rate,
+  a zero-interest flag, the eligible set (product / variant / brand /
+  category), a minimum cart value, and an active window. This is the entity
+  that makes "0% EMI on selected ASUS and Dell laptops" expressible.
+- EmiApplication: a customer's selection of a plan against an order, with the
+  computed monthly figure snapshotted at the time of order — the same
+  discipline orders already applies to prices and addresses.
+- CodPrepayment: the rule and its satisfaction. mudita requires a minimum
+  prepaid amount before a COD dispatch; that is a configurable rule, not a
+  constant, because it will change.
+
+
+Key user flows
+--------------
+1. Pay online (customer): cart -> checkout -> choose a gateway -> a
+   PaymentIntent is created with an idempotency key -> redirect to the
+   provider -> return -> the webhook confirms -> the order's payment_status
+   updates and a receipt goes out.
+   - Failure branches: the customer abandons at the provider (intent expires,
+     the order stays unpaid and cancellable); the provider says failed (a new
+     intent may be created, the old one is kept); the return and the webhook
+     race (the webhook is authoritative, the return page polls).
+2. Pay COD with prepayment (customer): chooses COD -> the prepayment rule
+   applies -> pays the prepaid portion online -> the order may be dispatched
+   -> the balance is recorded on delivery as a PaymentRecord, as today.
+   - Failure branch: prepayment not completed — the order stays pending and
+     is not dispatchable.
+3. Buy on EMI (customer): sees eligible plans on the product page -> selects
+   one at checkout -> the monthly figure is snapshotted -> the plan's partner
+   flow completes -> the order proceeds.
+   - Failure branch: the cart falls below a plan's minimum, or an item is
+     removed making it ineligible — the plan is dropped with an explicit
+     message rather than silently.
+4. Refund (admin): opens a paid order -> issues a full or partial refund ->
+   the provider is called -> the order's payment_status re-derives -> the
+   customer is notified.
+   - Failure branch: a provider refund fails; the refund rests as failed and
+     visible, and the staff offline path remains available.
+5. Reconcile (admin): a daily view of intents whose provider state and local
+   state disagree, with the provider's record alongside ours.
+
+
+UI screens & wireframe notes
+----------------------------
+- Store / Checkout payment step: method cards (each gateway, COD, EMI), the
+  COD prepayment amount stated up front when COD is chosen, and for EMI a
+  plan picker showing tenure, rate and monthly figure per plan.
+- Store / Product detail EMI line: "from NPR X/month" with a tap-through
+  showing every eligible plan for that variant. This is the parity-critical
+  placement — mudita puts it on the card and the page, not only in checkout.
+- Store / Payment result: succeeded / failed / still processing, with a
+  retry action on failure and an order link on success.
+- Store / EMI landing page: the eligible catalogue filtered to plans, which
+  is what mudita's /laptops-on-emi page is.
+- Admin / Payments: intents list filterable by provider, status and date;
+  a row opens the intent with its webhook history and a refund action.
+- Admin / EMI plans: plan CRUD with the eligible-set builder.
+- Admin / Reconciliation: the disagreement queue from flow 5.
+
+
+Constraints / Out of scope
+--------------------------
+- Every provider sits behind a client class in payments/integrations/ (§16).
+  No view, serializer or model calls a provider. Request/response formats,
+  timeouts, retries, fallback and security concerns are documented per §16
+  before implementation.
+- Idempotency is mandatory (§15 names payment initiation and verification
+  explicitly). Every intent carries a key; a repeated key is a lookup, never
+  a second charge.
+- Webhooks are untrusted: verify the signature, reject replays, and never let
+  a webhook alone move money without reconciliation.
+- Money stays Decimal NPR (§8). No multi-currency.
+- PaymentRecord in orders is NOT replaced. Gateway settlement produces a
+  PaymentRecord too, so the store's recognition of payment stays in one place
+  and the derived payment_status logic is untouched.
+- Card storage is out of scope entirely — no PAN, no tokens held locally.
+- No accounting, no ledger, no tax filing. VAT presentation stays as it is.
+- Depends on notifications (receipts and failure notices) and on real
+  permission enforcement (who may refund is exactly the distinction the
+  current single is_staff boolean cannot express).
+
+
+Open questions
+--------------
+- Which providers, in what order? ANSWERED 2026-08-18: the owner selected
+  eSewa, Khalti, and Fonepay / ConnectIPS. Still open is the *order* — which
+  ships first — and whether the merchant agreements are already in place for
+  all three or only some, since an agreement that does not yet exist cannot
+  be integration-tested.
+- Which EMI partners, and are the 0% offers bank-subsidised or store-absorbed?
+  This changes whether the discount belongs here or in promotions.
+- Is the COD prepayment a flat NPR amount (mudita publishes 2,000), a
+  percentage, or per-value-band?
+- Does a failed payment auto-cancel the order after a window? V1 deliberately
+  has no auto-cancel; a gateway makes the question live.
+- Partial refunds per order item, or order-level only? The service app's
+  per-item RMA pushes toward per-item.

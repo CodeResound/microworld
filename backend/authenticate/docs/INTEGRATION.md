@@ -1,7 +1,7 @@
 # Integration — Authenticate
 
 **Owner app:** `authenticate`
-**Version:** 1.3.0
+**Version:** 1.4.0
 **Status:** Active
 **Created:** 2026-07-22
 
@@ -15,6 +15,7 @@
 | 1.1.0 | 2026-07-22 | AI (Claude Opus 4.8) | Phase 2 MFA — mfa/enroll·verify·disable, login `otp_code`, `mfa_enabled`/`mfa_enrollment_required` |
 | 1.2.0 | 2026-07-22 | AI (Claude Opus 4.8) | Phase 3 — account management (users CRUD, block/restore, admin password/MFA reset), own + admin session management, per-account auth-activity review |
 | 1.3.0 | 2026-07-25 | AI (Claude Opus 4.8) | **Breaking:** English-only names — dropped the `_np`/`_romanized` columns and renamed `_en` fields to bare (User `full_name`). Taken in place on `/api/v1/`; see the iterations log 20260725_0037 |
+| 1.4.0 | 2026-08-18 | AI (Claude Opus 5) | **Breaking:** the `staff` authority tier is removed. `authority_type` is now `superadmin` \| `admin`; an admin manages no one and gets 403 from every `users/*` endpoint; `authority_type: "staff"` on create is a 400, not a 403. Taken in place on `/api/v1/` (no consumer exists yet); `audit` events from before this date may still carry `actor_type: "staff"` |
 
 ---
 
@@ -22,7 +23,7 @@
 
 - **Name:** Authenticate — platform identity: who is calling and at what authority level. Issues session-bound JWT access tokens and revocable device sessions.
 - **Base path:** `/api/v1/auth/`
-- **Auth:** `login` and `refresh` are public. Everything else requires a Bearer access token. Self-service endpoints (`logout`, `me`, `password/change`, `mfa/*`, own `sessions/*`) act on your own account. Account-management endpoints (`users/*`) additionally require that your authority tier is exactly one above the target's (superadmin→admin, admin→staff member) — enforced inline (no permission-key engine yet). There is no registration, invitation, or forgot-password flow — accounts are provisioned by a higher authority (superadmin bootstrap → admin → staff member).
+- **Auth:** `login` and `refresh` are public. Everything else requires a Bearer access token. Self-service endpoints (`logout`, `me`, `password/change`, `mfa/*`, own `sessions/*`) act on your own account. Account-management endpoints (`users/*`) additionally require that your authority tier is exactly one above the target's, and superadmin→admin is the only rung — **an admin manages no one and is refused with 403 on all of them**. There is no registration, invitation, or forgot-password flow: accounts are provisioned by superadmin (superadmin bootstrap → admin).
 
 ## 2. Requires
 
@@ -35,7 +36,7 @@
 | `django-otp` | framework | Stores the TOTP secret (`TOTPDevice`) and verifies authenticator codes | MFA enrollment/verification and the login MFA step cannot function |
 | `audit` | service call | `record_auth_event` also emits each event to the central audit log (federated, best-effort) | Auth events stop appearing in the central `/api/v1/audit/` log; this app's own `AuthEvent` log and its `/users/<id>/events/` endpoint are unaffected (the emit is best-effort and never breaks auth) |
 
-**Note for consumers:** this app authenticates and sizes authority (`superadmin`/`admin`/`staff`); it does NOT authorize access to business resources. Its own account-management authority is a fixed one-tier hierarchy enforced inline — there is no application-level permission-key engine in the request path yet.
+**Note for consumers:** this app authenticates and sizes authority (`superadmin`/`admin`); it does NOT authorize access to business resources. Its own account-management authority is a fixed one-tier hierarchy enforced inline — there is no application-level permission-key engine in the request path yet.
 
 ## 3. Conventions
 
@@ -132,7 +133,7 @@
 
 ## 5. Enums
 
-- `User.authority_type`: `superadmin` | `admin` | `staff`
+- `User.authority_type`: `superadmin` | `admin` (a `staff` value was removed 2026-08-18; `audit` events from before that date may still carry it)
 - `Session.revoked_reason`: `logout` | `password_change` | `replaced_same_device` | `rotated` | `rotated_reuse` | `device_limit` | `blocked` | `admin_revoked` | `mfa_change` — empty string `""` on an active (non-revoked) session.
 - `AuthEvent.event_type`: `superadmin_bootstrap` | `login_success` | `login_failure` | `forced_password_change` | `password_change` | `logout` | `session_refreshed` | `session_revoked` | `account_created` | `account_updated` | `account_blocked` | `account_restored` | `admin_password_reset` | `mfa_enabled` | `mfa_disabled` | `mfa_verification_failure` | `mfa_reset`
 
@@ -261,7 +262,7 @@
 
 ### Accounts — `/api/v1/auth/users/`
 
-**Use it when:** an admin/superadmin manages the tier below them. Superadmin manages **admins**; admin manages **staff members**; a staff member manages no one (these endpoints return empty lists or `404` for them). Nobody manages a superadmin via the API.
+**Use it when:** a superadmin manages admin accounts. Superadmin manages **admins**; an admin manages no one and receives `403` from every endpoint in this group — so an admin-portal client should not render account management at all for an admin session. Nobody manages a superadmin via the API.
 
 **Methods:**
 - `GET /api/v1/auth/users/` (`authenticate.user.list`)
@@ -287,7 +288,7 @@
 
 **Requires state:**
 - All: a valid access token AND the caller's authority tier must be exactly one above the target's. The target must exist within the caller's managed tier — otherwise `AUTH_USER_NOT_FOUND` (not distinguishable from "no authority", by design).
-- `create`: `authority_type` must equal the tier the caller manages (superadmin→admin, admin→staff).
+- `create`: `authority_type` must equal the tier the caller manages, which only ever resolves to superadmin→`admin`. Sending `"staff"` is a 400 (`VALIDATION_ERROR`, `details.authority_type`) — the value no longer exists — not a 403.
 
 **Side effects:**
 - `create`: creates the account with `must_change_password=true`; audit `account_created`.
@@ -299,7 +300,7 @@
 - `update`: audit `account_updated`. `list`/`read`/`sessions`/`events`: none.
 
 **Notes:**
-- **Scope is by tier (type), not ownership.** An admin manages *every* staff member in the system, not only ones they created; a superadmin manages every admin. There is no per-creator ownership. (Microworld V1 is a single store.)
+- **Scope is by tier (type), not ownership.** A superadmin manages *every* admin in the system, not only ones they created. There is no per-creator ownership. (Microworld V1 is a single store.)
 - **Self is not manageable here.** Acting on your own id via `users/<id>/*` returns `AUTH_USER_NOT_FOUND` (404) — you are not "one tier below" yourself. Manage your own account via `me`, `password/change`, `mfa/*`, and `sessions/*`.
 - Pagination applies to `list` and `events` (`?page=`, `?page_size=`); `sessions` returns an unpaginated array of active sessions.
 - `temporary_password` is present once and only when generated (no `password` supplied) — the key is **absent** otherwise, not null.
@@ -370,8 +371,8 @@
 2. Frontend routes to enrollment: `POST /mfa/enroll/` → `POST /mfa/verify/`.
 3. `mfa_enrollment_required` becomes `false`; `disable` is refused for superadmin (`AUTH_MFA_MANDATORY`, 403).
 
-**Provision and hand off a subordinate account** (admin creating a staff member)
-1. `POST /users/` with `{ username, authority_type: "staff" }` (no `password`) → `201` with `data.temporary_password` (shown once).
+**Provision and hand off a subordinate account** (superadmin creating an admin)
+1. `POST /users/` with `{ username, authority_type: "admin" }` (no `password`) → `201` with `data.temporary_password` (shown once).
    - `AUTH_INVALID_AUTHORITY` (403): you tried an `authority_type` you can't create.
    - `AUTH_USERNAME_TAKEN` (409): pick another username.
 2. Deliver the temp password to the user out-of-band. They `POST /login/` → `must_change_password: true` → `POST /password/change/` (see the first-login flow).
@@ -388,13 +389,13 @@
 ## 9. Gaps
 
 - **MFA is TOTP-only, no recovery/backup codes** (a deliberate concept decision). A user who loses their authenticator is reset by their manager (`POST /users/<id>/reset-mfa/`); a superadmin is recovered only by the `reset_superadmin_mfa` deployment command (shell access). There is no self-service MFA recovery.
-- **The management hierarchy is strictly one tier deep.** Superadmin manages admins; admin manages staff members. A superadmin cannot directly manage a staff member via the API, and no one manages a superadmin (recovery is the deployment commands). This is by concept design, not a limitation to work around.
+- **The management hierarchy is strictly one tier deep, and only one rung remains.** Superadmin manages admins; an admin manages no one. No one manages a superadmin (recovery is the deployment commands). This is by concept design, not a limitation to work around — the store owner holds superadmin and issues one admin login per person, so account management never becomes a shared responsibility the audit log cannot attribute.
 - **Central audit app not built.** Authentication activity is reviewable per-account via `GET /users/<id>/events/`, but a cross-app `audit` domain is deferred until its concept file exists. These events are this app's own `AuthEvent` rows only.
 - The first superadmin is still created only by the `bootstrap_superadmin` management command (no self-service signup).
-- **No self-profile-edit endpoint.** `me` is read-only and `users/<id>/*` is tier-below only, so a user cannot currently change their own `email`/`phone`/`display_name` via the API — only a manager can (or an admin edits a staff member). A self-edit endpoint is a candidate for a later phase.
+- **No self-profile-edit endpoint.** `me` is read-only and `users/<id>/*` is tier-below only, so a user cannot currently change their own `email`/`phone`/`display_name` via the API — only a superadmin can. This bites harder since the tier removal: an admin can change nothing about their own profile. A self-edit endpoint is a candidate for a later phase.
 - **Compromise remediation is not a single call.** `block`/`restore` alone do not rotate credentials — to fully secure a compromised account, chain `block` (or `reset-password` + `reset-mfa`, which both revoke sessions) rather than relying on block/restore alone.
-- **Single-tier recovery only.** A staff member's only API recoverer is an admin (a superadmin cannot reach a staff member directly). If the managing tier is unavailable, there is no documented API escalation — recovery would require operator/deployment intervention.
+- **Single-tier recovery only.** An admin's only API recoverer is a superadmin. If no superadmin is available, there is no documented API escalation — recovery requires the deployment commands (`reset_superadmin_password`, `reset_superadmin_mfa`).
 - **Token issuance for machine clients** is not provided; only the interactive username/password login exists. In production the refresh credential is a browser HttpOnly cookie — there is no documented refresh transport for a non-browser (native/mobile) production client.
 - The exact **password strength rules** are Django's configured validators (min length 12, common-password, numeric, similarity); the precise message text is returned in `error.details.new_password` rather than enumerated here.
 - **Base URL** is not published here — obtain it from whoever runs the backend (locally `http://localhost:8000`). And the **first account** must be created server-side via `bootstrap_superadmin` (no self-service signup), so a purely external client cannot obtain its very first credential without operator help.
-- **`authority_type`** values (`superadmin`/`admin`/`staff`, §5) are the complete Phase 1 set; treat any unknown value defensively if the enum is later extended.
+- **`authority_type`** values (`superadmin`/`admin`, §5) are the complete set as of 2026-08-18; treat any unknown value defensively if the enum is later extended.

@@ -1,0 +1,85 @@
+# Data Contract — Company
+
+**Owner app:** `company`
+**Version:** 1.0.0
+**Status:** Active
+**Created:** 2026-08-18
+**Purpose:** Owns the store's own face: the enforced-singleton store profile (`Company`) and weekly business hours (`BusinessHour`). Public read for the storefront (about/contact/footer, "open now" derived in NPT); Admin write, audited. It does NOT own operational settings of other apps (the orders delivery fee stayed staff-entered per order) or any catalogue/customer data.
+
+---
+
+## Change History
+
+| Version | Date | Author | Summary |
+|---------|------|--------|---------|
+| 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial contract for the company rebuild (concepts/company.txt) |
+
+---
+
+## Deliberate Deviations
+
+- Legacy `Company` was a singleton by convention only (N rows possible) with four **required** ImageFields and free-text `start_date`/`BusinessTime` strings; the rebuild enforces the singleton in code (get-or-create service, no create/list/delete endpoint), makes images optional, and uses real `TimeField`s with a unique weekday.
+- Legacy required a JWT to read the profile — the one thing the public site needed; the rebuild's read surface is public.
+
+---
+
+## 1. Company
+
+**Purpose:** The one store profile row.
+**Table:** `company_company`
+
+| Field | Type | Required | Nullable | Generated | Description |
+|-------|------|----------|----------|-----------|--------------|
+| id | UUID | — | No | Yes | Primary key |
+| name | CharField(150) | Yes | No | No | Store name (normalized, §39.2) |
+| tagline | CharField(200), blank | No | No | No | |
+| description | TextField, blank | No | No | No | About-page copy (plain text) |
+| pan_number | CharField(20), blank | No | No | No | PAN/registration; ASCII |
+| contact_email | EmailField, blank | No | No | No | |
+| support_email | EmailField, blank | No | No | No | |
+| phone_primary | CharField(20), blank | No | No | No | |
+| phone_secondary | CharField(20), blank | No | No | No | |
+| address | CharField(255), blank | No | No | No | |
+| latitude / longitude | DecimalField(9,6) | No | Yes | No | Map pin |
+| logo_light | ImageField | No | Yes | No | For dark backgrounds; ≤ 2 MB, Pillow-validated |
+| logo_dark | ImageField | No | Yes | No | For light backgrounds |
+| hero_image | ImageField | No | Yes | No | Storefront hero; ≤ 5 MB |
+| facebook_url / instagram_url / tiktok_url | URLField, blank | No | No | No | Social links |
+| traffic_note | CharField(255), blank | No | No | No | "Parking behind the building" etc. |
+| created_at / updated_at | DateTimeField | — | No | Yes | |
+
+**Validation Rules:** singleton enforced by `services.get_or_create_company()` — no create endpoint exists; images content-validated (JPEG/PNG/WEBP) by `inventory.validators.validate_image_upload` (shared utility usage recorded in both contracts); text normalized.
+
+**Soft Delete:** N/A — the row is permanent; fields are emptied, never the row removed.
+
+**Example:**
+```json
+{ "id": "…", "name": "Microworld", "tagline": "Tech that works", "phone_primary": "01-45XXXXX", "address": "New Road, Kathmandu", "latitude": "27.704300", "longitude": "85.307200" }
+```
+
+**Cross-App Dependencies:** `inventory.validators.validate_image_upload` (shared upload validation — utility import, no model coupling).
+
+---
+
+## 2. BusinessHour
+
+**Purpose:** One row per weekday with real times; "open now" is derived in NPT (§39.5) at read, never stored.
+**Table:** `company_businesshour`
+
+| Field | Type | Required | Nullable | Generated | Description |
+|-------|------|----------|----------|-----------|--------------|
+| id | UUID | — | No | Yes | Primary key |
+| weekday | PositiveSmallIntegerField, unique | Yes | No | No | 0=Monday … 6=Sunday |
+| opens_at | TimeField | No | Yes | No | Null when closed all day |
+| closes_at | TimeField | No | Yes | No | |
+| is_closed | BooleanField, default False | No | No | No | Closed all day |
+| created_at / updated_at | DateTimeField | — | No | Yes | |
+
+**Validation Rules:** weekday 0–6 unique; when not `is_closed`, both times required and `closes_at > opens_at`; the bulk-set endpoint replaces all seven rows wholesale.
+
+**Soft Delete:** N/A — rows replaced by the bulk-set endpoint.
+
+**Example:**
+```json
+{ "weekday": 0, "opens_at": "10:00:00", "closes_at": "19:00:00", "is_closed": false }
+```
