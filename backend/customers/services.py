@@ -425,6 +425,7 @@ def edit_review(*, customer: Customer, review: Review, **data: Any) -> Review:
         setattr(review, field, value)
     review.status = ReviewStatus.PENDING
     review.is_edited = True
+    review.edited_at = timezone.now()
     review.moderated_by = None
     review.moderated_at = None
     review.moderation_note = ""

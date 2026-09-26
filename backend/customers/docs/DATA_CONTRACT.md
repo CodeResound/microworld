@@ -1,7 +1,7 @@
 # Data Contract — Customers
 
 **Owner app:** `customers`
-**Version:** 1.0.0
+**Version:** 1.1.0
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** Owns the shopper: the public-portal identity (`Customer`, `CustomerSession` — deliberately separate from the staff `authenticate.User`), the address book (`Address`), wishlist (`WishlistItem`), product reviews with moderation (`Review`), and the append-only behaviour/preference log (`ActivityEvent`). It does NOT own products (`inventory`), orders (`orders`, future — orders will reference `Customer` and snapshot `Address` rows into its own tables), or staff identity (`authenticate`).
@@ -13,6 +13,7 @@
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial contract for the customers rebuild (concepts/customers.txt) |
+| 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | `Review.edited_at` (migration `0002_review_edited_at`, partially backfilled) |
 
 ---
 
@@ -185,6 +186,7 @@ Deviations from the legacy `customers` models (`LEGACY_ANALYSIS.md` §6), all de
 | body | CharField(2000) | Yes | No | No | Plain text, normalized |
 | status | CharField(10), choices, default `pending` | No | No | Auto | **Choices above.** Editing a published review resets it to `pending` |
 | is_edited | BooleanField, default False | No | No | Auto | |
+| edited_at | DateTimeField | No | Yes | Auto | Set by `edit_review` on every customer edit. Moderation never changes it (unlike `updated_at`). Null if never edited |
 | moderated_by | FK → authenticate.User, SET_NULL | No | Yes | Auto | Staff moderator |
 | moderated_at | DateTimeField | No | Yes | Auto | |
 | moderation_note | CharField(255), blank | No | No | No | Staff note (returned to the customer on rejection) |
@@ -193,6 +195,8 @@ Deviations from the legacy `customers` models (`LEGACY_ANALYSIS.md` §6), all de
 **Validation Rules:** unique `(customer, product)` — a second review is rejected, edit the first; rating 1–5; product must be published at submission.
 
 **Indexes:** `(product, status)` — the public list path; `(status, created_at)` — the moderation queue.
+
+**Migration & rollback (0002):** adds `edited_at` as nullable. It is backfilled from `updated_at` only for reviews that are edited, still `pending` and not moderated since, where `updated_at` is exactly the edit time. Edited reviews moderated afterwards keep null, because their edit time was overwritten. Reversing drops the column.
 
 **Soft Delete:** N/A — the customer may hard-delete their own review; moderation rejection keeps the row (status `rejected`) so the one-review-per-product rule still binds.
 

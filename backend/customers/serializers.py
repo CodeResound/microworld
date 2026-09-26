@@ -205,6 +205,7 @@ class ReviewModerationSerializer(serializers.ModelSerializer):
             "body",
             "status",
             "is_edited",
+            "edited_at",
             "moderation_note",
             "created_at",
         ]

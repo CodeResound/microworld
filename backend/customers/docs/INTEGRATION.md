@@ -1,7 +1,7 @@
 # Integration — Customers
 
 **Owner app:** `customers`
-**Version:** 1.0.2
+**Version:** 1.1.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -13,6 +13,7 @@
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial integration contract — 28 endpoints: public account/session surface, customer self-service (profile, consents, addresses, wishlist, reviews, activity), public product reviews, staff admin oversight and review moderation |
 | 1.0.1 | 2026-08-18 | AI (Claude Fable 5) | §19.5 consumer-review fixes: session lifetimes and the 5-device ceiling stated; lockout semantics (per-account, no `Retry-After`) stated; password validator set listed; `meta.rating.count` declared authoritative for the aggregate; refresh single-flight guidance; three residuals added to §9 |
+| 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | Moderation queue: `?customer=` and `?status=all`; ReviewModeration gains `edited_at` (admin-portal requests 4.7, 4.9). Additive |
 | 1.0.2 | 2026-09-26 | AI (Claude Opus 5.5) | §2 inbound note brought up to date: orders is live and also reads the store-wide `product_viewed` count for its trading report. No endpoint change |
 
 ---
@@ -61,7 +62,7 @@
 - **List/search/filter/order params:**
   - Public reviews: `?product=<uuid>` (**required**), `?page=`/`?page_size=`. No sort/filter params — newest first, fixed.
   - Admin customer list: `?q=` (substring over name/email/phone, typo-tolerant on name), `?status=active` | `?status=blocked` (omitted/other = all), `?page=`/`?page_size=`.
-  - Moderation queue: `?status=` (`pending` default | `published` | `rejected` — anything else is a `VALIDATION_ERROR`), `?page=`/`?page_size=`. Oldest first (queue order).
+  - Moderation queue: `?status=` (`pending` default | `published` | `rejected` | `all`), `?customer=<uuid>` (one customer's reviews), `?page=`/`?page_size=`. Anything else is a `VALIDATION_ERROR`. Oldest first (queue order).
   - Admin activity timeline: `?page=`/`?page_size=` only. Newest first.
 
 ## 4. Models
@@ -84,7 +85,8 @@
 **ReviewPublic** — `{ id, reviewer, rating, title, body, is_edited, created_at }`
 - The storefront view: `reviewer` is the customer's display name only — no customer id or email, no moderation fields.
 
-**ReviewModeration (admin)** — `{ id, customer_email, customer_name, product, product_name, rating, title, body, status:[enum], is_edited, moderation_note, created_at }`
+**ReviewModeration (admin)** — `{ id, customer_email, customer_name, product, product_name, rating, title, body, status:[enum], is_edited, edited_at?, moderation_note, created_at }`
+- `edited_at` is when the customer last edited the text. Moderation does not change it. It is null if the review was never edited, and for older edits made before this field existed that were moderated since.
 
 **ActivityTrack (input only)** — send `{ event_type:[enum], product?, search_query? }`
 - `product` (UUID) required when `event_type` is `product_viewed`; `search_query` required when `product_searched`. Only those two event types may be sent; the rest are recorded server-side. Returns a confirmation message, no body payload.
@@ -353,7 +355,7 @@
 
 **Use it when:** the admin review-moderation queue screen: pending reviews with product + customer context, approve/reject with a note.
 **Methods:**
-- `GET /api/v1/customers/admin/reviews/` — reviews by status (`?status=`, default `pending`), oldest first, paginated (permission: `customers.review.moderation_queue`, risk: low)
+- `GET /api/v1/customers/admin/reviews/` — reviews by status (`?status=`, default `pending`; `all` for every status) and optionally one customer (`?customer=<id>`), oldest first, paginated (permission: `customers.review.moderation_queue`, risk: low)
 - `POST /api/v1/customers/admin/reviews/<id>/moderate/` — approve (publish) or reject a pending review (permission: `customers.review.moderate`, risk: medium)
 **Send (create/update):**
 - moderate: `approve` (boolean, required); `note` (optional, ≤ 255 — shown to the review's author on rejection)
@@ -362,7 +364,7 @@
 **Side effects:** approve makes the review visible on the public list and in the product's rating aggregate immediately; reject hides it while keeping the customer's one-review-per-product slot occupied. Either verdict emits a central audit event `(audit module)`.
 **Errors:**
 - `CUSTOMERS_REVIEW_STATUS_INVALID` (400) — the review is not pending.
-- `VALIDATION_ERROR` (400) — bad `?status=` value on the queue, or missing `approve`.
+- `VALIDATION_ERROR` (400) — a bad `?status=` or `?customer=` value on the queue, or missing `approve`.
 - `NOT_FOUND` (404) — unknown review id.
 
 ## 8. Flows

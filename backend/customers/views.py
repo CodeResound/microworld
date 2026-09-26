@@ -27,6 +27,7 @@ from rest_framework.views import APIView
 from customers import selectors, services
 from customers.authentication import CustomerJWTAuthentication
 from customers.constants import (
+    REVIEW_STATUS_ALL,
     THROTTLE_SCOPE_ACTIVITY,
     THROTTLE_SCOPE_LOGIN,
     THROTTLE_SCOPE_REFRESH,
@@ -491,14 +492,21 @@ class ReviewModerationQueueView(APIView):
 
     def get(self, request: Request) -> Response:
         _require_staff(request)
+        errors: dict[str, list[str]] = {}
         status_param = request.query_params.get("status", ReviewStatus.PENDING)
-        if status_param not in ReviewStatus.values:
-            return error_response(
-                "VALIDATION_ERROR",
-                "Invalid input.",
-                details={"status": [f"Must be one of: {', '.join(ReviewStatus.values)}."]},
-            )
-        rows = selectors.get_moderation_queue(status_param)
+        if status_param != REVIEW_STATUS_ALL and status_param not in ReviewStatus.values:
+            errors["status"] = [f"Must be one of: {', '.join([*ReviewStatus.values, REVIEW_STATUS_ALL])}."]
+        customer_id = None
+        if request.query_params.get("customer"):
+            try:
+                customer_id = uuid.UUID(request.query_params["customer"])
+            except ValueError:
+                errors["customer"] = ["Must be a UUID."]
+        if errors:
+            return error_response("VALIDATION_ERROR", "Invalid input.", details=errors)
+        rows = selectors.get_moderation_queue(
+            None if status_param == REVIEW_STATUS_ALL else status_param, customer_id=customer_id
+        )
         paginator = StandardPagination()
         page = paginator.paginate_queryset(rows, request)
         return paginator.get_paginated_response(ReviewModerationSerializer(page, many=True).data)
