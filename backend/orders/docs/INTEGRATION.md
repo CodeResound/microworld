@@ -1,7 +1,7 @@
 # Integration — Orders
 
 **Owner app:** `orders`
-**Version:** 1.3.0
+**Version:** 1.3.1
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -15,6 +15,7 @@
 | 1.0.1 | 2026-08-18 | AI (Claude Fable 5) | §19.5 review fixes: `closed_at`/`closed_at_bs` added to the detail shapes (was written but unreadable); the return-rejection edge `return_requested → delivered` (staff) added to the machine; `amount_paid` example corrected to two places; `details` payloads declared field→list-of-strings throughout; staff `actor_label` = username; `payments` oldest-first; `actor_type: system` reserved (no producer yet) |
 | 1.1.0 | 2026-08-18 | AI (Claude Opus 5) | Checkout §7: duplicate submissions can no longer create two orders (cart row lock) — the loser returns `ORDERS_CART_EMPTY`, which clients must treat as "probably succeeded"; checkout rate limited at 20/minute |
 | 1.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | Seven staff sales reports under `admin/reports/` (admin-portal requests 2.1–2.6 and 4.5): trading, top sellers, summary, product sales, product stats, brand sales, customer stats. Revenue is the owner's rule: line totals of orders not cancelled or returned, by NPT placement day. §2 records the new selector reads from inventory and customers |
+| 1.3.1 | 2026-09-26 | AI (Claude Opus 5.5) | Order numbers take their year in Nepal time; the §9 gap describing the UTC behavior is retired |
 | 1.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | Admin order console (admin-portal requests 2.7, 4.1–4.3, 4.6, 4.8, 4.10–4.12), all additive:
 - `GET admin/by-number/<order_number>/`
 - `PATCH admin/<id>/staff-note/`
@@ -66,7 +67,7 @@
 - **Write statuses:** creates (cart add, checkout, staff placement, payment fact) return **201**; updates/actions (quantity, cancel, return, fee, transition) return **200**; the delete returns **200** with a confirmation `message` (never 204). Cancel, return, fee, and transition responses carry the **full refreshed order detail** — re-render from the response, no follow-up GET needed.
 - **Pagination:** exactly two endpoints paginate — "my orders" and the staff queue: `?page=` / `?page_size=` (default 20, max 100); paginated `data` is a **bare array** with `meta` carrying `count`, `page`, `page_size`, `next`, `previous`. Every other response is a single object (the cart is one object wrapping its items).
 - **Throttling:** project defaults only (100/hour anonymous — effectively unused here, 1000/hour authenticated). A trip returns `RATE_LIMIT_EXCEEDED` (429) with `Retry-After`.
-- **IDs:** UUID strings. The `order_number` (`MW-<year>-<six digits>`, e.g. `MW-2026-000042`) is the human-facing handle. Endpoints are addressed by UUID, except the one staff lookup `admin/by-number/<order_number>/`, which resolves a number to the same detail.
+- **IDs:** UUID strings. The `order_number` (`MW-<year>-<six digits>`, e.g. `MW-2026-000042`) is the human-facing handle. Its year is the Gregorian year in Nepal time. Endpoints are addressed by UUID, except the one staff lookup `admin/by-number/<order_number>/`, which resolves a number to the same detail.
 - **Times:** ISO 8601 UTC. User-facing dates additionally carry a Bikram Sambat twin object `{ year, month, day, month_name, display }` (English month names): `placed_at_bs`, `delivered_at_bs`, `closed_at_bs`, and `created_at_bs` on each timeline entry. A `_bs` twin is `null` whenever its Gregorian source is null.
 - **Amounts:** decimal strings with 2 places (`"250000.00"`), NPR throughout (no currency field). Displayed prices are **VAT-inclusive**; `vat_amount` is the extracted 13/113 share of `subtotal` — an informational invoice line, not tax accounting. `grand_total = subtotal + delivery_fee`.
 - **List/search/filter/order params:**
@@ -513,4 +514,3 @@ Entering `cancelled` or `returned` restores every line's stock (inventory module
 - **"My orders" has no date filters** — only the staff queue accepts `?date_from=`/`?date_to=`/`?fiscal_year=`.
 - **`billing_address` is never captured** — no surface sends one; it is always null ("same as shipping"). The field exists for a future need.
 - **Permission keys are descriptive, not enforced per-key** — the staff surface is gated by the single `is_staff` flag (interim pattern), so the concept's Staff-vs-Admin override distinction (e.g. who may cancel a shipped order) cannot be expressed yet; every administrator can drive every edge the machine allows.
-- **Order numbers take the calendar year from the server clock in UTC**, so an order placed between 00:00 and 05:45 NPT on 1 January carries the previous year in its number.

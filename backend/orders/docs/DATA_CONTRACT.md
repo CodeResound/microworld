@@ -1,7 +1,7 @@
 # Data Contract — Orders
 
 **Owner app:** `orders`
-**Version:** 1.1.0
+**Version:** 1.2.0
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** Owns the order lifecycle: the pre-order cart (`Cart`, `CartItem`), the order of record (`Order`, `OrderItem` — snapshots of price and address at placement), the enforced status machine with its append-only customer-visible log (`OrderStatusLog`), staff-entered payment facts (`PaymentRecord` — **no gateway, no accounting**), and the per-year order-number counter (`OrderCounter`, internal). It does NOT own products or stock (`inventory` — stock moves only through inventory's `consume_stock_for_sale`/`restore_stock` services), customer identity or addresses (`customers` — orders snapshot addresses, never reference them), or payment processing (out of scope by design; project overview Non-goals).
@@ -14,6 +14,7 @@
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial contract for the orders rebuild (concepts/orders.txt) |
 | 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | Migration `0002_walk_in_and_payment_reversal`: `Order.customer` nullable only for `walk_in` (`chk_order_customer_or_walk_in`); `PaymentRecord.reverses` + `note`; `staff_note` gains an API write path. Rollback notes added |
+| 1.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | `idx_order_created` on `Order.created_at` (migration `0003`); the order-number year is taken in Nepal time |
 | 1.0.1 | 2026-09-26 | AI (Claude Opus 5.5) | Status machine: added the staff-only `return_requested → delivered` (return rejected) edge that `constants.STATUS_MACHINE` has always allowed |
 
 ---
@@ -90,7 +91,7 @@ Deviations from the legacy `orders` models (`LEGACY_ANALYSIS.md` §6), all delib
 | Field | Type | Required | Nullable | Generated | Description |
 |-------|------|----------|----------|-----------|--------------|
 | id | UUID | — | No | Yes | Primary key |
-| order_number | CharField(20), unique | — | No | Yes | `MW-<year>-<6-digit seq>` from `OrderCounter` |
+| order_number | CharField(20), unique | — | No | Yes | `MW-<year>-<6-digit seq>` from `OrderCounter`; `year` is the Gregorian year in Nepal time |
 | customer | FK → customers.Customer, PROTECT | Yes, except `walk_in` | Yes | No | Order history outlives everything. Null only on a walk-in counter sale with no customer record (`chk_order_customer_or_walk_in`) |
 | status | CharField(20), choices, default `pending` | — | No | Auto | **Choices above.** Transitions only through the whitelist (§ machine below) |
 | payment_status | CharField(10), choices, default `unpaid` | — | No | Auto | **Choices above.** Derived from `PaymentRecord` sums; never client-set |
@@ -129,7 +130,11 @@ Deviations from the legacy `orders` models (`LEGACY_ANALYSIS.md` §6), all delib
 
 **Migration & rollback (0002):** forward is additive: NOT NULL → NULL plus a check every existing row satisfies. Reversing restores NOT NULL on `customer` and **fails while any customerless walk-in order exists**. Assign those orders to a customer, for example a dedicated counter account, before rolling back.
 
-**Indexes:** `order_number` (unique), `(status, created_at)` — the admin queue; `(customer, created_at)` — "my orders".
+**Indexes:**
+- `order_number` (unique).
+- `(status, created_at)`: the admin queue.
+- `(customer, created_at)`: "my orders".
+- `created_at` (`idx_order_created`, migration `0003`): placement-date windows across every status, used by the sales reports and the queue's date/fiscal-year filters.
 
 **Soft Delete:** N/A — orders are never deleted; terminal states are `delivered` (with `returned` beyond it) and `cancelled`.
 
@@ -253,7 +258,7 @@ Deviations from the legacy `orders` models (`LEGACY_ANALYSIS.md` §6), all delib
 | Field | Type | Required | Nullable | Generated | Description |
 |-------|------|----------|----------|-----------|--------------|
 | id | UUID | — | No | Yes | Primary key |
-| year | PositiveSmallIntegerField, unique | Yes | No | No | Gregorian year |
+| year | PositiveSmallIntegerField, unique | Yes | No | No | Gregorian year **in Nepal time** (`nepal_today().year`), so 00:00–05:45 NPT on 1 January belongs to the new year |
 | last_value | PositiveIntegerField, default 0 | — | No | Auto | Last allocated sequence number |
 | created_at / updated_at | DateTimeField | — | No | Yes | |
 

@@ -82,6 +82,10 @@ tag (§41.2).
 
 ### Fixed
 
+- Order numbers take their year in Nepal time. An order placed between 00:00
+  and 05:45 NPT on 1 January used to carry the previous year. Orders also gain
+  a `created_at` index for the report and queue date windows (migration
+  `orders.0003`).
 - `rebuild_stock_cache` no longer overwrites a stock movement recorded while
   it runs. Each variant is now repaired under the stock row lock
   (ROADMAP §3.7).

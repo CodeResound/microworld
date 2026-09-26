@@ -1,5 +1,18 @@
 # Debug History — Orders
 
+## 2026-09-26 — Orders placed in the first 5¾ hours of 1 January got the previous year's number
+
+**Endpoint/module:** order placement (`orders.services._allocate_order_number`), which serves checkout and staff placement
+**Problem:** An order placed between 00:00 and 05:45 NPT on 1 January was numbered `MW-<previous year>-…`, and it continued the previous year's sequence.
+**Root cause:** The year came from `timezone.now().year`, the UTC clock. Nepal is UTC+05:45, so the first 5¾ hours of a Nepali new year are still the old year in UTC. Every other date rule in this app uses Nepal-time days (§39.5); this one line did not.
+**Changed files:** `orders/services.py`, `orders/tests/test_admin_console.py`
+**Fix summary:** The year is `core.nepal.calendar.nepal_today().year`. `OrderCounter` rows stay keyed by Gregorian year, so no data changes and there is no collision at deploy time: the two clocks agree on the year except in that window.
+**Contract impact:** `API.md`, `INTEGRATION.md` and `DATA_CONTRACT.md` state the Nepal-time year. The `INTEGRATION.md` §9 gap that described the old behavior is removed.
+**Tests added/updated:** `OrderNumberYearTests` pins Nepal's date at 1 Jan 2027 and asserts `MW-2027-000001`, `…000002`. Both tests failed against the old code.
+**Notes for future AI:** `timezone.now().year`, `.month` and `.date()` are UTC. In this project any calendar value a person sees must come from `nepal_today()` or an NPT-localized datetime.
+
+---
+
 ## 2026-08-18 — Concurrent checkout placed two orders from one cart and consumed stock twice
 
 **Endpoint/module:** `POST /api/v1/orders/checkout/` (`orders.services.checkout`)
