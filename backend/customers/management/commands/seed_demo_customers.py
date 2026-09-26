@@ -423,7 +423,10 @@ class Command(BaseCommand):
                 continue
             try:
                 with transaction.atomic():
+                    reviewed = set(customer.reviews.values_list("product_id", flat=True))
                     customer.delete()  # cascades addresses, sessions, wishlist, reviews, activity, cart
+                    for product_id in reviewed:
+                        services.refresh_rating_copy(product_id)
             except ProtectedError:
                 kept.append(customer.email)
                 continue

@@ -1,7 +1,7 @@
 # Integration — Inventory
 
 **Owner app:** `inventory`
-**Version:** 1.8.0
+**Version:** 1.9.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -19,6 +19,7 @@
 | 1.4.1 | 2026-09-26 | AI (Claude Opus 5.5) | §2 inbound note: orders is live and reads catalogue selectors for its sales reports. §9 now points sales figures at the orders report endpoints. No endpoint change |
 | 1.5.2 | 2026-09-26 | AI (Claude Opus 5.5) | §2 inbound note: notifications reads published products for announcements. No endpoint change |
 | 1.7.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §17 Phase 7: numeric attribute ranges `?attr.<code>_min=`/`_max=` on the public listing; successful public JSON reads carry `Cache-Control: public, max-age=60`; the stale staff-tier note and the stale "declared codes never fire" gap removed; §9 gaps say why each stays open. Additive |
+| 1.9.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 2 (storefront 2.1–2.3, 2.10–2.12): ProductCard gains `default_variant`, `price_min`, `price_max`, `rating_average`, `rating_count`; VariantPublic gains `is_default`; `related` entries are full cards; categories and brands carry `description`; new `GET public/brands/<slug>/`; autocomplete `data` is `{ products, categories, brands }` (was a list of names — changed in place, nothing released). §2 inbound note: customers writes the rating copy. §9 autocomplete gap retired |
 | 1.8.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 1 (storefront 0.1, 0.2, 0.7): a Bearer token sent to a public route is ignored, never refused (it used to 401 a customer token); only products under an active brand and an active category are listed, shown, counted or suggested; `?q=` falls back to a typo-tolerant trigram match when its substring match finds nothing, ranked best match first unless `ordering` is given. No field renamed or removed |
 | 1.6.0 | 2026-09-26 | AI (Claude Opus 5.5) | The product-view beacon `POST public/products/<slug>/view/` (`inventory.storefront.record_view`, throttle `storefront_view` 30/min): an identity-free daily count of product-page opens for the trading report. §2 inbound note: orders reads the view count and the daily stock-at-risk snapshot. Additive |
 | 1.4.0 | 2026-09-26 | AI (Claude Opus 5.5) | StockMovement gains `balance_after`, the stock on hand right after the row, so a ledger page can show a balance column without a full walk (admin-portal request 3.7). Additive |
@@ -31,7 +32,7 @@
 
 - **Name:** Inventory — Microworld's catalogue and stock backbone: classification (departments, category tree, brands, product types), the typed attribute system, products with SKU-bearing variants, images, structured specifications, cross-sell links, and the append-only stock ledger. Serves both the admin catalogue tooling and the public storefront browse/search/filter surface.
 - **Base path:** `/api/v1/inventory/`
-- **Auth:** Admin endpoints require a Bearer access token AND administrator authority (`is_staff`). The eight storefront endpoints (§7, marked **PUBLIC**) require no auth at all — they are anonymous, throttled per IP. A Bearer token sent to them (a signed-in shopper's, or an expired one) is **ignored, never refused**, so a client may attach its token to every call. The two media routes still honour a valid staff session (§7 Media files).
+- **Auth:** Admin endpoints require a Bearer access token AND administrator authority (`is_staff`). The nine storefront endpoints (§7, marked **PUBLIC**) require no auth at all — they are anonymous, throttled per IP. A Bearer token sent to them (a signed-in shopper's, or an expired one) is **ignored, never refused**, so a client may attach its token to every call. The two media routes still honour a valid staff session (§7 Media files).
 - **Status:** active
 
 ## 2. Requires
@@ -43,7 +44,7 @@
 | `audit` | service call | Every consequential staff mutation (taxonomy, product, variant, image, stock) emits one central audit event through the audit `record_event` service | Admin mutations fail (the emit is called synchronously inside the write path); the catalogue loses its change history |
 | `Pillow` | framework | Content-validates image/logo uploads by decoding (never by filename extension) | Image and logo uploads cannot be validated or accepted |
 
-**Consumed by (inbound, service call — not a dependency of this app):** the `orders` app consumes and restores stock through inventory's internal stock services (`consume_stock_for_sale` / `restore_stock`), writing `sale` / `cancellation_return` ledger rows with the order as reference. Those reasons are rejected on the HTTP API by design. Orders also reads `selectors.get_variant_by_id` (staff placement), `selectors.get_product_by_id` (the product stats report) and, for the trading report, `selectors.count_stock_at_risk` (today's stock at risk), `selectors.get_stock_risk_snapshot` (yesterday's, from the daily `snapshot_stock_at_risk` command) and `selectors.count_product_views` (the per-day total the view beacon feeds). The `notifications` app checks announced products through `selectors.get_published_products_by_ids` and snapshots them with the public ProductCard serializer (product announcements); the snapshot means a later catalogue edit never alters an announcement already made.
+**Consumed by (inbound, service call — not a dependency of this app):** the `orders` app consumes and restores stock through inventory's internal stock services (`consume_stock_for_sale` / `restore_stock`), writing `sale` / `cancellation_return` ledger rows with the order as reference. Those reasons are rejected on the HTTP API by design. Orders also reads `selectors.get_variant_by_id` (staff placement), `selectors.get_product_by_id` (the product stats report) and, for the trading report, `selectors.count_stock_at_risk` (today's stock at risk), `selectors.get_stock_risk_snapshot` (yesterday's, from the daily `snapshot_stock_at_risk` command) and `selectors.count_product_views` (the per-day total the view beacon feeds). The `notifications` app checks announced products through `selectors.get_published_products_by_ids` and snapshots them with the public ProductCard serializer (product announcements); the snapshot means a later catalogue edit never alters an announcement already made. The `customers` app writes each product's rating copy (`rating_average`, `rating_count` on ProductCard) through `refresh_product_rating` after every review edit, deletion or moderation; inventory never reads reviews itself.
 
 ## 3. Conventions
 
@@ -129,25 +130,31 @@
 **RelatedLink (admin)** — `{ id, from_product, to_product, relation:[enum] }`
 
 **NavDepartment (public)** — `{ id, name, slug, display_order, categories:json }`
-- `categories` is the department's **flat** active-category list `{ id, name, slug, parent?, display_order }`; rebuild the tree from `parent`.
+- `categories` is the department's **flat** active-category list `{ id, name, slug, parent?, display_order, description }`; rebuild the tree from `parent`. `description` is `""` when unset (a filtered listing's header text).
 
-**BrandPublic** — `{ id, name, slug, logo_url? }`
+**BrandPublic** — `{ id, name, slug, logo_url?, description }`
 - `logo_url` is `/api/v1/inventory/brands/<id>/logo/?v=<version>`. The version changes whenever the brand is saved, so a replaced logo never comes back stale from the one-day cache. Keep `?v=` when requesting it.
 
-**ProductCard (public)** — `{ id, name, slug, brand_name, category_slug, short_description, is_featured, price?, compare_at_price?, availability:[enum], primary_image?:json }`
-- `price`/`compare_at_price` come from the default variant (null when no active variant); `availability` is the best across active variants; `primary_image` is `{ url, alt_text }` or null.
+**ProductCard (public)** — `{ id, name, slug, brand_name, category_slug, short_description, is_featured, default_variant?, price?, compare_at_price?, price_min?, price_max?, availability:[enum], primary_image?:json, rating_average?:number, rating_count }`
+- `default_variant` is the id of the variant the card shows (null when no active variant) — send it as `variant` to the orders module's add-to-cart, no detail read needed.
+- `price`/`compare_at_price` come from that default variant; `price_min`/`price_max` span every active variant and are what `ordering=price_asc|price_desc` and the `price_min`/`price_max` filters use, so show "from `price_min`" on a sorted grid. All null when no active variant.
+- `availability` is the best across active variants; `primary_image` is `{ url, alt_text }` or null.
+- `rating_average` is a JSON number to one decimal place (halves round up; null with no published review) and `rating_count` an integer — the same figures as the review list's `meta.rating` in the customers module.
 
 **ProductDetailPublic** — ProductCard plus `{ brand:BrandPublic, description, tags:json, warranty_months?, warranty_note, release_year?, meta_title, meta_description, variants:[VariantPublic], images:[Image], specifications:[SpecificationRow], attributes:json, related:json }`
-- `attributes` items: `{ attribute, code, unit, value }`. `related` items (published targets only): `{ product_id, name, slug, brand_name, relation:[enum] }`.
+- `attributes` items: `{ attribute, code, unit, value }`. `related` items (targets still on the storefront only): a full ProductCard plus `product_id` (equal to `id`, kept for older clients) and `relation:[enum]`.
 - Never contains `cost_price`, `stock_cached`, or draft/archived data.
 
-**VariantPublic** — `{ id, sku, name_suffix, price, compare_at_price?, availability:[enum], coordinates:json }`
+**VariantPublic** — `{ id, sku, name_suffix, is_default, price, compare_at_price?, availability:[enum], coordinates:json }`
+- `is_default` marks the variant to preselect (exactly one per product); it is the card's `default_variant`.
 - `coordinates` items: `{ attribute, code, value }` — the variant picker's axes.
 
 **Facets** — `{ brands:json, price:json, attributes:json }` (delivered under `meta.facets`, only when `include_facets=true`)
 - `brands` items: `{ id, name, slug, product_count }`. `price`: `{ min?, max? }` (decimal strings or null). `attributes` items: `{ attribute_id, name, code, value_type:[enum], unit, values: [ { id, value_text, value_number?, product_count } ] }` — present only when the listing is scoped by `?category=` to a category bound to a product type.
 
-**Autocomplete result** — `data` is a bare array of product **name strings** (max 10), not objects, inside the standard envelope.
+**Autocomplete** — `{ products:[AutocompleteProduct], categories:json, brands:json }`
+- `AutocompleteProduct` is `{ id, name, slug, category_slug, primary_image?:json, price? }` — link it to the product page by `slug`. Up to 10.
+- `categories` and `brands` items are `{ name, slug }` — link them to the listing's `?category=` / `?brands=`. Up to 5 each.
 
 ### Worked examples
 
@@ -166,10 +173,15 @@
       "category_slug": "laptops",
       "short_description": "13-inch, M3, all-day battery.",
       "is_featured": true,
+      "default_variant": "e4f5a6b7-c8d9-4ea0-9f10-2b3c4d5e6f70",
       "price": "215000.00",
       "compare_at_price": "229000.00",
+      "price_min": "215000.00",
+      "price_max": "249000.00",
       "availability": "in_stock",
-      "primary_image": { "url": "/api/v1/inventory/images/a1b2c3d4-e5f6-4a70-8b1c-2d3e4f5a6b7c/file/", "alt_text": "MacBook Air M3 front view" }
+      "primary_image": { "url": "/api/v1/inventory/images/a1b2c3d4-e5f6-4a70-8b1c-2d3e4f5a6b7c/file/", "alt_text": "MacBook Air M3 front view" },
+      "rating_average": 4.5,
+      "rating_count": 12
     }
   ],
   "meta": {
@@ -193,7 +205,7 @@
 ```json
 {
   "…card fields…": "",
-  "brand": { "id": "b1c2d3e4-f5a6-4b70-8c1d-2e3f4a5b6c7d", "name": "Apple", "slug": "apple", "logo_url": "/api/v1/inventory/brands/b1c2d3e4-f5a6-4b70-8c1d-2e3f4a5b6c7d/logo/" },
+  "brand": { "id": "b1c2d3e4-f5a6-4b70-8c1d-2e3f4a5b6c7d", "name": "Apple", "slug": "apple", "logo_url": "/api/v1/inventory/brands/b1c2d3e4-f5a6-4b70-8c1d-2e3f4a5b6c7d/logo/?v=1787045400000000", "description": "" },
   "description": "The lightest Air yet.",
   "tags": ["apple", "ultrabook"],
   "warranty_months": 12,
@@ -201,7 +213,7 @@
   "release_year": 2024,
   "variants": [
     {
-      "id": "e4f5a6b7-c8d9-4ea0-9f10-2b3c4d5e6f70", "sku": "MBA-M3-16-512-MID", "name_suffix": "16GB / 512GB / Midnight",
+      "id": "e4f5a6b7-c8d9-4ea0-9f10-2b3c4d5e6f70", "sku": "MBA-M3-16-512-MID", "name_suffix": "16GB / 512GB / Midnight", "is_default": true,
       "price": "215000.00", "compare_at_price": "229000.00", "availability": "in_stock",
       "coordinates": [ { "attribute": "RAM", "code": "ram", "value": "16" } ]
     }
@@ -209,7 +221,17 @@
   "images": [ { "id": "a1b2c3d4-e5f6-4a70-8b1c-2d3e4f5a6b7c", "variant": null, "url": "/api/v1/inventory/images/a1b2c3d4-e5f6-4a70-8b1c-2d3e4f5a6b7c/file/", "alt_text": "MacBook Air M3 front view", "display_order": 0, "is_primary": true } ],
   "specifications": [ { "group": "Display", "label": "Panel", "value": "13.6-inch Liquid Retina", "display_order": 0 } ],
   "attributes": [ { "attribute": "Panel", "code": "panel", "unit": "", "value": "IPS" } ],
-  "related": [ { "product_id": "f5a6b7c8-d9ea-4fb0-8a10-2c3d4e5f6a70", "name": "USB-C Hub", "slug": "usb-c-hub", "brand_name": "Anker", "relation": "accessory" } ]
+  "related": [ { "…card fields…": "", "id": "f5a6b7c8-d9ea-4fb0-8a10-2c3d4e5f6a70", "product_id": "f5a6b7c8-d9ea-4fb0-8a10-2c3d4e5f6a70", "name": "USB-C Hub", "slug": "usb-c-hub", "brand_name": "Anker", "relation": "accessory" } ]
+}
+```
+
+`GET /public/search/autocomplete/?q=mac` → **Autocomplete** (as `data`):
+
+```json
+{
+  "products": [ { "id": "3f8e2a10-6c1d-4b7a-9e52-8d4f0a1b2c3d", "name": "MacBook Air M3", "slug": "macbook-air-m3", "category_slug": "laptops", "primary_image": { "url": "/api/v1/inventory/images/a1b2c3d4-e5f6-4a70-8b1c-2d3e4f5a6b7c/file/", "alt_text": "MacBook Air M3 front view" }, "price": "215000.00" } ],
+  "categories": [ { "name": "MacBooks", "slug": "macbooks" } ],
+  "brands": []
 }
 ```
 
@@ -526,6 +548,20 @@
 **Side effects:** none.
 **Errors:** none beyond `RATE_LIMIT_EXCEEDED` (429).
 
+### Storefront brand — `/api/v1/inventory/public/brands/<slug>/` — **PUBLIC**
+
+**Use it when:** the header of a brand's filtered listing (`?brands=<slug>`): name, logo and description.
+**Methods:**
+- `GET /api/v1/inventory/public/brands/<slug>/` — no auth; throttle `storefront_read` (permission: `inventory.storefront.brand_detail`, risk: low)
+**Send (create/update):** none.
+**Returns:** BrandPublic.
+**Requires state:** an **active** brand with that slug.
+**Side effects:** none.
+**Notes:**
+- A successful response carries `Cache-Control: public, max-age=60` (§3).
+**Errors:**
+- `NOT_FOUND` (404) — no brand with that slug, or it is inactive.
+
 ### Storefront product listing — `/api/v1/inventory/public/products/` — **PUBLIC**
 
 **Use it when:** the category listing page and the search results page — one endpoint serves both.
@@ -576,7 +612,7 @@
 **Methods:**
 - `GET /api/v1/inventory/public/search/autocomplete/?q=<term>` — no auth; throttle `storefront_search` (permission: `inventory.storefront.autocomplete`, risk: low)
 **Send (create/update):** none.
-**Returns:** the standard envelope with `data` as a bare array of up to 10 product name strings (the same products the listing shows), alphabetical; when no name contains `q`, the closest names by typo-tolerant match instead, best first. `q` under 2 characters returns `data: []` (200).
+**Returns:** Autocomplete — up to 10 product suggestions (the same products the listing shows) whose name contains `q`, alphabetical, or, when none does, the closest names by typo-tolerant match, best first; plus up to 5 active categories and 5 active brands whose name contains `q`. `q` under 2 characters returns all three lists empty (200).
 **Requires state:** none.
 **Side effects:** none.
 **Errors:** none beyond `RATE_LIMIT_EXCEEDED` (429).
@@ -634,7 +670,6 @@
 - **Image URLs are relative paths.** Every `url`/`logo_url` is origin-less (`/api/v1/inventory/…`); the consumer must prefix its API origin. Publicly, bytes are only reachable while the owning product is published / brand active; an `is_staff` token may fetch any (admin preview).
 - **Some failures use generic codes.** Missing products and variants return `NOT_FOUND` (404), and a taken SKU or slug and a rejected image file return `VALIDATION_ERROR` (400) with the field in `error.details`. There is no `INVENTORY_*` code for these cases; every `INVENTORY_*` code listed in §7 is raised.
 - **Facet availability is conditional.** Attribute facets require `?category=` scoping to a type-bound category; an unscoped or search-only listing gets brand/price facets only.
-- **Autocomplete returns bare strings** — no ids/slugs; a selected suggestion must round-trip through `?q=` on the listing. Changing the item shape would break existing clients (`CLAUDE.md` §29), so it waits for an API version.
 - **CORS and the base URL are deployment configuration**, not part of this contract — obtain allowed origins and the host from whoever runs the backend.
 - **No image derivatives.** The stream serves the uploaded original (≤ 5 MB); there are no thumbnail/resize params. A grid-heavy storefront should cache aggressively (the endpoints send `Cache-Control: public, max-age=86400`) or front the API with a resizing proxy. Thumbnails are a feature for a later track, not a defect.
 - **An out-of-range `?page=` returns the generic `NOT_FOUND` (404)** (DRF paginator behaviour), not an empty page. Every paginated endpoint in the project behaves this way; changing it would break clients that rely on it (`CLAUDE.md` §29).

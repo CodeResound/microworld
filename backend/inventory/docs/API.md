@@ -1,7 +1,7 @@
 # API Documentation — Inventory
 
 **Owner app:** `inventory`
-**Version:** 1.8.0
+**Version:** 1.9.0
 **Status:** Active
 **Created:** 2026-08-18
 **Base prefix:** `/api/v1/inventory/`
@@ -26,6 +26,7 @@
 | 1.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | Admin-portal reads (additive; ROADMAP.md §16): §1.5 single-record GET for all six taxonomy resources; count fields on categories (§2), brands (§3) and attribute values (§6); §7.1 `?ordering=` and four row figures; §9.0 catalogue-wide variant list and §9.4 variant read; `product_id`/`product_name` on the admin variant shape; §11.1 ledger filters; §11.3 coordinates prefetch (an N+1 fixed); §3 `logo: null` removal, with the previous file purged on removal or replacement |
 | 1.1.0 | 2026-08-18 | AI (Claude Opus 5) | Public listing §5.3: `price_min`/`price_max`/`in_stock` are now enforced against a single variant rather than across variants (they were three independent joins), and the rule is stated explicitly; query access pattern updated to the `Exists()` subquery |
 | 1.8.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 1: public routes set no authentication (`authentication_classes = []`), so a customer token is ignored instead of refused with 401; the two media routes use `OptionalStaffJWTAuthentication` (staff previews still work, other tokens are ignored). One visibility rule, `selectors.publicly_visible_q` (published, active brand, active category), now backs listing, detail, related, beacon and autocomplete — before, an inactive brand's products still listed. `q` falls back to trigram word similarity (≥ 0.5 on product or brand name) when its substring match finds nothing; `ordering` absent then means best match first |
+| 1.9.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 2: §12.3 cards gain `default_variant`, `price_min`/`price_max` (active variants) and `rating_average`/`rating_count` (the rating copy); §12.4 variants gain `is_default` and `related` entries become full cards; §12.1/§12.2 categories and brands carry `description`; new §12.7 brand detail by slug; §12.5 autocomplete `data` becomes `{ products, categories, brands }` (was a list of names — changed in place, nothing released) |
 
 ---
 
@@ -450,14 +451,14 @@ All §12 endpoints are **public** (no auth) and throttled with scope `storefront
 ### 12.1 Navigation — `GET /api/v1/inventory/public/navigation/`
 
 **Policy key(s):** `inventory.storefront.navigation` (risk: low)
-**Response:** unpaginated `data` = active departments, each `{ "id", "name", "slug", "display_order", "categories": [ { "id", "name", "slug", "parent", "display_order" } ] }` — `categories` is the department's **flat** active-category list; the client rebuilds the tree from `parent`.
+**Response:** unpaginated `data` = active departments, each `{ "id", "name", "slug", "display_order", "categories": [ { "id", "name", "slug", "parent", "display_order" } ] }` — `categories` is the department's **flat** active-category list; the client rebuilds the tree from `parent`. Each category also carries `description` (a filtered listing's header text; `""` when unset).
 **Error codes:** none beyond throttling.
 **Query access pattern:** `selectors.get_departments_public` — active departments with active categories prefetched (`to_attr`), one query each.
 
 ### 12.2 Brands — `GET /api/v1/inventory/public/brands/`
 
 **Policy key(s):** `inventory.storefront.brands` (risk: low)
-**Response:** unpaginated `data` = active brands: `{ "id", "name", "slug", "logo_url" }` — `logo_url` is the relative, versioned §13.2 path, null when no logo.
+**Response:** unpaginated `data` = active brands: `{ "id", "name", "slug", "logo_url", "description" }` — `logo_url` is the relative, versioned §13.2 path, null when no logo; `description` is `""` when unset. One brand by slug: §12.7.
 **Error codes:** none beyond throttling.
 
 ### 12.3 Product listing — `GET /api/v1/inventory/public/products/`
@@ -479,7 +480,7 @@ All §12 endpoints are **public** (no auth) and throttled with scope `storefront
 | `include_facets` | `true`/`1` | Adds `meta.facets` (below) |
 | `page` / `page_size` | int | Standard pagination |
 
-**Response:** paginated `data` = list of product cards: `{ "id", "name", "slug", "brand_name", "category_slug", "short_description", "is_featured", "price", "compare_at_price", "availability", "primary_image": { "url", "alt_text" } | null }`. `price`/`compare_at_price` come from the default variant (decimal strings, NPR); `availability` is the best across active variants.
+**Response:** paginated `data` = list of product cards: `{ "id", "name", "slug", "brand_name", "category_slug", "short_description", "is_featured", "default_variant", "price", "compare_at_price", "price_min", "price_max", "availability", "primary_image": { "url", "alt_text" } | null, "rating_average", "rating_count" }`. `default_variant` is the id of the variant the card shows (the active `is_default` variant, else the first active one; null with no active variant), so a card can add to cart directly. `price`/`compare_at_price` come from that variant (decimal strings, NPR); `price_min`/`price_max` span every **active** variant — the figures `price_asc`/`price_desc` sort by and `price_min`/`price_max` filter on. `availability` is the best across active variants. `rating_average` (a number to one place, halves up; null with no published review) and `rating_count` come from the product's rating copy (`DATA_CONTRACT.md` §7). Every card figure is computed from prefetched rows, so the same shape is embedded unchanged in related products (§12.4), the customers wishlist and recently viewed, and product announcements.
 **With `include_facets=true`,** `meta.facets` = `{ "brands": [ { "id", "name", "slug", "product_count" } ], "price": { "min", "max" }, "attributes": [ { "attribute_id", "name", "code", "value_type", "unit", "values": [ { "id", "value_text", "value_number", "product_count" } ] } ] }` — computed on the already-filtered result set. Attribute facets appear **only** when the listing is scoped by `category` to a category bound to a product type; they cover that type's `is_filterable` attributes with non-zero counts.
 **Error codes:** `VALIDATION_ERROR` (400 — unknown `category` slug, negative/unparseable price bound, malformed `values` UUID list, unknown `ordering`; for ranges: a non-numeric bound (key `attr.<code>_min`/`_max`), min greater than max (key `attr.<code>_min`), no numeric filterable attribute with that code (key `attr.<code>`), more than 10 codes (key `attr`); per-field messages in `error.details`); `RATE_LIMIT_EXCEEDED` (429).
 **Business rules:**
@@ -490,17 +491,17 @@ All §12 endpoints are **public** (no auth) and throttled with scope `storefront
 ### 12.4 Product detail — `GET /api/v1/inventory/public/products/<slug>/`
 
 **Policy key(s):** `inventory.storefront.detail` (risk: low)
-**Response:** `data` = the public detail: every §12.3 card field plus `brand` (`{ id, name, slug, logo_url }`), `description`, `tags`, `warranty_months`, `warranty_note`, `release_year`, `variants` (public shape: `{ id, sku, name_suffix, price, compare_at_price, availability, coordinates: [ { attribute, code, value } ] }` — **no `cost_price`, no `stock_cached`**), `images`, `specifications`, `attributes` (`{ attribute, code, unit, value }`), `related` (published targets only: `{ product_id, name, slug, brand_name, relation }`).
+**Response:** `data` = the public detail: every §12.3 card field plus `brand` (`{ id, name, slug, logo_url }`), `description`, `tags`, `warranty_months`, `warranty_note`, `release_year`, `variants` (public shape: `{ id, sku, name_suffix, is_default, price, compare_at_price, availability, coordinates: [ { attribute, code, value } ] }` — **no `cost_price`, no `stock_cached`**), `images`, `specifications`, `attributes` (`{ attribute, code, unit, value }`), `related` (visible targets only: each a full §12.3 card plus `product_id` — equal to `id`, kept for existing clients — and `relation`).
 **Error codes:** `NOT_FOUND` (404 — no **published** product with that slug under an active brand and category; drafts, archived products and products under an inactive brand or category 404 here by design); `RATE_LIMIT_EXCEEDED` (429).
-**Query access pattern:** `selectors.get_published_product_by_slug` — single prefetched read (active variants + coordinates, attribute links, specs, images, published related targets with brands); everything the detail page needs in one call.
+**Query access pattern:** `selectors.get_published_product_by_slug` — single prefetched read (active variants + coordinates, attribute links, specs, images, and visible related targets with their brand and category joined and their images and active variants prefetched); everything the detail page needs in one call. The query count does not grow with the number of related cards (asserted in `tests/test_storefront_cards.py`).
 
 ### 12.5 Search autocomplete — `GET /api/v1/inventory/public/search/autocomplete/`
 
 **Policy key(s):** `inventory.storefront.autocomplete` (risk: low; throttle scope `storefront_search`)
 **Request:** `?q=<term>` — under 2 characters returns an empty list (200, not an error).
-**Response:** `data` = up to 10 visible product **name strings**, alphabetical — not objects. When no name contains `q`, the closest names by trigram word similarity (≥ 0.5), best first.
+**Response:** `data` = `{ "products": [ { "id", "name", "slug", "category_slug", "primary_image": { "url", "alt_text" } | null, "price" } ], "categories": [ { "name", "slug" } ], "brands": [ { "name", "slug" } ] }`. `products`: up to 10 visible products whose name contains `q`, alphabetical; when none does, the closest names by trigram word similarity (≥ 0.5), best first. `price` is the default variant's, as on the card. `categories` (active, in an active department) and `brands` (active): up to 5 each whose name contains `q`, alphabetical — link them to `?category=<slug>` / `?brands=<slug>`. Under 2 characters: all three lists empty. Before 2026-09-26 `data` was a bare list of product names (CHANGELOG `### Changed`; nothing was released).
 **Error codes:** `RATE_LIMIT_EXCEEDED` (429).
-**Query access pattern:** `selectors.search_autocomplete` — `name icontains` on visible products, hard-capped at 10 (`AUTOCOMPLETE_LIMIT`); a second, similarity-ranked query runs only when the first returns nothing.
+**Query access pattern:** `selectors.search_autocomplete` — `name icontains` on visible products through the public base (images and active variants prefetched, so suggestions serialize without N+1), hard-capped at 10 (`AUTOCOMPLETE_LIMIT`); a second, similarity-ranked query runs only when the first returns nothing. Categories and brands are one `icontains` query each, capped at 5 (`AUTOCOMPLETE_TAXONOMY_LIMIT`).
 
 ### 12.6 Product view beacon — `POST /api/v1/inventory/public/products/<slug>/view/`
 
@@ -513,6 +514,13 @@ All §12 endpoints are **public** (no auth) and throttled with scope `storefront
 - **Identity-free by owner decision (2026-09-26):** no customer, session, IP, device or user agent is read into or stored with the count. A Bearer token, if sent, is ignored. The only per-visitor control is the per-IP throttle, which is held in the cache and never persisted.
 - The orders trading report reads the totals (`product_views`); customer `product_viewed` activity events (recently viewed) are separate and unchanged.
 **Query access pattern:** `selectors.get_published_product_id_by_slug` (one indexed `slug` lookup returning the id only), then `services.record_product_view`: `UPDATE … SET count = count + 1` on the `(product, day)` row; the day's first view inserts it, and an insert that loses a race to the unique constraint `uniq_product_view_day` falls back to the update (PostgreSQL race test in `tests/test_transaction_safety.py`). Two statements at most.
+
+### 12.7 Brand detail — `GET /api/v1/inventory/public/brands/<slug>/`
+
+**Policy key(s):** `inventory.storefront.brand_detail` (risk: low; requires `inventory.storefront.brands`)
+**Response:** `data` = one active brand in the §12.2 shape: `{ "id", "name", "slug", "logo_url", "description" }` — the header of a brand's filtered listing.
+**Error codes:** `NOT_FOUND` (404 — no brand with that slug, or the brand is inactive); `RATE_LIMIT_EXCEEDED` (429).
+**Query access pattern:** `selectors.get_brand_by_slug_public` — one lookup on the unique `slug` index.
 
 ---
 

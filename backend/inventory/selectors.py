@@ -33,7 +33,13 @@ from django.db.models import (
 )
 from django.db.models.functions import Coalesce, Greatest
 
-from inventory.constants import AUTOCOMPLETE_LIMIT, SEARCH_SIMILARITY_THRESHOLD, AttributeValueType, ProductStatus
+from inventory.constants import (
+    AUTOCOMPLETE_LIMIT,
+    AUTOCOMPLETE_TAXONOMY_LIMIT,
+    SEARCH_SIMILARITY_THRESHOLD,
+    AttributeValueType,
+    ProductStatus,
+)
 from inventory.models import (
     Attribute,
     AttributeValue,
@@ -138,6 +144,10 @@ def get_brands_admin() -> QuerySet[Brand]:
 
 def get_brands_public() -> QuerySet[Brand]:
     return Brand.objects.filter(is_active=True)
+
+
+def get_brand_by_slug_public(slug: str) -> Brand | None:
+    return Brand.objects.filter(slug=slug, is_active=True).first()
 
 
 def get_attributes_for_type(product_type_id: Any) -> QuerySet[Attribute]:
@@ -419,10 +429,17 @@ def get_published_product_by_slug(slug: str) -> Product | None:
             "attribute_links__attribute_value__attribute",
             "specifications",
             "images",
+            # Related products render as full cards: brand, category, images
+            # and active variants come with them (no per-card query).
             Prefetch(
                 "related_links",
-                queryset=RelatedProduct.objects.select_related("to_product", "to_product__brand").filter(
-                    publicly_visible_q("to_product__")
+                queryset=RelatedProduct.objects.select_related(
+                    "to_product", "to_product__brand", "to_product__category"
+                )
+                .filter(publicly_visible_q("to_product__"))
+                .prefetch_related(
+                    "to_product__images",
+                    Prefetch("to_product__variants", queryset=ProductVariant.objects.filter(is_active=True)),
                 ),
             ),
         )
@@ -430,21 +447,34 @@ def get_published_product_by_slug(slug: str) -> Product | None:
     )
 
 
-def search_autocomplete(query: str) -> list[str]:
-    """Bounded name suggestions for the search box (never the legacy full dump).
-    Substring matches first; with none, the closest names by trigram similarity."""
-    visible = Product.objects.filter(publicly_visible_q())
-    names = list(
-        visible.filter(name__icontains=query).order_by("name").values_list("name", flat=True)[:AUTOCOMPLETE_LIMIT]
+def search_autocomplete(query: str) -> dict[str, list[Any]]:
+    """Bounded, linkable suggestions for the search box (never the legacy full dump).
+
+    ``products``: up to ``AUTOCOMPLETE_LIMIT`` visible products, card-ready
+    (the public base's prefetches) — substring matches by name first; with
+    none, the closest names by trigram similarity. ``categories`` and
+    ``brands``: up to ``AUTOCOMPLETE_TAXONOMY_LIMIT`` active ones whose name
+    contains the term.
+    """
+    visible = _public_product_base()
+    products = list(visible.filter(name__icontains=query).order_by("name")[:AUTOCOMPLETE_LIMIT])
+    if not products and connection.vendor == "postgresql":
+        products = list(
+            visible.annotate(search_similarity=TrigramWordSimilarity(query, "name"))
+            .filter(search_similarity__gte=SEARCH_SIMILARITY_THRESHOLD)
+            .order_by("-search_similarity", "name")[:AUTOCOMPLETE_LIMIT]
+        )
+    categories = list(
+        Category.objects.filter(is_active=True, department__is_active=True, name__icontains=query)
+        .order_by("name")
+        .values("name", "slug")[:AUTOCOMPLETE_TAXONOMY_LIMIT]
     )
-    if names or connection.vendor != "postgresql":
-        return names
-    return list(
-        visible.annotate(search_similarity=TrigramWordSimilarity(query, "name"))
-        .filter(search_similarity__gte=SEARCH_SIMILARITY_THRESHOLD)
-        .order_by("-search_similarity", "name")
-        .values_list("name", flat=True)[:AUTOCOMPLETE_LIMIT]
+    brands = list(
+        Brand.objects.filter(is_active=True, name__icontains=query)
+        .order_by("name")
+        .values("name", "slug")[:AUTOCOMPLETE_TAXONOMY_LIMIT]
     )
+    return {"products": products, "categories": categories, "brands": brands}
 
 
 # ---------------------------------------------------------------------------

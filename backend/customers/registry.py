@@ -815,3 +815,37 @@ for _entry_dict in POLICY_ENDPOINTS:
     if _entry_dict["permission_key"] in _SF1_REVISIONS:
         _version, _summary = _SF1_REVISIONS[_entry_dict["permission_key"]]
         _entry_dict.update(version=_version, change_summary=_summary, change_reason=_SF1_REASON)
+
+# Storefront requests Phase 2 (ROADMAP.md §18): the rating copy and richer cards.
+_SF2_REASON = (
+    "Storefront requests Phase 2 (ROADMAP.md §18, requests 2.1–2.3): product cards gained fields, and "
+    "inventory now keeps a copy of each product's published-review summary that this app writes. Additive."
+)
+_SF2_REVISIONS: dict[str, tuple[str, str]] = {
+    "customers.wishlist_item.list": (
+        "1.2.0",
+        "Embedded ProductCard gains default_variant, price_min, price_max, rating_average and rating_count (additive).",
+    ),
+    "customers.wishlist_item.list_admin": (
+        "1.1.0",
+        "Embedded ProductCard gains default_variant, price_min, price_max, rating_average and rating_count (additive).",
+    ),
+    "customers.activity_event.recently_viewed": (
+        "1.3.0",
+        "Embedded ProductCard gains default_variant, price_min, price_max, rating_average and rating_count (additive).",
+    ),
+    "customers.review.list_public": (
+        "1.4.0",
+        "meta.rating.average rounds halves up to one place, the same rule as the product card's rating_average.",
+    ),
+    "customers.review.update": (
+        "1.1.0",
+        "Updates the product's rating copy in inventory (the edited review leaves the published set).",
+    ),
+    "customers.review.delete": ("1.1.0", "Updates the product's rating copy in inventory."),
+    "customers.review.moderate": ("1.1.0", "Updates the product's rating copy in inventory."),
+}
+for _entry_dict in POLICY_ENDPOINTS:
+    if _entry_dict["permission_key"] in _SF2_REVISIONS:
+        _version, _summary = _SF2_REVISIONS[_entry_dict["permission_key"]]
+        _entry_dict.update(version=_version, change_summary=_summary, change_reason=_SF2_REASON)

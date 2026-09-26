@@ -64,4 +64,4 @@ class TypoTolerantSearchTests(APITestCase):
 
     def test_autocomplete_suggests_the_closest_names(self) -> None:
         response = self.client.get(reverse("v1:inventory:public-autocomplete"), {"q": "thinkpda"})
-        self.assertEqual(response.data["data"], ["ThinkPad X1 Carbon"])
+        self.assertEqual([row["name"] for row in response.data["data"]["products"]], ["ThinkPad X1 Carbon"])

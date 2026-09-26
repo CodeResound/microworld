@@ -1,7 +1,7 @@
 # Roadmap — Microworld V2
 
 **Owner app:** `core`
-**Version:** 1.9.1
+**Version:** 1.9.2
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -11,6 +11,7 @@
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
+| 1.9.2 | 2026-09-26 | AI (Claude Opus 5.5) | §18.4: Phase 1 done (PR #32), Phase 2 in progress |
 | 1.9.1 | 2026-09-26 | AI (Claude Opus 5.5) | §18.4: Phase 0 done (PR #31), Phase 1 in progress |
 | 1.9.0 | 2026-09-26 | AI (Claude Opus 5.5) | §18 added: the storefront's request list of 2026-09-19, triaged item by item, with the owner's decisions and the phase plan. §3.13 items 1 and 2 moved to §18. Concepts revised: inventory, customers, company |
 | 1.8.5 | 2026-09-26 | AI (Claude Opus 5.5) | §17.2: Phase 4 done (PR #26), Phase 5 in progress |
@@ -241,10 +242,10 @@ multi-table service functions that currently write without one in `atomic()` —
 
 1. `?ordering=price_asc` sorts by `Min(variants__price)` (`inventory/selectors.py:149`) but the card
    renders the **default** variant's price (`inventory/serializers.py:534`) — a multi-variant list is
-   visibly not in price order. **Scheduled in §18** (storefront 2.2, Phase 2): cards gain
+   visibly not in price order. **DONE 2026-09-26** (§18 Phase 2, storefront 2.2): cards gain
    `price_min` / `price_max`, the same figures the sort uses.
 2. An empty cart returns `"total": "0"` where every non-empty cart returns a 2-decimal string
-   (`orders/views.py:82`). **Scheduled in §18** (storefront 0.6, Phase 1).
+   (`orders/views.py:82`). **DONE 2026-09-26** (§18 Phase 1, PR #32: `"0.00"`).
 3. `set_delivery_fee` writes an `OrderStatusLog` row with `from_status == to_status`
    (`orders/services.py:369`). A fee change is not a transition and should not appear in the
    customer-facing timeline.
@@ -760,8 +761,8 @@ Design choices recorded with the decisions:
 | Phase | Items | Status |
 |---|---|---|
 | 0 — concepts | Concept revisions (inventory, customers, company) and this section | done (PR #31) |
-| 1 — contract fixes | 0.1, 0.2, 0.4, 0.5, 0.6, 0.7, 5.8 | in progress |
-| 2 — product cards and detail | 2.1, 2.2, 2.3, 2.10, 2.11, 2.12 (read side, brand detail) | pending |
+| 1 — contract fixes | 0.1, 0.2, 0.4, 0.5, 0.6, 0.7, 5.8 | done (PR #32) |
+| 2 — product cards and detail | 2.1, 2.2, 2.3, 2.10, 2.11, 2.12 (read side, brand detail) | in progress |
 | 3 — listing filters, sorts, facets | 2.4, 2.5, 2.6 (facet bounds), 2.7, 2.8, 2.9, 2.15 | pending |
 | 4 — cart and my orders | 4.3–4.7, 5.3 (fee change), 5.4, 5.5 (`status`), 5.7 | pending |
 | 5 — account, reviews, wishlist | 1.2, 1.6, 6.1–6.6 | pending |

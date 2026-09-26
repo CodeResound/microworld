@@ -17,6 +17,16 @@ tag (§41.2).
 
 ### Added
 
+- Storefront product cards carry `default_variant` (add to cart from any
+  grid, the wishlist or recently viewed), `price_min` / `price_max` across
+  active variants (the figures the price sorts use), and `rating_average` /
+  `rating_count`. The rating is a copy on `inventory.Product` that customers
+  rewrites after every review edit, deletion and moderation, under the product
+  row lock (migrations `inventory.0004`, backfill `customers.0004`). Public
+  variants carry `is_default`; related products are full cards; categories and
+  brands carry `description`; `GET /api/v1/inventory/public/brands/<slug>/`
+  returns one brand (ROADMAP §18 Phase 2, storefront 2.1–2.3, 2.11, 2.12).
+
 - `PATCH /api/v1/auth/me/` (`authenticate.user.update_self`): any signed-in user
   can edit their own display name, full name and phone. Changing email also
   needs the current password. Until now nobody could edit their own details:
@@ -205,6 +215,14 @@ tag (§41.2).
   default of 300 let counters be culled early.
 
 ### Changed
+
+- Search autocomplete (`GET /api/v1/inventory/public/search/autocomplete/`)
+  returns `data: { products, categories, brands }` instead of a list of
+  product names: products carry id, slug, image and price, so a suggestion
+  links straight to its page. Taken in place on `/api/v1/`: nothing is
+  released (storefront 2.10).
+- The public review list's `meta.rating.average` rounds halves up, the same
+  rule as the product card, so the two never disagree.
 
 - The customer's order timeline (`GET /api/v1/orders/mine/<id>/`) shows
   `"Store"` as the `actor_label` of a staff step, not the staff username. The

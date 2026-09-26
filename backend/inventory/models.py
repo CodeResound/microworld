@@ -180,6 +180,11 @@ class Product(BaseModel):
         blank=True,
         related_name="created_products",
     )
+    # A copy of the published-review summary, owned by the customers app and
+    # written only through services.refresh_product_rating (never authored here),
+    # so cards and the listing sort need no per-product review query.
+    rating_average = models.DecimalField(max_digits=3, decimal_places=2, null=True, blank=True)
+    rating_count = models.PositiveIntegerField(default=0)
 
     class Meta:
         ordering = ["-created_at"]

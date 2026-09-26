@@ -76,6 +76,8 @@ CATEGORY_MAX_DEPTH = 3
 TAGS_MAX_COUNT = 20
 TAG_MAX_LENGTH = 30
 AUTOCOMPLETE_LIMIT = 10
+# Matching categories and brands shown under the product suggestions.
+AUTOCOMPLETE_TAXONOMY_LIMIT = 5
 # Typo tolerance: when a search's substring match finds nothing, names whose
 # pg_trgm word similarity to the query reaches this score match instead.
 # 0.5 keeps "lenvo" -> Lenovo and "thinkpda" -> ThinkPad (0.5 / 0.67) while an

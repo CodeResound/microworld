@@ -25,7 +25,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 
 1. **Store / Cart** — add a variant from the storefront (or bump a stepper) →
    `POST /api/v1/orders/cart/items/` (`orders.cart_item.create`)
-   - **Requires state:** signed-in customer; the variant is active on a published product **(cross-app: inventory** — variant ids come from the storefront product detail**)**.
+   - **Requires state:** signed-in customer; the variant is active on a published product **(cross-app: inventory** — variant ids come from the storefront product detail, or a card's `default_variant` for a one-tap add from a grid, the wishlist or recently viewed**)**.
    - **Side effects:** first add creates the cart; adding an already-carted variant sets (not increments) its quantity. Nothing is reserved.
    - *Failure — `ORDERS_CART_ITEM_UNAVAILABLE`:* disable the add control — the product left the storefront.
    - *Failure — `ORDERS_CART_QUANTITY_INVALID`:* clamp the stepper to 1–20.

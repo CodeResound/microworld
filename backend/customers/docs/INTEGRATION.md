@@ -1,7 +1,7 @@
 # Integration — Customers
 
 **Owner app:** `customers`
-**Version:** 2.3.0
+**Version:** 2.4.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -20,6 +20,7 @@
 | 2.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | The public review list carries `Cache-Control: public, max-age=60` on success. Additive |
 | 2.1.1 | 2026-09-26 | AI (Claude Opus 5.5) | §2 inbound note: the orders trading report no longer reads customer activity (its product views now come from inventory's anonymous counter). No endpoint change |
 | 2.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 1: the public review list now really ignores a sent token (it refused a customer token with 401, contradicting §3); the wishlist and recently-viewed reads show only products the storefront still shows — hidden wishlist items are kept and reappear. §2 inventory row gains the selector call |
+| 2.4.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 2: embedded ProductCards gain `default_variant`, `price_min`, `price_max`, `rating_average`, `rating_count`; review edit, delete and moderation also update the product cards' rating in inventory (§2 service call); `meta.rating.average` rounds halves up |
 
 ---
 
@@ -36,7 +37,7 @@
 |------------|------|-----|------------------------|
 | `core` | framework | Response envelope, pagination, global exception handler, throttle scopes (`customer_register` 10/hour/IP, `customer_login_ip` 20/min/IP, `customer_refresh` 60/min/IP, `customer_activity` 120/min, and inventory's `storefront_read` 120/min reused on public reviews), Unicode normalization of user-entered text | Responses lose the `{ success, message, data, meta }` shape; pagination meta and the 401/403/404/429 codes disappear; the account endpoints lose their anti-abuse rate limits |
 | `authenticate` | framework | Supplies the staff request user for the admin-oversight gate (`is_authenticated` + `is_staff`); FK target for `Review.moderated_by` (which staff account moderated a review) | Every `/admin/…` endpoint returns 401/403 for everyone; moderation verdicts lose their author attribution |
-| `inventory` | FK, selector call | Wishlist items (CASCADE), reviews (PROTECT — review history outlives catalogue edits), and activity events (SET_NULL) all reference inventory products; wishlist and recently-viewed responses embed inventory's public **ProductCard** shape; wishlist add and review submit require the product to be `published`; the wishlist and recently-viewed reads apply inventory's storefront visibility rule (`inventory.selectors.publicly_visible_q`: published, active brand, active category) so they show exactly what the storefront shows | Wishlist, reviews, and product-scoped activity cannot exist at all; the storefront product cards inside wishlist/recently-viewed responses have no source |
+| `inventory` | FK, selector call, service call | Wishlist items (CASCADE), reviews (PROTECT — review history outlives catalogue edits), and activity events (SET_NULL) all reference inventory products; wishlist and recently-viewed responses embed inventory's public **ProductCard** shape; wishlist add and review submit require the product to be `published`; the wishlist and recently-viewed reads apply inventory's storefront visibility rule (`inventory.selectors.publicly_visible_q`: published, active brand, active category) so they show exactly what the storefront shows; every review edit, deletion and moderation rewrites the product's rating copy through `inventory.services.refresh_product_rating` | Wishlist, reviews, and product-scoped activity cannot exist at all; the storefront product cards inside wishlist/recently-viewed responses have no source |
 | `notifications` | service call | Every email this module causes — verification links, login and confirmation codes, reset links, the "this wasn't me" notice, security notices — is queued in the notifications outbox and sent by its worker; this module registers the renderers that create each link or code at send time | No email is ever sent: nobody can verify an address, finish a login from a new device, reset a password, change email or delete an account. Trusted-device logins and everything else keep working |
 | `audit` | service call | Staff actions — block, restore, review moderation — and a customer's own account deletion or email-change revert emit one central audit event through the audit module's `record_event` service | Those admin mutations fail (the emit is synchronous inside the write path); oversight actions lose their accountability trail |
 
@@ -71,7 +72,7 @@
 - **Throttling:** scoped throttles **replace** the project defaults on their endpoints (they do not stack): register 10/hour/IP, login 20/minute/IP, refresh 60/minute/IP, `login/verify`, `login/resend` and the `/confirm/` code endpoints 20/minute/IP, `verify-email`, `password/reset/confirm` and `email/revert` 20/minute/IP, `password/reset` 20/hour/IP and 5/hour per submitted email (counted whether or not an account has it), `me/verify-email/resend` 5/hour per customer, activity tracking 120/minute per customer, public reviews 120/minute/IP (`storefront_read`, shared with the inventory storefront). A trip returns `RATE_LIMIT_EXCEEDED` (429) with a `Retry-After` header (seconds). Everything else — including `me/email`, `me/security/otp` and `me/delete` — uses the project defaults (100/hour anonymous, 1000/hour authenticated); the two code-sending ones are also bound by the 5-codes-an-hour cap.
 - **Write statuses:** creates (address, wishlist add, review submit, activity track) return **201**; `register`, `login/resend`, `password/reset`, `me/verify-email/resend`, `me/email`, and the first step of `me/security/otp` and `me/delete` return **202**; login/refresh/updates/actions return **200**; deletes return **200** with a confirmation `message` (never 204). Empty `data` is always `{}`.
 - **Pagination:** exactly four endpoints paginate — public product reviews, admin customer list, admin activity timeline, and the moderation queue: `?page=` / `?page_size=` (default 20, max 100); paginated `data` is a **bare array** with `meta` carrying `count`, `page`, `page_size`, `next`, `previous`. **Every other list endpoint returns an unpaginated bare array in `data`** (addresses, wishlist, own reviews, recently viewed).
-- **Rating aggregate:** the public reviews response carries `meta.rating = { average, count }` alongside the pagination keys — `average` is derived from **published** reviews only, rounded to 1 decimal, `null` when there are none; it is never stored on the product.
+- **Rating aggregate:** the public reviews response carries `meta.rating = { average, count }` alongside the pagination keys — `average` is derived from **published** reviews only, rounded to 1 decimal with halves up, `null` when there are none. The product card in the inventory module carries the same figures (`rating_average`, `rating_count`), so a grid never needs this endpoint for its stars.
 - **IDs:** UUID strings. `device_id` is a client-chosen stable string identifying the device/browser (pick once, persist locally, reuse on every login from that device).
 - **Times:** ISO 8601 UTC. `date_of_birth` is a plain `YYYY-MM-DD` date.
 - **List/search/filter/order params:**
@@ -98,7 +99,7 @@
 - At most one default shipping and one default billing per customer; the first address created becomes both automatically.
 
 **WishlistItem** — `{ id, product:ProductCard, created_at }`
-- `product` is inventory's public **ProductCard** shape exactly as defined in the inventory module's integration contract §4 (`id, name, slug, brand_name, category_slug, short_description, is_featured, price?, compare_at_price?, availability:[enum], primary_image?:json`). Image URLs inside it are relative paths to inventory's media endpoints.
+- `product` is inventory's public **ProductCard** shape exactly as defined in the inventory module's integration contract §4 (`id, name, slug, brand_name, category_slug, short_description, is_featured, default_variant?, price?, compare_at_price?, price_min?, price_max?, availability:[enum], primary_image?:json, rating_average?, rating_count`). `default_variant` lets a wishlist row go straight to the orders module's add-to-cart. Image URLs inside it are relative paths to inventory's media endpoints.
 
 **ReviewOwn** — `{ id, product, product_name, product_slug, rating, title, body, status:[enum], is_edited, moderation_note, created_at, updated_at }`
 - The owner's view: includes moderation `status` and the staff `moderation_note` (how a rejection reason reaches the customer). Moderator identity/timestamps are never exposed.
@@ -408,7 +409,7 @@
 - edit: any of `rating`, `title`, `body`
 **Returns:** list[ReviewOwn] (unpaginated) | ReviewOwn; delete returns a message-only envelope.
 **Requires state:** a valid customer access token. Submit: the product exists and is **published** `(inventory module)`, and the caller has no existing review for it (a `rejected` review still occupies the slot). Edit/delete: the review belongs to the caller (else 404).
-**Side effects:** submit logs a `review_submitted` activity event and places the review in the staff moderation queue. Edit returns the review to `pending` (it leaves the storefront if it was `published`), marks `is_edited`, and clears the prior verdict and note. Delete removes it from the storefront and the product's rating aggregate immediately.
+**Side effects:** submit logs a `review_submitted` activity event and places the review in the staff moderation queue. Edit returns the review to `pending` (it leaves the storefront if it was `published`), marks `is_edited`, and clears the prior verdict and note. Delete removes it from the storefront and the product's rating aggregate immediately. Edit and delete also update the rating shown on the product's cards `(inventory module)`.
 **Notes:**
 - Nothing a customer writes is publicly visible until a moderator approves it.
 **Errors:**
@@ -507,7 +508,7 @@
 - moderate: `approve` (boolean, required); `note` (optional, ≤ 255 — shown to the review's author on rejection)
 **Returns:** paginated list[ReviewModeration] | ReviewModeration (with the new `status`).
 **Requires state:** an administrator token; moderate requires the review to be `pending` (an edited review re-enters `pending`; a published/rejected one cannot be re-moderated until the customer edits it).
-**Side effects:** approve makes the review visible on the public list and in the product's rating aggregate immediately; reject hides it while keeping the customer's one-review-per-product slot occupied. Either verdict emits a central audit event `(audit module)`.
+**Side effects:** approve makes the review visible on the public list and in the product's rating aggregate (and the product cards' rating `(inventory module)`) immediately; reject hides it while keeping the customer's one-review-per-product slot occupied. Either verdict emits a central audit event `(audit module)`.
 **Errors:**
 - `CUSTOMERS_REVIEW_STATUS_INVALID` (400) — the review is not pending.
 - `VALIDATION_ERROR` (400) — a bad `?status=` or `?customer=` value on the queue, or missing `approve`.

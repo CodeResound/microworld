@@ -47,6 +47,8 @@ from inventory.models import (
 from inventory.serializers import (
     AttributeSerializer,
     AttributeValueSerializer,
+    AutocompleteProductSerializer,
+    BrandPublicSerializer,
     BrandSerializer,
     CategorySerializer,
     DepartmentNavSerializer,
@@ -662,6 +664,21 @@ class StorefrontNavView(PublicCacheMixin, APIView):
         return success_response(DepartmentNavSerializer(rows, many=True).data)
 
 
+class BrandDetailPublicView(PublicCacheMixin, APIView):
+    """One active brand by slug: the header of a brand's filtered listing."""
+
+    authentication_classes: list = []  # public: a sent token is ignored, never refused
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "storefront_read"
+
+    def get(self, request: Request, slug: str) -> Response:
+        brand = selectors.get_brand_by_slug_public(slug)
+        if brand is None:
+            raise NotFound
+        return success_response(BrandPublicSerializer(brand).data)
+
+
 class BrandListPublicView(PublicCacheMixin, APIView):
     authentication_classes: list = []  # public: a sent token is ignored, never refused
     permission_classes = [AllowAny]
@@ -669,8 +686,6 @@ class BrandListPublicView(PublicCacheMixin, APIView):
     throttle_scope = "storefront_read"
 
     def get(self, request: Request) -> Response:
-        from inventory.serializers import BrandPublicSerializer
-
         return success_response(BrandPublicSerializer(selectors.get_brands_public(), many=True).data)
 
 
@@ -839,8 +854,10 @@ class SearchAutocompleteView(PublicCacheMixin, APIView):
     def get(self, request: Request) -> Response:
         query = request.query_params.get("q", "").strip()
         if len(query) < 2:
-            return success_response([])
-        return success_response(selectors.search_autocomplete(query))
+            return success_response({"products": [], "categories": [], "brands": []})
+        found = selectors.search_autocomplete(query)
+        found["products"] = AutocompleteProductSerializer(found["products"], many=True).data
+        return success_response(found)
 
 
 class ProductImageFileView(APIView):
