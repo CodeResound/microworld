@@ -1,7 +1,7 @@
 # Security — Authenticate
 
 **Owner app:** `authenticate`
-**Version:** 1.5.0
+**Version:** 1.6.0
 **Status:** Active
 **Created:** 2026-07-22
 
@@ -18,6 +18,7 @@
 | 1.3.1 | 2026-09-26 | AI (Claude Opus 5.5) | §2 transport: stated the actual cookie attributes (`SameSite=Lax`, host-only, path-scoped) and why no CSRF token is required |
 | 1.5.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §17 Phase 2: §1 session age by `auth_time`; §9 backup codes and the shared second-factor limit; new §13 (email recovery), §14 (verified staff email and the revert link), §15 (credential events) |
 | 1.4.0 | 2026-09-26 | AI (Claude Opus 5.5) | §10: account management gated by `require_superadmin` before any lookup (uniform 403 for an admin; the 404 rule now applies to a superadmin's out-of-tier targets only); self-profile edit via `PATCH /me/` with a password check on email change; block reason visible to administrators only |
+| 1.6.0 | 2026-09-26 | AI (Claude Opus 5.5) | §1 `OptionalStaffJWTAuthentication` for public routes that show staff a little more (inventory's media streams) |
 
 ---
 
@@ -33,6 +34,14 @@ This makes blocking, logout, session revocation, and password change take effect
 immediately regardless of the token's remaining lifetime. The signing algorithm is
 pinned server-side (`HS256`); an incoming token's `alg` header is never trusted, and
 `iss`/`aud` are validated on decode.
+
+`OptionalStaffJWTAuthentication` is the same check for a **public** route that shows a
+staff session a little more (inventory's image and logo streams, which let staff preview
+unpublished media). A token that passes every test above authenticates the staff user.
+Any token that fails (a customer's, an expired or revoked one, garbage) makes the request
+anonymous instead of answering 401: the caller gets the public answer and learns nothing
+about why its token was not accepted. Public routes that show everyone the same thing
+declare no authentication class at all.
 
 ## §2 Refresh tokens — opaque, hashed, rotated, reuse-detected
 
