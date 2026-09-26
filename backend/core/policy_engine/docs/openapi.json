@@ -282,6 +282,47 @@
             "$ref": "#/components/responses/Error"
           }
         }
+      },
+      "patch": {
+        "operationId": "authenticate.user.update_self",
+        "summary": "Edit Own Profile",
+        "description": "Change the caller's own display name, full name, email, or phone. Changing email requires the current password.\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
+        "tags": [
+          "authenticate"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-permission-key": "authenticate.user.update_self",
+        "x-risk-level": "medium",
+        "x-requires-superadmin": false,
+        "x-operation-type": "update",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
       }
     },
     "/api/v1/auth/mfa/disable/": {
@@ -600,7 +641,7 @@
         ],
         "x-permission-key": "authenticate.user.list",
         "x-risk-level": "low",
-        "x-requires-superadmin": false,
+        "x-requires-superadmin": true,
         "x-operation-type": "list",
         "responses": {
           "200": {
@@ -641,7 +682,7 @@
         ],
         "x-permission-key": "authenticate.user.create",
         "x-risk-level": "high",
-        "x-requires-superadmin": false,
+        "x-requires-superadmin": true,
         "x-operation-type": "create",
         "responses": {
           "200": {
@@ -684,7 +725,7 @@
         ],
         "x-permission-key": "authenticate.user.read",
         "x-risk-level": "low",
-        "x-requires-superadmin": false,
+        "x-requires-superadmin": true,
         "x-operation-type": "read",
         "responses": {
           "200": {
@@ -735,7 +776,7 @@
         ],
         "x-permission-key": "authenticate.user.update",
         "x-risk-level": "medium",
-        "x-requires-superadmin": false,
+        "x-requires-superadmin": true,
         "x-operation-type": "update",
         "responses": {
           "200": {
@@ -788,7 +829,7 @@
         ],
         "x-permission-key": "authenticate.user.block",
         "x-risk-level": "high",
-        "x-requires-superadmin": false,
+        "x-requires-superadmin": true,
         "x-operation-type": "custom",
         "responses": {
           "200": {
@@ -841,7 +882,7 @@
         ],
         "x-permission-key": "authenticate.user.list_events",
         "x-risk-level": "low",
-        "x-requires-superadmin": false,
+        "x-requires-superadmin": true,
         "x-operation-type": "list",
         "responses": {
           "200": {
@@ -894,7 +935,7 @@
         ],
         "x-permission-key": "authenticate.user.reset_mfa",
         "x-risk-level": "high",
-        "x-requires-superadmin": false,
+        "x-requires-superadmin": true,
         "x-operation-type": "custom",
         "responses": {
           "200": {
@@ -947,7 +988,7 @@
         ],
         "x-permission-key": "authenticate.user.reset_password",
         "x-risk-level": "high",
-        "x-requires-superadmin": false,
+        "x-requires-superadmin": true,
         "x-operation-type": "custom",
         "responses": {
           "200": {
@@ -1000,7 +1041,7 @@
         ],
         "x-permission-key": "authenticate.user.restore",
         "x-risk-level": "medium",
-        "x-requires-superadmin": false,
+        "x-requires-superadmin": true,
         "x-operation-type": "custom",
         "responses": {
           "200": {
@@ -1053,7 +1094,7 @@
         ],
         "x-permission-key": "authenticate.user.list_sessions",
         "x-risk-level": "low",
-        "x-requires-superadmin": false,
+        "x-requires-superadmin": true,
         "x-operation-type": "list",
         "responses": {
           "200": {
@@ -1106,7 +1147,7 @@
         ],
         "x-permission-key": "authenticate.user.revoke_sessions",
         "x-risk-level": "high",
-        "x-requires-superadmin": false,
+        "x-requires-superadmin": true,
         "x-operation-type": "custom",
         "responses": {
           "200": {
