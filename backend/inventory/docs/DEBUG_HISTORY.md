@@ -1,5 +1,26 @@
 # Debug History — Inventory
 
+## 2026-09-26 — A removed or replaced brand logo left its file in storage; the low-stock list was N+1
+
+**Endpoint/module:** `PATCH /api/v1/inventory/brands/<pk>/` (`inventory.services.update_taxonomy_record`); `GET /api/v1/inventory/variants/low-stock/` (`inventory.selectors.list_low_stock_variants`)
+**Problem:** There were two separate defects, both found while building the admin-portal reads.
+1. Sending `logo: null` removed a brand's logo in the database, and uploading a new logo replaced it, but in both cases the old file stayed on disk. Nothing referenced it again, so every logo change leaked a file. The frontend request (3.9) said logos "can only be replaced". Removal already worked; it was untested and undocumented.
+2. The low-stock list serialized each variant's `coordinates` without prefetching them, which cost three queries per row.
+**Root cause:**
+1. `update_taxonomy_record` is a generic `setattr` + `save()` for five resources. Django does not delete a `FileField`'s previous file when the field changes, and the generic path had no brand-specific step. The draft-product delete (`services.py`) and image delete already purge their files explicitly; the logo path had simply never been given the same step.
+2. `list_low_stock_variants` used `select_related("product")` but no `prefetch_related` for coordinates. `get_variant_admin` had the prefetch; the list selector did not copy it.
+**Changed files:** `inventory/services.py`, `inventory/selectors.py`, `inventory/tests/test_admin_reads.py`
+**Fix summary:**
+1. When a brand's `logo` changes, the service remembers the old file name and deletes it in `transaction.on_commit`. A rolled-back update keeps both the old reference and the old file.
+2. The low-stock selector now prefetches `coordinates__attribute_value__attribute`, like `get_variant_admin`. The new catalogue-wide variant list shares the same base (`_variant_admin_base`).
+**Contract impact:** None to response shapes. `API.md` §3 and `INTEGRATION.md` now state that `logo: null` removes the logo and that the previous file is purged.
+**Tests added/updated:** `inventory/tests/test_admin_reads.py`:
+- `BrandLogoRemovalTests`: removal, replacement, and an unrelated edit that must keep the file. The removal and replacement tests failed against the old service.
+- `LowStockProductFieldsTests`: asserts a constant query count as rows grow.
+**Notes for future AI:** A `FileField` change never deletes the old file. Every path that clears or replaces one must delete it, after commit, as the image and product-delete paths already do. And when a list selector and a detail selector feed the same serializer, the list needs every prefetch the detail has.
+
+---
+
 ## 2026-08-18 — Storefront price and stock filters were satisfied by different variants
 
 **Endpoint/module:** `GET /api/v1/inventory/public/products/` (`inventory.selectors.list_products_public`)

@@ -1,7 +1,7 @@
 # Integration — Inventory
 
 **Owner app:** `inventory`
-**Version:** 1.2.0
+**Version:** 1.3.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -14,6 +14,7 @@
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial integration contract — 51 endpoints: admin taxonomy/product/variant/image/stock surface + public storefront |
 | 1.0.1 | 2026-08-18 | AI (Claude Fable 5) | §19.5 consumer-review fixes: throttle-replacement semantics and `Retry-After` stated; `is_staff`-vs-`staff`-tier terminology disambiguated; write statuses (201/200) and slug rules stated; `in_stock` semantics defined; staff draft-image preview and public `meta_title`/`meta_description` documented (code changed in the same commit); eight residual unknowns added to §9 |
 | 1.2.0 | 2026-08-18 | AI (Claude Opus 5) | The eight structural deletes are superadmin-only: an admin gets 403 `PERMISSION_DENIED`. An admin portal should not render a delete control for taxonomy, products, or variants on an admin session — the endpoint's `requires_superadmin` flag in the exported registry and `x-requires-superadmin` in the OpenAPI doc say which |
+| 1.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | Admin-portal reads (ROADMAP.md §16, items 2.4 and 3.1–3.11), all additive: catalogue-wide variant list `GET variants/` and `GET variants/<id>/`; single-record GET on all six taxonomy resources; `product_count`(`_total`) on Category, `product_count` on Brand, `usage_count` on AttributeValue; `product_id`/`product_name` on VariantAdmin; `primary_image_url`/`price_min`/`price_max`/`stock_total` on ProductAdminRow; `?ordering=` on the admin product list; `?reason=`/`?date_from=`/`?date_to=` on stock movements; `logo: null` documented as removing a brand logo (the file is now purged) |
 | 1.1.0 | 2026-08-18 | AI (Claude Opus 5) | §3: the single-variant rule for `price_min`/`price_max`/`in_stock` stated, with the caveat that card `price` is the default variant's and may fall outside a filtered range |
 
 ---
@@ -63,7 +64,12 @@
 - **Domain error statuses:** in-use/conflict codes (`*_IN_USE`, `INVENTORY_STOCK_INSUFFICIENT`, `INVENTORY_VARIANT_DELETE_BLOCKED`) return HTTP 409; every other `INVENTORY_*` code returns 400. Missing records return the generic `NOT_FOUND` (404).
 - **File streaming:** the two media endpoints (product image file, brand logo) return **raw file bytes** with `Cache-Control: public, max-age=86400` — not the JSON envelope. Every image URL in a JSON response is a **relative path** to one of them (e.g. `/api/v1/inventory/images/<id>/file/`); prefix your API origin.
 - **List/search/filter/order params:**
-  - Admin product list: `?status=` (`draft`/`published`/`archived`), `?category=<uuid>` (includes descendants), `?brand=<uuid>`, `?q=` (name or variant SKU substring), `?featured=` (`true`/`1`).
+  - Admin product list: `?status=` (`draft`/`published`/`archived`), `?category=<uuid>` (includes descendants), `?brand=<uuid>`, `?q=` (name or variant SKU substring), `?featured=` (`true`/`1`), `?ordering=`:
+    - accepted values: `name`, `-name`, `created_at`, `-created_at` (default, newest first), `updated_at`, `-updated_at`;
+    - ties break on `id`, so pages are stable.
+  - Admin variant list: `?q=` (SKU or product name substring), `?active=` (`true`/`false`), `?product_status=` (`draft`/`published`/`archived`), `?on_offer=` (`true`: only variants with a `compare_at_price`). Ordered by product name, then SKU.
+  - Stock movements: `?reason=` (one StockMovement reason), `?date_from=`/`?date_to=` (`YYYY-MM-DD`, inclusive, read as Nepal-time days).
+  - A malformed admin filter (unknown `ordering`/`reason`/`product_status`, a non-boolean flag, an unparseable or inverted date) returns `VALIDATION_ERROR` (400) with per-field messages.
   - Admin attribute list: `?product_type=<uuid>`. Admin attribute-value list: `?attribute=<uuid>`.
   - Public product listing: `?category=<slug>` (includes descendants), `?brands=<slug,slug>`, `?price_min=` / `?price_max=` (non-negative decimals), `?in_stock=` (`true`/`1`), `?featured=` (`true`/`1`), `?values=<uuid,uuid>` (attribute-value multiselect — OR within one attribute, AND across attributes), `?q=` (name/brand/category/tags, typo-tolerant), `?ordering=` (`newest` default / `price_asc` / `price_desc` / `featured` / `name`), `?include_facets=` (`true`/`1`).
   - Autocomplete: `?q=` (minimum 2 characters; shorter returns an empty list, not an error).
@@ -73,26 +79,34 @@
 
 **Department (admin)** — `{ id, name, slug, description, display_order, is_active, created_at, updated_at }`
 
-**Category (admin)** — `{ id, department, parent?, product_type?, name, slug, description, display_order, is_active, created_at, updated_at }`
+**Category (admin)** — `{ id, department, parent?, product_type?, name, slug, description, display_order, is_active, product_count, product_count_total, created_at, updated_at }`
+- `product_count` counts products placed directly in this category. `product_count_total` also counts every descendant's products, and equals the `meta.count` of `GET products/?category=<id>`. Both count every product status. Read-only.
 - `parent` null on roots; `product_type` null on structural parents — only categories with a `product_type` ("leaves") can hold products.
 
-**Brand (admin)** — `{ id, name, slug, logo?, description, is_active, created_at, updated_at }`
-- `logo` is a storage path; clients use the public logo endpoint instead.
+**Brand (admin)** — `{ id, name, slug, logo?, description, is_active, product_count, created_at, updated_at }`
+- `logo` is a storage path; clients use the public logo endpoint instead. Sending `logo: null` on update removes it.
+- `product_count`: products of this brand in any status. Read-only.
 
 **ProductType** — `{ id, name, description, created_at, updated_at }`
 
 **Attribute** — `{ id, product_type, name, code, value_type:[enum], unit, is_filterable, is_variant_axis, display_order, created_at, updated_at }`
 
-**AttributeValue** — `{ id, attribute, value_text, value_number?, display_order, created_at, updated_at }`
+**AttributeValue** — `{ id, attribute, value_text, value_number?, display_order, usage_count, created_at, updated_at }`
 - `value_number` is server-derived from `value_text` for `integer`/`decimal` attributes; read-only.
+- `usage_count`: products (any status) using this value, through a product-level link or any variant's coordinates. Each product counts once. Read-only.
 
-**ProductAdminRow** — `{ id, name, slug, brand, brand_name, category, category_name, status:[enum], is_featured, variant_count, created_at, updated_at }`
+**ProductAdminRow** — `{ id, name, slug, brand, brand_name, category, category_name, status:[enum], is_featured, variant_count, primary_image_url?, price_min?, price_max?, stock_total, created_at, updated_at }`
+- `primary_image_url`: relative path of the primary (else first) image, or null when there are no images.
+- `price_min`/`price_max`: lowest and highest price among **active** variants, as decimal strings. Both are null when no variant is active.
+- `stock_total`: the sum of `stock_cached` over **all** variants, inactive included, because their units are still on hand.
+- Also present on ProductAdminDetail.
 
 **ProductAdminDetail** — ProductAdminRow plus `{ product_type, short_description, description, tags:json, warranty_months?, warranty_note, release_year?, published_at?, meta_title, meta_description, variants:[VariantAdmin], images:[Image], specifications:[SpecificationRow], attribute_links:json, related:json }`
 - `attribute_links` items: `{ attribute_id, attribute_name, value_id, value }`. `related` items: `{ link_id, product_id, name, slug, relation:[enum] }`.
 
-**VariantAdmin** — `{ id, sku, name_suffix, price, compare_at_price?, cost_price?, stock_cached, low_stock_threshold, availability:[enum], is_default, is_active, barcode, weight_grams?, coordinates:json, created_at, updated_at }`
+**VariantAdmin** — `{ id, product_id, product_name, sku, name_suffix, price, compare_at_price?, cost_price?, stock_cached, low_stock_threshold, availability:[enum], is_default, is_active, barcode, weight_grams?, coordinates:json, created_at, updated_at }`
 - `coordinates` items: `{ attribute_id, attribute_name, value_id, value }`. `availability` is derived (`stock_cached` vs `low_stock_threshold`), never stored.
+- `product_id`/`product_name`: the owning product, so a variant row can link to and label its product without another read.
 
 **Image** — `{ id, variant?, url, alt_text, display_order, is_primary }`
 - `url` is the relative public streaming path; valid publicly only while the owning product is published.
@@ -223,15 +237,16 @@
 **Methods:**
 - `GET /api/v1/inventory/departments/` — all departments, active and inactive (permission: `inventory.department.list`, risk: low)
 - `POST /api/v1/inventory/departments/` — create (permission: `inventory.department.create`, risk: medium)
+- `GET /api/v1/inventory/departments/<id>/` — one record, same shape as a list row (permission: `inventory.department.read`, risk: low)
 - `PATCH /api/v1/inventory/departments/<id>/` — update (permission: `inventory.department.update`, risk: medium)
 - `DELETE /api/v1/inventory/departments/<id>/` — delete while unreferenced (permission: `inventory.department.delete`, risk: high) — **superadmin only**
 **Send (create/update):**
 - `name`, `slug`, `description`, `display_order`, `is_active`
-**Returns:** list[Department (admin)] (unpaginated) | Department (admin); delete returns a message-only envelope.
+**Returns:** list[Department (admin)] (unpaginated) | Department (admin) (read, create, update); delete returns a message-only envelope.
 **Requires state:** an administrator token; delete additionally requires no category references the department.
 **Side effects:** every write emits one central audit event (`audit` app); deactivation removes the department and its subtree from the public navigation.
 **Notes:**
-- No single-record GET — the list is the read surface (true of all six taxonomy resources).
+- Every taxonomy resource has a single-record GET that returns the same shape (and counts) as its list row. Create and update responses carry the counts too.
 **Errors:**
 - `INVENTORY_DEPARTMENT_IN_USE` (409) — delete while categories reference it.
 
@@ -241,6 +256,7 @@
 **Methods:**
 - `GET /api/v1/inventory/categories/` — the full tree, flat, active and inactive (permission: `inventory.category.list`, risk: low)
 - `POST /api/v1/inventory/categories/` — create (permission: `inventory.category.create`, risk: medium)
+- `GET /api/v1/inventory/categories/<id>/` — one record, same shape as a list row (permission: `inventory.category.read`, risk: low)
 - `PATCH /api/v1/inventory/categories/<id>/` — update (permission: `inventory.category.update`, risk: medium)
 - `DELETE /api/v1/inventory/categories/<id>/` — delete while unreferenced (permission: `inventory.category.delete`, risk: high) — **superadmin only**
 **Send (create/update):**
@@ -261,13 +277,14 @@
 **Methods:**
 - `GET /api/v1/inventory/brands/` — all brands, active and inactive (permission: `inventory.brand.list`, risk: low)
 - `POST /api/v1/inventory/brands/` — create, multipart when sending a logo (permission: `inventory.brand.create`, risk: medium)
+- `GET /api/v1/inventory/brands/<id>/` — one record, same shape as a list row (permission: `inventory.brand.read`, risk: low)
 - `PATCH /api/v1/inventory/brands/<id>/` — update (permission: `inventory.brand.update`, risk: medium)
 - `DELETE /api/v1/inventory/brands/<id>/` — delete while unreferenced (permission: `inventory.brand.delete`, risk: high) — **superadmin only**
 **Send (create/update):**
 - `name`, `slug`, `logo` (file: JPEG/PNG/WEBP, ≤ 2 MB, content-validated), `description`, `is_active`
 **Returns:** list[Brand (admin)] (unpaginated) | Brand (admin).
 **Requires state:** an administrator token; delete additionally requires no product references the brand.
-**Side effects:** audit event per write; deactivating a brand also 404s its public logo endpoint.
+**Side effects:** audit event per write; deactivating a brand also 404s its public logo endpoint. Replacing a logo, or removing it with `logo: null`, deletes the previous file from storage once the update commits.
 **Errors:**
 - `INVENTORY_BRAND_IN_USE` (409) — delete while products reference it.
 - `VALIDATION_ERROR` (400) — rejected logo file (size/format/undecodable).
@@ -278,6 +295,7 @@
 **Methods:**
 - `GET /api/v1/inventory/product-types/` (permission: `inventory.product_type.list`, risk: low)
 - `POST /api/v1/inventory/product-types/` (permission: `inventory.product_type.create`, risk: medium)
+- `GET /api/v1/inventory/product-types/<id>/` — one record, same shape as a list row (permission: `inventory.product_type.read`, risk: low)
 - `PATCH /api/v1/inventory/product-types/<id>/` (permission: `inventory.product_type.update`, risk: medium)
 - `DELETE /api/v1/inventory/product-types/<id>/` (permission: `inventory.product_type.delete`, risk: high) — **superadmin only**
 **Send (create/update):**
@@ -296,6 +314,7 @@
 **Methods:**
 - `GET /api/v1/inventory/attributes/` — optionally `?product_type=<id>` (permission: `inventory.attribute.list`, risk: low)
 - `POST /api/v1/inventory/attributes/` (permission: `inventory.attribute.create`, risk: medium)
+- `GET /api/v1/inventory/attributes/<id>/` — one record, same shape as a list row (permission: `inventory.attribute.read`, risk: low)
 - `PATCH /api/v1/inventory/attributes/<id>/` (permission: `inventory.attribute.update`, risk: medium)
 - `DELETE /api/v1/inventory/attributes/<id>/` (permission: `inventory.attribute.delete`, risk: high) — **superadmin only**
 **Send (create/update):**
@@ -315,6 +334,7 @@
 **Methods:**
 - `GET /api/v1/inventory/attribute-values/` — optionally `?attribute=<id>` (permission: `inventory.attribute_value.list`, risk: low)
 - `POST /api/v1/inventory/attribute-values/` (permission: `inventory.attribute_value.create`, risk: medium)
+- `GET /api/v1/inventory/attribute-values/<id>/` — one record, same shape as a list row (permission: `inventory.attribute_value.read`, risk: low)
 - `PATCH /api/v1/inventory/attribute-values/<id>/` (permission: `inventory.attribute_value.update`, risk: medium)
 - `DELETE /api/v1/inventory/attribute-values/<id>/` (permission: `inventory.attribute_value.delete`, risk: high) — **superadmin only**
 **Send (create/update):**
@@ -330,7 +350,7 @@
 
 **Use it when:** staff manage the catalogue: the product-list table and the product editor's Basics tab.
 **Methods:**
-- `GET /api/v1/inventory/products/` — paginated, all statuses; filters `?status=`, `?category=<id>` (with descendants), `?brand=<id>`, `?q=` (name or SKU), `?featured=` (permission: `inventory.product.list`, risk: low)
+- `GET /api/v1/inventory/products/` — paginated, all statuses; filters `?status=`, `?category=<id>` (with descendants), `?brand=<id>`, `?q=` (name or SKU), `?featured=`; `?ordering=` (§3) (permission: `inventory.product.list`, risk: low)
 - `POST /api/v1/inventory/products/` — create a draft (permission: `inventory.product.create`, risk: medium)
 - `GET /api/v1/inventory/products/<id>/` — full admin detail (permission: `inventory.product.read`, risk: low)
 - `PATCH /api/v1/inventory/products/<id>/` — update basics/SEO/tags (permission: `inventory.product.update`, risk: medium)
@@ -406,14 +426,16 @@
 
 ### Variants — `/api/v1/inventory/products/<id>/variants/`, `/api/v1/inventory/variants/<id>/`
 
-**Use it when:** staff manage a product's purchasable SKUs in the editor's Variants grid.
+**Use it when:** staff manage a product's purchasable SKUs in the editor's Variants grid, or pick a SKU anywhere in the portal (order-line picker, stock pickers, the offers screen).
 **Methods:**
+- `GET /api/v1/inventory/variants/` — every variant, paginated; `?q=`, `?active=`, `?product_status=`, `?on_offer=` (§3) (permission: `inventory.variant.list`, risk: low)
+- `GET /api/v1/inventory/variants/<id>/` — one variant (permission: `inventory.variant.read`, risk: low)
 - `POST /api/v1/inventory/products/<id>/variants/` — create (permission: `inventory.variant.create`, risk: medium)
 - `PATCH /api/v1/inventory/variants/<id>/` — update (permission: `inventory.variant.update`, risk: medium)
 - `DELETE /api/v1/inventory/variants/<id>/` — hard-delete while unreferenced (permission: `inventory.variant.delete`, risk: high) — **superadmin only**
 **Send (create/update):**
 - `sku` (unique, uppercased server-side), `name_suffix`, `price` (> 0), `compare_at_price` (> `price` when set), `cost_price`, `low_stock_threshold`, `is_default`, `is_active`, `barcode`, `weight_grams`, `attribute_value_ids` (variant-axis coordinates; on update, replaces wholesale when present)
-**Returns:** VariantAdmin.
+**Returns:** paginated list[VariantAdmin] (list) | VariantAdmin.
 **Requires state:** an administrator token; the product must exist; coordinate values must be variant-axis attributes of the product's type, one value per axis, combination unique within the product. Delete requires no stock history and no external references.
 **Side effects:** audit event; the first variant of a product is forced `is_default=true`; setting `is_default=true` later demotes the previous default; `stock_cached` starts at 0 and only ever changes through stock movements.
 **Notes:**
@@ -446,7 +468,7 @@
 
 **Use it when:** staff receive goods, correct counts, or review a variant's ledger in the Stock screen.
 **Methods:**
-- `GET /api/v1/inventory/variants/<id>/stock-movements/` — paginated ledger, newest first (permission: `inventory.stock_movement.list`, risk: low)
+- `GET /api/v1/inventory/variants/<id>/stock-movements/` — paginated ledger, newest first; `?reason=`, `?date_from=`, `?date_to=` (§3) (permission: `inventory.stock_movement.list`, risk: low)
 - `POST /api/v1/inventory/variants/<id>/stock-movements/` — append one row (permission: `inventory.stock_movement.create`, risk: high)
 **Send (create/update):**
 - create: `quantity` (signed int ≠ 0), `reason` (`initial`|`goods_received`|`correction`|`damage` — `sale`/`cancellation_return` rejected, order-driven only), `reference`, `note`
@@ -466,7 +488,7 @@
 **Methods:**
 - `GET /api/v1/inventory/variants/low-stock/` — paginated, lowest stock first (permission: `inventory.variant.low_stock`, risk: low)
 **Send (create/update):** none.
-**Returns:** paginated list[VariantAdmin].
+**Returns:** paginated list[VariantAdmin] (each row carries `product_id`/`product_name`).
 **Requires state:** an administrator token. Covers only active variants of published products at/below their `low_stock_threshold`.
 **Side effects:** none.
 **Errors:** none beyond the global auth failures.
@@ -578,11 +600,10 @@
 ## 9. Gaps
 
 - **Numeric attribute range filters are not implemented.** `AttributeValue.value_number` exists to power them, but the public listing accepts only the `values` id-multiselect; there is no `?attr.<code>_min=` style param yet despite internal references to that prefix.
-- **Permission keys are descriptive, not enforced.** The real gate on every admin endpoint is `is_authenticated` + `is_staff`; the `inventory.*` keys describe the surface for the policy registry. There is no per-tier split within the gate yet — every `is_staff` account (superadmin/admin) can do everything, including taxonomy writes the concept drafts as Admin-only, and the `staff` tier can do nothing (§3).
+- **Permission keys are descriptive, not enforced.** The real gate on every admin endpoint is `is_authenticated` + `is_staff`; the `inventory.*` keys describe the surface for the policy registry. The one per-tier split is the eight structural deletes, which are superadmin-only (`requires_superadmin`). Every other admin endpoint is open to superadmin and admin alike.
 - **No machine-readable request-body schemas.** Writable fields are listed in §7 prose; the registry export/OpenAPI artifacts cover routes and methods, not body shapes.
 - **Image URLs are relative paths.** Every `url`/`logo_url` is origin-less (`/api/v1/inventory/…`); the consumer must prefix its API origin. Publicly, bytes are only reachable while the owning product is published / brand active; an `is_staff` token may fetch any (admin preview).
 - **Some declared error codes never fire.** Missing products/variants return generic `NOT_FOUND` (404), a taken SKU returns `VALIDATION_ERROR` (400), and a rejected image file returns `VALIDATION_ERROR` — the specific `INVENTORY_*` codes for those cases exist in constants but are unused. Match on what actually returns.
-- **Taxonomy resources have no single-record GET** — read from the list.
 - **Facet availability is conditional.** Attribute facets require `?category=` scoping to a type-bound category; an unscoped or search-only listing gets brand/price facets only.
 - **Autocomplete returns bare strings** — no ids/slugs; a selected suggestion must round-trip through `?q=` on the listing.
 - **CORS and the base URL are deployment configuration**, not part of this contract — obtain allowed origins and the host from whoever runs the backend.
@@ -590,5 +611,6 @@
 - **An out-of-range `?page=` returns the generic `NOT_FOUND` (404)** (DRF paginator behaviour), not an empty page.
 - **Money input** is accepted as a decimal string or JSON number; responses always serialize strings. Send strings to avoid client float damage.
 - **Variant-axis coverage is not enforced on create** — a variant may omit an axis (its `coordinates_key` simply reflects the values given); duplicate combinations are what is rejected. Complete coordinates are a client-side authoring concern for now.
-- **The stock-movement list has no filters** (no `?reason=`/date range yet); `ordering=featured` sorts featured first then newest; `ordering=name` is plain alphabetical.
+- **The stock-movement list has no running balance** — `quantity` is the signed change only. On the public listing, `ordering=featured` sorts featured first then newest; `ordering=name` is plain alphabetical.
+- **Sales figures are not on inventory rows.** Units sold and revenue for products and brands will come from the orders module's report endpoints, not from ProductAdminRow or Brand.
 - **JSON storefront responses carry no cache headers** (only the media routes do).

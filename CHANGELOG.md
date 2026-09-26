@@ -24,6 +24,16 @@ tag (§41.2).
 - Account-management reads (`users/*`) return `blocked_at` and `blocked_reason`.
 - The policy engine's endpoint-detail and permission-tree responses include
   `requires_superadmin`.
+- Inventory admin reads for the admin portal:
+  - `GET /api/v1/inventory/variants/` (search, `active`, `product_status`,
+    `on_offer`) and `GET /api/v1/inventory/variants/<id>/`;
+  - a single-record GET on all six taxonomy resources;
+  - `product_count` (and `product_count_total`) on categories and brands, and
+    `usage_count` on attribute values;
+  - `product_id`/`product_name` on every admin variant row;
+  - thumbnail, price range and stock total on admin product rows, plus
+    `?ordering=`;
+  - `reason`/date filters on the stock ledger.
 - A full demo dataset for local testing: `python manage.py seed_demo_data`
   (development only) seeds 3 admins, the store profile with a generated logo
   and hero image, a 16-product catalogue with generated product imagery and a
@@ -46,6 +56,10 @@ tag (§41.2).
 
 ### Fixed
 
+- Removing a brand logo (`logo: null`) or uploading a replacement now deletes
+  the old file from storage. It used to be left orphaned. The low-stock list
+  also no longer issues three queries per row. See
+  `backend/inventory/docs/DEBUG_HISTORY.md` (2026-09-26).
 - `core.settings.development` raised `FileNotFoundError` when `.env.development`
   was absent, instead of falling back to the process environment the way
   `production.py` and `staging.py` already did. This broke the `policy-engine`
