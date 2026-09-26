@@ -1,7 +1,7 @@
 # Data Contract — Inventory
 
 **Owner app:** `inventory`
-**Version:** 1.6.2
+**Version:** 1.7.0
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** Owns the catalogue and stock: classification (`Department`, `Category`, `Brand`, `ProductType`), the typed attribute system (`Attribute`, `AttributeValue`), sellable items (`Product`, `ProductVariant`, `VariantAttributeValue`, `ProductAttributeValue`), presentation (`ProductSpecification`, `ProductImage`, `RelatedProduct`), and the append-only stock ledger (`StockMovement`). It does NOT own customers, wishlists, or reviews (`customers` app), orders or price-at-sale snapshots (`orders` app — order lines snapshot variant data into their own tables), or the store profile (`company` app).
@@ -22,6 +22,7 @@
 | 1.6.0 | 2026-09-26 | AI (Claude Opus 5.5) | §7 `Product.rating_average` / `rating_count`: a copy of the published-review summary, written by the customers app through `services.refresh_product_rating` (migrations `inventory.0004`, backfill `customers.0004`). Derived-values table: the rating copy and the public card's default variant and price range. ROADMAP.md §18 Phase 2 |
 | 1.6.1 | 2026-09-27 | AI (Claude Opus 5.5) | §7 inbound note: `customers.WishlistItem.variant` references `ProductVariant` (CASCADE) |
 | 1.6.2 | 2026-09-27 | AI (Claude Opus 5.5) | §7 inbound note: `customers.StockAlert.variant` references `ProductVariant` (CASCADE) |
+| 1.7.0 | 2026-09-27 | AI (Claude Opus 5.5) | §2 Category `image`, `meta_title`, `meta_description`; §3 Brand `meta_title`, `meta_description`; §7 Product `video_url` (migration `0005_landing_content_video`); §12 the WebP image copies. ROADMAP.md §18 Phase 7 |
 
 ---
 
@@ -81,6 +82,9 @@ Deviations from the legacy schema (`LEGACY_ANALYSIS.md` §6), all deliberate:
 | name | CharField(100) | Yes | No | No | Display name |
 | slug | SlugField(120), unique | Yes | No | No | ASCII; globally unique for flat storefront URLs |
 | description | TextField, blank | No | No | No | |
+| image | ImageField, blank | No | Yes | No | Listing header image under `MEDIA_ROOT/inventory/categories/` (JPEG/PNG/WEBP ≤ 5 MB, content-validated); streamed by `inventory.category.image`. Null removes it; a replaced or removed file, and a deleted category's, is purged after commit |
+| meta_title | CharField(70), blank | No | No | No | SEO title for the category's listing |
+| meta_description | CharField(160), blank | No | No | No | SEO description for the category's listing |
 | display_order | PositiveSmallIntegerField, default 0 | No | No | No | |
 | is_active | BooleanField, default True | No | No | No | |
 | created_at / updated_at | DateTimeField | — | No | Yes | |
@@ -114,6 +118,8 @@ Deviations from the legacy schema (`LEGACY_ANALYSIS.md` §6), all deliberate:
 | slug | SlugField(120), unique | Yes | No | No | ASCII |
 | logo | ImageField, blank | No | Yes | No | Stored under `MEDIA_ROOT/inventory/brands/`; see §14 block in `API.md`. Set to null to remove. On removal or replacement the previous file is deleted after the transaction commits, and so is the logo of a deleted brand |
 | description | TextField, blank | No | No | No | |
+| meta_title | CharField(70), blank | No | No | No | SEO title for the brand's listing |
+| meta_description | CharField(160), blank | No | No | No | SEO description for the brand's listing |
 | is_active | BooleanField, default True | No | No | No | |
 | created_at / updated_at | DateTimeField | — | No | Yes | |
 
@@ -241,6 +247,7 @@ Deviations from the legacy schema (`LEGACY_ANALYSIS.md` §6), all deliberate:
 | published_at | DateTimeField | No | Yes | Auto | Set on first publish |
 | meta_title | CharField(70), blank | No | No | No | SEO |
 | meta_description | CharField(160), blank | No | No | No | SEO |
+| video_url | URLField(500), blank | No | No | No | An `https://` link to a product video; `""` when none. The storefront decides how to show it |
 | created_by | FK → authenticate.User, SET_NULL | No | Yes | Auto | Creating staff account |
 | rating_average | Decimal(3,2) | No | Yes | Auto | Average of the product's **published** reviews, to two places (half up); null with none. A copy owned by the customers app |
 | rating_count | PositiveInteger, default 0 | No | No | Auto | Number of published reviews. A copy owned by the customers app |
@@ -402,7 +409,9 @@ Deviations from the legacy schema (`LEGACY_ANALYSIS.md` §6), all deliberate:
 
 **Indexes:** `(product, display_order)`; partial unique `(product)` where `is_primary=True`.
 
-**Soft Delete:** N/A — hard delete allowed (bytes removed with the row); the publish rule keeps a published product from losing its last image.
+**Derived files:** each image also has WebP copies 320, 640 and 1024 pixels wide beside it (`<name>_w<width>.webp`, only widths narrower than the original), written after the upload commits and served by `?w=` on the stream. No column records them; `services.image_derivative_name` derives their names, and `build_image_derivatives` rebuilds them.
+
+**Soft Delete:** N/A — hard delete allowed (bytes and WebP copies removed with the row); the publish rule keeps a published product from losing its last image.
 
 **Example:**
 ```json
@@ -549,5 +558,6 @@ Deviations from the legacy schema (`LEGACY_ANALYSIS.md` §6), all deliberate:
 | `Brand.product_count` | serialized only (admin) | `Product.brand`, every status | correlated subquery at read; never stored |
 | `AttributeValue.usage_count` | serialized only (admin) | distinct products via `ProductAttributeValue` or `VariantAttributeValue` | correlated subquery at read; never stored |
 | `Product.rating_average` / `rating_count` | product row | published `customers.Review` rows of the product (any product status) | `customers.services.refresh_rating_copy(product_id)` per product, or re-run migration `customers.0004`'s backfill |
+| Product image WebP copies (`<name>_w320/640/1024.webp`) | media files beside the original | the `ProductImage` file | `python manage.py build_image_derivatives` (`--force` rewrites) |
 | Public card `default_variant` / `price_min` / `price_max` | serialized only (storefront) | the product's active variants (`is_default` else the first; min/max `price`) | computed from prefetched rows at read; never stored |
 | Admin product row `price_min` / `price_max` / `stock_total` / `primary_image_url` | serialized only (admin) | active variants' `price`; all variants' `stock_cached`; primary-else-first `ProductImage` | computed from prefetched rows at read; never stored |

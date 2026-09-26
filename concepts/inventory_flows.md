@@ -107,14 +107,14 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 2. **Store / Category listing** — load the listing with the facet panel →
    `GET /api/v1/inventory/public/products/?category=<slug>&include_facets=true` (`inventory.storefront.browse`)
    - **Requires state:** none; refine with `brands`, `price_min`/`price_max`, `in_stock`, `on_sale`, `release_year`/`release_year_min`, `values` (facet value ids), numeric sliders as `attr.<code>_min`/`attr.<code>_max` (e.g. `attr.ram_min=16`, slider ends from the facet's `min`/`max`), `ordering` (including `rating` and `popular`), `page`. A department link lists `?department=<slug>` instead of a category.
-   - **Side effects:** none. Facets arrive under `meta.facets` and are disjunctive: keep showing every option of a group after the shopper ticks one — no second request for sibling options. Attribute facets appear whenever the listing has one product type. The listing header uses the category's `description` from step 1's navigation. Each card carries `default_variant` (so "Add to cart" can post it straight to the orders module), `price_min`/`price_max` (show "from `price_min`" when they differ — the price sorts use it) and `rating_average`/`rating_count` for stars.
+   - **Side effects:** none. Facets arrive under `meta.facets` and are disjunctive: keep showing every option of a group after the shopper ticks one — no second request for sibling options. Attribute facets appear whenever the listing has one product type. The listing header uses the category's `description`, `image_url`, `meta_title` and `meta_description` from step 1's navigation. Each card carries `default_variant` (so "Add to cart" can post it straight to the orders module), `price_min`/`price_max` (show "from `price_min`" when they differ — the price sorts use it) and `rating_average`/`rating_count` for stars.
    - *Failure — `VALIDATION_ERROR`:* fix the offending param from `error.details`; treat an unknown category slug as a 404-style empty state.
    - *Brand listing (`?brands=<slug>`):* the header comes from `GET /api/v1/inventory/public/brands/<slug>/` (`inventory.storefront.brand_detail`) — name, logo, description; a 404 means the brand is gone, so show the empty state.
    - *Failure — `RATE_LIMIT_EXCEEDED` (429):* back off for `Retry-After` seconds.
 3. **Store / Product detail** — open a card →
    `GET /api/v1/inventory/public/products/<slug>/` (`inventory.storefront.detail`)
    - **Requires state:** the product is published, under an active brand and an active category.
-   - **Side effects:** none. Variant picker chips come from `variants[].coordinates`, preselecting the variant with `is_default`; spec accordion from `specifications`; related strip from `related`, whose entries are full cards (image, price, availability) needing no further call.
+   - **Side effects:** none. A `video_url` (https) adds a video button — embed only allow-listed players, else link out. Variant picker chips come from `variants[].coordinates`, preselecting the variant with `is_default`; spec accordion from `specifications`; related strip from `related`, whose entries are full cards (image, price, availability) needing no further call.
    - *Failure — `NOT_FOUND`:* the product was unpublished/archived (or its brand or category deactivated) since the listing loaded — show not-found with a back-to-category link.
 4. **Store / Product detail** — count the view, once per page open, without waiting →
    `POST /api/v1/inventory/public/products/<slug>/view/` (`inventory.storefront.record_view`)
@@ -125,7 +125,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
    `GET /api/v1/inventory/images/<id>/file/` (`inventory.image.file`) per gallery entry,
    `GET /api/v1/inventory/brands/<id>/logo/` (`inventory.brand.logo`) for the brand mark.
    - **Requires state:** owning product published / brand active.
-   - **Side effects:** none (raw bytes, browser-cacheable for a day).
+   - **Side effects:** none (raw bytes, browser-cacheable for a day). In grids request `?w=320` / `?w=640` (a `srcset`), keeping the full-size URL for the zoomable gallery; a category header is `GET /api/v1/inventory/categories/<id>/image/` (`inventory.category.image`).
 
 ## Flow: Search
 
@@ -244,6 +244,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 | `inventory.storefront.autocomplete` | `GET /api/v1/inventory/public/search/autocomplete/` | Search | PUBLIC; `storefront_search` throttle |
 | `inventory.image.file` | `GET /api/v1/inventory/images/<id>/file/` | Shop the catalogue | PUBLIC; raw bytes |
 | `inventory.brand.logo` | `GET /api/v1/inventory/brands/<id>/logo/` | Shop the catalogue | PUBLIC; raw bytes |
+| `inventory.category.image` | `GET /api/v1/inventory/categories/<id>/image/` | Shop the catalogue | PUBLIC; raw bytes; listing header image |
 
 ## Cross-app dependencies
 

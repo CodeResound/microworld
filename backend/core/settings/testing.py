@@ -55,5 +55,12 @@ REST_FRAMEWORK = {
         "customer_email_resend": None,
         "notifications_unsubscribe": None,
         "storefront_view": None,
+        # The public storefront reads (120 and 60 per minute per IP): every
+        # test client shares one IP and the cache outlives each test, so a
+        # fast full run tripped them and failed unrelated listing tests with
+        # 429 (2026-09-27). The throttle mechanism itself is tested with
+        # patched rates (inventory/tests/test_report_history.py).
+        "storefront_read": None,
+        "storefront_search": None,
     },
 }

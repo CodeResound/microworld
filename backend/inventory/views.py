@@ -30,7 +30,13 @@ from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
 from inventory import selectors, services
-from inventory.constants import PUBLIC_ORDERINGS, ErrorCode, ProductStatus, StockMovementReason
+from inventory.constants import (
+    IMAGE_DERIVATIVE_WIDTHS,
+    PUBLIC_ORDERINGS,
+    ErrorCode,
+    ProductStatus,
+    StockMovementReason,
+)
 from inventory.exceptions import InventoryError, RecordInUseError, StockError
 from inventory.models import (
     Attribute,
@@ -885,14 +891,44 @@ class ProductImageFileView(APIView):
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "storefront_read"
 
-    def get(self, request: Request, pk: str) -> FileResponse:
+    def get(self, request: Request, pk: str) -> FileResponse | Response:
+        raw_width = request.query_params.get("w")
+        if raw_width is not None and raw_width not in {str(width) for width in IMAGE_DERIVATIVE_WIDTHS}:
+            allowed = ", ".join(str(width) for width in IMAGE_DERIVATIVE_WIDTHS)
+            return error_response("VALIDATION_ERROR", "Invalid input.", details={"w": [f"Must be one of: {allowed}."]})
         image = _get_or_404(ProductImage, pk)
         if image.product.status != ProductStatus.PUBLISHED and not (
             request.user.is_authenticated and request.user.is_staff
         ):
             # Staff may preview drafts/archived; the public cannot tell them from absent.
             raise NotFound
-        response = FileResponse(image.image.open("rb"))
+        storage = image.image.storage
+        derivative = services.image_derivative_name(image.image.name, int(raw_width)) if raw_width else None
+        if derivative and storage.exists(derivative):
+            response = FileResponse(storage.open(derivative, "rb"), content_type="image/webp")
+        else:
+            # No such width (the original is narrower, or not built yet): the original.
+            response = FileResponse(image.image.open("rb"))
+        response["Cache-Control"] = "public, max-age=86400"
+        return response
+
+
+class CategoryImageFileView(APIView):
+    """Streams one category's header image. Public for an active category; a
+    staff session may also preview an inactive one."""
+
+    authentication_classes = [OptionalStaffJWTAuthentication]
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "storefront_read"
+
+    def get(self, request: Request, pk: str) -> FileResponse:
+        category = _get_or_404(Category, pk)
+        if not category.image:
+            raise NotFound
+        if not category.is_active and not (request.user.is_authenticated and request.user.is_staff):
+            raise NotFound
+        response = FileResponse(category.image.open("rb"))
         response["Cache-Control"] = "public, max-age=86400"
         return response
 

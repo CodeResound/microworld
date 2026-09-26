@@ -1,7 +1,7 @@
 # API Documentation — Inventory
 
 **Owner app:** `inventory`
-**Version:** 1.10.0
+**Version:** 1.11.0
 **Status:** Active
 **Created:** 2026-08-18
 **Base prefix:** `/api/v1/inventory/`
@@ -28,6 +28,7 @@
 | 1.8.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 1: public routes set no authentication (`authentication_classes = []`), so a customer token is ignored instead of refused with 401; the two media routes use `OptionalStaffJWTAuthentication` (staff previews still work, other tokens are ignored). One visibility rule, `selectors.publicly_visible_q` (published, active brand, active category), now backs listing, detail, related, beacon and autocomplete — before, an inactive brand's products still listed. `q` falls back to trigram word similarity (≥ 0.5 on product or brand name) when its substring match finds nothing; `ordering` absent then means best match first |
 | 1.9.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 2: §12.3 cards gain `default_variant`, `price_min`/`price_max` (active variants) and `rating_average`/`rating_count` (the rating copy); §12.4 variants gain `is_default` and `related` entries become full cards; §12.1/§12.2 categories and brands carry `description`; new §12.7 brand detail by slug; §12.5 autocomplete `data` becomes `{ products, categories, brands }` (was a list of names — changed in place, nothing released) |
 | 1.10.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 3: §12.3 gains `department`, `on_sale`, `release_year`/`release_year_min`, `ordering=rating`/`popular`; facets are disjunctive, numeric attribute facets carry `min`/`max`, and a category-less listing gets attribute facets when every result shares a product type |
+| 1.11.0 | 2026-09-27 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 7: categories carry `image` / `image_url` (new §13.3 stream), `meta_title`, `meta_description`; brands carry `meta_title`, `meta_description`; products carry `video_url` (https only); §13.1 `?w=320|640|1024` serves WebP copies written at upload (backfill: `build_image_derivatives`); the §14 upload block covers category images and the copies |
 
 ---
 
@@ -60,19 +61,21 @@
 
 ## File uploads & media (CLAUDE.md §14)
 
-| Rule | Product images | Brand logos |
-|------|----------------|-------------|
-| Allowed types | JPEG, PNG, WEBP | JPEG, PNG, WEBP |
-| MIME validation | Pillow decode (`validators.validate_image_upload`) — content is verified by decoding, never by filename extension | same |
-| Max size | 5 MB (`IMAGE_MAX_BYTES`) | 2 MB (`LOGO_MAX_BYTES`) |
-| Storage location | `MEDIA_ROOT/inventory/products/<product_id>/` | `MEDIA_ROOT/inventory/brands/` |
-| Filename rule | `<uuid4>.<ext>` (`models.product_image_path`) — the client's original filename is never stored or reused (only its extension, lowercased) | Django default name under the brands folder |
-| Ownership | `ProductImage` row (FK product, optional FK variant) | `Brand.logo` field |
-| Access control | Upload/update/delete: staff-only. Read: public streaming endpoint (§13.1) — published products publicly; drafts/archived additionally readable with an `is_staff` token (editor preview) | Upload via brand create/update (staff). Read: public streaming endpoint (§13.2) — active brands publicly; inactive additionally readable with an `is_staff` token |
-| Deletion rule | Image delete removes the row AND the file bytes (`image.delete(save=False)`); draft-product hard delete removes all its image files; a published product may never lose its last image (§10.3) | Logo replaced/cleared via brand update |
-| Checksum | Not required | Not required |
+| Rule | Product images | Brand logos | Category images |
+|------|----------------|-------------|-----------------|
+| Allowed types | JPEG, PNG, WEBP | JPEG, PNG, WEBP | JPEG, PNG, WEBP |
+| MIME validation | Pillow decode (`validators.validate_image_upload`) — content is verified by decoding, never by filename extension | same | same |
+| Max size | 5 MB (`IMAGE_MAX_BYTES`) | 2 MB (`LOGO_MAX_BYTES`) | 5 MB (`CATEGORY_IMAGE_MAX_BYTES`) |
+| Storage location | `MEDIA_ROOT/inventory/products/<product_id>/`, and beside each original its WebP copies `<name>_w320.webp`, `_w640.webp`, `_w1024.webp` (only the widths narrower than the original) | `MEDIA_ROOT/inventory/brands/` | `MEDIA_ROOT/inventory/categories/` |
+| Filename rule | `<uuid4>.<ext>` (`models.product_image_path`) — the client's original filename is never stored or reused (only its extension, lowercased) | Django default name under the brands folder | Django default name under the categories folder |
+| Ownership | `ProductImage` row (FK product, optional FK variant); the WebP copies have no row — their names derive from the original's (`services.image_derivative_name`) | `Brand.logo` field | `Category.image` field |
+| Access control | Upload/update/delete: staff-only. Read: public streaming endpoint (§13.1) — published products publicly; drafts/archived additionally readable with an `is_staff` token (editor preview) | Upload via brand create/update (staff). Read: public streaming endpoint (§13.2) — active brands publicly; inactive additionally readable with an `is_staff` token | Upload via category create/update (staff). Read: public streaming endpoint (§13.3) — active categories publicly; inactive additionally readable with an `is_staff` token |
+| Deletion rule | Image delete removes the row AND the file bytes and its WebP copies (`services._delete_image_files`); draft-product hard delete removes all its image files and copies; a published product may never lose its last image (§10.3) | Logo replaced/cleared via brand update | Replaced/cleared via category update (`image: null`); the previous file and a deleted category's file are purged after commit |
+| Checksum | Not required | Not required | Not required |
 
-`MEDIA_ROOT` is never web-served (see the NOTE in `core/settings/base.py`); the two public streaming endpoints in §13 are the only read path. All serialized image URLs are relative paths to those endpoints.
+`MEDIA_ROOT` is never web-served (see the NOTE in `core/settings/base.py`); the three public streaming endpoints in §13 are the only read path.
+
+**Image widths (WebP copies).** After a product image upload commits, `services.build_image_derivatives` writes WebP copies 320, 640 and 1024 pixels wide (quality 80, EXIF orientation applied; only widths narrower than the original). A failed resize is logged and never fails the upload; the stream then serves the original, and `python manage.py build_image_derivatives` writes whatever is missing (run it once after upgrading to this release to cover existing images). All serialized image URLs are relative paths to those endpoints.
 
 ---
 
@@ -126,8 +129,8 @@ Sections §1–§6 share one admin CRUD shape (implemented by a parameterized ta
 Same CRUD shape as §1 at `/api/v1/inventory/categories/` and `/api/v1/inventory/categories/<pk>/`.
 **Policy key(s):** `inventory.category.list` (low), `inventory.category.read` (low), `inventory.category.create` (medium), `inventory.category.update` (medium), `inventory.category.delete` (high).
 
-**Request (create/update):** `{ "department": "<uuid>", "parent": "<uuid|null>", "product_type": "<uuid|null>", "name": "Gaming Laptops", "slug": "gaming-laptops", "description": "", "display_order": 2, "is_active": true }`
-**Response:** Category row — `DATA_CONTRACT.md §2`, plus two read-only counts:
+**Request (create/update):** multipart when an `image` file is included — `{ "department": "<uuid>", "parent": "<uuid|null>", "product_type": "<uuid|null>", "name": "Gaming Laptops", "slug": "gaming-laptops", "description": "", "image": <file|null>, "meta_title": "", "meta_description": "", "display_order": 2, "is_active": true }` — `image` is the listing header image (content-validated per the §14 block, 5 MB); `meta_title` ≤ 70 and `meta_description` ≤ 160 characters, normalized.
+**Response:** Category row — `DATA_CONTRACT.md §2`, plus read-only `image_url` (`/api/v1/inventory/categories/<pk>/image/?v=<version>`, §13.3; null without an image) and two read-only counts:
 - `product_count`: products placed directly in the category.
 - `product_count_total`: products in the category or any descendant. It equals `meta.count` of §7.1 filtered by `?category=<pk>`.
 
@@ -138,7 +141,7 @@ Both counts include every product status. List returns the full tree (active and
 - `INVENTORY_CATEGORY_TYPE_LOCKED` (400) — update changed `product_type` while products exist in the category.
 - `INVENTORY_CATEGORY_IN_USE` (409) — delete while children or products reference it (PROTECT).
 - `VALIDATION_ERROR` (400); `NOT_FOUND` (404); auth codes.
-**Business rules:** a category holds products only when bound to a `product_type` (a "leaf"); structural parents leave it null. Product creation enforces this (§7.2). Audit events `category_created`/`category_updated`/`category_deleted`.
+**Business rules:** `image: null` removes the image; a removed or replaced image, and a deleted category's image, is purged from storage after commit (`services.update_category` / `delete_category`), as brand logos are. A category holds products only when bound to a `product_type` (a "leaf"); structural parents leave it null. Product creation enforces this (§7.2). Audit events `category_created`/`category_updated`/`category_deleted`.
 **Query access pattern:** `selectors.get_categories_admin` annotates both counts as correlated `COUNT(DISTINCT)` subqueries (`_product_count`). "Including descendants" is exactly three parent hops, because depth is at most 3. The query count is constant in the number of categories (asserted in `tests/test_admin_reads.py`).
 
 ---
@@ -148,7 +151,7 @@ Both counts include every product status. List returns the full tree (active and
 Same CRUD shape as §1 at `/api/v1/inventory/brands/` and `/api/v1/inventory/brands/<pk>/`.
 **Policy key(s):** `inventory.brand.list` (low), `inventory.brand.read` (low), `inventory.brand.create` (medium), `inventory.brand.update` (medium), `inventory.brand.delete` (high).
 
-**Request (create/update):** multipart when a `logo` file is included — `{ "name": "Asus", "slug": "asus", "logo": <file|null>, "description": "", "is_active": true }`
+**Request (create/update):** multipart when a `logo` file is included — `{ "name": "Asus", "slug": "asus", "logo": <file|null>, "description": "", "meta_title": "", "meta_description": "", "is_active": true }` — `meta_title` ≤ 70 and `meta_description` ≤ 160 characters, normalized
 **Response:** Brand row — `DATA_CONTRACT.md §3`, plus read-only `product_count` (products of the brand, any status; a correlated subquery in `selectors.get_brands_admin`).
 **Validation rules:** `logo` is content-validated per the §14 block above (2 MB limit); a rejected file surfaces as `VALIDATION_ERROR` with the reason in `error.details.logo`.
 **Error codes:** `INVENTORY_BRAND_IN_USE` (409 — products reference it); `VALIDATION_ERROR` (400); `NOT_FOUND` (404); auth codes.
@@ -226,16 +229,16 @@ Same CRUD shape as §1 at `/api/v1/inventory/attribute-values/` and `/api/v1/inv
 ### 7.2 Create — `POST /api/v1/inventory/products/`
 
 **Policy key(s):** `inventory.product.create` (risk: medium)
-**Request:** `{ "name": "MacBook Air M3", "slug": "macbook-air-m3", "brand": "<uuid>", "category": "<uuid>", "short_description": "", "description": "", "tags": ["apple"], "warranty_months": 12, "warranty_note": "", "release_year": 2024, "is_featured": false, "meta_title": "", "meta_description": "" }`
+**Request:** `{ "name": "MacBook Air M3", "slug": "macbook-air-m3", "brand": "<uuid>", "category": "<uuid>", "short_description": "", "description": "", "tags": ["apple"], "warranty_months": 12, "warranty_note": "", "release_year": 2024, "is_featured": false, "meta_title": "", "meta_description": "", "video_url": "" }`
 **Response:** 201, the full admin detail shape (§7.3).
-**Validation rules:** `tags` ≤ 20 items, each a non-empty string ≤ 30 chars (lowercased + normalized); `release_year` 1990–2100; name/slug unique.
+**Validation rules:** `tags` ≤ 20 items, each a non-empty string ≤ 30 chars (lowercased + normalized); `release_year` 1990–2100; `video_url` empty or an `https://` URL (≤ 500); name/slug unique.
 **Error codes:** `INVENTORY_PRODUCT_CATEGORY_INVALID` (400 — the category has no `product_type`, i.e. is not a leaf); `VALIDATION_ERROR` (400); auth codes.
 **Business rules:** created as `draft`; `product_type` is copied from `category.product_type` (never client-supplied); `created_by` set to the acting staff user. Emits `product_created`.
 
 ### 7.3 Read — `GET /api/v1/inventory/products/<pk>/`
 
 **Policy key(s):** `inventory.product.read` (risk: low)
-**Response:** the full admin detail (`ProductAdminDetailSerializer`): all §7.1 row fields plus `product_type`, `short_description`, `description`, `tags`, `warranty_months`, `warranty_note`, `release_year`, `published_at`, `meta_title`, `meta_description`, and nested `variants` (admin variant shape §9, including `cost_price` and `stock_cached`), `images` (§10), `specifications`, `attribute_links`, `related`. Underlying rows: `DATA_CONTRACT.md §7–§12, §14`.
+**Response:** the full admin detail (`ProductAdminDetailSerializer`): all §7.1 row fields plus `product_type`, `short_description`, `description`, `tags`, `warranty_months`, `warranty_note`, `release_year`, `published_at`, `meta_title`, `meta_description`, `video_url`, and nested `variants` (admin variant shape §9, including `cost_price` and `stock_cached`), `images` (§10), `specifications`, `attribute_links`, `related`. Underlying rows: `DATA_CONTRACT.md §7–§12, §14`.
 **Error codes:** `NOT_FOUND` (404); auth codes.
 **Query access pattern:** `selectors.get_product_admin` — one read with `select_related` (brand/category/type/creator) and `prefetch_related` across variants→coordinates→values→attributes, attribute links, specifications, images, and related links with target products (N+1-free).
 
@@ -452,14 +455,14 @@ All §12 endpoints are **public** (no auth) and throttled with scope `storefront
 ### 12.1 Navigation — `GET /api/v1/inventory/public/navigation/`
 
 **Policy key(s):** `inventory.storefront.navigation` (risk: low)
-**Response:** unpaginated `data` = active departments, each `{ "id", "name", "slug", "display_order", "categories": [ { "id", "name", "slug", "parent", "display_order" } ] }` — `categories` is the department's **flat** active-category list; the client rebuilds the tree from `parent`. Each category also carries `description` (a filtered listing's header text; `""` when unset).
+**Response:** unpaginated `data` = active departments, each `{ "id", "name", "slug", "display_order", "categories": [ { "id", "name", "slug", "parent", "display_order" } ] }` — `categories` is the department's **flat** active-category list; the client rebuilds the tree from `parent`. Each category also carries `description` (a filtered listing's header text; `""` when unset), `image_url` (§13.3, null without an image), `meta_title` and `meta_description` (`""` when unset).
 **Error codes:** none beyond throttling.
 **Query access pattern:** `selectors.get_departments_public` — active departments with active categories prefetched (`to_attr`), one query each.
 
 ### 12.2 Brands — `GET /api/v1/inventory/public/brands/`
 
 **Policy key(s):** `inventory.storefront.brands` (risk: low)
-**Response:** unpaginated `data` = active brands: `{ "id", "name", "slug", "logo_url", "description" }` — `logo_url` is the relative, versioned §13.2 path, null when no logo; `description` is `""` when unset. One brand by slug: §12.7.
+**Response:** unpaginated `data` = active brands: `{ "id", "name", "slug", "logo_url", "description", "meta_title", "meta_description" }` — `logo_url` is the relative, versioned §13.2 path, null when no logo; `description` is `""` when unset. One brand by slug: §12.7.
 **Error codes:** none beyond throttling.
 
 ### 12.3 Product listing — `GET /api/v1/inventory/public/products/`
@@ -495,7 +498,7 @@ All §12 endpoints are **public** (no auth) and throttled with scope `storefront
 ### 12.4 Product detail — `GET /api/v1/inventory/public/products/<slug>/`
 
 **Policy key(s):** `inventory.storefront.detail` (risk: low)
-**Response:** `data` = the public detail: every §12.3 card field plus `brand` (`{ id, name, slug, logo_url }`), `description`, `tags`, `warranty_months`, `warranty_note`, `release_year`, `variants` (public shape: `{ id, sku, name_suffix, is_default, price, compare_at_price, availability, coordinates: [ { attribute, code, value } ] }` — **no `cost_price`, no `stock_cached`**), `images`, `specifications`, `attributes` (`{ attribute, code, unit, value }`), `related` (visible targets only: each a full §12.3 card plus `product_id` — equal to `id`, kept for existing clients — and `relation`).
+**Response:** `data` = the public detail: every §12.3 card field plus `brand` (`{ id, name, slug, logo_url }`), `description`, `tags`, `warranty_months`, `warranty_note`, `release_year`, `video_url` (`""` or an https link), `variants` (public shape: `{ id, sku, name_suffix, is_default, price, compare_at_price, availability, coordinates: [ { attribute, code, value } ] }` — **no `cost_price`, no `stock_cached`**), `images`, `specifications`, `attributes` (`{ attribute, code, unit, value }`), `related` (visible targets only: each a full §12.3 card plus `product_id` — equal to `id`, kept for existing clients — and `relation`).
 **Error codes:** `NOT_FOUND` (404 — no **published** product with that slug under an active brand and category; drafts, archived products and products under an inactive brand or category 404 here by design); `RATE_LIMIT_EXCEEDED` (429).
 **Query access pattern:** `selectors.get_published_product_by_slug` — single prefetched read (active variants + coordinates, attribute links, specs, images, and visible related targets with their brand and category joined and their images and active variants prefetched); everything the detail page needs in one call. The query count does not grow with the number of related cards (asserted in `tests/test_storefront_cards.py`).
 
@@ -535,14 +538,21 @@ Raw-bytes endpoints — they return the file with `Cache-Control: public, max-ag
 ### 13.1 Product image file — `GET /api/v1/inventory/images/<pk>/file/`
 
 **Policy key(s):** `inventory.image.file` (risk: low)
+**Request:** optional `?w=320|640|1024` — a WebP copy that wide (`Content-Type: image/webp`); the original when it is not wider than that or the copy is not built yet. Without `w`, the original.
 **Response:** the image bytes.
-**Error codes:** `NOT_FOUND` (404 — unknown image, or the owning product is not published; draft/archived imagery is unreachable publicly).
+**Error codes:** `VALIDATION_ERROR` (400, JSON envelope — any other `w`); `NOT_FOUND` (404 — unknown image, or the owning product is not published; draft/archived imagery is unreachable publicly).
 
 ### 13.2 Brand logo file — `GET /api/v1/inventory/brands/<pk>/logo/`
 
 **Policy key(s):** `inventory.brand.logo` (risk: low)
 **Response:** the logo bytes.
 **Error codes:** `NOT_FOUND` (404 — unknown brand, inactive brand, or no logo set).
+
+### 13.3 Category image file — `GET /api/v1/inventory/categories/<pk>/image/`
+
+**Policy key(s):** `inventory.category.image` (risk: low)
+**Response:** the category's header image bytes. A staff session may also fetch an inactive category's image.
+**Error codes:** `NOT_FOUND` (404 — unknown category, inactive category, or no image set).
 
 ---
 

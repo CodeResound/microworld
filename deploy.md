@@ -459,6 +459,7 @@ All times are Nepal time (`Asia/Kathmandu`, UTC+05:45). The timers name the zone
 
 - **Running by hand.** Each job is safe to run by hand: `systemctl start microworld-job@<command>.service`, which returns when the job finishes, or `/srv/microworld/deploy/manage.sh <command>`.
 - **The snapshot.** Run `snapshot_stock_at_risk` by hand only before midnight Nepal time. A second run the same day overwrites that day's figure.
+- **Image widths (not scheduled).** New product images get their WebP copies (`?w=`) at upload. After upgrading to the release that introduced them, or after restoring media (§17), run `/srv/microworld/deploy/manage.sh build_image_derivatives` once; it prints `Wrote <N> image cop(ies) for <M> image(s); 0 failed.` and is safe to repeat.
 - **Checking the schedule.** `systemctl list-timers 'microworld-*'`.
 
 ## 14. Upgrade sequence

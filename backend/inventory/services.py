@@ -9,6 +9,9 @@ order reference instead of a staff actor.
 
 from __future__ import annotations
 
+import io
+import logging
+import os
 import uuid
 from collections.abc import Callable
 from datetime import date
@@ -17,12 +20,16 @@ from typing import Any
 
 from audit.services import record_event
 from core.nepal.calendar import nepal_today
+from django.core.files.base import ContentFile
 from django.db import IntegrityError, transaction
 from django.db.models import F, ProtectedError
 from django.utils import timezone
+from PIL import Image, ImageOps
 
 from inventory.constants import (
     CATEGORY_MAX_DEPTH,
+    IMAGE_DERIVATIVE_QUALITY,
+    IMAGE_DERIVATIVE_WIDTHS,
     AttributeValueType,
     ErrorCode,
     ProductStatus,
@@ -52,6 +59,8 @@ from inventory.models import (
     VariantAttributeValue,
 )
 from inventory.selectors import count_stock_at_risk
+
+logger = logging.getLogger(__name__)
 
 
 def _audit(actor: Any, action: str, entity_type: str, entity_id: Any, summary: str, **extra: Any) -> None:
@@ -90,6 +99,11 @@ def create_taxonomy_record(*, actor: Any, model: type, entity_type: str, **data:
     return instance
 
 
+# The generic taxonomy records that own an uploaded file, and its field.
+# (Categories have their own update/delete services, which purge ``image``.)
+_TAXONOMY_FILE_FIELD = {"brand": "logo"}
+
+
 def update_taxonomy_record(*, actor: Any, instance: Any, entity_type: str, **data: Any):
     """Update a simple taxonomy record. Attribute value_type is locked once values exist."""
     if (
@@ -99,15 +113,18 @@ def update_taxonomy_record(*, actor: Any, instance: Any, entity_type: str, **dat
         and instance.values.exists()
     ):
         raise LifecycleError("value_type cannot change once values exist.", code=ErrorCode.ATTRIBUTE_TYPE_LOCKED)
-    replaced_logo = instance.logo.name if entity_type == "brand" and "logo" in data and instance.logo else None
+    file_field = _TAXONOMY_FILE_FIELD.get(entity_type)
+    stored = getattr(instance, file_field) if file_field else None
+    replaced = stored.name if file_field and file_field in data and stored else None
     for field, value in data.items():
         setattr(instance, field, value)
     instance.save()
-    if replaced_logo and replaced_logo != (instance.logo.name if instance.logo else None):
-        # A removed or replaced logo is purged from storage, after commit, so a
-        # rolled-back update never leaves the brand pointing at a deleted file.
-        storage = instance.logo.storage
-        transaction.on_commit(lambda: storage.delete(replaced_logo))
+    current = getattr(instance, file_field) if file_field else None
+    if replaced and replaced != (current.name if current else None):
+        # A removed or replaced logo is purged from storage,
+        # after commit, so a rolled-back update never points at a deleted file.
+        storage = stored.storage
+        transaction.on_commit(lambda: storage.delete(replaced))
     _audit(actor, f"{entity_type}_updated", entity_type, instance.id, f"Updated {entity_type} '{instance}'.")
     return instance
 
@@ -119,11 +136,13 @@ def delete_taxonomy_record(*, actor: Any, instance: Any, entity_type: str) -> No
     row is actually gone. A refused (in-use) delete keeps both the row and the file.
     """
     label, instance_id = str(instance), instance.id
-    logo = instance.logo.name if entity_type == "brand" and instance.logo else None
-    storage = instance.logo.storage if logo else None
+    file_field = _TAXONOMY_FILE_FIELD.get(entity_type)
+    stored = getattr(instance, file_field) if file_field else None
+    name = stored.name if stored else None
+    storage = stored.storage if name else None
     _delete_guarded(instance, code=_TAXONOMY_IN_USE[entity_type], label=entity_type.replace("_", " ").capitalize())
-    if logo:
-        transaction.on_commit(lambda: storage.delete(logo))
+    if name:
+        transaction.on_commit(lambda: storage.delete(name))
     _audit(actor, f"{entity_type}_deleted", entity_type, instance_id, f"Deleted {entity_type} '{label}'.")
 
 
@@ -180,16 +199,25 @@ def update_category(*, actor: Any, category: Category, **data: Any) -> Category:
     department = data.get("department", category.department)
     parent = data.get("parent", category.parent)
     validate_category_tree(department=department, parent=parent, instance=category)
+    replaced = category.image.name if "image" in data and category.image else None
+    storage = category.image.storage
     for field, value in data.items():
         setattr(category, field, value)
     category.save()
+    if replaced and replaced != (category.image.name if category.image else None):
+        # A removed or replaced image is purged after commit, like a brand logo.
+        transaction.on_commit(lambda: storage.delete(replaced))
     _audit(actor, "category_updated", "category", category.id, f"Updated category '{category.name}'.")
     return category
 
 
 def delete_category(*, actor: Any, category: Category) -> None:
     name, category_id = category.name, category.id
+    image_name = category.image.name if category.image else None
+    storage = category.image.storage
     _delete_guarded(category, code=ErrorCode.CATEGORY_IN_USE, label="Category")
+    if image_name:
+        transaction.on_commit(lambda: storage.delete(image_name))
     _audit(actor, "category_deleted", "category", category_id, f"Deleted category '{name}'.")
 
 
@@ -329,7 +357,7 @@ def delete_draft_product(*, actor: Any, product: Product) -> None:
         )
     name, product_id = product.name, product.id
     for image in product.images.all():
-        image.image.delete(save=False)
+        _delete_image_files(image)
     product.delete()
     _audit(actor, "product_deleted", "product", product_id, f"Deleted draft product '{name}'.")
 
@@ -511,7 +539,63 @@ def add_image(*, actor: Any, product: Product, **data: Any) -> ProductImage:
         product.images.filter(is_primary=True).update(is_primary=False)
     image = ProductImage.objects.create(product=product, **data)
     _audit(actor, "image_added", "product", product.id, f"Added image to '{product.name}'.")
+    transaction.on_commit(lambda: _build_derivatives_quietly(image))
     return image
+
+
+def image_derivative_name(name: str, width: int) -> str:
+    """Storage name of an image's WebP copy at ``width`` pixels, beside the original."""
+    stem, _extension = os.path.splitext(name)
+    return f"{stem}_w{width}.webp"
+
+
+def build_image_derivatives(image: ProductImage, *, force: bool = False) -> int:
+    """Write the fixed-width WebP copies of a product image that are missing
+    (all of them with ``force``); returns how many were written.
+
+    Only widths narrower than the original are made, so ``?w=`` never
+    upscales; the image stream falls back to the original otherwise. Photo
+    orientation from EXIF is applied first. Nothing is stored in the database:
+    the names are derived from the original's (``image_derivative_name``).
+    """
+    storage = image.image.storage
+    written = 0
+    with image.image.open("rb") as handle, Image.open(handle) as opened:
+        source = ImageOps.exif_transpose(opened)
+        if source.mode not in ("RGB", "RGBA"):
+            source = source.convert("RGBA" if "A" in source.getbands() else "RGB")
+        for width in IMAGE_DERIVATIVE_WIDTHS:
+            if width >= source.width:
+                continue
+            name = image_derivative_name(image.image.name, width)
+            if storage.exists(name):
+                if not force:
+                    continue
+                storage.delete(name)
+            resized = source.resize((width, max(1, round(source.height * width / source.width))), Image.LANCZOS)
+            buffer = io.BytesIO()
+            resized.save(buffer, "WEBP", quality=IMAGE_DERIVATIVE_QUALITY)
+            storage.save(name, ContentFile(buffer.getvalue()))
+            written += 1
+    return written
+
+
+def _build_derivatives_quietly(image: ProductImage) -> None:
+    """After an upload commits: a failed resize never fails the upload (the
+    original is served meanwhile; ``build_image_derivatives`` the command
+    retries)."""
+    try:
+        build_image_derivatives(image)
+    except Exception:  # Pillow raises many types; the upload already succeeded
+        logger.exception("inventory: image derivatives failed for %s", image.pk)
+
+
+def _delete_image_files(image: ProductImage) -> None:
+    """Delete a product image's file and its WebP copies from storage."""
+    storage, name = image.image.storage, image.image.name
+    image.image.delete(save=False)
+    for width in IMAGE_DERIVATIVE_WIDTHS:
+        storage.delete(image_derivative_name(name, width))
 
 
 @transaction.atomic
@@ -533,7 +617,7 @@ def delete_image(*, actor: Any, image: ProductImage) -> None:
             "A published product must keep at least one image.", code=ErrorCode.PRODUCT_PUBLISH_BLOCKED
         )
     was_primary = image.is_primary
-    image.image.delete(save=False)
+    _delete_image_files(image)
     image.delete()
     if was_primary:
         replacement = product.images.order_by("display_order").first()
