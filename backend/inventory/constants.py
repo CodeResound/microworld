@@ -83,3 +83,8 @@ AUTOCOMPLETE_TAXONOMY_LIMIT = 5
 # 0.5 keeps "lenvo" -> Lenovo and "thinkpda" -> ThinkPad (0.5 / 0.67) while an
 # unrelated word scores well below it (measured 2026-09-26).
 SEARCH_SIMILARITY_THRESHOLD = 0.5
+# ?ordering=popular ranks by product-page views over this many Nepal-time days,
+# today included (the anonymous view counter, ProductViewDaily).
+POPULARITY_WINDOW_DAYS = 30
+# The public listing's accepted ?ordering= values.
+PUBLIC_ORDERINGS = ("newest", "price_asc", "price_desc", "featured", "name", "rating", "popular")

@@ -106,8 +106,8 @@ Authored and updated by the backend author in the same commit as any endpoint ch
    - **Side effects:** none.
 2. **Store / Category listing** — load the listing with the facet panel →
    `GET /api/v1/inventory/public/products/?category=<slug>&include_facets=true` (`inventory.storefront.browse`)
-   - **Requires state:** none; refine with `brands`, `price_min`/`price_max`, `in_stock`, `values` (facet value ids), numeric sliders as `attr.<code>_min`/`attr.<code>_max` (e.g. `attr.ram_min=16`), `ordering`, `page`.
-   - **Side effects:** none. Facets arrive under `meta.facets`; attribute facets only when the category is type-bound. The listing header uses the category's `description` from step 1's navigation. Each card carries `default_variant` (so "Add to cart" can post it straight to the orders module), `price_min`/`price_max` (show "from `price_min`" when they differ — the price sorts use it) and `rating_average`/`rating_count` for stars.
+   - **Requires state:** none; refine with `brands`, `price_min`/`price_max`, `in_stock`, `on_sale`, `release_year`/`release_year_min`, `values` (facet value ids), numeric sliders as `attr.<code>_min`/`attr.<code>_max` (e.g. `attr.ram_min=16`, slider ends from the facet's `min`/`max`), `ordering` (including `rating` and `popular`), `page`. A department link lists `?department=<slug>` instead of a category.
+   - **Side effects:** none. Facets arrive under `meta.facets` and are disjunctive: keep showing every option of a group after the shopper ticks one — no second request for sibling options. Attribute facets appear whenever the listing has one product type. The listing header uses the category's `description` from step 1's navigation. Each card carries `default_variant` (so "Add to cart" can post it straight to the orders module), `price_min`/`price_max` (show "from `price_min`" when they differ — the price sorts use it) and `rating_average`/`rating_count` for stars.
    - *Failure — `VALIDATION_ERROR`:* fix the offending param from `error.details`; treat an unknown category slug as a 404-style empty state.
    - *Brand listing (`?brands=<slug>`):* the header comes from `GET /api/v1/inventory/public/brands/<slug>/` (`inventory.storefront.brand_detail`) — name, logo, description; a 404 means the brand is gone, so show the empty state.
    - *Failure — `RATE_LIMIT_EXCEEDED` (429):* back off for `Retry-After` seconds.
@@ -143,7 +143,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 2. **Store / Search results** — run the search into the listing shell →
    `GET /api/v1/inventory/public/products/?q=<term>&include_facets=true` (`inventory.storefront.browse`)
    - **Requires state:** none. Substring match on name/brand/category/tags; when that finds nothing, a typo-tolerant match on product and brand names (`thinkpda` → ThinkPad), best match first unless the shopper picked a sort.
-   - **Side effects:** none. Same facets, sorting, and pagination as category browsing.
+   - **Side effects:** none. Same facets, sorting, and pagination as category browsing; a search whose results share a product type (e.g. "thinkpad") also gets attribute facets.
 
 ## Flow: Publish lifecycle
 

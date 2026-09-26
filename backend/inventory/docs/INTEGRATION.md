@@ -1,7 +1,7 @@
 # Integration — Inventory
 
 **Owner app:** `inventory`
-**Version:** 1.9.0
+**Version:** 1.10.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -19,6 +19,7 @@
 | 1.4.1 | 2026-09-26 | AI (Claude Opus 5.5) | §2 inbound note: orders is live and reads catalogue selectors for its sales reports. §9 now points sales figures at the orders report endpoints. No endpoint change |
 | 1.5.2 | 2026-09-26 | AI (Claude Opus 5.5) | §2 inbound note: notifications reads published products for announcements. No endpoint change |
 | 1.7.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §17 Phase 7: numeric attribute ranges `?attr.<code>_min=`/`_max=` on the public listing; successful public JSON reads carry `Cache-Control: public, max-age=60`; the stale staff-tier note and the stale "declared codes never fire" gap removed; §9 gaps say why each stays open. Additive |
+| 1.10.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 3 (storefront 2.4–2.9, 2.15): listing params `department`, `on_sale`, `release_year`, `release_year_min`; `ordering=rating`/`popular`; disjunctive facet counts; `min`/`max` on numeric attribute facets; attribute facets without `category` when results share a type. §9 facet gaps retired |
 | 1.9.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 2 (storefront 2.1–2.3, 2.10–2.12): ProductCard gains `default_variant`, `price_min`, `price_max`, `rating_average`, `rating_count`; VariantPublic gains `is_default`; `related` entries are full cards; categories and brands carry `description`; new `GET public/brands/<slug>/`; autocomplete `data` is `{ products, categories, brands }` (was a list of names — changed in place, nothing released). §2 inbound note: customers writes the rating copy. §9 autocomplete gap retired |
 | 1.8.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 1 (storefront 0.1, 0.2, 0.7): a Bearer token sent to a public route is ignored, never refused (it used to 401 a customer token); only products under an active brand and an active category are listed, shown, counted or suggested; `?q=` falls back to a typo-tolerant trigram match when its substring match finds nothing, ranked best match first unless `ordering` is given. No field renamed or removed |
 | 1.6.0 | 2026-09-26 | AI (Claude Opus 5.5) | The product-view beacon `POST public/products/<slug>/view/` (`inventory.storefront.record_view`, throttle `storefront_view` 30/min): an identity-free daily count of product-page opens for the trading report. §2 inbound note: orders reads the view count and the daily stock-at-risk snapshot. Additive |
@@ -81,9 +82,9 @@
   - Stock movements: `?reason=` (one StockMovement reason), `?date_from=`/`?date_to=` (`YYYY-MM-DD`, inclusive, read as Nepal-time days).
   - A malformed admin filter (unknown `ordering`/`reason`/`product_status`, a non-boolean flag, an unparseable or inverted date) returns `VALIDATION_ERROR` (400) with per-field messages.
   - Admin attribute list: `?product_type=<uuid>`. Admin attribute-value list: `?attribute=<uuid>`.
-  - Public product listing: `?category=<slug>` (includes descendants), `?brands=<slug,slug>`, `?price_min=` / `?price_max=` (non-negative decimals), `?in_stock=` (`true`/`1`), `?featured=` (`true`/`1`), `?values=<uuid,uuid>` (attribute-value multiselect — OR within one attribute, AND across attributes), `?attr.<code>_min=` / `?attr.<code>_max=` (inclusive bounds on a numeric attribute, e.g. `?attr.ram_min=16`; met by one product-level value or one active variant's value; several codes AND; at most 10; `category` bound to a product type narrows the code to that type), `?q=` (a substring of the product, brand or category name or a tag; when that matches nothing, a typo-tolerant match on product and brand names, so `thinkpda` finds ThinkPad), `?ordering=` (`newest` / `price_asc` / `price_desc` / `featured` / `name`; absent means `newest`, except that typo-tolerant results come best match first), `?include_facets=` (`true`/`1`).
+  - Public product listing: `?category=<slug>` (includes descendants), `?department=<slug>` (every category of that department), `?brands=<slug,slug>`, `?on_sale=` (`true`/`1` — an active variant has a `compare_at_price`), `?release_year=` / `?release_year_min=` (four-digit year), `?price_min=` / `?price_max=` (non-negative decimals), `?in_stock=` (`true`/`1`), `?featured=` (`true`/`1`), `?values=<uuid,uuid>` (attribute-value multiselect — OR within one attribute, AND across attributes), `?attr.<code>_min=` / `?attr.<code>_max=` (inclusive bounds on a numeric attribute, e.g. `?attr.ram_min=16`; met by one product-level value or one active variant's value; several codes AND; at most 10; `category` bound to a product type narrows the code to that type), `?q=` (a substring of the product, brand or category name or a tag; when that matches nothing, a typo-tolerant match on product and brand names, so `thinkpda` finds ThinkPad), `?ordering=` (`newest` / `price_asc` / `price_desc` / `featured` / `name` / `rating` / `popular`; absent means `newest`, except that typo-tolerant results come best match first; `rating` puts unrated products last; `popular` = page views over the last 30 Nepal-time days), `?include_facets=` (`true`/`1`).
   - Autocomplete: `?q=` (minimum 2 characters; shorter returns an empty list, not an error).
-  - A malformed public filter (unknown category slug, negative price, bad UUID in `values`, unknown `ordering`) returns `VALIDATION_ERROR` (400) with per-field messages — it does not 500. For ranges the keys are `attr.<code>_min`/`attr.<code>_max` (not a number; min above max is reported on `_min`), `attr.<code>` (no numeric, filterable attribute has that code) and `attr` (more than 10 codes). A parameter that does not match `attr.<lowercase code>_min|_max` is ignored.
+  - A malformed public filter (unknown category or department slug, a year that is not four digits, negative price, bad UUID in `values`, unknown `ordering`) returns `VALIDATION_ERROR` (400) with per-field messages — it does not 500. For ranges the keys are `attr.<code>_min`/`attr.<code>_max` (not a number; min above max is reported on `_min`), `attr.<code>` (no numeric, filterable attribute has that code) and `attr` (more than 10 codes). A parameter that does not match `attr.<lowercase code>_min|_max` is ignored.
 
 ## 4. Models
 
@@ -150,7 +151,10 @@
 - `coordinates` items: `{ attribute, code, value }` — the variant picker's axes.
 
 **Facets** — `{ brands:json, price:json, attributes:json }` (delivered under `meta.facets`, only when `include_facets=true`)
-- `brands` items: `{ id, name, slug, product_count }`. `price`: `{ min?, max? }` (decimal strings or null). `attributes` items: `{ attribute_id, name, code, value_type:[enum], unit, values: [ { id, value_text, value_number?, product_count } ] }` — present only when the listing is scoped by `?category=` to a category bound to a product type.
+- `brands` items: `{ id, name, slug, product_count }`. `price`: `{ min?, max? }` (decimal strings or null). `attributes` items: `{ attribute_id, name, code, value_type:[enum], unit, values: [ { id, value_text, value_number?, product_count } ], min?, max? }`.
+- **Disjunctive:** each group is counted under every filter except its own — a ticked brand keeps its sibling brands, a ticked value keeps the other values of its attribute, and `price` spans the result without `price_min`/`price_max`. Render every listed option; the counts say what the listing would hold if that option were added (OR within a group).
+- `attributes` covers the listing's product type: the `category`'s, or, without `category`, the one type every result shares. It is empty when results span several types.
+- `min`/`max` (strings, like `value_number`) appear on integer and decimal attributes only: the lowest and highest value listed — a range slider's ends for `attr.<code>_min`/`_max`.
 
 **Autocomplete** — `{ products:[AutocompleteProduct], categories:json, brands:json }`
 - `AutocompleteProduct` is `{ id, name, slug, category_slug, primary_image?:json, price? }` — link it to the product page by `slug`. Up to 10.
@@ -248,7 +252,7 @@
 - `StockMovement.reason`: `initial` | `goods_received` | `sale` | `cancellation_return` | `correction` | `damage` — `sale` and `cancellation_return` are order-driven and rejected on the HTTP API
 - `RelatedLink.relation`: `accessory` | `similar`
 - `availability` (derived, read-only): `in_stock` | `low_stock` | `out_of_stock`
-- Public listing `ordering` param: `newest` | `price_asc` | `price_desc` | `featured` | `name`
+- Public listing `ordering` param: `newest` | `price_asc` | `price_desc` | `featured` | `name` | `rating` | `popular`
 
 ## 6. Dependency order
 
@@ -567,16 +571,16 @@
 **Use it when:** the category listing page and the search results page — one endpoint serves both.
 **Methods:**
 - `GET /api/v1/inventory/public/products/` — no auth; throttle `storefront_read`; paginated (permission: `inventory.storefront.browse`, risk: low)
-**Send (create/update):** none — filters are the query params in §3 (`category`, `brands`, `price_min`/`price_max`, `in_stock`, `featured`, `values`, `q`, `ordering`, `include_facets`).
+**Send (create/update):** none — filters are the query params in §3 (`category`, `department`, `brands`, `price_min`/`price_max`, `in_stock`, `featured`, `on_sale`, `release_year`/`release_year_min`, `values`, `attr.<code>_min`/`_max`, `q`, `ordering`, `include_facets`).
 **Returns:** paginated list[ProductCard]; with `include_facets=true`, **Facets** under `meta.facets`.
 **Requires state:** none — published products under an active brand and an active category only; an empty result is valid.
 **Side effects:** none.
 **Notes:**
-- Attribute facets appear only when scoped by `?category=` to a type-bound category; brand and price facets always compute.
+- Attribute facets appear when the listing has one product type: from `?category=`, or when every result shares a type (a search for "thinkpad"). Brand and price facets always compute. Counts are disjunctive (§4 Facets).
 - Numeric attributes also take ranges: `?attr.<code>_min=` / `?attr.<code>_max=` (§3), e.g. "16 GB or more" is `?attr.ram_min=16`.
 - A successful response carries `Cache-Control: public, max-age=60` (§3).
 **Errors:**
-- `VALIDATION_ERROR` (400) — unknown category slug, bad price bound, malformed `values`, unknown `ordering`, or a bad attribute range (keys `attr.<code>_min`/`_max`, `attr.<code>`, `attr` — §3); per-field messages in `error.details`.
+- `VALIDATION_ERROR` (400) — unknown category or department slug, a year that is not four digits, bad price bound, malformed `values`, unknown `ordering`, or a bad attribute range (keys `attr.<code>_min`/`_max`, `attr.<code>`, `attr` — §3); per-field messages in `error.details`.
 
 ### Storefront product detail — `/api/v1/inventory/public/products/<slug>/` — **PUBLIC**
 
@@ -664,12 +668,11 @@
 
 ## 9. Gaps
 
-- **Numeric ranges have no facet bounds.** The facet panel lists a numeric attribute's values (each with `value_number`) but no min/max summary; a range slider derives its ends from those values.
 - **Permission keys are descriptive, not enforced.** The real gate on every admin endpoint is `is_authenticated` + `is_staff`; the `inventory.*` keys describe the surface for the policy registry. The one per-tier split is the eight structural deletes, which are superadmin-only (`requires_superadmin`). Every other admin endpoint is open to superadmin and admin alike. Enforcing keys per endpoint is an authorization change (`CLAUDE.md` §28 item 5) that needs its own approved session.
 - **No machine-readable request-body schemas.** Writable fields are listed in §7 prose; the registry export/OpenAPI artifacts cover routes and methods, not body shapes. Generating them for every app is a separate, large effort.
 - **Image URLs are relative paths.** Every `url`/`logo_url` is origin-less (`/api/v1/inventory/…`); the consumer must prefix its API origin. Publicly, bytes are only reachable while the owning product is published / brand active; an `is_staff` token may fetch any (admin preview).
 - **Some failures use generic codes.** Missing products and variants return `NOT_FOUND` (404), and a taken SKU or slug and a rejected image file return `VALIDATION_ERROR` (400) with the field in `error.details`. There is no `INVENTORY_*` code for these cases; every `INVENTORY_*` code listed in §7 is raised.
-- **Facet availability is conditional.** Attribute facets require `?category=` scoping to a type-bound category; an unscoped or search-only listing gets brand/price facets only.
+- **Facets need one product type.** A listing whose results span several product types (a broad search such as "usb") gets brand and price facets only: attributes of different types are not comparable.
 - **CORS and the base URL are deployment configuration**, not part of this contract — obtain allowed origins and the host from whoever runs the backend.
 - **No image derivatives.** The stream serves the uploaded original (≤ 5 MB); there are no thumbnail/resize params. A grid-heavy storefront should cache aggressively (the endpoints send `Cache-Control: public, max-age=86400`) or front the API with a resizing proxy. Thumbnails are a feature for a later track, not a defect.
 - **An out-of-range `?page=` returns the generic `NOT_FOUND` (404)** (DRF paginator behaviour), not an empty page. Every paginated endpoint in the project behaves this way; changing it would break clients that rely on it (`CLAUDE.md` §29).

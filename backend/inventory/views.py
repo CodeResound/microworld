@@ -30,7 +30,7 @@ from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
 from inventory import selectors, services
-from inventory.constants import ErrorCode, ProductStatus, StockMovementReason
+from inventory.constants import PUBLIC_ORDERINGS, ErrorCode, ProductStatus, StockMovementReason
 from inventory.exceptions import InventoryError, RecordInUseError, StockError
 from inventory.models import (
     Attribute,
@@ -689,8 +689,8 @@ class BrandListPublicView(PublicCacheMixin, APIView):
         return success_response(BrandPublicSerializer(selectors.get_brands_public(), many=True).data)
 
 
-def _parse_public_filters(request: Request) -> tuple[dict[str, Any], dict[str, list[str]]]:
-    """Validate the storefront listing params; returns (selector kwargs, field errors)."""
+def _parse_public_filters(request: Request) -> tuple[dict[str, Any], str | None, dict[str, list[str]]]:
+    """Validate the storefront listing params; returns (filters, ordering, field errors)."""
     params = request.query_params
     kwargs: dict[str, Any] = {}
     errors: dict[str, list[str]] = {}
@@ -700,6 +700,17 @@ def _parse_public_filters(request: Request) -> tuple[dict[str, Any], dict[str, l
         if category is None:
             errors["category"] = ["Unknown category."]
     kwargs["category"] = category
+    if params.get("department"):
+        kwargs["department"] = selectors.get_department_by_slug_public(params["department"])
+        if kwargs["department"] is None:
+            errors["department"] = ["Unknown department."]
+    for key in ("release_year", "release_year_min"):
+        raw = params.get(key)
+        if raw:
+            if raw.isdigit() and 1900 <= int(raw) <= 2999:
+                kwargs[key] = int(raw)
+            else:
+                errors[key] = ["Must be a four-digit year."]
     if params.get("brands"):
         kwargs["brand_slugs"] = [slug.strip() for slug in params["brands"].split(",") if slug.strip()]
     for bound in ("price_min", "price_max"):
@@ -714,11 +725,11 @@ def _parse_public_filters(request: Request) -> tuple[dict[str, Any], dict[str, l
                 errors[bound] = ["Must be a non-negative number."]
     kwargs["in_stock_only"] = params.get("in_stock", "").lower() in ("true", "1")
     kwargs["featured_only"] = params.get("featured", "").lower() in ("true", "1")
+    kwargs["on_sale_only"] = params.get("on_sale", "").lower() in ("true", "1")
     kwargs["query"] = params.get("q", "").strip()
     ordering = params.get("ordering") or None  # absent: newest, or relevance for a typo-tolerant match
-    if ordering is not None and ordering not in ("newest", "price_asc", "price_desc", "featured", "name"):
-        errors["ordering"] = ["Must be one of: newest, price_asc, price_desc, featured, name."]
-    kwargs["ordering"] = ordering
+    if ordering is not None and ordering not in PUBLIC_ORDERINGS:
+        errors["ordering"] = [f"Must be one of: {', '.join(PUBLIC_ORDERINGS)}."]
     raw_values = params.get("values", "")
     if raw_values:
         value_ids: list[str] = []
@@ -737,7 +748,7 @@ def _parse_public_filters(request: Request) -> tuple[dict[str, Any], dict[str, l
     ranges = _parse_attribute_ranges(params, category, errors)
     if ranges:
         kwargs["attribute_ranges"] = ranges
-    return kwargs, errors
+    return kwargs, ordering, errors
 
 
 _ATTR_RANGE_PARAM = re.compile(r"^attr\.([a-z][a-z0-9_]*)_(min|max)$")
@@ -789,15 +800,16 @@ class ProductListPublicView(PublicCacheMixin, APIView):
     throttle_scope = "storefront_read"
 
     def get(self, request: Request) -> Response:
-        kwargs, errors = _parse_public_filters(request)
+        filters, ordering, errors = _parse_public_filters(request)
         if errors:
             return error_response("VALIDATION_ERROR", "Invalid input.", details=errors)
-        rows = selectors.list_products_public(**kwargs)
+        fuzzy = selectors.public_search_is_fuzzy(**filters)  # decided once, for the rows and the facets
+        rows = selectors.list_products_public(ordering=ordering, fuzzy=fuzzy, **filters)
         paginator = StandardPagination()
         page = paginator.paginate_queryset(rows, request)
         response = paginator.get_paginated_response(ProductCardSerializer(page, many=True).data)
         if request.query_params.get("include_facets", "").lower() in ("true", "1"):
-            facets = selectors.get_listing_facets(rows, category=kwargs.get("category"))
+            facets = selectors.get_listing_facets(filters, fuzzy=fuzzy)
             two_places = Decimal("0.01")
             facets["price"] = {
                 bound: (str(value.quantize(two_places)) if value is not None else None)
@@ -811,6 +823,9 @@ class ProductListPublicView(PublicCacheMixin, APIView):
                     value_row["id"] = str(value_row["id"])
                     if value_row["value_number"] is not None:
                         value_row["value_number"] = str(value_row["value_number"])
+                for bound in ("min", "max"):
+                    if attribute_facet.get(bound) is not None:
+                        attribute_facet[bound] = str(attribute_facet[bound])
             response.data["meta"]["facets"] = facets
         return response
 
