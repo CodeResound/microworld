@@ -8,6 +8,12 @@ from typing import Any
 
 _SHOPPING = {"category_key": "customer_shopping", "category_display_name": "Customer Shopping"}
 _FULFILMENT = {"category_key": "order_fulfilment", "category_display_name": "Order Fulfilment"}
+_REPORTING = {"category_key": "sales_reporting", "category_display_name": "Sales Reporting"}
+_REPORTS_REASON = (
+    "Admin-portal requests 2.1-2.6 and 4.5 (ROADMAP.md §16): the Today board, product/brand lists and the "
+    "customer record needed sales figures the API did not produce. Revenue follows the owner's rule "
+    "(line totals of orders not cancelled/returned, by NPT placement day). Additive read."
+)
 
 
 def _entry(
@@ -338,5 +344,82 @@ POLICY_ENDPOINTS: list[dict[str, Any]] = [
         risk_level="high",
         category=_FULFILMENT,
         requires="orders.order.read",
+    ),
+]
+
+
+def _report(
+    action: str, display_name: str, description: str, route: str, view: str, risk: str = "low"
+) -> dict[str, Any]:
+    return _entry(
+        model_key="report",
+        model_display_name="Sales Report",
+        endpoint_key=f"report-{action.replace('_', '-')}",
+        action=action,
+        operation_type="read",
+        display_name=display_name,
+        description=description,
+        http_method="GET",
+        route_pattern=f"/api/v1/orders/admin/reports/{route}",
+        view=view,
+        risk_level=risk,
+        category=_REPORTING,
+        requires="orders.order.list",
+        change_summary=f"Initial registration of the {display_name.lower()}.",
+        change_reason=_REPORTS_REASON,
+    )
+
+
+POLICY_ENDPOINTS += [
+    _report(
+        "trading",
+        "Trading Report",
+        "Per-day revenue/orders/units for the last N NPT days, today vs yesterday (with stock at risk and "
+        "product views), and orders by channel.",
+        "trading/",
+        "TradingReportView",
+    ),
+    _report(
+        "top_sellers",
+        "Top Sellers Report",
+        "Best-selling variants in the window by units, then revenue.",
+        "top-sellers/",
+        "TopSellersReportView",
+    ),
+    _report(
+        "summary",
+        "Orders Summary",
+        "Order counts per status and per payment status, and the money owed on open unpaid/partial orders.",
+        "summary/",
+        "OrdersSummaryReportView",
+    ),
+    _report(
+        "product_sales",
+        "Product Sales Report",
+        "Units and revenue in the window for up to 100 requested products.",
+        "products/",
+        "ProductSalesReportView",
+    ),
+    _report(
+        "product_stats",
+        "Product Sales Stats",
+        "One product's units and revenue over 14 and 30 days, and when it last sold.",
+        "products/<pk>/",
+        "ProductStatsReportView",
+    ),
+    _report(
+        "brand_sales",
+        "Brand Sales Report",
+        "Units and revenue per brand in the window.",
+        "brands/",
+        "BrandSalesReportView",
+    ),
+    _report(
+        "customer_stats",
+        "Customer Spend Stats",
+        "One customer's order count, total spent and last order.",
+        "customers/<pk>/",
+        "CustomerStatsReportView",
+        risk="medium",
     ),
 ]

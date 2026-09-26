@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Any
 
+from core.querying import narrow_to_window
 from django.db.models import Avg, Count, Prefetch, Q, QuerySet
 from inventory.models import ProductVariant
 
@@ -136,6 +138,16 @@ def get_recently_viewed(customer: Customer) -> list[ActivityEvent]:
         if len(unique) >= RECENTLY_VIEWED_LIMIT:
             break
     return unique
+
+
+def count_activity_events(*, event_type: str, date_from: date, date_to: date) -> int:
+    """Store-wide count of one activity type over inclusive NPT days (every customer).
+
+    Consumed by the orders module's trading report (the "product views" figure).
+    Only signed-in customers' activity is recorded, so the count covers them only.
+    """
+    events = ActivityEvent.objects.filter(event_type=event_type)
+    return narrow_to_window(events, field="created_at", date_from=date_from, date_to=date_to).count()
 
 
 def get_activity_for_customer(customer: Customer) -> QuerySet[ActivityEvent]:

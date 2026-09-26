@@ -46,6 +46,15 @@ tag (§41.2).
   - refunds linked to the payment they reverse, with a note.
 
   Migration `orders.0002`.
+- Staff sales reports under `/api/v1/orders/admin/reports/`:
+  - trading: a daily series, today against yesterday, and orders by channel;
+  - top sellers;
+  - a board summary with money owed;
+  - per-product sales, one product's stats, and per-brand sales;
+  - a customer's order count and spend.
+
+  Revenue is the sum of line totals of orders not cancelled or returned, by
+  Nepal-time placement day.
 - A full demo dataset for local testing: `python manage.py seed_demo_data`
   (development only) seeds 3 admins, the store profile with a generated logo
   and hero image, a 16-product catalogue with generated product imagery and a

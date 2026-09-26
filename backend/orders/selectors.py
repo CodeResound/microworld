@@ -2,15 +2,21 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
+from core.nepal.calendar import nepal_today
+from core.nepal.constants import NEPAL_TZ
 from core.querying import narrow_to_window
+from customers.constants import ActivityEventType
 from customers.models import Customer
-from django.db.models import DecimalField, Exists, F, OuterRef, Q, QuerySet, Subquery, Sum, Value
-from django.db.models.functions import Coalesce
+from customers.selectors import count_activity_events
+from django.db.models import Count, DecimalField, Exists, F, Max, OuterRef, Q, QuerySet, Subquery, Sum, Value
+from django.db.models.functions import Coalesce, TruncDate
+from inventory.selectors import list_low_stock_variants
 
+from orders.constants import PRODUCT_STATS_WINDOWS, STOCK_RESTORING_STATUSES, OrderChannel, OrderStatus, PaymentStatus
 from orders.models import Cart, CartItem, Order, OrderItem, PaymentRecord
 
 
@@ -126,3 +132,231 @@ def list_orders_admin(
         queryset, field="created_at", date_from=date_from, date_to=date_to, fiscal_year=fiscal_year
     )
     return queryset.order_by("-created_at")
+
+
+# ---------------------------------------------------------------------------
+# Sales reports (ROADMAP.md §16.1 — the owner's revenue definition)
+#
+# A sale is an order line whose order is not cancelled or returned (the
+# statuses that give stock back). Revenue is the sum of line_total, which is
+# VAT-inclusive and excludes the delivery fee. Units are the sum of quantity.
+# Both are bucketed by the Nepal-time day the order was placed (created_at).
+# ---------------------------------------------------------------------------
+
+_ZERO = Decimal("0.00")
+_CENT = Decimal("0.01")
+
+
+def report_window(days: int) -> tuple[date, date]:
+    """The last ``days`` Nepal-time days, today included, as inclusive ``(first, last)``."""
+    today = nepal_today()
+    return today - timedelta(days=days - 1), today
+
+
+def _sales_lines(date_from: date, date_to: date) -> QuerySet[OrderItem]:
+    lines = OrderItem.objects.exclude(order__status__in=STOCK_RESTORING_STATUSES).order_by()
+    return narrow_to_window(lines, field="order__created_at", date_from=date_from, date_to=date_to)
+
+
+def _totals(lines: QuerySet[OrderItem]) -> dict[str, Any]:
+    agg = lines.aggregate(revenue=Sum("line_total"), units=Sum("quantity"), orders=Count("order", distinct=True))
+    return {"revenue": agg["revenue"] or _ZERO, "units": agg["units"] or 0, "orders": agg["orders"]}
+
+
+def _day_figures(day: date, *, stock_at_risk: int | None) -> dict[str, Any]:
+    figures = _totals(_sales_lines(day, day))
+    figures["average_order"] = (figures["revenue"] / figures["orders"]).quantize(_CENT) if figures["orders"] else None
+    figures["stock_at_risk"] = stock_at_risk
+    figures["product_views"] = count_activity_events(
+        event_type=ActivityEventType.PRODUCT_VIEWED, date_from=day, date_to=day
+    )
+    return figures
+
+
+def trading_report(*, days: int) -> dict[str, Any]:
+    """Per-day series, today against yesterday, and orders by channel for the window.
+
+    ``stock_at_risk`` is today's count of low-stock variants (inventory). There
+    is no history for it, so yesterday's value is None. ``product_views``
+    counts signed-in customers' product views (customers).
+    """
+    date_from, date_to = report_window(days)
+    lines = _sales_lines(date_from, date_to)
+    per_day = {
+        row["day"]: row
+        for row in lines.annotate(day=TruncDate("order__created_at", tzinfo=NEPAL_TZ))
+        .values("day")
+        .annotate(revenue=Sum("line_total"), units=Sum("quantity"), orders=Count("order", distinct=True))
+    }
+    series = []
+    for offset in range(days):
+        day = date_from + timedelta(days=offset)
+        row = per_day.get(day, {})
+        series.append(
+            {
+                "date": day,
+                "revenue": row.get("revenue") or _ZERO,
+                "orders": row.get("orders", 0),
+                "units": row.get("units") or 0,
+            }
+        )
+    channel_rows = {
+        row["order__channel"]: row
+        for row in lines.values("order__channel").annotate(
+            orders=Count("order", distinct=True), revenue=Sum("line_total")
+        )
+    }
+    by_channel = [
+        {
+            "channel": channel,
+            "orders": channel_rows.get(channel, {}).get("orders", 0),
+            "revenue": channel_rows.get(channel, {}).get("revenue") or _ZERO,
+        }
+        for channel in OrderChannel.values
+    ]
+    return {
+        "date_from": date_from,
+        "date_to": date_to,
+        "days": days,
+        "series": series,
+        "today": _day_figures(date_to, stock_at_risk=list_low_stock_variants().count()),
+        "yesterday": _day_figures(date_to - timedelta(days=1), stock_at_risk=None),
+        "by_channel": by_channel,
+    }
+
+
+def top_sellers_report(*, days: int, limit: int) -> dict[str, Any]:
+    """Best-selling variants in the window by units, then revenue. SKU and product name are live."""
+    date_from, date_to = report_window(days)
+    rows = (
+        _sales_lines(date_from, date_to)
+        .values("variant_id", "variant__sku", "variant__product_id", "variant__product__name")
+        .annotate(units=Sum("quantity"), revenue=Sum("line_total"))
+        .order_by("-units", "-revenue", "variant__sku")[:limit]
+    )
+    return {
+        "date_from": date_from,
+        "date_to": date_to,
+        "days": days,
+        "rows": [
+            {
+                "variant": row["variant_id"],
+                "sku": row["variant__sku"],
+                "product": row["variant__product_id"],
+                "product_name": row["variant__product__name"],
+                "units": row["units"],
+                "revenue": row["revenue"],
+            }
+            for row in rows
+        ],
+    }
+
+
+def orders_summary() -> dict[str, Any]:
+    """Board tiles in one read: counts per status and per payment status, and money owed.
+
+    Money owed is the sum of ``grand_total − net payments`` over orders that
+    are unpaid or partial and not cancelled or returned (owner definition,
+    ROADMAP.md §16.1).
+    """
+    by_status = dict.fromkeys(OrderStatus.values, 0)
+    by_status.update(
+        {row["status"]: row["n"] for row in Order.objects.order_by().values("status").annotate(n=Count("id"))}
+    )
+    by_payment = dict.fromkeys(PaymentStatus.values, 0)
+    by_payment.update(
+        {
+            row["payment_status"]: row["n"]
+            for row in Order.objects.order_by().values("payment_status").annotate(n=Count("id"))
+        }
+    )
+    owed = (
+        _with_amount_paid(Order.objects.order_by())
+        .exclude(status__in=STOCK_RESTORING_STATUSES)
+        .filter(payment_status__in=[PaymentStatus.UNPAID, PaymentStatus.PARTIAL])
+        .aggregate(total=Sum("balance_due"), orders=Count("id"))
+    )
+    return {
+        "orders_by_status": by_status,
+        "orders_by_payment_status": by_payment,
+        "owed_total": owed["total"] or _ZERO,
+        "owed_orders": owed["orders"],
+    }
+
+
+def product_sales_report(*, days: int, product_ids: list[Any]) -> dict[str, Any]:
+    """Units and revenue per requested product in the window; products with no sales read zero."""
+    date_from, date_to = report_window(days)
+    found = {
+        row["variant__product_id"]: row
+        for row in _sales_lines(date_from, date_to)
+        .filter(variant__product_id__in=product_ids)
+        .values("variant__product_id")
+        .annotate(units=Sum("quantity"), revenue=Sum("line_total"))
+    }
+    return {
+        "date_from": date_from,
+        "date_to": date_to,
+        "days": days,
+        "rows": [
+            {
+                "product": product_id,
+                "units": found.get(product_id, {}).get("units") or 0,
+                "revenue": found.get(product_id, {}).get("revenue") or _ZERO,
+            }
+            for product_id in product_ids
+        ],
+    }
+
+
+def product_stats_report(*, product_id: Any) -> dict[str, Any]:
+    """One product's units and revenue over the 14- and 30-day windows, and when it last sold."""
+    windows = []
+    for days in PRODUCT_STATS_WINDOWS:
+        date_from, date_to = report_window(days)
+        totals = _totals(_sales_lines(date_from, date_to).filter(variant__product_id=product_id))
+        windows.append({"days": days, "units": totals["units"], "revenue": totals["revenue"]})
+    last_sold_at = (
+        OrderItem.objects.exclude(order__status__in=STOCK_RESTORING_STATUSES)
+        .filter(variant__product_id=product_id)
+        .aggregate(last=Max("order__created_at"))["last"]
+    )
+    return {"product": product_id, "windows": windows, "last_sold_at": last_sold_at}
+
+
+def brand_sales_report(*, days: int) -> dict[str, Any]:
+    """Units and revenue per brand in the window, highest revenue first. Brands without sales are absent."""
+    date_from, date_to = report_window(days)
+    rows = (
+        _sales_lines(date_from, date_to)
+        .values("variant__product__brand_id", "variant__product__brand__name")
+        .annotate(units=Sum("quantity"), revenue=Sum("line_total"))
+        .order_by("-revenue", "variant__product__brand__name")
+    )
+    return {
+        "date_from": date_from,
+        "date_to": date_to,
+        "days": days,
+        "rows": [
+            {
+                "brand": row["variant__product__brand_id"],
+                "brand_name": row["variant__product__brand__name"],
+                "units": row["units"],
+                "revenue": row["revenue"],
+            }
+            for row in rows
+        ],
+    }
+
+
+def customer_stats_report(*, customer: Customer) -> dict[str, Any]:
+    """A customer's order count and spend (the revenue rule) and when they last ordered (any status)."""
+    kept = Order.objects.filter(customer=customer).exclude(status__in=STOCK_RESTORING_STATUSES)
+    spent = OrderItem.objects.filter(order__in=kept).aggregate(total=Sum("line_total"))["total"] or _ZERO
+    last_order_at: datetime | None = Order.objects.filter(customer=customer).aggregate(last=Max("created_at"))["last"]
+    return {
+        "customer": customer.id,
+        "order_count": kept.count(),
+        "total_spent": spent,
+        "last_order_at": last_order_at,
+    }

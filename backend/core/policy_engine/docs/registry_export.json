@@ -69,6 +69,10 @@
       "display_name": "Policy Engine Administration"
     },
     {
+      "category_key": "sales_reporting",
+      "display_name": "Sales Reporting"
+    },
+    {
       "category_key": "session_management",
       "display_name": "Session Management"
     },
@@ -85,7 +89,7 @@
       "display_name": "Public Storefront"
     }
   ],
-  "endpoint_count": 141,
+  "endpoint_count": 148,
   "endpoints": [
     {
       "permission_key": "audit.event.facets",
@@ -3210,6 +3214,181 @@
           "dependency_type": "requires",
           "enforcement_mode": "strict",
           "reason": "Meaningful only for a caller who can already use orders.order.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "orders.report.brand_sales",
+      "app_key": "orders",
+      "model_key": "report",
+      "endpoint_key": "report-brand-sales",
+      "display_name": "Brand Sales Report",
+      "description": "Units and revenue per brand in the window.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/orders/admin/reports/brands/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "sales_reporting",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "orders.order.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use orders.order.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "orders.report.customer_stats",
+      "app_key": "orders",
+      "model_key": "report",
+      "endpoint_key": "report-customer-stats",
+      "display_name": "Customer Spend Stats",
+      "description": "One customer's order count, total spent and last order.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/orders/admin/reports/customers/<pk>/",
+      "operation_type": "read",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "sales_reporting",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "orders.order.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use orders.order.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "orders.report.product_sales",
+      "app_key": "orders",
+      "model_key": "report",
+      "endpoint_key": "report-product-sales",
+      "display_name": "Product Sales Report",
+      "description": "Units and revenue in the window for up to 100 requested products.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/orders/admin/reports/products/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "sales_reporting",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "orders.order.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use orders.order.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "orders.report.product_stats",
+      "app_key": "orders",
+      "model_key": "report",
+      "endpoint_key": "report-product-stats",
+      "display_name": "Product Sales Stats",
+      "description": "One product's units and revenue over 14 and 30 days, and when it last sold.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/orders/admin/reports/products/<pk>/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "sales_reporting",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "orders.order.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use orders.order.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "orders.report.summary",
+      "app_key": "orders",
+      "model_key": "report",
+      "endpoint_key": "report-summary",
+      "display_name": "Orders Summary",
+      "description": "Order counts per status and per payment status, and the money owed on open unpaid/partial orders.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/orders/admin/reports/summary/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "sales_reporting",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "orders.order.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use orders.order.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "orders.report.top_sellers",
+      "app_key": "orders",
+      "model_key": "report",
+      "endpoint_key": "report-top-sellers",
+      "display_name": "Top Sellers Report",
+      "description": "Best-selling variants in the window by units, then revenue.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/orders/admin/reports/top-sellers/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "sales_reporting",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "orders.order.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use orders.order.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "orders.report.trading",
+      "app_key": "orders",
+      "model_key": "report",
+      "endpoint_key": "report-trading",
+      "display_name": "Trading Report",
+      "description": "Per-day revenue/orders/units for the last N NPT days, today vs yesterday (with stock at risk and product views), and orders by channel.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/orders/admin/reports/trading/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "sales_reporting",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "orders.order.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use orders.order.list."
         }
       ]
     },

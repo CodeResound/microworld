@@ -1,7 +1,7 @@
 # Integration — Customers
 
 **Owner app:** `customers`
-**Version:** 1.0.1
+**Version:** 1.0.2
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -13,6 +13,7 @@
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial integration contract — 28 endpoints: public account/session surface, customer self-service (profile, consents, addresses, wishlist, reviews, activity), public product reviews, staff admin oversight and review moderation |
 | 1.0.1 | 2026-08-18 | AI (Claude Fable 5) | §19.5 consumer-review fixes: session lifetimes and the 5-device ceiling stated; lockout semantics (per-account, no `Retry-After`) stated; password validator set listed; `meta.rating.count` declared authoritative for the aggregate; refresh single-flight guidance; three residuals added to §9 |
+| 1.0.2 | 2026-09-26 | AI (Claude Opus 5.5) | §2 inbound note brought up to date: orders is live and also reads the store-wide `product_viewed` count for its trading report. No endpoint change |
 
 ---
 
@@ -32,7 +33,7 @@
 | `inventory` | FK | Wishlist items (CASCADE), reviews (PROTECT — review history outlives catalogue edits), and activity events (SET_NULL) all reference inventory products; wishlist and recently-viewed responses embed inventory's public **ProductCard** shape; wishlist add and review submit require the product to be `published` | Wishlist, reviews, and product-scoped activity cannot exist at all; the storefront product cards inside wishlist/recently-viewed responses have no source |
 | `audit` | service call | Staff actions — block, restore, review moderation — emit one central audit event through the audit module's `record_event` service | Those admin mutations fail (the emit is synchronous inside the write path); oversight actions lose their accountability trail |
 
-**Consumed by (inbound):** the future `orders` module will reference `Customer` on orders, snapshot `Address` rows at placement (never hold live references), and log `order_placed` activity events — service-level coupling, no customers endpoint involved.
+**Consumed by (inbound):** the `orders` module references `Customer` on orders (nullable only for a walk-in counter sale). It snapshots `Address` rows at placement, never holding live references, and logs `order_placed` activity events. Its trading report reads the store-wide `product_viewed` count through the customers selector `count_activity_events`. All of this is service-level coupling; no customers endpoint is involved.
 
 ## 3. Conventions
 

@@ -1,7 +1,7 @@
 # API Documentation — Orders
 
 **Owner app:** `orders`
-**Version:** 1.2.0
+**Version:** 1.3.0
 **Status:** Active
 **Created:** 2026-08-18
 **Base prefix:** `/api/v1/orders/`
@@ -17,6 +17,7 @@
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial API docs for the orders rebuild — 15 endpoints: cart, checkout with stock/price guards, my-orders tracking with cancel/return, staff fulfilment queue with the status machine, delivery fee, staff placement, and payment facts |
 | 1.1.0 | 2026-08-18 | AI (Claude Opus 5) | Checkout: the cart is now row-locked for the whole placement, so a duplicate submission returns `ORDERS_CART_EMPTY` instead of placing a second order; new scoped `orders_checkout` throttle (20/minute) makes 429 reachable on this endpoint |
+| 1.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | §5 Sales reports: seven staff read endpoints under `admin/reports/` (trading, top sellers, summary, product sales, product stats, brand sales, customer stats), with the owner's revenue rule |
 | 1.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | Admin order console (admin-portal requests):
 - §4.1 queue filters (`variant`, `product`, `date_from`/`date_to`, `fiscal_year`) and row money/delivery fields
 - §4.2 walk-in placement without a customer (migration `0002`)
@@ -291,6 +292,67 @@ An unlinked negative amount remains a valid general refund or correction.
 **Response:** the updated OrderAdminDetail (§4.3).
 **Error codes:** `VALIDATION_ERROR` (400); `NOT_FOUND` (404); auth codes.
 **Business rules:** overwrites the note at any status, closed orders included. It is kept separate from §4.4, so the fee's `set_fee` key does not also grant note edits. `services.set_staff_note` locks the order row and emits `order_staff_note_set` with `changes = { staff_note: { from, to } }`; an unchanged note writes nothing. It writes no timeline row, because the note is never customer-visible. The demo seed stores a `demo-seed:<key>` marker in this note for idempotency, so overwriting it on a seeded order makes the seed re-create that order.
+
+---
+
+## 5. Sales reports (staff)
+
+All seven are staff-only (`_require_staff`), read-only, unpaginated, and use the project default throttles. The figures follow one rule (owner decision, `ROADMAP.md` §16.1):
+- **A sale** is an `OrderItem` whose order's status is not in `STOCK_RESTORING_STATUSES` (`cancelled`, `returned`).
+- **Revenue** = `Σ line_total`: VAT-inclusive, delivery fee excluded. **Units** = `Σ quantity`.
+- Figures are bucketed by the **NPT day of `Order.created_at`** (`TruncDate(..., tzinfo=Asia/Kathmandu)`).
+- A window is `report_window(days)`: the last `days` NPT days ending today (`nepal_today()`), both ends inclusive.
+
+**Common params:** `days` 1–90 (default 14); `limit` 1–50 (default 10, top sellers only); `product` 1–100 UUIDs (product sales only; repeated or comma-separated). An out-of-range, non-numeric or malformed value is a `VALIDATION_ERROR` (400) with per-field `details`.
+**Common error codes:** `VALIDATION_ERROR` (400); `NOT_FOUND` (404, the two `<id>` reports); auth codes.
+**Query access pattern:** every report is a **fixed** number of aggregate queries (`values().annotate()` / `aggregate()` over `OrderItem` joined to `Order`); nothing runs per row. The window filter on `order__created_at` has no dedicated index. A scan of the orders table is fine at store scale. Add a `created_at` index if the table grows past ~100k orders.
+
+### 5.1 Trading — `GET /api/v1/orders/admin/reports/trading/`
+
+**Policy key(s):** `orders.report.trading` (risk: low)
+**Response:** `{ date_from, date_to, date_from_bs, date_to_bs, days, series, today, yesterday, by_channel }`:
+- `series`: `days` zero-filled points `{ date, date_bs, revenue, orders, units }`, oldest first. `orders` counts distinct orders.
+- `today`/`yesterday`: `{ revenue, orders, units, average_order, stock_at_risk, product_views }`.
+  - `average_order` = revenue/orders, 2 places, null when there are no orders.
+  - `stock_at_risk` = `inventory.selectors.list_low_stock_variants().count()`, today only. It is null for yesterday: no history is kept (`CHANGELOG.md` Deferred).
+  - `product_views` = `customers.selectors.count_activity_events(product_viewed)`, which covers signed-in customers only.
+- `by_channel`: all three channels with `orders` and `revenue`.
+
+### 5.2 Top sellers — `GET /api/v1/orders/admin/reports/top-sellers/`
+
+**Policy key(s):** `orders.report.top_sellers` (risk: low)
+**Response:** window fields plus `rows[]` of `{ variant, sku, product, product_name, units, revenue }`, grouped by variant, ordered `-units, -revenue, sku`, at most `limit` rows. `sku`/`product_name` are the live catalogue values, read through the variant FK, not the line snapshots, so a renamed SKU groups as one.
+
+### 5.3 Summary — `GET /api/v1/orders/admin/reports/summary/`
+
+**Policy key(s):** `orders.report.summary` (risk: low)
+**Response:** `{ orders_by_status, orders_by_payment_status, owed_total, owed_orders }`.
+- The two maps are zero-filled over every enum value and count **all** orders, whatever their age.
+- `owed_total` = Σ `balance_due` (`grand_total − net payments`, from `_with_amount_paid`) over orders with `payment_status ∈ {unpaid, partial}` and not `cancelled`/`returned` (owner definition).
+**Business rules:** replaces the admin board's twelve `page_size=1` count calls with one read.
+
+### 5.4 Product sales — `GET /api/v1/orders/admin/reports/products/`
+
+**Policy key(s):** `orders.report.product_sales` (risk: low)
+**Request:** `?product=<uuid>` (required, 1–100, repeated or comma-separated) and `?days=`.
+**Response:** window fields plus `rows[]` of `{ product, units, revenue }`: one per requested id, in request order, zero-filled. An id that is not a product simply reads zero.
+
+### 5.5 Product stats — `GET /api/v1/orders/admin/reports/products/<pk>/`
+
+**Policy key(s):** `orders.report.product_stats` (risk: low)
+**Response:** `{ product, windows: [{ days: 14, units, revenue }, { days: 30, … }], last_sold_at, last_sold_at_bs }`. `last_sold_at` is the newest `created_at` among the product's kept orders, or null.
+**Error codes:** `NOT_FOUND` (404 — no such product, via `inventory.selectors.get_product_by_id`).
+
+### 5.6 Brand sales — `GET /api/v1/orders/admin/reports/brands/`
+
+**Policy key(s):** `orders.report.brand_sales` (risk: low)
+**Response:** window fields plus `rows[]` of `{ brand, brand_name, units, revenue }`: brands with sales in the window only, ordered `-revenue, brand_name`.
+
+### 5.7 Customer stats — `GET /api/v1/orders/admin/reports/customers/<pk>/`
+
+**Policy key(s):** `orders.report.customer_stats` (risk: medium — a customer's spend)
+**Response:** `{ customer, order_count, total_spent, last_order_at, last_order_at_bs }`. `order_count` and `total_spent` follow the revenue rule, so cancelled and returned orders are excluded. `last_order_at` is the newest order of **any** status.
+**Error codes:** `NOT_FOUND` (404 — no such customer, via `customers.selectors.get_customer_by_id`).
 
 ---
 
