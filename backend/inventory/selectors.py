@@ -330,6 +330,12 @@ def get_variant_by_id(variant_id: Any) -> ProductVariant | None:
     return ProductVariant.objects.select_related("product").filter(pk=variant_id).first()
 
 
+def get_variant_by_sku(sku: str) -> ProductVariant | None:
+    """Variant by its unique SKU (stored uppercase) with its product joined, any
+    status — for cross-app callers such as the orders demo seed."""
+    return ProductVariant.objects.select_related("product").filter(sku=sku.upper()).first()
+
+
 def get_variant_admin(variant_id: Any) -> ProductVariant | None:
     return (
         ProductVariant.objects.select_related("product")
