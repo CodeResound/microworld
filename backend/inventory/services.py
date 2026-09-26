@@ -92,9 +92,15 @@ def update_taxonomy_record(*, actor: Any, instance: Any, entity_type: str, **dat
         and instance.values.exists()
     ):
         raise LifecycleError("value_type cannot change once values exist.", code=ErrorCode.ATTRIBUTE_TYPE_LOCKED)
+    replaced_logo = instance.logo.name if entity_type == "brand" and "logo" in data and instance.logo else None
     for field, value in data.items():
         setattr(instance, field, value)
     instance.save()
+    if replaced_logo and replaced_logo != (instance.logo.name if instance.logo else None):
+        # A removed or replaced logo is purged from storage, after commit, so a
+        # rolled-back update never leaves the brand pointing at a deleted file.
+        storage = instance.logo.storage
+        transaction.on_commit(lambda: storage.delete(replaced_logo))
     _audit(actor, f"{entity_type}_updated", entity_type, instance.id, f"Updated {entity_type} '{instance}'.")
     return instance
 

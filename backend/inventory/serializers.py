@@ -81,7 +81,11 @@ class DepartmentSerializer(NormalizedTextMixin, serializers.ModelSerializer):
 
 
 class CategorySerializer(NormalizedTextMixin, serializers.ModelSerializer):
+    """``product_count``/``product_count_total`` come from ``selectors.get_categories_admin``."""
+
     normalized_fields = ("name", "description")
+    product_count = serializers.IntegerField(read_only=True)
+    product_count_total = serializers.IntegerField(read_only=True)
 
     class Meta:
         model = Category
@@ -95,19 +99,34 @@ class CategorySerializer(NormalizedTextMixin, serializers.ModelSerializer):
             "description",
             "display_order",
             "is_active",
+            "product_count",
+            "product_count_total",
             "created_at",
             "updated_at",
         ]
-        read_only_fields = ["id", "created_at", "updated_at"]
+        read_only_fields = ["id", "product_count", "product_count_total", "created_at", "updated_at"]
 
 
 class BrandSerializer(NormalizedTextMixin, serializers.ModelSerializer):
+    """``product_count`` comes from ``selectors.get_brands_admin``."""
+
     normalized_fields = ("name", "description")
+    product_count = serializers.IntegerField(read_only=True)
 
     class Meta:
         model = Brand
-        fields = ["id", "name", "slug", "logo", "description", "is_active", "created_at", "updated_at"]
-        read_only_fields = ["id", "created_at", "updated_at"]
+        fields = [
+            "id",
+            "name",
+            "slug",
+            "logo",
+            "description",
+            "is_active",
+            "product_count",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["id", "product_count", "created_at", "updated_at"]
 
     def validate_logo(self, value: Any) -> Any:
         if value is not None:
@@ -146,12 +165,24 @@ class AttributeSerializer(NormalizedTextMixin, serializers.ModelSerializer):
 
 
 class AttributeValueSerializer(NormalizedTextMixin, serializers.ModelSerializer):
+    """``usage_count`` comes from ``selectors.get_attribute_values_admin``."""
+
     normalized_fields = ("value_text",)
+    usage_count = serializers.IntegerField(read_only=True)
 
     class Meta:
         model = AttributeValue
-        fields = ["id", "attribute", "value_text", "value_number", "display_order", "created_at", "updated_at"]
-        read_only_fields = ["id", "value_number", "created_at", "updated_at"]
+        fields = [
+            "id",
+            "attribute",
+            "value_text",
+            "value_number",
+            "display_order",
+            "usage_count",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["id", "value_number", "usage_count", "created_at", "updated_at"]
 
 
 # ---------------------------------------------------------------------------
@@ -299,6 +330,8 @@ class StockMovementReadSerializer(serializers.ModelSerializer):
 
 
 class VariantAdminReadSerializer(serializers.ModelSerializer):
+    product_id = serializers.UUIDField(source="product.id", read_only=True)
+    product_name = serializers.CharField(source="product.name", read_only=True)
     coordinates = serializers.SerializerMethodField()
     availability = serializers.SerializerMethodField()
 
@@ -306,6 +339,8 @@ class VariantAdminReadSerializer(serializers.ModelSerializer):
         model = ProductVariant
         fields = [
             "id",
+            "product_id",
+            "product_name",
             "sku",
             "name_suffix",
             "price",
@@ -359,9 +394,20 @@ class SpecificationReadSerializer(serializers.ModelSerializer):
 
 
 class ProductAdminListSerializer(serializers.ModelSerializer):
+    """Admin catalogue row. Row figures are computed from prefetched ``variants``/``images``.
+
+    ``price_min``/``price_max`` cover active variants, the prices a customer can
+    actually buy at. ``stock_total`` covers every variant, because a deactivated
+    SKU's units are still on the shelf.
+    """
+
     brand_name = serializers.CharField(source="brand.name", read_only=True)
     category_name = serializers.CharField(source="category.name", read_only=True)
     variant_count = serializers.SerializerMethodField()
+    primary_image_url = serializers.SerializerMethodField()
+    price_min = serializers.SerializerMethodField()
+    price_max = serializers.SerializerMethodField()
+    stock_total = serializers.SerializerMethodField()
 
     class Meta:
         model = Product
@@ -376,6 +422,10 @@ class ProductAdminListSerializer(serializers.ModelSerializer):
             "status",
             "is_featured",
             "variant_count",
+            "primary_image_url",
+            "price_min",
+            "price_max",
+            "stock_total",
             "created_at",
             "updated_at",
         ]
@@ -383,6 +433,27 @@ class ProductAdminListSerializer(serializers.ModelSerializer):
 
     def get_variant_count(self, obj: Product) -> int:
         return len(obj.variants.all())
+
+    def get_primary_image_url(self, obj: Product) -> str | None:
+        images = list(obj.images.all())  # prefetched, display_order
+        if not images:
+            return None
+        primary = next((image for image in images if image.is_primary), images[0])
+        return image_file_url(primary.id)
+
+    def _active_prices(self, obj: Product) -> list[Any]:
+        return [variant.price for variant in obj.variants.all() if variant.is_active]
+
+    def get_price_min(self, obj: Product) -> str | None:
+        prices = self._active_prices(obj)
+        return str(min(prices)) if prices else None
+
+    def get_price_max(self, obj: Product) -> str | None:
+        prices = self._active_prices(obj)
+        return str(max(prices)) if prices else None
+
+    def get_stock_total(self, obj: Product) -> int:
+        return sum(variant.stock_cached for variant in obj.variants.all())
 
 
 class ProductAdminDetailSerializer(ProductAdminListSerializer):

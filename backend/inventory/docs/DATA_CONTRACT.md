@@ -1,7 +1,7 @@
 # Data Contract — Inventory
 
 **Owner app:** `inventory`
-**Version:** 1.2.0
+**Version:** 1.3.0
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** Owns the catalogue and stock: classification (`Department`, `Category`, `Brand`, `ProductType`), the typed attribute system (`Attribute`, `AttributeValue`), sellable items (`Product`, `ProductVariant`, `VariantAttributeValue`, `ProductAttributeValue`), presentation (`ProductSpecification`, `ProductImage`, `RelatedProduct`), and the append-only stock ledger (`StockMovement`). It does NOT own customers, wishlists, or reviews (`customers` app), orders or price-at-sale snapshots (`orders` app — order lines snapshot variant data into their own tables), or the store profile (`company` app).
@@ -14,6 +14,7 @@
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial contract for the inventory rebuild (concepts/inventory.txt) |
 | 1.2.0 | 2026-08-18 | AI (Claude Fable 5) | Recorded the customers app's inbound references to `Product` (WishlistItem CASCADE / Review PROTECT / ActivityEvent SET_NULL) under §7 Cross-App Dependencies |
+| 1.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | No schema change. Derived-values table lists the new read-time counts and product-row figures; §3 records that a removed or replaced logo file is purged after commit |
 | 1.1.0 | 2026-08-18 | AI (Claude Fable 5) | Added `ProductAttributeValue` (§10): non-variant-axis filterable attributes had no product link, so facets would only have worked for variant axes. Sections 10–13 renumbered to 11–14 |
 
 ---
@@ -105,7 +106,7 @@ Deviations from the legacy schema (`LEGACY_ANALYSIS.md` §6), all deliberate:
 | id | UUID | — | No | Yes | Primary key |
 | name | CharField(100), unique | Yes | No | No | |
 | slug | SlugField(120), unique | Yes | No | No | ASCII |
-| logo | ImageField, blank | No | Yes | No | Stored under `MEDIA_ROOT/inventory/brands/`; see §14 block in `API.md` |
+| logo | ImageField, blank | No | Yes | No | Stored under `MEDIA_ROOT/inventory/brands/`; see §14 block in `API.md`. Set to null to remove. On removal or replacement the previous file is deleted after the transaction commits |
 | description | TextField, blank | No | No | No | |
 | is_active | BooleanField, default True | No | No | No | |
 | created_at / updated_at | DateTimeField | — | No | Yes | |
@@ -471,3 +472,7 @@ Deviations from the legacy schema (`LEGACY_ANALYSIS.md` §6), all deliberate:
 | `ProductVariant.coordinates_key` | variant row | its `VariantAttributeValue` rows | recomputed by the service on coordinate change |
 | `AttributeValue.value_number` | value row | `value_text` + attribute type | recomputed by the service on write |
 | Availability (`in_stock` / `low_stock` / `out_of_stock`) | serialized only | `stock_cached` vs `low_stock_threshold` | derived at read; never stored |
+| `Category.product_count` / `product_count_total` | serialized only (admin) | `Product.category` (direct / category + two descendant levels), every status | correlated subquery at read; never stored |
+| `Brand.product_count` | serialized only (admin) | `Product.brand`, every status | correlated subquery at read; never stored |
+| `AttributeValue.usage_count` | serialized only (admin) | distinct products via `ProductAttributeValue` or `VariantAttributeValue` | correlated subquery at read; never stored |
+| Admin product row `price_min` / `price_max` / `stock_total` / `primary_image_url` | serialized only (admin) | active variants' `price`; all variants' `stock_cached`; primary-else-first `ProductImage` | computed from prefetched rows at read; never stored |

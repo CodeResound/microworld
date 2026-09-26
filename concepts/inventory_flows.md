@@ -1,7 +1,7 @@
 # FLOWS — Inventory
 
 **Owner app:** `inventory`
-**Updated:** 2026-08-18
+**Updated:** 2026-09-26
 **Purpose:** The user-flow binding layer for the inventory app — connects the product intent in
 `concepts/inventory.txt` to the callable endpoints in `backend/inventory/docs/INTEGRATION.md`.
 Authored and updated by the backend author in the same commit as any endpoint change (CLAUDE.md §36).
@@ -72,11 +72,11 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 
 **Steps:**
 
-1. **Admin / Product list** — find the product/variant →
-   `GET /api/v1/inventory/products/?q=<name or sku>` (`inventory.product.list`), then
-   `GET /api/v1/inventory/products/<id>/` (`inventory.product.read`) for its variant grid.
+1. **Admin / Stock** — find the variant with the SKU picker →
+   `GET /api/v1/inventory/variants/?q=<sku or product name>` (`inventory.variant.list`). Each row carries `product_id`/`product_name`, so no product read is needed.
    - **Requires state:** an administrator token.
    - **Side effects:** none.
+   - *Failure — `VALIDATION_ERROR`:* a malformed `active`/`product_status`/`on_offer` filter; fix it from `error.details`.
 2. **Admin / Stock** — record the movement →
    `POST /api/v1/inventory/variants/<id>/stock-movements/` (`inventory.stock_movement.create`)
    with signed `quantity`, `reason` (`goods_received` / `correction` / `damage`), `note`/`reference`.
@@ -85,10 +85,11 @@ Authored and updated by the backend author in the same commit as any endpoint ch
    - *Failure — `INVENTORY_STOCK_INSUFFICIENT` (409):* blocking dialog showing on-hand vs requested; suggest a recount.
    - *Failure — `VALIDATION_ERROR` on `reason`:* `sale`/`cancellation_return` are order-driven and cannot be recorded by hand.
 3. **Admin / Stock** — review the ledger and the low-stock board →
-   `GET /api/v1/inventory/variants/<id>/stock-movements/` (`inventory.stock_movement.list`),
-   `GET /api/v1/inventory/variants/low-stock/` (`inventory.variant.low_stock`)
+   `GET /api/v1/inventory/variants/<id>/stock-movements/?reason=&date_from=&date_to=` (`inventory.stock_movement.list`),
+   `GET /api/v1/inventory/variants/low-stock/` (`inventory.variant.low_stock`). Low-stock rows carry `product_id`/`product_name` for linking back.
    - **Requires state:** an administrator token.
    - **Side effects:** none.
+   - *Failure — `VALIDATION_ERROR`:* unknown `reason`, a bad date, or `date_to` before `date_from`.
 
 ## Flow: Shop the catalogue
 
@@ -177,30 +178,36 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 | `permission_key` | `METHOD /path` | Used by flow(s) | Notes |
 |------------------|----------------|-----------------|-------|
 | `inventory.department.list` | `GET /api/v1/inventory/departments/` | Build the catalogue | Tree pane source (admin) |
+| `inventory.department.read` | `GET /api/v1/inventory/departments/<id>/` | — | `admin utility — one record for a deep link or refresh, same shape and counts as a list row` |
 | `inventory.department.create` | `POST /api/v1/inventory/departments/` | Build the catalogue | |
 | `inventory.department.update` | `PATCH /api/v1/inventory/departments/<id>/` | Build the catalogue | Rename/reorder/deactivate in the tree pane |
 | `inventory.department.delete` | `DELETE /api/v1/inventory/departments/<id>/` | — | `admin utility — guarded cleanup of an unused department, not a journey step` |
-| `inventory.category.list` | `GET /api/v1/inventory/categories/` | Build the catalogue | Tree pane source (admin) |
+| `inventory.category.list` | `GET /api/v1/inventory/categories/` | Build the catalogue | Tree pane source (admin); `product_count`/`product_count_total` per row |
+| `inventory.category.read` | `GET /api/v1/inventory/categories/<id>/` | — | `admin utility — one record for a deep link or refresh, same shape and counts as a list row` |
 | `inventory.category.create` | `POST /api/v1/inventory/categories/` | Build the catalogue | |
 | `inventory.category.update` | `PATCH /api/v1/inventory/categories/<id>/` | Build the catalogue | Includes type binding + drag-order |
 | `inventory.category.delete` | `DELETE /api/v1/inventory/categories/<id>/` | — | `admin utility — guarded cleanup, 409 while referenced` |
-| `inventory.brand.list` | `GET /api/v1/inventory/brands/` | Build the catalogue | Admin brand manager |
+| `inventory.brand.list` | `GET /api/v1/inventory/brands/` | Build the catalogue | Admin brand manager; `product_count` per row |
+| `inventory.brand.read` | `GET /api/v1/inventory/brands/<id>/` | — | `admin utility — one record for a deep link or refresh, same shape and counts as a list row` |
 | `inventory.brand.create` | `POST /api/v1/inventory/brands/` | Build the catalogue | |
-| `inventory.brand.update` | `PATCH /api/v1/inventory/brands/<id>/` | Build the catalogue | Logo replace rides this |
+| `inventory.brand.update` | `PATCH /api/v1/inventory/brands/<id>/` | Build the catalogue | Logo replace rides this; `logo: null` removes it |
 | `inventory.brand.delete` | `DELETE /api/v1/inventory/brands/<id>/` | — | `admin utility — guarded cleanup, 409 while referenced` |
 | `inventory.product_type.list` | `GET /api/v1/inventory/product-types/` | Build the catalogue | |
+| `inventory.product_type.read` | `GET /api/v1/inventory/product-types/<id>/` | — | `admin utility — one record for a deep link or refresh, same shape and counts as a list row` |
 | `inventory.product_type.create` | `POST /api/v1/inventory/product-types/` | Build the catalogue | |
 | `inventory.product_type.update` | `PATCH /api/v1/inventory/product-types/<id>/` | Build the catalogue | |
 | `inventory.product_type.delete` | `DELETE /api/v1/inventory/product-types/<id>/` | — | `admin utility — guarded cleanup, 409 while referenced` |
 | `inventory.attribute.list` | `GET /api/v1/inventory/attributes/` | Build the catalogue | `?product_type=` scoping in the type editor |
+| `inventory.attribute.read` | `GET /api/v1/inventory/attributes/<id>/` | — | `admin utility — one record for a deep link or refresh, same shape and counts as a list row` |
 | `inventory.attribute.create` | `POST /api/v1/inventory/attributes/` | Build the catalogue | |
 | `inventory.attribute.update` | `PATCH /api/v1/inventory/attributes/<id>/` | Build the catalogue | `value_type` locked once values exist |
 | `inventory.attribute.delete` | `DELETE /api/v1/inventory/attributes/<id>/` | — | `admin utility — guarded cleanup, 409 while values exist` |
 | `inventory.attribute_value.list` | `GET /api/v1/inventory/attribute-values/` | Build the catalogue | `?attribute=` scoping |
+| `inventory.attribute_value.read` | `GET /api/v1/inventory/attribute-values/<id>/` | — | `admin utility — one record for a deep link or refresh, same shape and counts as a list row` |
 | `inventory.attribute_value.create` | `POST /api/v1/inventory/attribute-values/` | Build the catalogue | |
 | `inventory.attribute_value.update` | `PATCH /api/v1/inventory/attribute-values/<id>/` | Build the catalogue | |
 | `inventory.attribute_value.delete` | `DELETE /api/v1/inventory/attribute-values/<id>/` | — | `admin utility — guarded cleanup, 409 while linked` |
-| `inventory.product.list` | `GET /api/v1/inventory/products/` | Receive stock; Publish lifecycle | Admin product table; paginated |
+| `inventory.product.list` | `GET /api/v1/inventory/products/` | Publish lifecycle | Admin product table; paginated; `?ordering=`; row figures (thumbnail, price range, stock) |
 | `inventory.product.create` | `POST /api/v1/inventory/products/` | Build the catalogue | |
 | `inventory.product.read` | `GET /api/v1/inventory/products/<id>/` | Receive stock | Product editor load; full nested detail |
 | `inventory.product.update` | `PATCH /api/v1/inventory/products/<id>/` | Build the catalogue | Basics/SEO tab saves |
@@ -212,10 +219,12 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 | `inventory.related_product.create` | `POST /api/v1/inventory/products/<id>/related/` | — | `admin utility — Related tab curation; feeds the storefront related strip` |
 | `inventory.related_product.delete` | `DELETE /api/v1/inventory/related/<id>/` | — | `admin utility — Related tab curation` |
 | `inventory.variant.create` | `POST /api/v1/inventory/products/<id>/variants/` | Build the catalogue | |
+| `inventory.variant.list` | `GET /api/v1/inventory/variants/` | Receive stock | SKU picker, offers feed (`?on_offer=true`), order-line picker |
+| `inventory.variant.read` | `GET /api/v1/inventory/variants/<id>/` | — | `admin utility — one variant for a deep link or refresh` |
 | `inventory.variant.update` | `PATCH /api/v1/inventory/variants/<id>/` | Build the catalogue | Price changes, deactivation, coordinate edits |
 | `inventory.variant.delete` | `DELETE /api/v1/inventory/variants/<id>/` | — | `admin utility — only while history-free; deactivate otherwise` |
 | `inventory.variant.low_stock` | `GET /api/v1/inventory/variants/low-stock/` | Receive stock | Low-stock dashboard |
-| `inventory.stock_movement.list` | `GET /api/v1/inventory/variants/<id>/stock-movements/` | Receive stock | Per-variant ledger, paginated |
+| `inventory.stock_movement.list` | `GET /api/v1/inventory/variants/<id>/stock-movements/` | Receive stock | Per-variant ledger, paginated; `?reason=`, `?date_from=`, `?date_to=` |
 | `inventory.stock_movement.create` | `POST /api/v1/inventory/variants/<id>/stock-movements/` | Build the catalogue; Receive stock | Manual reasons only; `sale`/`cancellation_return` rejected |
 | `inventory.image.create` | `POST /api/v1/inventory/products/<id>/images/` | Build the catalogue | Multipart upload |
 | `inventory.image.update` | `PATCH /api/v1/inventory/images/<id>/` | Build the catalogue | Metadata only; file immutable |

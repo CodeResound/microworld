@@ -1,7 +1,7 @@
 # Roadmap — Microworld V2
 
 **Owner app:** `core`
-**Version:** 1.6.1
+**Version:** 1.6.2
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -11,6 +11,7 @@
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
+| 1.6.2 | 2026-09-26 | AI (Claude Opus 5.5) | §16.2 status: Phase 2 done (PR #8), Phase 3 in progress |
 | 1.6.1 | 2026-09-26 | AI (Claude Opus 5.5) | §16.2 status: Phase 1 done (PR #7), Phase 2 in progress |
 | 1.6.0 | 2026-09-26 | AI (Claude Opus 5.5) | §16 added — the admin-portal (microworld-admin) request list of 2026-09-18, the owner's decisions on it, its nine-phase delivery order, and the items deferred out of it |
 | 1.5.0 | 2026-09-14 | AI (Claude Opus 5) | §12 `grandway_ci` leftovers marked DONE — the CI job and `scripts/ci.sh` no longer name another project, and the long-standing CI failure was fixed in the same session |
@@ -617,8 +618,8 @@ item was checked against the code on 2026-09-26. Item numbers below are theirs.
 |---|---|---|
 | 0 — fiscal-year window fix | prerequisite for 4.2 and the reports | **DONE 2026-09-26** (PR #6) |
 | 1 — docs-only corrections | 4.4, 5.1, 1.4 | **DONE 2026-09-26** (PR #7) |
-| 2 — account self-service | 1.2, 1.3, 1.6, 1.7 | in progress |
-| 3 — catalogue admin reads | 2.4 (non-sales part), 3.1–3.6, 3.8–3.11 | planned |
+| 2 — account self-service | 1.2, 1.3, 1.6, 1.7 | **DONE 2026-09-26** (PR #8) |
+| 3 — catalogue admin reads | 2.4 (non-sales part), 3.1–3.6, 3.8–3.11 | in progress |
 | 4 — stock ledger balance | 3.7 (migration) | planned |
 | 5 — order admin console | 2.7, 4.1–4.3, 4.6, 4.8, 4.10–4.12 (migrations) | planned |
 | 6 — order reports | 2.1–2.3, 2.4 (units), 2.5, 2.6, 4.5 | planned |
