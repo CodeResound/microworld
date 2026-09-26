@@ -1,7 +1,7 @@
 # Integration — Inventory
 
 **Owner app:** `inventory`
-**Version:** 1.3.0
+**Version:** 1.4.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -14,6 +14,7 @@
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial integration contract — 51 endpoints: admin taxonomy/product/variant/image/stock surface + public storefront |
 | 1.0.1 | 2026-08-18 | AI (Claude Fable 5) | §19.5 consumer-review fixes: throttle-replacement semantics and `Retry-After` stated; `is_staff`-vs-`staff`-tier terminology disambiguated; write statuses (201/200) and slug rules stated; `in_stock` semantics defined; staff draft-image preview and public `meta_title`/`meta_description` documented (code changed in the same commit); eight residual unknowns added to §9 |
 | 1.2.0 | 2026-08-18 | AI (Claude Opus 5) | The eight structural deletes are superadmin-only: an admin gets 403 `PERMISSION_DENIED`. An admin portal should not render a delete control for taxonomy, products, or variants on an admin session — the endpoint's `requires_superadmin` flag in the exported registry and `x-requires-superadmin` in the OpenAPI doc say which |
+| 1.4.0 | 2026-09-26 | AI (Claude Opus 5.5) | StockMovement gains `balance_after`, the stock on hand right after the row, so a ledger page can show a balance column without a full walk (admin-portal request 3.7). Additive |
 | 1.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | Admin-portal reads (ROADMAP.md §16, items 2.4 and 3.1–3.11), all additive: catalogue-wide variant list `GET variants/` and `GET variants/<id>/`; single-record GET on all six taxonomy resources; `product_count`(`_total`) on Category, `product_count` on Brand, `usage_count` on AttributeValue; `product_id`/`product_name` on VariantAdmin; `primary_image_url`/`price_min`/`price_max`/`stock_total` on ProductAdminRow; `?ordering=` on the admin product list; `?reason=`/`?date_from=`/`?date_to=` on stock movements; `logo: null` documented as removing a brand logo (the file is now purged) |
 | 1.1.0 | 2026-08-18 | AI (Claude Opus 5) | §3: the single-variant rule for `price_min`/`price_max`/`in_stock` stated, with the caveat that card `price` is the default variant's and may fall outside a filtered range |
 
@@ -113,7 +114,8 @@
 
 **SpecificationRow** — `{ group, label, value, display_order }`
 
-**StockMovement** — `{ id, quantity, reason:[enum], reference, note, created_by_username?, created_at }`
+**StockMovement** — `{ id, quantity, balance_after, reason:[enum], reference, note, created_by_username?, created_at }`
+- `balance_after`: the variant's stock on hand immediately after this row. It is correct on any page and under any filter, so no client-side walk from `stock_cached` is needed.
 - `quantity` is signed; `created_by_username` null on order-driven (system) rows.
 
 **RelatedLink (admin)** — `{ id, from_product, to_product, relation:[enum] }`
@@ -205,7 +207,7 @@
 `POST /variants/<id>/stock-movements/` → 201, **StockMovement** (as `data`):
 
 ```json
-{ "id": "0a1b2c3d-4e5f-4a60-8b70-9c8d7e6f5a4b", "quantity": 10, "reason": "goods_received", "reference": "", "note": "Shipment #42", "created_by_username": "ram.admin", "created_at": "2026-08-18T09:30:00Z" }
+{ "id": "0a1b2c3d-4e5f-4a60-8b70-9c8d7e6f5a4b", "quantity": 10, "balance_after": 24, "reason": "goods_received", "reference": "", "note": "Shipment #42", "created_by_username": "ram.admin", "created_at": "2026-08-18T09:30:00Z" }
 ```
 
 ## 5. Enums
@@ -611,6 +613,6 @@
 - **An out-of-range `?page=` returns the generic `NOT_FOUND` (404)** (DRF paginator behaviour), not an empty page.
 - **Money input** is accepted as a decimal string or JSON number; responses always serialize strings. Send strings to avoid client float damage.
 - **Variant-axis coverage is not enforced on create** — a variant may omit an axis (its `coordinates_key` simply reflects the values given); duplicate combinations are what is rejected. Complete coordinates are a client-side authoring concern for now.
-- **The stock-movement list has no running balance** — `quantity` is the signed change only. On the public listing, `ordering=featured` sorts featured first then newest; `ordering=name` is plain alphabetical.
+- On the public listing, `ordering=featured` sorts featured first then newest; `ordering=name` is plain alphabetical.
 - **Sales figures are not on inventory rows.** Units sold and revenue for products and brands will come from the orders module's report endpoints, not from ProductAdminRow or Brand.
 - **JSON storefront responses carry no cache headers** (only the media routes do).

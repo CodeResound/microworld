@@ -34,6 +34,8 @@ tag (§41.2).
   - thumbnail, price range and stock total on admin product rows, plus
     `?ordering=`;
   - `reason`/date filters on the stock ledger.
+- `balance_after` on every stock-ledger row: the stock on hand right after it.
+  Migration `inventory.0002` backfills existing rows.
 - A full demo dataset for local testing: `python manage.py seed_demo_data`
   (development only) seeds 3 admins, the store profile with a generated logo
   and hero image, a 16-product catalogue with generated product imagery and a
@@ -56,6 +58,9 @@ tag (§41.2).
 
 ### Fixed
 
+- `rebuild_stock_cache` no longer overwrites a stock movement recorded while
+  it runs. Each variant is now repaired under the stock row lock
+  (ROADMAP §3.7).
 - Removing a brand logo (`logo: null`) or uploading a replacement now deletes
   the old file from storage. It used to be left orphaned. The low-stock list
   also no longer issues three queries per row. See

@@ -987,7 +987,10 @@ class Command(BaseCommand):
             events.append(
                 (days_ago(9, hour=18), vspec["correction"], StockMovementReason.CORRECTION, "", "Monthly stock count")
             )
-        for moment, quantity, reason, reference, note in events:
+        # Written in date order: record_stock_movement stamps each row's
+        # balance_after under the row lock, so the rows must be recorded in the
+        # order their backdated created_at will show them.
+        for moment, quantity, reason, reference, note in sorted(events, key=lambda event: event[0]):
             movement = services.record_stock_movement(
                 actor=self.actor, variant=variant, quantity=quantity, reason=reason, reference=reference, note=note
             )

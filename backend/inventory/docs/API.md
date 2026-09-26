@@ -1,7 +1,7 @@
 # API Documentation — Inventory
 
 **Owner app:** `inventory`
-**Version:** 1.3.0
+**Version:** 1.4.0
 **Status:** Active
 **Created:** 2026-08-18
 **Base prefix:** `/api/v1/inventory/`
@@ -18,6 +18,7 @@
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial API docs for the inventory rebuild — 51 endpoints: taxonomy CRUD, product/variant/image/stock admin, public storefront |
 | 1.0.1 | 2026-08-18 | AI (Claude Fable 5) | Staff (`is_staff`) may stream draft/archived products' images and inactive brands' logos (admin preview); public product detail now carries `meta_title`/`meta_description` for SSR/SEO; spec bulk-set rejects duplicate rows with `INVENTORY_PRODUCT_SPEC_DUPLICATE` (400) |
 | 1.2.0 | 2026-08-18 | AI (Claude Opus 5) | The eight structural deletes are superadmin-only — an admin gets 403. Declared as `requires_superadmin` in `registry.py`, enforced by `core.permissions.require_superadmin`, and held in agreement by `core/policy_engine/tests/test_superadmin_enforcement.py` |
+| 1.4.0 | 2026-09-26 | AI (Claude Opus 5.5) | §11: ledger rows carry `balance_after` (migration 0002, backfilled); `rebuild_stock_cache` now repairs it and runs each variant under the row lock |
 | 1.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | Admin-portal reads (additive; ROADMAP.md §16): §1.5 single-record GET for all six taxonomy resources; count fields on categories (§2), brands (§3) and attribute values (§6); §7.1 `?ordering=` and four row figures; §9.0 catalogue-wide variant list and §9.4 variant read; `product_id`/`product_name` on the admin variant shape; §11.1 ledger filters; §11.3 coordinates prefetch (an N+1 fixed); §3 `logo: null` removal, with the previous file purged on removal or replacement |
 | 1.1.0 | 2026-08-18 | AI (Claude Opus 5) | Public listing §5.3: `price_min`/`price_max`/`in_stock` are now enforced against a single variant rather than across variants (they were three independent joins), and the rule is stated explicitly; query access pattern updated to the `Exists()` subquery |
 
@@ -405,7 +406,7 @@ See the §14 file-upload block above for formats, limits, storage, and filenames
 **Policy key(s):** `inventory.stock_movement.list` (risk: low)
 **Access:** staff. **Paginated.**
 **Request:** optional filters: `reason` (one of the six reasons), `date_from`/`date_to` (`YYYY-MM-DD`, inclusive, Nepal-time days via `core.querying.narrow_to_window`).
-**Response:** paginated `data` = list of `{ "id", "quantity", "reason", "reference", "note", "created_by_username", "created_at" }`, newest first — `DATA_CONTRACT.md §13`. `created_by_username` is null for order-driven (system) rows.
+**Response:** paginated `data` = list of `{ "id", "quantity", "balance_after", "reason", "reference", "note", "created_by_username", "created_at" }`, newest first — `DATA_CONTRACT.md §13`. `balance_after` is the stock on hand right after the row. It is written under the variant row lock, so it is exact whatever page or filter is applied. `created_by_username` is null for order-driven (system) rows.
 **Error codes:** `VALIDATION_ERROR` (400 — unknown `reason`, unparseable date, or `date_to` before `date_from`); `NOT_FOUND` (404 — unknown variant); auth codes.
 **Query access pattern:** `selectors.list_stock_movements` — the variant's rows with `created_by` `select_related`, optionally narrowed by reason and NPT-day window, ordered `-created_at`, served by the `idx_movement_variant_time` index.
 
@@ -419,7 +420,7 @@ See the §14 file-upload block above for formats, limits, storage, and filenames
 - `INVENTORY_STOCK_QUANTITY_INVALID` (400) — quantity is 0.
 - `INVENTORY_STOCK_INSUFFICIENT` (409) — a consuming movement would take stock on hand below 0 (message states on-hand vs requested).
 - `VALIDATION_ERROR` (400); `NOT_FOUND` (404); auth codes.
-**Business rules:** append-only — there is deliberately no update or delete; corrections are new `correction` rows. The write locks the variant row (`select_for_update`), appends the ledger row, and updates `stock_cached` in the same transaction — the oversell guard (`DATA_CONTRACT.md §13`). Availability changes propagate to every public surface immediately. Staff-recorded movements emit `stock_movement_recorded`; system (order-driven) movements do not.
+**Business rules:** append-only — there is deliberately no update or delete; corrections are new `correction` rows. The write locks the variant row (`select_for_update`), appends the ledger row, and updates `stock_cached` in the same transaction — the oversell guard (`DATA_CONTRACT.md §13`). Availability changes propagate to every public surface immediately. The row stores the resulting level as `balance_after`, computed under the same lock. Staff-recorded movements emit `stock_movement_recorded`; system (order-driven) movements do not.
 
 ### 11.3 Low-stock dashboard — `GET /api/v1/inventory/variants/low-stock/`
 
