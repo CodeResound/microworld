@@ -17,7 +17,7 @@ from core.pagination import StandardPagination
 from core.responses import PublicCacheMixin, error_response, success_response
 from django.conf import settings
 from inventory.constants import ProductStatus
-from inventory.selectors import get_product_by_id
+from inventory.selectors import get_product_by_id, get_variant_by_id
 from inventory.serializers import display_rating
 from rest_framework import status
 from rest_framework.exceptions import NotAuthenticated, NotFound, PermissionDenied
@@ -30,6 +30,8 @@ from rest_framework.views import APIView
 from customers import selectors, services
 from customers.authentication import CustomerJWTAuthentication
 from customers.constants import (
+    CLAIM_CUSTOMER_SESSION_ID,
+    REVIEW_ORDERINGS,
     REVIEW_STATUS_ALL,
     THROTTLE_SCOPE_ACTIVITY,
     THROTTLE_SCOPE_CODE,
@@ -44,7 +46,7 @@ from customers.constants import (
     ErrorCode,
     ReviewStatus,
 )
-from customers.exceptions import AuthError, CustomersError, DeletionBlockedError, OtpRequiredError
+from customers.exceptions import AccountLockedError, AuthError, CustomersError, DeletionBlockedError, OtpRequiredError
 from customers.models import Customer
 from customers.serializers import (
     ActivityEventAdminSerializer,
@@ -56,6 +58,7 @@ from customers.serializers import (
     CodeConfirmSerializer,
     CustomerAdminDetailSerializer,
     CustomerAdminListSerializer,
+    CustomerSessionSerializer,
     DeleteAccountSerializer,
     EmailChangeSerializer,
     LoginSerializer,
@@ -109,11 +112,25 @@ def _domain_error(exc: CustomersError) -> Response:
     details: dict[str, Any] | None = None
     if isinstance(exc, OtpRequiredError):
         details = {"challenge_id": exc.challenge_id, "expires_at": exc.expires_at}
+    elif isinstance(exc, AccountLockedError):
+        details = {"locked_until": exc.locked_until}
     elif isinstance(exc, DeletionBlockedError):
         details = {"order_numbers": exc.order_numbers}
     elif exc.code == ErrorCode.PASSWORD_INCORRECT:
         details = {"current_password": ["Incorrect."]}
     return error_response(exc.code, exc.message, details=details, http_status=_STATUS_BY_CODE.get(exc.code, default))
+
+
+def _optional_uuid(source: Any, key: str, message: str) -> tuple[str | None, dict[str, list[str]]]:
+    """An optional UUID parameter: (value or None, field errors)."""
+    raw = source.get(key)
+    if raw in (None, ""):
+        return None, {}
+    try:
+        uuid.UUID(str(raw))
+    except (ValueError, TypeError):
+        return None, {key: [message]}
+    return str(raw), {}
 
 
 def _client_meta(request: Request) -> dict[str, Any]:
@@ -523,6 +540,49 @@ class EmailChangeView(APIView):
         )
 
 
+class SessionListView(APIView):
+    """GET /api/v1/customers/me/sessions/ — where the customer is signed in."""
+
+    authentication_classes = [CustomerJWTAuthentication]
+    permission_classes = [AllowAny]
+
+    def get(self, request: Request) -> Response:
+        customer = _require_customer(request)
+        sessions = selectors.get_active_sessions(customer)
+        context = {"current_session_id": request.auth.get(CLAIM_CUSTOMER_SESSION_ID, "")}
+        return success_response(CustomerSessionSerializer(sessions, many=True, context=context).data)
+
+
+class SessionDetailView(APIView):
+    """DELETE /api/v1/customers/me/sessions/<id>/ — sign one session out."""
+
+    authentication_classes = [CustomerJWTAuthentication]
+    permission_classes = [AllowAny]
+
+    def delete(self, request: Request, pk: str) -> Response:
+        customer = _require_customer(request)
+        if not services.sign_out_session(customer=customer, session_id=pk):
+            raise NotFound
+        response = success_response(message="Signed out.")
+        if str(pk) == str(request.auth.get(CLAIM_CUSTOMER_SESSION_ID, "")):
+            _clear_refresh(response)  # this device signed itself out
+        return response
+
+
+class SessionRevokeOthersView(APIView):
+    """POST /api/v1/customers/me/sessions/revoke-others/ — sign out every other session."""
+
+    authentication_classes = [CustomerJWTAuthentication]
+    permission_classes = [AllowAny]
+
+    def post(self, request: Request) -> Response:
+        customer = _require_customer(request)
+        count = services.sign_out_other_sessions(
+            customer=customer, current_session_id=request.auth.get(CLAIM_CUSTOMER_SESSION_ID, "")
+        )
+        return success_response({"revoked": count}, message="Signed out everywhere else.")
+
+
 class TrustedDeviceListView(APIView):
     """GET /api/v1/customers/me/devices/ — devices that skip the login code."""
 
@@ -683,7 +743,11 @@ class WishlistView(APIView):
 
     def get(self, request: Request) -> Response:
         customer = _require_customer(request)
-        return success_response(WishlistItemSerializer(selectors.get_wishlist(customer), many=True).data)
+        product_id, errors = _optional_uuid(request.query_params, "product", "Must be a product id.")
+        if errors:
+            return error_response("VALIDATION_ERROR", "Invalid input.", details=errors)
+        rows = selectors.get_wishlist(customer, product_id=product_id)
+        return success_response(WishlistItemSerializer(rows, many=True).data)
 
     def post(self, request: Request) -> Response:
         customer = _require_customer(request)
@@ -692,11 +756,19 @@ class WishlistView(APIView):
             uuid.UUID(str(product_id))
         except (ValueError, TypeError):
             return error_response("VALIDATION_ERROR", "Invalid input.", details={"product": ["Must be a product id."]})
+        variant_id, errors = _optional_uuid(request.data, "variant", "Must be a variant id.")
+        if errors:
+            return error_response("VALIDATION_ERROR", "Invalid input.", details=errors)
         product = get_product_by_id(product_id)
         if product is None:
             raise NotFound
+        variant = None
+        if variant_id is not None:
+            variant = get_variant_by_id(variant_id)
+            if variant is None:
+                raise NotFound
         try:
-            item = services.add_to_wishlist(customer=customer, product=product)
+            item = services.add_to_wishlist(customer=customer, product=product, variant=variant)
         except CustomersError as exc:
             return _domain_error(exc)
         return success_response(WishlistItemSerializer(item).data, http_status=status.HTTP_201_CREATED)
@@ -721,7 +793,11 @@ class MyReviewsView(APIView):
 
     def get(self, request: Request) -> Response:
         customer = _require_customer(request)
-        return success_response(ReviewOwnSerializer(selectors.get_own_reviews(customer), many=True).data)
+        product_id, errors = _optional_uuid(request.query_params, "product", "Must be a product id.")
+        if errors:
+            return error_response("VALIDATION_ERROR", "Invalid input.", details=errors)
+        reviews = selectors.get_own_reviews(customer, product_id=product_id)
+        return success_response(ReviewOwnSerializer(reviews, many=True).data)
 
     def post(self, request: Request) -> Response:
         customer = _require_customer(request)
@@ -821,12 +897,29 @@ class ProductReviewsPublicView(PublicCacheMixin, APIView):
             uuid.UUID(product_id)
         except (ValueError, TypeError):
             return error_response("VALIDATION_ERROR", "Invalid input.", details={"product": ["Must be a product id."]})
-        rows = selectors.get_published_reviews_for_product(product_id)
+        ordering = request.query_params.get("ordering") or "newest"
+        raw_rating = request.query_params.get("rating") or ""
+        errors: dict[str, list[str]] = {}
+        if ordering not in REVIEW_ORDERINGS:
+            errors["ordering"] = [f"Must be one of: {', '.join(REVIEW_ORDERINGS)}."]
+        if raw_rating and raw_rating not in ("1", "2", "3", "4", "5"):
+            errors["rating"] = ["Must be a whole number from 1 to 5."]
+        if errors:
+            return error_response("VALIDATION_ERROR", "Invalid input.", details=errors)
+        rows = selectors.get_published_reviews_for_product(
+            product_id, ordering=ordering, rating=int(raw_rating) if raw_rating else None
+        )
         paginator = StandardPagination()
         page = paginator.paginate_queryset(rows, request)
-        response = paginator.get_paginated_response(ReviewPublicSerializer(page, many=True).data)
+        verified = services.verified_buyer_ids(product_id, [review.customer_id for review in page])
+        data = ReviewPublicSerializer(page, many=True, context={"verified_customer_ids": verified}).data
+        response = paginator.get_paginated_response(data)
         average, count = selectors.get_rating_aggregate(product_id)
-        response.data["meta"]["rating"] = {"average": display_rating(average), "count": count}
+        response.data["meta"]["rating"] = {
+            "average": display_rating(average),
+            "count": count,
+            "breakdown": selectors.get_rating_breakdown(product_id),
+        }
         return response
 
 

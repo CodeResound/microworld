@@ -87,7 +87,12 @@ def get_active_session_by_refresh_hash_for_update(refresh_hash: str) -> Customer
 
 
 def get_active_sessions(customer: Customer) -> QuerySet[CustomerSession]:
-    return CustomerSession.objects.filter(customer=customer, is_active=True).order_by("-last_used_at")
+    """The customer's signed-in sessions: active and within both lifetimes,
+    most recently used first (the account screen's device list)."""
+    now = timezone.now()
+    return CustomerSession.objects.filter(
+        customer=customer, is_active=True, expires_at__gt=now, idle_expires_at__gt=now
+    ).order_by("-last_used_at")
 
 
 def get_addresses(customer: Customer) -> QuerySet[Address]:
@@ -102,7 +107,9 @@ def get_address(customer: Customer, address_id: Any) -> Address | None:
 _CARD_VARIANTS = Prefetch("product__variants", queryset=ProductVariant.objects.filter(is_active=True))
 
 
-def get_wishlist(customer: Customer, *, include_hidden: bool = False) -> QuerySet[WishlistItem]:
+def get_wishlist(
+    customer: Customer, *, include_hidden: bool = False, product_id: Any = None
+) -> QuerySet[WishlistItem]:
     """Wishlist rows with the product card data prefetched (no N+1; active variants
     only, matching inventory's public card semantics). A product the storefront
     no longer shows is hidden from the customer, not deleted: it reappears if it
@@ -110,6 +117,8 @@ def get_wishlist(customer: Customer, *, include_hidden: bool = False) -> QuerySe
     rows = customer.wishlist_items.all()
     if not include_hidden:
         rows = rows.filter(publicly_visible_q("product__"))
+    if product_id is not None:
+        rows = rows.filter(product_id=product_id)
     return rows.select_related("product", "product__brand", "product__category").prefetch_related(
         "product__images", _CARD_VARIANTS
     )
@@ -119,23 +128,44 @@ def get_wishlist_item(customer: Customer, item_id: Any) -> WishlistItem | None:
     return customer.wishlist_items.filter(pk=item_id).first()
 
 
-def get_own_reviews(customer: Customer) -> QuerySet[Review]:
-    return customer.reviews.select_related("product").order_by("-created_at")
+def get_own_reviews(customer: Customer, *, product_id: Any = None) -> QuerySet[Review]:
+    reviews = customer.reviews.select_related("product").order_by("-created_at")
+    return reviews.filter(product_id=product_id) if product_id is not None else reviews
 
 
 def get_own_review(customer: Customer, review_id: Any) -> Review | None:
     return customer.reviews.select_related("product").filter(pk=review_id).first()
 
 
-def get_published_reviews_for_product(product_id: Any) -> QuerySet[Review]:
-    """Storefront review list (published only), newest first (idx_review_product_status)."""
-    return (
+def get_published_reviews_for_product(
+    product_id: Any, *, ordering: str = "newest", rating: int | None = None
+) -> QuerySet[Review]:
+    """Storefront review list (published only; idx_review_product_status):
+    ``newest`` first by default, or ``highest`` / ``lowest`` rating first
+    (newest breaking ties), optionally only one star rating."""
+    reviews = Review.objects.filter(
+        product_id=product_id, status=ReviewStatus.PUBLISHED, product__status=ProductStatus.PUBLISHED
+    ).select_related("customer")
+    if rating is not None:
+        reviews = reviews.filter(rating=rating)
+    order = {"highest": ("-rating", "-created_at"), "lowest": ("rating", "-created_at")}.get(
+        ordering, ("-created_at",)
+    )
+    return reviews.order_by(*order)
+
+
+def get_rating_breakdown(product_id: Any) -> dict[str, int]:
+    """How many published reviews give each star rating, ``{"5": n, … "1": n}``
+    (every key present), for a published product; all zero otherwise."""
+    counts = dict(
         Review.objects.filter(
             product_id=product_id, status=ReviewStatus.PUBLISHED, product__status=ProductStatus.PUBLISHED
         )
-        .select_related("customer")
-        .order_by("-created_at")
+        .values_list("rating")
+        .annotate(total=Count("id"))
+        .values_list("rating", "total")
     )
+    return {str(stars): counts.get(stars, 0) for stars in range(5, 0, -1)}
 
 
 def get_rating_aggregate(product_id: Any) -> tuple[Decimal | None, int]:

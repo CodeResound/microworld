@@ -1,7 +1,7 @@
 # Data Contract — Inventory
 
 **Owner app:** `inventory`
-**Version:** 1.6.0
+**Version:** 1.6.1
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** Owns the catalogue and stock: classification (`Department`, `Category`, `Brand`, `ProductType`), the typed attribute system (`Attribute`, `AttributeValue`), sellable items (`Product`, `ProductVariant`, `VariantAttributeValue`, `ProductAttributeValue`), presentation (`ProductSpecification`, `ProductImage`, `RelatedProduct`), and the append-only stock ledger (`StockMovement`). It does NOT own customers, wishlists, or reviews (`customers` app), orders or price-at-sale snapshots (`orders` app — order lines snapshot variant data into their own tables), or the store profile (`company` app).
@@ -20,6 +20,7 @@
 | 1.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | No schema change. Derived-values table lists the new read-time counts and product-row figures; §3 records that a removed or replaced logo file is purged after commit |
 | 1.1.0 | 2026-08-18 | AI (Claude Fable 5) | Added `ProductAttributeValue` (§10): non-variant-axis filterable attributes had no product link, so facets would only have worked for variant axes. Sections 10–13 renumbered to 11–14 |
 | 1.6.0 | 2026-09-26 | AI (Claude Opus 5.5) | §7 `Product.rating_average` / `rating_count`: a copy of the published-review summary, written by the customers app through `services.refresh_product_rating` (migrations `inventory.0004`, backfill `customers.0004`). Derived-values table: the rating copy and the public card's default variant and price range. ROADMAP.md §18 Phase 2 |
+| 1.6.1 | 2026-09-27 | AI (Claude Opus 5.5) | §7 inbound note: `customers.WishlistItem.variant` references `ProductVariant` (CASCADE) |
 
 ---
 
@@ -260,7 +261,7 @@ Deviations from the legacy schema (`LEGACY_ANALYSIS.md` §6), all deliberate:
 { "id": "…", "name": "MacBook Air M3", "slug": "macbook-air-m3", "brand": "…", "category": "…", "status": "published", "is_featured": true, "tags": ["apple", "ultrabook"], "release_year": 2024 }
 ```
 
-**Cross-App Dependencies:** `authenticate.User` (`created_by`, SET_NULL). Inbound: `customers.WishlistItem` (CASCADE), `customers.Review` (PROTECT — a product with reviews cannot be hard-deleted), `customers.ActivityEvent` (SET_NULL) all reference `Product` (see `customers/docs/DATA_CONTRACT.md`). The customers app writes `rating_average` / `rating_count` through `services.refresh_product_rating` (service call; the summary selector is passed in, so inventory never imports customers). `orders.OrderItem` PROTECT-references `ProductVariant` and `orders.CartItem` CASCADE-references it; the `orders` app is also the sole writer of `sale`/`cancellation_return` `StockMovement` rows (through this app's services — see `orders/docs/DATA_CONTRACT.md`).
+**Cross-App Dependencies:** `authenticate.User` (`created_by`, SET_NULL). Inbound: `customers.WishlistItem` (CASCADE; its optional `variant` also CASCADE-references `ProductVariant`), `customers.Review` (PROTECT — a product with reviews cannot be hard-deleted), `customers.ActivityEvent` (SET_NULL) all reference `Product` (see `customers/docs/DATA_CONTRACT.md`). The customers app writes `rating_average` / `rating_count` through `services.refresh_product_rating` (service call; the summary selector is passed in, so inventory never imports customers). `orders.OrderItem` PROTECT-references `ProductVariant` and `orders.CartItem` CASCADE-references it; the `orders` app is also the sole writer of `sale`/`cancellation_return` `StockMovement` rows (through this app's services — see `orders/docs/DATA_CONTRACT.md`).
 
 ---
 

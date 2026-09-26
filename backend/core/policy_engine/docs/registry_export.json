@@ -105,7 +105,7 @@
       "display_name": "Public Storefront"
     }
   ],
-  "endpoint_count": 184,
+  "endpoint_count": 187,
   "endpoints": [
     {
       "permission_key": "audit.event.facets",
@@ -1614,7 +1614,7 @@
       "route_pattern": "/api/v1/customers/me/reviews/",
       "operation_type": "list",
       "risk_level": "low",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "customer_shopping",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -1639,7 +1639,7 @@
       "route_pattern": "/api/v1/customers/public/reviews/",
       "operation_type": "list",
       "risk_level": "low",
-      "version": "1.4.0",
+      "version": "1.5.0",
       "category_key": "storefront",
       "is_dependency_root": true,
       "requires_superadmin": false,
@@ -1713,6 +1713,31 @@
       ]
     },
     {
+      "permission_key": "customers.session.list",
+      "app_key": "customers",
+      "model_key": "session",
+      "endpoint_key": "session-list",
+      "display_name": "My Sessions",
+      "description": "Where the caller is signed in: device name, sign-in and last-use times, which one is this one.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/customers/me/sessions/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "customer_account",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "customers.session.login",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use customers.session.login."
+        }
+      ]
+    },
+    {
       "permission_key": "customers.session.login",
       "app_key": "customers",
       "model_key": "session",
@@ -1723,7 +1748,7 @@
       "route_pattern": "/api/v1/customers/login/",
       "operation_type": "create",
       "risk_level": "high",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "category_key": "customer_account",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -1813,6 +1838,56 @@
       ]
     },
     {
+      "permission_key": "customers.session.sign_out",
+      "app_key": "customers",
+      "model_key": "session",
+      "endpoint_key": "session-sign-out",
+      "display_name": "Sign Out a Session",
+      "description": "Ends one of the caller's sessions (any device, this one included).",
+      "http_method": "DELETE",
+      "route_pattern": "/api/v1/customers/me/sessions/<pk>/",
+      "operation_type": "delete",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "customer_account",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "customers.session.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use customers.session.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "customers.session.sign_out_others",
+      "app_key": "customers",
+      "model_key": "session",
+      "endpoint_key": "session-revoke-others",
+      "display_name": "Sign Out Everywhere Else",
+      "description": "Ends every session of the caller except the one making the request.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/customers/me/sessions/revoke-others/",
+      "operation_type": "custom",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "customer_account",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "customers.session.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use customers.session.list."
+        }
+      ]
+    },
+    {
       "permission_key": "customers.session.verify_code",
       "app_key": "customers",
       "model_key": "session",
@@ -1823,7 +1898,7 @@
       "route_pattern": "/api/v1/customers/login/verify/",
       "operation_type": "custom",
       "risk_level": "high",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "customer_account",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -1898,7 +1973,7 @@
       "route_pattern": "/api/v1/customers/me/wishlist/",
       "operation_type": "create",
       "risk_level": "low",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "customer_shopping",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -1948,7 +2023,7 @@
       "route_pattern": "/api/v1/customers/me/wishlist/",
       "operation_type": "list",
       "risk_level": "low",
-      "version": "1.2.0",
+      "version": "1.3.0",
       "category_key": "customer_shopping",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -1973,7 +2048,7 @@
       "route_pattern": "/api/v1/customers/admin/<pk>/wishlist/",
       "operation_type": "list",
       "risk_level": "low",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "category_key": "customer_oversight",
       "is_dependency_root": false,
       "requires_superadmin": false,

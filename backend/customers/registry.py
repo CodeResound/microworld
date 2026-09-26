@@ -849,3 +849,95 @@ for _entry_dict in POLICY_ENDPOINTS:
     if _entry_dict["permission_key"] in _SF2_REVISIONS:
         _version, _summary = _SF2_REVISIONS[_entry_dict["permission_key"]]
         _entry_dict.update(version=_version, change_summary=_summary, change_reason=_SF2_REASON)
+
+# Storefront requests Phase 5 (ROADMAP.md §18): account sessions, review
+# filters and verified buyers, the wishlist per variant, the lock's end time.
+_SF5_REASON = (
+    "Storefront requests Phase 5 (ROADMAP.md §18, requests 1.2, 1.6, 6.1–6.6): a shopper could not see or end "
+    "their sessions, learn when a lock ends, sort or filter reviews, tell buyers from others, look up one "
+    "product in their reviews or wishlist, or save a variant. Additive (§22)."
+)
+
+
+def _sf5(**fields: Any) -> dict[str, Any]:
+    entry = _entry(**fields)
+    entry["change_summary"] = f"Initial registration of {fields['display_name'].lower()}."
+    entry["change_reason"] = _SF5_REASON
+    return entry
+
+
+POLICY_ENDPOINTS += [
+    _sf5(
+        model_key="session",
+        model_display_name="Customer Session",
+        endpoint_key="session-list",
+        action="list",
+        operation_type="list",
+        display_name="My Sessions",
+        description="Where the caller is signed in: device name, sign-in and last-use times, which one is this one.",
+        http_method="GET",
+        route_pattern="/api/v1/customers/me/sessions/",
+        view="SessionListView",
+        risk_level="low",
+        category=_ACCOUNT,
+        requires="customers.session.login",
+    ),
+    _sf5(
+        model_key="session",
+        model_display_name="Customer Session",
+        endpoint_key="session-sign-out",
+        action="sign_out",
+        operation_type="delete",
+        display_name="Sign Out a Session",
+        description="Ends one of the caller's sessions (any device, this one included).",
+        http_method="DELETE",
+        route_pattern="/api/v1/customers/me/sessions/<pk>/",
+        view="SessionDetailView",
+        risk_level="medium",
+        category=_ACCOUNT,
+        requires="customers.session.list",
+    ),
+    _sf5(
+        model_key="session",
+        model_display_name="Customer Session",
+        endpoint_key="session-revoke-others",
+        action="sign_out_others",
+        operation_type="custom",
+        display_name="Sign Out Everywhere Else",
+        description="Ends every session of the caller except the one making the request.",
+        http_method="POST",
+        route_pattern="/api/v1/customers/me/sessions/revoke-others/",
+        view="SessionRevokeOthersView",
+        risk_level="medium",
+        category=_ACCOUNT,
+        requires="customers.session.list",
+    ),
+]
+
+_SF5_REVISIONS: dict[str, tuple[str, str]] = {
+    "customers.session.login": (
+        "1.2.0",
+        "CUSTOMERS_ACCOUNT_LOCKED carries error.details.locked_until (when the lock ends).",
+    ),
+    "customers.session.verify_code": (
+        "1.1.0",
+        "CUSTOMERS_ACCOUNT_LOCKED carries error.details.locked_until (when the lock ends).",
+    ),
+    "customers.review.list_public": (
+        "1.5.0",
+        "?ordering=newest|highest|lowest and ?rating=1-5; each review carries is_verified_purchase (a delivered "
+        'order holds the product); meta.rating carries breakdown {"5": n … "1": n}.',
+    ),
+    "customers.review.list_own": ("1.1.0", "?product=<uuid> narrows to one product."),
+    "customers.wishlist_item.list": ("1.3.0", "?product=<uuid> narrows to one product; each item carries variant."),
+    "customers.wishlist_item.list_admin": ("1.2.0", "Each item carries variant."),
+    "customers.wishlist_item.create": (
+        "1.1.0",
+        "Optional variant (a variant of the product, on sale): saved as its own entry "
+        "(CUSTOMERS_WISHLIST_VARIANT_INVALID otherwise).",
+    ),
+}
+for _entry_dict in POLICY_ENDPOINTS:
+    if _entry_dict["permission_key"] in _SF5_REVISIONS:
+        _version, _summary = _SF5_REVISIONS[_entry_dict["permission_key"]]
+        _entry_dict.update(version=_version, change_summary=_summary, change_reason=_SF5_REASON)

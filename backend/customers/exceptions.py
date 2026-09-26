@@ -24,6 +24,14 @@ class RuleError(CustomersError):
     """A business rule refused the action (400-shaped)."""
 
 
+class AccountLockedError(AuthError):
+    """Too many failed attempts; the account is locked until ``locked_until`` (429)."""
+
+    def __init__(self, locked_until: str) -> None:
+        super().__init__("Too many failed attempts; try again later.", code=ErrorCode.ACCOUNT_LOCKED)
+        self.locked_until = locked_until
+
+
 class OtpRequiredError(AuthError):
     """The password was right; an emailed code must now confirm the login (401)."""
 

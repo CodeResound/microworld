@@ -395,3 +395,16 @@ def customer_stats_report(*, customer: Customer) -> dict[str, Any]:
         "total_spent": spent,
         "last_order_at": last_order_at,
     }
+
+
+def customers_with_delivered_product(product_id: Any, customer_ids: list[Any]) -> set[Any]:
+    """The customers among ``customer_ids`` holding an order in status
+    ``delivered`` that contains the product — the review list's "verified
+    buyer". Registered with customers at start-up (``apps.OrdersConfig``)."""
+    return set(
+        Order.objects.filter(
+            status=OrderStatus.DELIVERED, customer_id__in=customer_ids, items__variant__product_id=product_id
+        )
+        .values_list("customer_id", flat=True)
+        .distinct()
+    )
