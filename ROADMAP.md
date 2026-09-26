@@ -1,7 +1,7 @@
 # Roadmap — Microworld V2
 
 **Owner app:** `core`
-**Version:** 1.8.5
+**Version:** 1.9.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -11,6 +11,7 @@
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
+| 1.9.0 | 2026-09-26 | AI (Claude Opus 5.5) | §18 added: the storefront's request list of 2026-09-19, triaged item by item, with the owner's decisions and the phase plan. §3.13 items 1 and 2 moved to §18. Concepts revised: inventory, customers, company |
 | 1.8.5 | 2026-09-26 | AI (Claude Opus 5.5) | §17.2: Phase 4 done (PR #26), Phase 5 in progress |
 | 1.8.4 | 2026-09-26 | AI (Claude Opus 5.5) | §17.2: Phase 3 done (PR #25), Phase 4 in progress |
 | 1.8.3 | 2026-09-26 | AI (Claude Opus 5.5) | §17.2: Phase 2 done (PR #24), Phase 3 in progress |
@@ -239,9 +240,10 @@ multi-table service functions that currently write without one in `atomic()` —
 
 1. `?ordering=price_asc` sorts by `Min(variants__price)` (`inventory/selectors.py:149`) but the card
    renders the **default** variant's price (`inventory/serializers.py:534`) — a multi-variant list is
-   visibly not in price order.
+   visibly not in price order. **Scheduled in §18** (storefront 2.2, Phase 2): cards gain
+   `price_min` / `price_max`, the same figures the sort uses.
 2. An empty cart returns `"total": "0"` where every non-empty cart returns a 2-decimal string
-   (`orders/views.py:82`).
+   (`orders/views.py:82`). **Scheduled in §18** (storefront 0.6, Phase 1).
 3. `set_delivery_fee` writes an `OrderStatusLog` row with `from_status == to_status`
    (`orders/services.py:369`). A fee change is not a transition and should not appear in the
    customer-facing timeline.
@@ -706,3 +708,61 @@ concept files were revised first: `concepts/authenticate.txt`, `customers.txt`,
 
 **Track status: complete (2026-09-26).** Every phase has shipped. Before live email: rotate the leaked legacy SMTP password and publish SPF, DKIM and DMARC for the sending domain (`deploy.md` §4 (External prerequisites)). The next step is the first release (`/release 0.1.0` or later), which refreshes `deploy.md` rather than creating it.
 
+
+---
+
+## 18. Track 12 — Storefront requests (2026-09-19)
+
+The storefront (`apps/mwi-web`) sent 60 requests as `shop_front.md`. The frontend team owns that file,
+and it is not committed here. Every item was checked against `dev` @ `4de117f` on 2026-09-26. Track 11
+had landed after the list was written, so several items were already done. Item numbers below are
+theirs.
+
+### 18.1 Owner decisions (2026-09-26)
+
+| Decision | Rulebook gate |
+|---|---|
+| **Delivery fee stays staff-set** (4.1). No zones and no quote endpoint; the gap stays documented. A fee change now emails the customer (5.3) | §32 |
+| **Search becomes typo-tolerant** (0.7): substring first, then a trigram-similarity fallback on the existing GIN indexes | — |
+| **The PAN is public** (7.3) and joins a new `vat_registered` flag on the public profile. This reverses "never public" in `company/docs/API.md` | §28 item 8 |
+| **New-app items are deferred** until their concepts are reviewed (§18.3) | §36 |
+| Public reads **ignore** a customer token instead of refusing it (0.1). The image and logo streamers keep an optional staff check for draft previews | §28 item 4 |
+| Nothing is released yet, so the autocomplete shape (2.10), the masked staff `actor_label` (5.8) and `locked_until` on the lockout error (1.6) change in place under CHANGELOG `### Changed` | §28 item 8, §22 |
+
+Design choices recorded with the decisions:
+- The rating shown on cards is a copy on `Product` that `customers` maintains.
+- "Popular" means page views over the last 30 NPT days.
+- "Verified buyer" is computed live through a check `orders` registers with `customers`.
+- Back-in-stock alerts are sent by a timer-driven command that polls stock, so inventory never calls customers.
+- Image derivatives are fixed-width WebP siblings written at upload, with no schema change.
+
+### 18.2 Status by item
+
+| Status | Items |
+|---|---|
+| **Already shipped** before this track | 0.3 · 1.1 (at `customers/password/reset/` and `…/confirm/`) · 1.3 · 1.4 · 1.5 · 1.7 · 4.9 · 2.6 filter (spelled `attr.<code>_min` / `_max`) · 5.5 date filters (spelled `date_from` / `date_to`, plus `fiscal_year`) · 5.3 except delivery-fee changes |
+| **Declined, or conflicts with a decision** | 1.8: registration is non-revealing (§17.1), so it cannot return tokens · 5.2 invoice, 7.6 contact form, 7.7 holiday hours: declined in §17.1 · 4.10: it served only the declined invoice |
+| **Deferred** | 4.1 (§18.1) · 4.11 locations: its purpose was zone pricing · 5.1 tracking: belongs with §10's delivery methods |
+| **Gated on a concept review** | 3.1 collections, 3.2 banners, 7.2 policy pages, 7.5 newsletter (`content`) · 3.3, 3.4 (`promotions`) · 4.2 (`payments`, plus §24 per gateway) · 4.8 guest cart (the `orders` concept defers it; changes cart ownership and auth) · 5.6 partial returns (`service`) |
+| **Built in this track** | Every other item, by phase in §18.4 |
+
+### 18.3 What unblocks the gated items
+
+- **`content` and `promotions`:** the owner reviews `concepts/content.txt` and `concepts/promotions.txt`, then the `new-app` compatibility review runs.
+- **`payments`:** additionally needs the §24 ratification of each gateway library.
+- **Guest cart:** needs an `orders` concept revision, because an anonymous cart keyed by a client token is an ownership and auth change (§28 item 4).
+- **Partial returns:** wait for `service`.
+- **4.1 and 5.1:** return with §10's delivery-methods work.
+
+### 18.4 Delivery — one pull request per phase
+
+| Phase | Items | Status |
+|---|---|---|
+| 0 — concepts | Concept revisions (inventory, customers, company) and this section | in progress |
+| 1 — contract fixes | 0.1, 0.2, 0.4, 0.5, 0.6, 0.7, 5.8 | pending |
+| 2 — product cards and detail | 2.1, 2.2, 2.3, 2.10, 2.11, 2.12 (read side, brand detail) | pending |
+| 3 — listing filters, sorts, facets | 2.4, 2.5, 2.6 (facet bounds), 2.7, 2.8, 2.9, 2.15 | pending |
+| 4 — cart and my orders | 4.3–4.7, 5.3 (fee change), 5.4, 5.5 (`status`), 5.7 | pending |
+| 5 — account, reviews, wishlist | 1.2, 1.6, 6.1–6.6 | pending |
+| 6 — back-in-stock alerts | 6.7 | pending |
+| 7 — media and store profile | 2.12 (fields, category image), 2.13, 2.14, 7.1, 7.3, 7.4 | pending |

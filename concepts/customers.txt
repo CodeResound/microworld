@@ -40,6 +40,10 @@ Core entities
   the authenticate app's session-bound JWT design (rotation, reuse
   detection, revocation) with its own cookie/scope so a staff token can
   never pass as a customer nor vice versa.
+  REVISION 2026-09-26 (storefront requests, ROADMAP.md §18): the customer
+  can list their signed-in sessions (device name, when signed in, last
+  used, which one is the current one) and sign out one of them, or all
+  but the current one. Up to 5 sessions are kept.
 - Address: a proper address book entry (label, recipient, street, city,
   district, landmark, phone), many per customer, one default shipping and
   one default billing. Orders snapshot the chosen address at placement —
@@ -55,11 +59,27 @@ Core entities
   The notifications app sends the email; this app decides who, when, and why.
 - WishlistItem: customer x product, unique pair, with added-at. Product
   archival hides but does not delete the entry.
+  REVISION 2026-09-26: an entry may also name one variant, so a saved item
+  can go straight into the cart. The pair stays unique per product and
+  variant. The wishlist read shows only products still on sale, and can be
+  asked about one product (to set the heart on a product page).
 - Review: customer x product, one per pair, rating 1–5 (validated) + text,
   moderation status (pending / published / rejected) — published is what the
   storefront shows; a product's average rating is recomputed from published
   reviews, never hand-edited. Replies/likes from the legacy model are out of
   V1.
+  REVISION 2026-09-26: this app keeps a copy of each product's average and
+  count on the product itself (through inventory's service), so product
+  cards show ratings without a request per product. The public review list
+  also returns the 1–5 breakdown, sorts by newest / highest / lowest,
+  filters by rating, and flags a "verified buyer": the reviewer has a
+  delivered order containing the product. Orders answers that question
+  through a check it registers here, so this app never imports orders.
+- StockAlert (REVISION 2026-09-26): customer x variant, "tell me when this
+  is back in stock". Only a customer with a verified email can set one.
+  One pending alert per customer and variant. A scheduled job emails the
+  customer once the variant is in stock and on sale again, then marks the
+  alert notified. Deleting the account deletes its alerts.
 - ActivityEvent: append-only "the customer did X" — product_viewed,
   searched (the query), wishlisted, review_left, order_placed. The raw
   material for "customer preferences" and future recommendations (§38 when
@@ -84,7 +104,8 @@ Key user flows
      trust the device for 90 days.
    - Failure branches: weak password (same validators as staff); blocked
      account refused before any code is sent; too many wrong codes feeds the
-     account lockout.
+     account lockout. A locked account's refusal says when the lock ends
+     (REVISION 2026-09-26), since it already confirms the account exists.
 1a. Recover (REVISION 2026-09-26): forgot password -> enter email -> the same
    confirmation always -> link (30 min, single use) -> new password. This
    revokes every session, clears the lockout, verifies the email, invalidates
@@ -105,6 +126,10 @@ Key user flows
    unsubscribe.
 3. Wishlist: from any product card/detail -> add to wishlist -> wishlist
    screen -> remove, or jump to product.
+3a. Back in stock (REVISION 2026-09-26): out-of-stock variant on the
+   product page -> "notify me" -> alert listed under the account -> restock
+   -> one email -> alert shows as notified. The customer may cancel a
+   pending alert.
 4. Review: from a purchased/viewed product -> leave rating + text ->
    pending -> Admin moderates -> published appears on the product page.
    - Failure: second review for the same product rejected (edit the first).
@@ -119,7 +144,8 @@ UI screens & wireframe notes
   Token pages read the token from the URL fragment, clear it at once, load no
   third-party scripts and send no referrer.
 - Store / Account security: change email, change password, "always ask for a
-  code", trusted devices (list and forget), delete account.
+  code", trusted devices (list and forget), signed-in sessions (list, sign
+  out one, sign out all others), delete account.
 - Store / Account: profile + preferences form; address book with default
   toggles; wishlist grid; "my reviews" list with moderation status.
 - Store / Product detail (owned by inventory): review list + "write a

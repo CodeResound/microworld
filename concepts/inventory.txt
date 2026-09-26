@@ -42,6 +42,10 @@ Core entities
   error. Carries a slug for SEO URLs. Depth practically 1–3 levels.
 - Brand: the manufacturer ("Asus", "Logitech"). Own logo image. Orthogonal to
   the category tree: any brand can appear in any category.
+- REVISION 2026-09-26: categories and brands carry landing content for the
+  storefront's filtered listing header: the description they already hold,
+  SEO meta title and description, and (categories) a header image. A brand
+  has its own public detail read by slug.
 - ProductType: the template that says what KIND of thing a product is
   ("Laptop", "Mouse", "Monitor") and therefore which attributes describe it.
   A category maps to a product type (many categories can share one type).
@@ -58,6 +62,13 @@ Core entities
   tags, warranty terms, release year, featured flag, lifecycle status
   (draft / published / archived — archived is soft; nothing hard-deletes a
   product that an order line may reference).
+  - REVISION 2026-09-26 (storefront requests, ROADMAP.md §18): a product also
+    carries an optional video link (https only; the storefront decides how
+    to embed it) and a rating summary (average and count of published
+    reviews). The summary is a copy, never authored here: the customers app
+    owns reviews and writes the summary through this app's service whenever
+    a review is submitted, edited, moderated or deleted. Cards and the
+    detail page read it without asking customers anything.
 - ProductVariant: the SKU-bearing purchasable unit ("MacBook Air M3, 16GB,
   512GB, Midnight"). Owns: SKU (unique, ASCII), the distinguishing attribute
   values (its coordinates on the product's variant axes), price, compare-at
@@ -71,6 +82,8 @@ Core entities
   are the full human-readable sheet.
 - ProductImage: positioned gallery entry with alt text, one flagged primary.
   Owned per-product (optionally per-variant for colour shots).
+  REVISION 2026-09-26: each upload also yields fixed smaller widths for grids
+  and thumbnails. The original is kept and remains the fallback.
 - StockMovement: the append-only ledger — variant, signed quantity, reason
   (goods_received / sale / cancellation_return / correction / damage /
   initial), reference (e.g. order id), actor, note. A variant's stock on hand
@@ -96,9 +109,26 @@ Key user flows
    tree -> facet panel (brand, price range, in-stock, per-type filterable
    attributes with counts) -> sorted, paginated results -> product detail
    (variant picker by axes, gallery, spec sheet, related products).
+   - REVISION 2026-09-26: a department is a listing of its own. Filters add
+     "on sale" (any active variant priced below its compare-at price) and
+     release year. Sorts add rating and popularity, where popularity means
+     page views over the last 30 Nepal-time days (the anonymous view
+     counter); sales figures stay in orders and are not a sort input.
+   - Facets are disjunctive: each group is counted without its own filter,
+     so ticking one brand keeps the other brands visible. A search with no
+     category still gets attribute facets when every result shares one
+     product type. Numeric attributes report their min and max.
+   - Cards show the default variant (its id too, so a card can add to cart),
+     the price range across active variants, and the rating summary.
+     Related products render as full cards.
 4. Search (visitor): search box with typo-tolerant (trigram) matching over
    name/brand/category/tags -> ranked results with the same facets ->
    bounded autocomplete for the box itself.
+   - REVISION 2026-09-26: a plain substring match runs first; only when it
+     finds nothing does a trigram similarity match run, ranked by
+     similarity, so "thinkpda" still finds ThinkPad. Autocomplete returns
+     linkable suggestions (products with image and price, plus matching
+     categories and brands), not bare names.
 5. Sell (system, from orders): order placement asks inventory to consume
    stock atomically (oversell-guarded) -> 'sale' movement rows appear with
    the order as reference; cancellation writes the compensating movement.
@@ -130,6 +160,10 @@ Constraints / Out of scope
 --------------------------
 - Public reads are unauthenticated but throttled; they expose only published
   products and never cost price, supplier notes, or raw stock numbers.
+  REVISION 2026-09-26: "unauthenticated" means a token sent to a public
+  read is ignored, never refused, so a signed-in shopper's browser can call
+  them unchanged. Only published products under active brands and active
+  categories are listed.
 - Money is NPR, DecimalField; prices live on variants only.
 - All names/slugs English + ASCII slugs (§39.1, §39.7); Unicode-normalized on
   write (§39.2); trigram GIN indexes on searchable names (§39.6).
