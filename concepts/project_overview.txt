@@ -118,10 +118,12 @@ Commerce (V2 — named 2026-08-18, none built; each needs its own §25/§26 gate
 and owner review of its concept file before any code):
 
 - notifications — the outbound channel the system has never had: templated
-  email (SMTP first, SMS later), an append-only delivery log, idempotency and
-  retry. Prerequisite for order confirmations, password reset, and every
-  status update below. Introduces the project's first background worker.
-  (concepts/notifications.txt)
+  email over SMTP (SMS later), an append-only delivery log, idempotency and
+  retry. It is the prerequisite for order confirmations, password reset, email
+  verification and email login codes, and every status update below. It
+  introduces the project's first background worker, a database outbox plus a
+  worker command (not Celery). CONCEPT DECIDED 2026-09-26 and being built:
+  see ROADMAP.md §17. (concepts/notifications.txt)
 - payments — customer-facing payment: gateway clients behind an integration
   boundary (eSewa / Khalti / Fonepay / ConnectIPS / card), payment intents,
   webhooks, COD prepayment rules, and EMI plans. (concepts/payments.txt)

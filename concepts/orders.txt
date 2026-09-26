@@ -62,7 +62,9 @@ Key user flows
    screen with order number.
    - Failure branches: variant went out of stock (item flagged, order
      blocked); price changed since carting (surfaced diff, re-confirm);
-     blocked account refused.
+     blocked account refused; email not yet verified (REVISION 2026-09-26:
+     online checkout requires a verified email; the screen offers to resend
+     the verification link. Staff phone and walk-in placement is not gated).
 2. Fulfil (staff): order queue filtered by status -> open order -> confirm
    -> processing -> shipped (with optional courier note) -> delivered.
    Each step: one click, optional note, logged.
@@ -125,8 +127,17 @@ are named here so they are not discovered during implementation:
 - service: return_requested and returned stay as the order-level summary, but
   the per-item detail (which items, why, what inspection found) moves to the
   service app. The order reports the summary; it stops being the whole story.
-- notifications: every transition that matters to a customer emits a message.
-  Today none do, because there is no channel.
+- notifications (REVISION 2026-09-26: decided and being built): the customer
+  gets one email per lifecycle event. The events are:
+  - placed, confirmed, shipped, delivered, cancelled;
+  - return requested, return approved (returned), return rejected (back to
+    delivered);
+  - a receipt for each payment or refund recorded.
+
+  Each email is written to the outbox inside the same transaction as the
+  change, with an idempotency key per order and event, so a message exists
+  exactly when the change committed. Walk-in sales with no customer send
+  nothing. Customer-facing dates show BS alongside Gregorian.
 
 
 Open questions
@@ -137,8 +148,9 @@ Open questions
   that shipped. V2 reopens it: parity requires a delivery *method* (free
   delivery vs store pickup) with a tracking number, which the current flat
   fee cannot express. Zones remain out of scope.
-- Auto-cancel window for unpaid pending orders (drafted: none in V1 —
-  staff-managed). A gateway makes this live: an abandoned payment leaves a
-  pending order holding stock, and something has to release it.
-- Order lookup by order_number — the customer is given MW-2026-000042 and
-  cannot search by it. An oversight rather than a decision.
+- Auto-cancel window for unpaid pending orders. DECIDED 2026-09-26: no
+  auto-cancel for now; staff manage it. Revisit when a gateway lands, since
+  an abandoned payment leaves a pending order holding stock.
+- Order lookup by order_number: staff can now open an order by its number
+  (2026-09-26). The customer "my orders" list gains date filters; a customer
+  lookup by number is still open.

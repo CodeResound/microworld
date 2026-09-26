@@ -28,7 +28,8 @@ Actors / Users
 
 Core entities
 -------------
-- Customer: the public-portal identity — email (unique, verified later),
+- Customer: the public-portal identity — email (unique, and verified before
+  checkout, REVISION 2026-09-26),
   password (Argon2), name, phone, optional gender/date of birth, account
   status (active / blocked), consent flags (newsletter, marketing opt-in),
   preferred communication channel (email / sms / phone). Separate from the
@@ -43,6 +44,15 @@ Core entities
   district, landmark, phone), many per customer, one default shipping and
   one default billing. Orders snapshot the chosen address at placement —
   editing the book never rewrites an order.
+- Security records (REVISION 2026-09-26), all held by this app:
+  - One-time tokens (verification, reset, email change, deletion). Each is
+    stored only as a hash and bound to the target email and to the moment the
+    password last changed.
+  - Login challenges: an emailed 6-digit code bound to one device.
+  - Trusted devices: a device id plus a 90-day secret held in an HttpOnly
+    cookie. The device id alone never counts, because it is an identifier, not
+    a secret.
+  The notifications app sends the email; this app decides who, when, and why.
 - WishlistItem: customer x product, unique pair, with added-at. Product
   archival hides but does not delete the entry.
 - Review: customer x product, one per pair, rating 1–5 (validated) + text,
@@ -60,13 +70,39 @@ Core entities
 
 Key user flows
 --------------
-1. Register & sign in: register (email + password + name) -> login ->
-   customer JWT session -> profile.
-   - Failure branches: duplicate email; weak password (same validators as
-     staff); blocked account refused with a stable code.
+1. Register & sign in: register (email + password + name) -> "check your
+   email" -> verify the address -> login -> customer JWT session -> profile.
+   - REVISION 2026-09-26: registration never reveals whether an address is
+     taken. It always answers "check your email"; the owner of an existing
+     account gets a "you already have an account" email instead. An account
+     left unverified for 7 days is purged, so nobody can squat on an address.
+   - Login from a device not yet trusted, or every login when the customer has
+     switched on "always ask for a code", emails a 6-digit code. The session is
+     issued only after the code, and the lockout counter resets only then.
+     Codes expire in 10 minutes and allow 5 tries per code and 10 per hour per
+     account. Entering one also verifies the email. The customer may choose to
+     trust the device for 90 days.
+   - Failure branches: weak password (same validators as staff); blocked
+     account refused before any code is sent; too many wrong codes feeds the
+     account lockout.
+1a. Recover (REVISION 2026-09-26): forgot password -> enter email -> the same
+   confirmation always -> link (30 min, single use) -> new password. This
+   revokes every session, clears the lockout, verifies the email, invalidates
+   every other outstanding link, code and trusted device, and sends a "password
+   changed" notice.
+1b. Change email: new address + current password -> link to the new address,
+   and a notice with a 7-day "this wasn't me" revert link to the old one. A
+   password reset in between cancels the pending change.
+1c. Delete my account: password -> emailed code -> anonymize. Refused while
+   any order is still open or money is owed or due back. Name, email, phone,
+   addresses, wishlist, activity and devices are erased or scrambled. Orders
+   keep their shipping snapshot for the store's books, and reviews stay as
+   "Former customer".
 2. Manage identity: edit profile -> manage addresses -> set defaults ->
    set communication preferences/consents (every change audited to the
-   activity log).
+   activity log with its IP and the wording version shown). Newsletter emails
+   go only to verified, opted-in customers, and each carries a one-click
+   unsubscribe.
 3. Wishlist: from any product card/detail -> add to wishlist -> wishlist
    screen -> remove, or jump to product.
 4. Review: from a purchased/viewed product -> leave rating + text ->
@@ -78,8 +114,12 @@ Key user flows
 
 UI screens & wireframe notes
 ----------------------------
-- Store / Auth screens: register, login, forgot-password (deferred if email
-  infra is not in V1 — see open questions).
+- Store / Auth screens: register, "check your email", verify, login, email
+  code step (with "trust this device"), forgot-password, reset-password.
+  Token pages read the token from the URL fragment, clear it at once, load no
+  third-party scripts and send no referrer.
+- Store / Account security: change email, change password, "always ask for a
+  code", trusted devices (list and forget), delete account.
 - Store / Account: profile + preferences form; address book with default
   toggles; wishlist grid; "my reviews" list with moderation status.
 - Store / Product detail (owned by inventory): review list + "write a
@@ -96,8 +136,11 @@ Constraints / Out of scope
 --------------------------
 - Customer endpoints enforce object ownership everywhere; another customer's
   record is a 404, not a 403 (no existence probing).
-- OAuth/social login (the legacy `sub` field) deferred; OTP flows deferred
-  until an email/SMS channel exists.
+- OAuth/social login (the legacy `sub` field) deferred. Email OTP is in scope
+  (REVISION 2026-09-26); SMS OTP is not.
+- Refresh credentials travel in a Secure, HttpOnly, SameSite=Lax cookie in
+  staging and production. Refresh and logout also check the request's Origin
+  against the allowed list.
 - No customer support ticketing, no segments/campaigns in V1 — the activity
   data accumulates so those can be built without backfilling.
 - Consent fields are write-once-per-change audited facts (who changed what,
@@ -107,11 +150,9 @@ Constraints / Out of scope
 Open questions
 --------------
 - Email verification & password reset need an outbound email channel. ANSWERED
-  2026-08-18: deferred out of V1 as drafted, and now owned by the new
-  notifications app (concepts/notifications.txt) rather than by this one. This
-  app keeps the consent fields and the preferred_channel; it does not send.
-  What remains open is whether an unverified account may place an order —
-  today it implicitly can, since verification does not exist.
+  2026-08-18: owned by the notifications app (concepts/notifications.txt).
+  ANSWERED 2026-09-26: built now. An unverified account may browse, fill a
+  cart and keep a wishlist, but must verify its email before checkout.
 - ActivityEvent retention (e.g. 12 months rolling?) and whether anonymous
   (pre-login) browsing is tracked at all (drafted: not tracked in V1 —
   logged-in activity only, no cookies/fingerprinting).
