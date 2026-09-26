@@ -190,9 +190,10 @@ if _NUM_PROXIES:
     AXES_IPWARE_PROXY_COUNT = _NUM_PROXIES
     AXES_IPWARE_META_PRECEDENCE_ORDER = ("HTTP_X_FORWARDED_FOR", "REMOTE_ADDR")
 
-# django-otp: TOTP MFA. The issuer label shown in authenticator apps. No
-# OTPMiddleware is installed — the authenticate login service verifies TOTP codes
-# directly and binds MFA state to the session it issues.
+# django-otp: TOTP MFA. The issuer label shown in authenticator apps. The API does
+# not rely on OTPMiddleware: the authenticate login service verifies TOTP codes
+# directly and binds MFA state to the session it issues. OTPMiddleware (see
+# MIDDLEWARE) exists only for the OTP-gated Django admin.
 OTP_TOTP_ISSUER = config("OTP_TOTP_ISSUER", default="Microworld")
 
 LANGUAGE_CODE = "en-us"

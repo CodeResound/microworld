@@ -1,7 +1,7 @@
 # Data Contract — Orders
 
 **Owner app:** `orders`
-**Version:** 1.0.0
+**Version:** 1.0.1
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** Owns the order lifecycle: the pre-order cart (`Cart`, `CartItem`), the order of record (`Order`, `OrderItem` — snapshots of price and address at placement), the enforced status machine with its append-only customer-visible log (`OrderStatusLog`), staff-entered payment facts (`PaymentRecord` — **no gateway, no accounting**), and the per-year order-number counter (`OrderCounter`, internal). It does NOT own products or stock (`inventory` — stock moves only through inventory's `consume_stock_for_sale`/`restore_stock` services), customer identity or addresses (`customers` — orders snapshot addresses, never reference them), or payment processing (out of scope by design; project overview Non-goals).
@@ -13,6 +13,7 @@
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial contract for the orders rebuild (concepts/orders.txt) |
+| 1.0.1 | 2026-09-26 | AI (Claude Opus 5.5) | Status machine: added the staff-only `return_requested → delivered` (return rejected) edge that `constants.STATUS_MACHINE` has always allowed |
 
 ---
 
@@ -112,7 +113,7 @@ Deviations from the legacy `orders` models (`LEGACY_ANALYSIS.md` §6), all delib
 - `processing` → `shipped` (staff) | `cancelled` (staff only)
 - `shipped` → `delivered` (staff; sets `delivered_at`)
 - `delivered` → `return_requested` (customer or staff)
-- `return_requested` → `returned` (staff)
+- `return_requested` → `returned` (staff) | `delivered` (staff — the return request is rejected; `delivered_at` unchanged)
 
 **Stock:** consumed at placement through `inventory.services.consume_stock_for_sale` (one ledger row per line, order number as reference; oversell aborts the whole placement); restored through `restore_stock` on `cancelled` and `returned`.
 

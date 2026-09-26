@@ -1,7 +1,7 @@
 # Integration — Microworld Backend
 
 **Owner app:** `core`
-**Version:** 1.6.0
+**Version:** 1.6.1
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** The entry point for anyone — human or AI — integrating a client against this backend from outside the repository. Read this file first, then the per-app `INTEGRATION.md` for each app you consume.
@@ -14,6 +14,7 @@
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial project-level integration entry point for the Microworld remake: platform infrastructure ported (core + policy engine) with `authenticate` and `audit`; inventory reset to those three apps. The commerce apps (`inventory`, `customers`, `orders`, `company`) are rebuilt in subsequent sessions and join this inventory as they ship |
 | 1.1.0 | 2026-08-18 | AI (Claude Fable 5) | Added `inventory` (`/api/v1/inventory/`) to the app inventory and dependency graph — the first commerce app, and **the first app with a public (unauthenticated) surface**: the storefront endpoints under `/api/v1/inventory/public/` plus two media-streaming routes. §10's "no public API surface" gap is corrected accordingly |
+| 1.6.1 | 2026-09-26 | AI (Claude Opus 5.5) | Refresh credential: stated the real cookie attributes and the same-site requirement for browser frontends; details in `authenticate/docs/INTEGRATION.md` §3 |
 | 1.6.0 | 2026-08-18 | AI (Claude Fable 5) | Added `company` (`/api/v1/company/`) — the last commerce app; the remake's app inventory is complete. The "Planned" block is retired |
 | 1.5.0 | 2026-08-18 | AI (Claude Fable 5) | Added `orders` (`/api/v1/orders/`) to the inventory and dependency graph — the first app that **writes another app's ledger** (stock, exclusively through inventory's `consume_stock_for_sale`/`restore_stock` services) and the completion of the commerce loop: cart → checkout → enforced status machine → payment facts |
 | 1.4.0 | 2026-08-18 | AI (Claude Fable 5) | §19.5 consumer-review fixes (customers contract review): the stale "Read first" box claimed customer accounts do not exist while §6/§7 shipped them — replaced with the two-issuer rule; `AUTHENTICATION_FAILED` added to the global code list (it was emitted project-wide but listed nowhere); message-strings-not-contractual stated; the lockout 429's missing `Retry-After` documented |
@@ -152,8 +153,10 @@ change revoke access immediately regardless of token lifetime.
 
 - Access token lifetime: 15 minutes (24 hours in development).
 - Refresh credential: opaque, server-stored, rotated on use, with reuse detection (7-day absolute /
-  12-hour idle lifetime). In production it is a `Secure; HttpOnly; SameSite` cookie; in development it
-  is returned in the login/refresh response body.
+  12-hour idle lifetime). In staging and production it is a host-only `Secure; HttpOnly; SameSite=Lax`
+  cookie on `/api/v1/auth/`, so a browser frontend must be same-site with the API (e.g. `admin.` and
+  `api.` of one domain) and send requests with credentials included. In development it is returned in the
+  login/refresh response body. See `authenticate/docs/INTEGRATION.md` §3.
 
 **Getting a token today.** Create the initial superadmin with
 `python backend/manage.py bootstrap_superadmin --username <name>`, then `POST /api/v1/auth/login/`.
