@@ -25,7 +25,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 1. **Store / About & Contact** — the page (and every page's header/footer shell) loads the profile →
    `GET /api/v1/company/public/profile/` (`company.profile.read_public`)
    - **Requires state:** none — no auth (a sent token is ignored). The full shape comes back from the first request: `name` "Microworld" and every other field empty or `null` until an Admin fills them in.
-   - **Side effects:** none. Render everything from this one response: profile fields, the map embed from `latitude`/`longitude`, the hours table, and the "open now" badge from `is_open_now` (`null` → hours not set, hide the badge — never recompute client-side).
+   - **Side effects:** none. Render everything from this one response: profile fields, the "Visit store" link from `map_url` (else the map embed from `latitude`/`longitude`), a WhatsApp button from `whatsapp_number` (`https://wa.me/<digits>`; hidden when empty), the footer's PAN and VAT status (`pan_number`, `vat_registered`), the hours table, and the "open now" badge from `is_open_now` (`null` → hours not set, hide the badge — never recompute client-side).
    - *Failure — `RATE_LIMIT_EXCEEDED`:* back off per `Retry-After`; serve the cached shell.
 2. **Store / About & Contact** — render the logos/hero the `media` map referenced (theme picks `logo_light` vs `logo_dark`) →
    `GET /api/v1/company/media/<field>/` (`company.profile.media`)

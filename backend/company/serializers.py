@@ -11,7 +11,7 @@ from inventory.constants import IMAGE_MAX_BYTES, LOGO_MAX_BYTES
 from inventory.validators import validate_image_upload
 from rest_framework import serializers
 
-from company.constants import MEDIA_FIELDS
+from company.constants import MEDIA_FIELDS, WHATSAPP_NUMBER_PATTERN
 from company.models import BusinessHour, Company
 
 
@@ -60,17 +60,23 @@ class CompanyPublicSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Company
+        # pan_number and vat_registered are public by the owner's decision
+        # (2026-09-26, ROADMAP.md §18.1): Nepali storefronts show them.
         fields = [
             "name",
             "tagline",
             "description",
+            "pan_number",
+            "vat_registered",
             "contact_email",
             "support_email",
             "phone_primary",
             "phone_secondary",
+            "whatsapp_number",
             "address",
             "latitude",
             "longitude",
+            "map_url",
             "facebook_url",
             "instagram_url",
             "tiktok_url",
@@ -94,13 +100,16 @@ class CompanyAdminSerializer(serializers.ModelSerializer):
             "tagline",
             "description",
             "pan_number",
+            "vat_registered",
             "contact_email",
             "support_email",
             "phone_primary",
             "phone_secondary",
+            "whatsapp_number",
             "address",
             "latitude",
             "longitude",
+            "map_url",
             "logo_light",
             "logo_dark",
             "hero_image",
@@ -120,6 +129,18 @@ class CompanyAdminSerializer(serializers.ModelSerializer):
 
     def get_media(self, obj: Company) -> dict[str, str | None]:
         return _media_urls(obj)
+
+    def validate_whatsapp_number(self, value: str) -> str:
+        """Empty, or the international (E.164) form a wa.me link needs: +, then 8–15 digits."""
+        cleaned = value.replace(" ", "").replace("-", "")
+        if cleaned and not WHATSAPP_NUMBER_PATTERN.fullmatch(cleaned):
+            raise serializers.ValidationError("Use the international form, e.g. +9779801234567.")
+        return cleaned
+
+    def validate_map_url(self, value: str) -> str:
+        if value and not value.lower().startswith("https://"):
+            raise serializers.ValidationError("Must be an https:// link.")
+        return value
 
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
         for field in ("name", "tagline", "description", "address", "traffic_note"):

@@ -41,7 +41,8 @@ class CompanyTests(APITestCase):
         data = response.data["data"]
         self.assertIn("hours", data)
         self.assertIsNone(data["is_open_now"])  # no hours set yet
-        self.assertNotIn("pan_number", data)
+        # Public since 2026-09-26 by the owner's decision (ROADMAP.md §18.1), empty until set.
+        self.assertEqual((data["pan_number"], data["vat_registered"]), ("", False))
 
     def test_public_profile_has_its_full_shape_before_the_first_save(self) -> None:
         response = self.client.get(reverse("v1:company:public-profile"))
@@ -129,6 +130,53 @@ class CompanyTests(APITestCase):
 
         self.client_s.patch(reverse("v1:company:admin-profile"), {"name": "Microworld"})
         self.assertIn("company_updated", set(AuditEvent.objects.values_list("action", flat=True)))
+
+
+class StorefrontContactFieldTests(APITestCase):
+    """WhatsApp number, map link, VAT flag and the public PAN (ROADMAP.md §18 Phase 7)."""
+
+    def setUp(self) -> None:
+        self.admin = make_user("adm-contact", AuthorityType.ADMIN)
+        self.client_s = self.client_class()
+        self.client_s.credentials(HTTP_AUTHORIZATION=f"Bearer {token_for(self.admin)}")
+        self.url = reverse("v1:company:admin-profile")
+
+    def test_the_new_fields_are_saved_and_public(self) -> None:
+        response = self.client_s.patch(
+            self.url,
+            {
+                "whatsapp_number": "+977 980-1234567",
+                "map_url": "https://maps.app.goo.gl/abc123",
+                "pan_number": "601234567",
+                "vat_registered": True,
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        self.assertEqual(response.data["data"]["whatsapp_number"], "+9779801234567")  # spaces and dashes dropped
+        public = self.client.get(reverse("v1:company:public-profile")).data["data"]
+        self.assertEqual(
+            (public["whatsapp_number"], public["map_url"], public["pan_number"], public["vat_registered"]),
+            ("+9779801234567", "https://maps.app.goo.gl/abc123", "601234567", True),
+        )
+
+    def test_a_local_or_malformed_whatsapp_number_is_refused(self) -> None:
+        for bad in ("9801234567", "+0123456789", "+97798abc", "+1234"):
+            with self.subTest(number=bad):
+                response = self.client_s.patch(self.url, {"whatsapp_number": bad}, format="json")
+                self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+                self.assertIn("whatsapp_number", response.data["error"]["details"])
+
+    def test_the_map_link_must_be_https(self) -> None:
+        response = self.client_s.patch(self.url, {"map_url": "http://maps.example.com/x"}, format="json")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("map_url", response.data["error"]["details"])
+
+    def test_the_empty_profile_carries_the_new_fields(self) -> None:
+        data = self.client.get(reverse("v1:company:public-profile")).data["data"]
+        self.assertEqual(
+            (data["whatsapp_number"], data["map_url"], data["pan_number"], data["vat_registered"]), ("", "", "", False)
+        )
 
 
 class CompanyAdminHoursTests(APITestCase):

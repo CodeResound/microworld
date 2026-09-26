@@ -17,6 +17,11 @@ tag (§41.2).
 
 ### Added
 
+- The store profile carries `whatsapp_number` (international form),
+  `map_url` (https) and `vat_registered`, and the public profile now shows
+  `pan_number` and `vat_registered` (owner decision; ROADMAP §18 Phase 7,
+  storefront 7.1, 7.3, 7.4). Migration `company.0002`.
+
 - Landing content, video and image widths (ROADMAP §18 Phase 7, storefront
   2.12–2.14): categories take an `image` (streamed at
   `GET /api/v1/inventory/categories/<id>/image/`) and `meta_title` /
