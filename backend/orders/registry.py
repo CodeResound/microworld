@@ -25,6 +25,11 @@ def _entry(
     risk_level: str,
     category: dict[str, str],
     requires: str | None = None,
+    change_summary: str = "Initial registration (orders rebuild).",
+    change_reason: str = (
+        "First registration of the rebuilt orders app per concepts/orders.txt; "
+        "no prior consumers, no compatibility impact (§22)."
+    ),
 ) -> dict[str, Any]:
     entry: dict[str, Any] = {
         "app_key": "orders",
@@ -42,11 +47,8 @@ def _entry(
         "risk_level": risk_level,
         "version": "1.0.0",
         "is_internal": False,
-        "change_summary": "Initial registration (orders rebuild).",
-        "change_reason": (
-            "First registration of the rebuilt orders app per concepts/orders.txt; "
-            "no prior consumers, no compatibility impact (§22)."
-        ),
+        "change_summary": change_summary,
+        "change_reason": change_reason,
         **category,
     }
     if requires:
@@ -248,6 +250,46 @@ POLICY_ENDPOINTS: list[dict[str, Any]] = [
         risk_level="medium",
         category=_FULFILMENT,
         requires="orders.order.list",
+    ),
+    _entry(
+        model_key="order",
+        model_display_name="Order",
+        endpoint_key="admin-by-number",
+        action="read_by_number",
+        operation_type="read",
+        display_name="Order Detail by Number (Admin)",
+        description="The admin order detail addressed by its order number (e.g. MW-2026-000042), case-insensitive.",
+        http_method="GET",
+        route_pattern="/api/v1/orders/admin/by-number/<order_number>/",
+        view="OrderAdminByNumberView",
+        risk_level="medium",
+        category=_FULFILMENT,
+        requires="orders.order.list",
+        change_summary="Initial registration of the order-number lookup.",
+        change_reason=(
+            "Admin-portal request 4.1 (ROADMAP.md §16): every link in the portal carries the order number, "
+            "and opening one cost a search plus an exact match. Additive."
+        ),
+    ),
+    _entry(
+        model_key="order",
+        model_display_name="Order",
+        endpoint_key="admin-staff-note",
+        action="set_staff_note",
+        operation_type="update",
+        display_name="Set Staff Note",
+        description="Overwrites the order's internal staff note at any status; audited with old and new text.",
+        http_method="PATCH",
+        route_pattern="/api/v1/orders/admin/<pk>/staff-note/",
+        view="OrderStaffNoteView",
+        risk_level="low",
+        category=_FULFILMENT,
+        requires="orders.order.read",
+        change_summary="Initial registration of the staff-note write.",
+        change_reason=(
+            "Admin-portal request 4.3 (ROADMAP.md §16): only Django admin could write staff_note. A separate "
+            "endpoint keeps it out of orders.order.set_fee. Additive."
+        ),
     ),
     _entry(
         model_key="order",

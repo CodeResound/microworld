@@ -107,9 +107,22 @@ class CheckoutSerializer(serializers.Serializer):
 
 
 class OrderItemSerializer(serializers.ModelSerializer):
+    # A variant never moves to another product, so the line's product is stable.
+    product = serializers.UUIDField(source="variant.product_id", read_only=True)
+
     class Meta:
         model = OrderItem
-        fields = ["id", "variant", "product_name", "variant_suffix", "sku", "unit_price", "quantity", "line_total"]
+        fields = [
+            "id",
+            "variant",
+            "product",
+            "product_name",
+            "variant_suffix",
+            "sku",
+            "unit_price",
+            "quantity",
+            "line_total",
+        ]
         read_only_fields = fields
 
 
@@ -204,22 +217,43 @@ class PaymentRecordSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = PaymentRecord
-        fields = ["id", "amount", "method", "reference", "recorded_by_username", "created_at"]
+        fields = ["id", "amount", "method", "reference", "reverses", "note", "recorded_by_username", "created_at"]
         read_only_fields = fields
 
 
 class OrderAdminRowSerializer(OrderRowSerializer):
-    customer_email = serializers.CharField(source="customer.email", read_only=True)
-    customer_name = serializers.CharField(source="customer.name", read_only=True)
+    """Queue row. ``amount_paid``/``balance_due`` come from ``selectors.list_orders_admin``.
+
+    The ``customer*`` fields are null on a walk-in order with no customer.
+    """
+
+    customer_email = serializers.CharField(source="customer.email", read_only=True, default=None)
+    customer_name = serializers.CharField(source="customer.name", read_only=True, default=None)
+    amount_paid = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    balance_due = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    delivered_at_bs = serializers.SerializerMethodField()
 
     class Meta(OrderRowSerializer.Meta):
-        fields = OrderRowSerializer.Meta.fields + ["customer", "customer_email", "customer_name", "channel"]
+        fields = OrderRowSerializer.Meta.fields + [
+            "customer",
+            "customer_email",
+            "customer_name",
+            "channel",
+            "amount_paid",
+            "balance_due",
+            "delivered_at",
+            "delivered_at_bs",
+        ]
         read_only_fields = fields
+
+    def get_delivered_at_bs(self, obj: Order) -> dict[str, Any] | None:
+        return _bs(obj.delivered_at)
 
 
 class OrderAdminDetailSerializer(OrderDetailSerializer):
-    customer_email = serializers.CharField(source="customer.email", read_only=True)
-    customer_name = serializers.CharField(source="customer.name", read_only=True)
+    customer_email = serializers.CharField(source="customer.email", read_only=True, default=None)
+    customer_name = serializers.CharField(source="customer.name", read_only=True, default=None)
+    customer_phone = serializers.CharField(source="customer.phone", read_only=True, default=None)
     payments = PaymentRecordSerializer(many=True, read_only=True)
     placed_by_username = serializers.CharField(source="placed_by.username", read_only=True, default=None)
 
@@ -228,6 +262,7 @@ class OrderAdminDetailSerializer(OrderDetailSerializer):
             "customer",
             "customer_email",
             "customer_name",
+            "customer_phone",
             "staff_note",
             "placed_by_username",
             "payments",
@@ -255,8 +290,20 @@ class PaymentCreateSerializer(serializers.Serializer):
     amount = serializers.DecimalField(max_digits=12, decimal_places=2)
     method = serializers.ChoiceField(choices=PaymentMethod.choices)
     reference = serializers.CharField(max_length=100, required=False, allow_blank=True, default="")
+    reverses = serializers.UUIDField(required=False, allow_null=True, default=None)
+    note = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
 
     def validate_reference(self, value: str) -> str:
+        return _normalize(value) if value else value
+
+    def validate_note(self, value: str) -> str:
+        return _normalize(value) if value else value
+
+
+class StaffNoteSerializer(serializers.Serializer):
+    staff_note = serializers.CharField(max_length=500, allow_blank=True, trim_whitespace=True)
+
+    def validate_staff_note(self, value: str) -> str:
         return _normalize(value) if value else value
 
 
@@ -284,7 +331,8 @@ class PlaceItemSerializer(serializers.Serializer):
 
 
 class AdminPlaceSerializer(serializers.Serializer):
-    customer = serializers.UUIDField()
+    # Optional only for a walk-in counter sale (checked in validate()).
+    customer = serializers.UUIDField(required=False, allow_null=True, default=None)
     channel = serializers.ChoiceField(choices=[(OrderChannel.PHONE, "Phone"), (OrderChannel.WALK_IN, "Walk-in")])
     items = PlaceItemSerializer(many=True, allow_empty=False)
     shipping_address = AddressPayloadSerializer()
@@ -292,3 +340,8 @@ class AdminPlaceSerializer(serializers.Serializer):
 
     def validate_customer_note(self, value: str) -> str:
         return _normalize(value) if value else value
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        if attrs.get("customer") is None and attrs.get("channel") != OrderChannel.WALK_IN:
+            raise serializers.ValidationError({"customer": ["Required unless the channel is walk_in."]})
+        return attrs

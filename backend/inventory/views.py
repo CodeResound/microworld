@@ -10,12 +10,12 @@ onto the standard error envelope here.
 from __future__ import annotations
 
 import uuid
-from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from core.pagination import StandardPagination
 from core.permissions import require_superadmin
+from core.querying import parse_date_window
 from core.responses import error_response, success_response
 from django.db.models import QuerySet
 from django.http import FileResponse
@@ -113,21 +113,6 @@ def _parse_bool(raw: str | None) -> bool | None:
     if lowered in ("false", "0"):
         return False
     raise ValueError(raw)
-
-
-def _parse_date_range(params: Any, errors: dict[str, list[str]]) -> tuple[date | None, date | None]:
-    """``date_from``/``date_to`` as ISO dates (inclusive NPT days); problems go into ``errors``."""
-    bounds: dict[str, date | None] = {"date_from": None, "date_to": None}
-    for key in bounds:
-        raw = params.get(key)
-        if raw:
-            try:
-                bounds[key] = date.fromisoformat(raw)
-            except ValueError:
-                errors[key] = ["Must be a date in YYYY-MM-DD form."]
-    if bounds["date_from"] and bounds["date_to"] and bounds["date_to"] < bounds["date_from"]:
-        errors["date_to"] = ["Must not be earlier than date_from."]
-    return bounds["date_from"], bounds["date_to"]
 
 
 # ---------------------------------------------------------------------------
@@ -625,10 +610,11 @@ class StockMovementView(APIView):
         reason = request.query_params.get("reason") or None
         if reason and reason not in StockMovementReason.values:
             errors["reason"] = [f"Must be one of: {', '.join(StockMovementReason.values)}."]
-        date_from, date_to = _parse_date_range(request.query_params, errors)
+        window, window_errors = parse_date_window(request.query_params, allow_fiscal_year=False)
+        errors.update(window_errors)
         if errors:
             return error_response("VALIDATION_ERROR", "Invalid input.", details=errors)
-        rows = selectors.list_stock_movements(variant, reason=reason, date_from=date_from, date_to=date_to)
+        rows = selectors.list_stock_movements(variant, reason=reason, **window)
         paginator = StandardPagination()
         page = paginator.paginate_queryset(rows, request)
         return paginator.get_paginated_response(StockMovementReadSerializer(page, many=True).data)

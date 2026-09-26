@@ -1,7 +1,7 @@
 # Integration — Orders
 
 **Owner app:** `orders`
-**Version:** 1.1.1
+**Version:** 1.2.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -14,6 +14,15 @@
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial integration contract — 15 endpoints: customer cart/checkout/tracking with cancel and return, staff fulfilment queue, status-machine transitions, delivery fee, staff placement, payment facts |
 | 1.0.1 | 2026-08-18 | AI (Claude Fable 5) | §19.5 review fixes: `closed_at`/`closed_at_bs` added to the detail shapes (was written but unreadable); the return-rejection edge `return_requested → delivered` (staff) added to the machine; `amount_paid` example corrected to two places; `details` payloads declared field→list-of-strings throughout; staff `actor_label` = username; `payments` oldest-first; `actor_type: system` reserved (no producer yet) |
 | 1.1.0 | 2026-08-18 | AI (Claude Opus 5) | Checkout §7: duplicate submissions can no longer create two orders (cart row lock) — the loser returns `ORDERS_CART_EMPTY`, which clients must treat as "probably succeeded"; checkout rate limited at 20/minute |
+| 1.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | Admin order console (admin-portal requests 2.7, 4.1–4.3, 4.6, 4.8, 4.10–4.12), all additive:
+- `GET admin/by-number/<order_number>/`
+- `PATCH admin/<id>/staff-note/`
+- queue filters `?variant=`/`?product=`/`?date_from=`/`?date_to=`/`?fiscal_year=`
+- `amount_paid`/`balance_due`/`delivered_at(_bs)` on OrderAdminRow; `customer_phone` on OrderAdminDetail; `product` on OrderItem
+- walk-in placement without a customer (the `customer*` fields become nullable)
+- linked payment reversals (`reverses`, `note`)
+
+§2 records the `inventory.selectors.get_variant_by_id` coupling |
 | 1.1.1 | 2026-09-26 | AI (Claude Opus 5.5) | `closed_at`/`closed_at_bs` actually listed in the §4 OrderDetail shape, §3 Times and the worked example — 1.0.1 recorded the change but the field list never received it (served since 1.0.0) |
 
 ---
@@ -30,8 +39,8 @@
 | Depends on | Kind | Why | What breaks without it |
 |------------|------|-----|------------------------|
 | `core` | framework | Response envelope, pagination (the two paginated lists), global exception handler, project default throttles, Unicode normalization of user-entered text, BS calendar rendering for the `_bs` date twins | Responses lose the `{ success, message, data, meta }` shape; pagination meta and the 401/403/404/429 codes disappear; BS date twins cannot be derived |
-| `customers` | framework + service call + FK + selector reuse | `CustomerJWTAuthentication` authenticates the whole customer surface and supplies the customer identity; `Order.customer` (PROTECT) and `Cart.customer` (OneToOne, CASCADE) anchor every cart and order to a customer; checkout resolves the shipping address through the customers module's ownership-scoped address selector (the address book is the checkout picker); every placement logs an `order_placed` activity event into the customer's timeline through the customers activity service | No customer can authenticate, so the cart/checkout/tracking surface is unreachable; orders have no owner; checkout has no address source; placements vanish from the customer's behavioural timeline |
-| `inventory` | service call + FK | Stock moves **only** through the inventory module's `consume_stock_for_sale` / `restore_stock` services — the orders module never writes stock itself; one inventory ledger row per order line, referenced by the order number. `OrderItem.variant` (PROTECT — order history outlives the catalogue) and `CartItem.variant` (CASCADE — cart rows are disposable) reference inventory variants; cart rows serialize live inventory price/availability | Placement cannot reserve stock and cancellations/returns cannot restore it (placement fails outright — the calls are synchronous inside the transaction); carts and order lines have nothing to reference |
+| `customers` | framework + service call + FK + selector reuse | `CustomerJWTAuthentication` authenticates the whole customer surface and supplies the customer identity; `Order.customer` (PROTECT; null only for a walk-in sale with no customer record) and `Cart.customer` (OneToOne, CASCADE) anchor every cart and order to a customer; checkout resolves the shipping address through the customers module's ownership-scoped address selector (the address book is the checkout picker); every placement logs an `order_placed` activity event into the customer's timeline through the customers activity service | No customer can authenticate, so the cart/checkout/tracking surface is unreachable; orders have no owner; checkout has no address source; placements vanish from the customer's behavioural timeline |
+| `inventory` | service call + FK + selector reuse | Stock moves **only** through the inventory module's `consume_stock_for_sale` / `restore_stock` services. Staff placement resolves each line's variant through `inventory.selectors.get_variant_by_id` — the orders module never writes stock itself; one inventory ledger row per order line, referenced by the order number. `OrderItem.variant` (PROTECT — order history outlives the catalogue) and `CartItem.variant` (CASCADE — cart rows are disposable) reference inventory variants; cart rows serialize live inventory price/availability | Placement cannot reserve stock and cancellations/returns cannot restore it (placement fails outright — the calls are synchronous inside the transaction); carts and order lines have nothing to reference |
 | `authenticate` | framework + FK | Supplies the staff request user for the fulfilment gate (`is_authenticated` + `is_staff`); FK targets `Order.placed_by` and `PaymentRecord.recorded_by` (SET_NULL) attribute staff placements and payment facts | Every `admin/…` endpoint returns 401/403 for everyone; staff placements and payment facts lose their author attribution |
 | `audit` | service call | Staff-side mutations — placement for a customer, every transition, fee changes, payment facts — emit one central audit event through the audit module's `record_event` service | Those staff mutations fail (the emit is synchronous inside the write path); fulfilment actions lose their accountability trail |
 
@@ -56,12 +65,21 @@
 - **Write statuses:** creates (cart add, checkout, staff placement, payment fact) return **201**; updates/actions (quantity, cancel, return, fee, transition) return **200**; the delete returns **200** with a confirmation `message` (never 204). Cancel, return, fee, and transition responses carry the **full refreshed order detail** — re-render from the response, no follow-up GET needed.
 - **Pagination:** exactly two endpoints paginate — "my orders" and the staff queue: `?page=` / `?page_size=` (default 20, max 100); paginated `data` is a **bare array** with `meta` carrying `count`, `page`, `page_size`, `next`, `previous`. Every other response is a single object (the cart is one object wrapping its items).
 - **Throttling:** project defaults only (100/hour anonymous — effectively unused here, 1000/hour authenticated). A trip returns `RATE_LIMIT_EXCEEDED` (429) with `Retry-After`.
-- **IDs:** UUID strings. The `order_number` (`MW-<year>-<six digits>`, e.g. `MW-2026-000042`) is a human-facing handle for display and search — endpoints are addressed by UUID, never by order number.
+- **IDs:** UUID strings. The `order_number` (`MW-<year>-<six digits>`, e.g. `MW-2026-000042`) is the human-facing handle. Endpoints are addressed by UUID, except the one staff lookup `admin/by-number/<order_number>/`, which resolves a number to the same detail.
 - **Times:** ISO 8601 UTC. User-facing dates additionally carry a Bikram Sambat twin object `{ year, month, day, month_name, display }` (English month names): `placed_at_bs`, `delivered_at_bs`, `closed_at_bs`, and `created_at_bs` on each timeline entry. A `_bs` twin is `null` whenever its Gregorian source is null.
 - **Amounts:** decimal strings with 2 places (`"250000.00"`), NPR throughout (no currency field). Displayed prices are **VAT-inclusive**; `vat_amount` is the extracted 13/113 share of `subtotal` — an informational invoice line, not tax accounting. `grand_total = subtotal + delivery_fee`.
 - **List/search/filter/order params:**
   - My orders: `?page=`/`?page_size=` only. Newest first, fixed.
-  - Staff queue: `?status=` (any `Order.status` value — the queue tabs), `?payment_status=` (any `Order.payment_status` value) — invalid values are a `VALIDATION_ERROR`; `?q=` (case-insensitive substring over order number, customer email, customer name — typo-tolerant on name); `?page=`/`?page_size=`. Newest first, fixed.
+  - Staff queue (newest first, fixed; all filters combine):
+    - `?status=`: any `Order.status` value (the queue tabs).
+    - `?payment_status=`: any `Order.payment_status` value.
+    - `?q=`: case-insensitive substring over order number, customer email or customer name.
+    - `?variant=<uuid>`: orders with a line of that variant.
+    - `?product=<uuid>`: orders with a line of any variant of that product. An order appears once however many lines match.
+    - `?date_from=`/`?date_to=`: `YYYY-MM-DD`, inclusive, Nepal-time days on the placement time.
+    - `?fiscal_year=`: `YYYY/YY`, e.g. `2082/83`, the whole Nepali fiscal year.
+    - `?page=`/`?page_size=`.
+    - Any invalid value is a `VALIDATION_ERROR` with per-field `details`.
 
 ## 4. Models
 
@@ -71,8 +89,8 @@
 **Cart** — `{ items:[CartItem], total }`
 - `total` is the live sum over **all** lines, including currently unavailable ones — checkout is where unavailable lines actually block.
 
-**OrderItem** — `{ id, variant, product_name, variant_suffix, sku, unit_price, quantity, line_total }`
-- A frozen snapshot at placement — catalogue edits never touch it. `variant` still links to the live inventory variant.
+**OrderItem** — `{ id, variant, product, product_name, variant_suffix, sku, unit_price, quantity, line_total }`
+- A frozen snapshot at placement — catalogue edits never touch it. `variant` still links to the live inventory variant. `product` is that variant's product UUID, for linking a line to its product page. It appears on both the customer and staff views.
 
 **TimelineEntry** — `{ from_status, to_status, actor_type:[enum], actor_label, note, created_at, created_at_bs?:json }`
 - The customer-visible tracking timeline, oldest first. The opening (placement) row has an empty `from_status`. `note` carries transition reasons (customer-visible). A delivery-fee change appears as a row whose `from_status` equals `to_status`.
@@ -82,25 +100,33 @@
 **OrderDetail** — OrderRow plus `{ channel:[enum], shipping_address:json, billing_address?:json, subtotal, vat_amount, delivery_fee, customer_note, delivered_at?, delivered_at_bs?:json, closed_at?, closed_at_bs?:json, items:[OrderItem], timeline:[TimelineEntry], amount_paid }`
 - The customer's view. `shipping_address` is the placement-time snapshot `{ label, recipient_name, phone, street, city, district, landmark }`; `billing_address` null means "same as shipping". `amount_paid` is the net sum of payment facts (a decimal string) — individual payment records, `staff_note`, and the placing staff member are **never** exposed to customers.
 
-**OrderAdminRow** — OrderRow plus `{ customer, customer_email, customer_name, channel:[enum] }`
+**OrderAdminRow** — OrderRow plus `{ customer?, customer_email?, customer_name?, channel:[enum], amount_paid, balance_due, delivered_at?, delivered_at_bs?:json }`
+- `customer`, `customer_email` and `customer_name` are null only on a walk-in sale placed without a customer.
+- `amount_paid` is the net of all payment facts, with refunds subtracted. `balance_due` = `grand_total − amount_paid`. It is negative when overpaid, and it stays as computed on cancelled or returned orders: read `status` before treating it as money owed.
+- `delivered_at` is set when the order was delivered, so ageing can count from delivery.
 
-**OrderAdminDetail** — OrderDetail plus `{ customer, customer_email, customer_name, staff_note, placed_by_username?, payments:[PaymentRecord] }`
+**OrderAdminDetail** — OrderDetail plus `{ customer?, customer_email?, customer_name?, customer_phone?, staff_note, placed_by_username?, payments:[PaymentRecord] }`
 - `placed_by_username` is null for online (customer-placed) orders.
+- `customer_phone` is the customer account's phone, which may be empty. It can differ from `shipping_address.phone`, the recipient's. All `customer*` fields are null on a walk-in sale without a customer.
 
-**PaymentRecord** — `{ id, amount, method:[enum], reference, recorded_by_username?, created_at }`
+**PaymentRecord** — `{ id, amount, method:[enum], reference, reverses?, note, recorded_by_username?, created_at }`
 - Append-only facts; a **negative** `amount` is a refund. Corrections are compensating records, never edits.
+- `reverses` is the id of the positive payment this negative record undoes, or null for an unlinked refund or correction. `note` is free text (≤ 500).
 
 **CheckoutRequest (input only)** — send `{ address, customer_note?, expected_total? }`
 - `address` is an id from the caller's own address book (customers module). `expected_total` is the cart total the client last displayed — if live prices drifted, checkout refuses with the current total so the shopper re-confirms; omit it to skip the guard.
 
-**PlaceRequest (input only, staff)** — send `{ customer, channel, items:[{ variant, quantity }], shipping_address:AddressPayload, customer_note? }`
-- `channel` must be `phone` or `walk_in`. `AddressPayload` is the inline snapshot shape `{ recipient_name, phone, street, city, district, label?, landmark? }` — staff type what the caller dictates; the customer's saved address book is not consulted.
+**PlaceRequest (input only, staff)** — send `{ customer?, channel, items:[{ variant, quantity }], shipping_address:AddressPayload, customer_note? }`
+- `channel` must be `phone` or `walk_in`. `customer` may be omitted or null **only** when `channel` is `walk_in` (a counter sale with no customer record). `AddressPayload` is the inline snapshot shape `{ recipient_name, phone, street, city, district, label?, landmark? }` — staff type what the caller dictates; the customer's saved address book is not consulted.
 
 **TransitionRequest (input only, staff)** — send `{ to_status, note? }`
 
 **FeeRequest (input only, staff)** — send `{ delivery_fee, note? }`
 
-**PaymentRequest (input only, staff)** — send `{ amount, method, reference? }`
+**PaymentRequest (input only, staff)** — send `{ amount, method, reference?, reverses?, note? }`
+- `reverses` links a refund to the payment it undoes. See Payment facts in §7 for the rules.
+
+**StaffNoteRequest (input only, staff)** — send `{ staff_note }` (≤ 500; empty string clears it)
 
 ### Worked examples
 
@@ -262,13 +288,13 @@ Entering `cancelled` or `returned` restores every line's stock (inventory module
 
 **Use it when:** the staff order-queue board (status tabs, payment badges, search) and the "new phone/walk-in order" form.
 **Methods:**
-- `GET /api/v1/orders/admin/` — the queue: `?status=`, `?payment_status=`, `?q=`, paginated, newest first (permission: `orders.order.list`, risk: medium)
+- `GET /api/v1/orders/admin/` — the queue: `?status=`, `?payment_status=`, `?q=`, `?variant=`, `?product=`, `?date_from=`, `?date_to=`, `?fiscal_year=` (§3), paginated, newest first (permission: `orders.order.list`, risk: medium)
 - `POST /api/v1/orders/admin/` — place an order on a customer's behalf (permission: `orders.order.place`, risk: high)
 **Send (create/update):**
-- place: `customer` (UUID), `channel` (`phone` | `walk_in`), `items` (non-empty list of `{ variant, quantity }`), `shipping_address` (inline AddressPayload), `customer_note` (optional)
+- place: `customer` (UUID; optional only for `walk_in`), `channel` (`phone` | `walk_in`), `items` (non-empty list of `{ variant, quantity }`), `shipping_address` (inline AddressPayload), `customer_note` (optional)
 **Returns:** paginated list[OrderAdminRow] | 201 OrderAdminDetail at `status: "pending"`.
-**Requires state:** an administrator (`is_staff`) token. Place: the customer exists `(customers module)`; every variant exists, is active, on a published product, with sufficient stock `(inventory module)`.
-**Side effects:** placement runs the same one-transaction core as checkout — order number, snapshots, per-line stock consumption `(inventory module)`, opening timeline row (actor staff), and the customer's `order_placed` activity event `(customers module)` — plus the staff actor is recorded as the placer and one central audit event is emitted `(audit module)`. No cart is involved and no price-drift guard applies.
+**Requires state:** an administrator (`is_staff`) token. Place: the customer exists when given `(customers module)`, and is given unless `channel` is `walk_in`; every variant exists, is active, on a published product, with sufficient stock `(inventory module)`.
+**Side effects:** placement runs the same one-transaction core as checkout — order number, snapshots, per-line stock consumption `(inventory module)`, opening timeline row (actor staff), and the customer's `order_placed` activity event `(customers module)`. A walk-in sale without a customer writes no activity event. Every placement also records the staff actor as the placer and emits one central audit event `(audit module)`. No cart is involved and no price-drift guard applies.
 **Notes:**
 - The queue's `?status=`/`?payment_status=` values are validated — build the tabs from the §5 enums, not free text.
 - The inline `shipping_address` is snapshotted as-is; it does not touch the customer's saved address book.
@@ -277,7 +303,7 @@ Entering `cancelled` or `returned` restores every line's stock (inventory module
 - `ORDERS_CART_QUANTITY_INVALID` (400) — a line's quantity outside 1–20.
 - `ORDERS_CART_ITEM_UNAVAILABLE` (400) — a variant is not orderable (`details.sku`).
 - `ORDERS_CHECKOUT_STOCK_INSUFFICIENT` (409) — a line exceeds stock (`details.sku`); nothing was placed.
-- `VALIDATION_ERROR` (400) — bad `?status=`/`?payment_status=` on the queue, or malformed placement body.
+- `VALIDATION_ERROR` (400) — a bad queue filter (`status`, `payment_status`, `variant`, `product`, a date, `fiscal_year`), a malformed placement body, or a missing `customer` on a non-walk-in placement (`details.customer`).
 - `NOT_FOUND` (404) — unknown customer id.
 
 ### Order detail & delivery fee — `/api/v1/orders/admin/<id>/`
@@ -297,6 +323,37 @@ Entering `cancelled` or `returned` restores every line's stock (inventory module
 **Errors:**
 - `ORDERS_ORDER_FEE_LOCKED` (400) — the order left `pending`/`confirmed`; the field should be read-only by then.
 - `VALIDATION_ERROR` (400) — negative or malformed fee.
+- `NOT_FOUND` (404) — unknown order id.
+
+### Order by number — `/api/v1/orders/admin/by-number/<order_number>/`
+
+**Use it when:** opening an order from any link or search box that carries the human order number (`MW-2026-000042`).
+**Methods:**
+- `GET /api/v1/orders/admin/by-number/<order_number>/` (permission: `orders.order.read_by_number`, risk: medium)
+**Send (create/update):** none.
+**Returns:** OrderAdminDetail (identical to `admin/<id>/`).
+**Requires state:** an administrator token.
+**Side effects:** none.
+**Notes:**
+- The match is exact and case-insensitive (`mw-2026-000042` works). Surrounding spaces are ignored.
+**Errors:**
+- `NOT_FOUND` (404) — no order has that number.
+
+### Staff note — `/api/v1/orders/admin/<id>/staff-note/`
+
+**Use it when:** editing the internal note on the staff order detail.
+**Methods:**
+- `PATCH /api/v1/orders/admin/<id>/staff-note/` (permission: `orders.order.set_staff_note`, risk: low)
+**Send (create/update):**
+- `staff_note` (required; ≤ 500; an empty string clears it)
+**Returns:** OrderAdminDetail.
+**Requires state:** an administrator token; the order exists. Any status: the note stays editable after the order is closed.
+**Side effects:** overwrites the note. One audit event records the previous and new text `(audit module)`; an unchanged note writes nothing. No timeline row, because the customer never sees the note.
+**Notes:**
+- There is one note per order, not a thread. Its history is in the audit log.
+- Demo-seed orders keep a `demo-seed:<key>` marker in this note. Overwriting it makes the demo seed treat that order as missing and seed it again.
+**Errors:**
+- `VALIDATION_ERROR` (400) — missing or over-long `staff_note`.
 - `NOT_FOUND` (404) — unknown order id.
 
 ### Transition — `/api/v1/orders/admin/<id>/transition/`
@@ -324,13 +381,22 @@ Entering `cancelled` or `returned` restores every line's stock (inventory module
 - `POST /api/v1/orders/admin/<id>/payments/` — append one payment fact (permission: `orders.payment_record.create`, risk: high)
 **Send (create/update):**
 - `amount` (≠ 0; **negative = refund**), `method` (§5 enum), `reference` (optional, ≤ 100 — deposit slip number and the like)
+- `reverses` (optional): the id of a payment on this order that this refund undoes
+- `note` (optional, ≤ 500): why, e.g. "customer charged twice"
 **Returns:** 201 PaymentRecord. Re-fetch the order (or read its refreshed detail) for the re-derived `payment_status` and `amount_paid`.
 **Requires state:** an administrator token; the order exists. Any status accepts payment facts (COD is recorded after delivery; refunds after cancellation/return).
 **Side effects:** `payment_status` re-derives from the net sum (partial payments accumulate: `unpaid` → `partial` → `paid`; a full refund on a cancelled/returned order → `refunded`); one audit event is emitted `(audit module)`. Records are permanent — there is no edit or delete; corrections are compensating records.
 **Notes:**
 - This is bookkeeping of facts, not payment processing — nothing moves money.
+- A linked reversal must:
+  - be a negative amount;
+  - reference a **positive** payment on **this** order;
+  - use that payment's `method`;
+  - keep the total of all reversals linked to that payment at or below its amount. Several partial reversals are fine.
+- A negative amount without `reverses` is still accepted, as a general refund or correction.
 **Errors:**
 - `ORDERS_PAYMENT_AMOUNT_INVALID` (400) — amount is zero.
+- `ORDERS_PAYMENT_REVERSAL_INVALID` (400) — `reverses` is not a payment on this order, or a reversal rule above is broken. The message names which; for a foreign or unknown id, `details.reverses` is set.
 - `VALIDATION_ERROR` (400) — bad method or malformed amount.
 - `NOT_FOUND` (404) — unknown order id.
 
@@ -376,8 +442,7 @@ Entering `cancelled` or `returned` restores every line's stock (inventory module
 - **No auto-cancel of stale unpaid orders.** A `pending` unpaid order stays pending until a human acts (V1 is staff-managed; no expiry window exists).
 - **No invoice PDF** — `vat_amount` is an informational line in the JSON; nothing renders a printable invoice.
 - **No per-item returns or partial cancellation** — cancel and return apply to the whole order only; there are no split shipments and no backorders (an out-of-stock line blocks the whole placement).
-- **No fiscal-year filter on order lists** — neither list accepts `?fiscal_year=` yet (§39.4's BS fiscal-year filter for temporal lists); date-range filtering of orders is absent entirely.
-- **`staff_note` has no API write path.** The field exists on the order and serializes on the staff surface, but no endpoint sets it — it is currently populated only outside the API (Django admin).
+- **"My orders" has no date filters** — only the staff queue accepts `?date_from=`/`?date_to=`/`?fiscal_year=`.
 - **`billing_address` is never captured** — no surface sends one; it is always null ("same as shipping"). The field exists for a future need.
 - **Permission keys are descriptive, not enforced per-key** — the staff surface is gated by the single `is_staff` flag (interim pattern), so the concept's Staff-vs-Admin override distinction (e.g. who may cancel a shipped order) cannot be expressed yet; every administrator can drive every edge the machine allows.
-- **Order numbers are search terms, not addresses** — no endpoint fetches an order by `order_number`; use `?q=` on the staff queue, or the UUID.
+- **Order numbers take the calendar year from the server clock in UTC**, so an order placed between 00:00 and 05:45 NPT on 1 January carries the previous year in its number.

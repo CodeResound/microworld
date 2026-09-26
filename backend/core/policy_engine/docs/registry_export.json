@@ -85,7 +85,7 @@
       "display_name": "Public Storefront"
     }
   ],
-  "endpoint_count": 139,
+  "endpoint_count": 141,
   "endpoints": [
     {
       "permission_key": "audit.event.facets",
@@ -3039,6 +3039,31 @@
       ]
     },
     {
+      "permission_key": "orders.order.read_by_number",
+      "app_key": "orders",
+      "model_key": "order",
+      "endpoint_key": "admin-by-number",
+      "display_name": "Order Detail by Number (Admin)",
+      "description": "The admin order detail addressed by its order number (e.g. MW-2026-000042), case-insensitive.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/orders/admin/by-number/<order_number>/",
+      "operation_type": "read",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "order_fulfilment",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "orders.order.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use orders.order.list."
+        }
+      ]
+    },
+    {
       "permission_key": "orders.order.read_own",
       "app_key": "orders",
       "model_key": "order",
@@ -3099,6 +3124,31 @@
       "route_pattern": "/api/v1/orders/admin/<pk>/",
       "operation_type": "update",
       "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "order_fulfilment",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "orders.order.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use orders.order.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "orders.order.set_staff_note",
+      "app_key": "orders",
+      "model_key": "order",
+      "endpoint_key": "admin-staff-note",
+      "display_name": "Set Staff Note",
+      "description": "Overwrites the order's internal staff note at any status; audited with old and new text.",
+      "http_method": "PATCH",
+      "route_pattern": "/api/v1/orders/admin/<pk>/staff-note/",
+      "operation_type": "update",
+      "risk_level": "low",
       "version": "1.0.0",
       "category_key": "order_fulfilment",
       "is_dependency_root": false,

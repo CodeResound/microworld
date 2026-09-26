@@ -1,7 +1,7 @@
 # Roadmap — Microworld V2
 
 **Owner app:** `core`
-**Version:** 1.6.3
+**Version:** 1.6.4
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -11,6 +11,7 @@
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
+| 1.6.4 | 2026-09-26 | AI (Claude Opus 5.5) | §16.2: Phase 4 done (PR #11), Phase 5 in progress |
 | 1.6.3 | 2026-09-26 | AI (Claude Opus 5.5) | §3.7 DONE (rebuild runs under the row lock). §16.2: Phase 3 done (PR #10), Phase 4 in progress |
 | 1.6.2 | 2026-09-26 | AI (Claude Opus 5.5) | §16.2 status: Phase 2 done (PR #8), Phase 3 in progress |
 | 1.6.1 | 2026-09-26 | AI (Claude Opus 5.5) | §16.2 status: Phase 1 done (PR #7), Phase 2 in progress |
@@ -632,8 +633,8 @@ item was checked against the code on 2026-09-26. Item numbers below are theirs.
 | 1 — docs-only corrections | 4.4, 5.1, 1.4 | **DONE 2026-09-26** (PR #7) |
 | 2 — account self-service | 1.2, 1.3, 1.6, 1.7 | **DONE 2026-09-26** (PR #8) |
 | 3 — catalogue admin reads | 2.4 (non-sales part), 3.1–3.6, 3.8–3.11 | **DONE 2026-09-26** (PR #10) |
-| 4 — stock ledger balance | 3.7 (migration) | in progress |
-| 5 — order admin console | 2.7, 4.1–4.3, 4.6, 4.8, 4.10–4.12 (migrations) | planned |
+| 4 — stock ledger balance | 3.7 (migration) | **DONE 2026-09-26** (PR #11) |
+| 5 — order admin console | 2.7, 4.1–4.3, 4.6, 4.8, 4.10–4.12 (migrations) | in progress |
 | 6 — order reports | 2.1–2.3, 2.4 (units), 2.5, 2.6, 4.5 | planned |
 | 7 — review moderation | 4.7, 4.9 (migration) | planned |
 | 8 — company admin and media | 5.2, 5.3 | planned |

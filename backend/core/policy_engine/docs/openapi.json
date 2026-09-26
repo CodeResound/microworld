@@ -5661,6 +5661,59 @@
         }
       }
     },
+    "/api/v1/orders/admin/by-number/{order_number}/": {
+      "get": {
+        "operationId": "orders.order.read_by_number",
+        "summary": "Order Detail by Number (Admin)",
+        "description": "The admin order detail addressed by its order number (e.g. MW-2026-000042), case-insensitive.\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
+        "tags": [
+          "orders"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-permission-key": "orders.order.read_by_number",
+        "x-risk-level": "medium",
+        "x-requires-superadmin": false,
+        "x-operation-type": "read",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "parameters": [
+          {
+            "name": "order_number",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
     "/api/v1/orders/admin/{pk}/": {
       "get": {
         "operationId": "orders.order.read",
@@ -5782,6 +5835,59 @@
         "x-risk-level": "high",
         "x-requires-superadmin": false,
         "x-operation-type": "create",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "parameters": [
+          {
+            "name": "pk",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/v1/orders/admin/{pk}/staff-note/": {
+      "patch": {
+        "operationId": "orders.order.set_staff_note",
+        "summary": "Set Staff Note",
+        "description": "Overwrites the order's internal staff note at any status; audited with old and new text.\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
+        "tags": [
+          "orders"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-permission-key": "orders.order.set_staff_note",
+        "x-risk-level": "low",
+        "x-requires-superadmin": false,
+        "x-operation-type": "update",
         "responses": {
           "200": {
             "description": "Success",

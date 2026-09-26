@@ -36,6 +36,16 @@ tag (§41.2).
   - `reason`/date filters on the stock ledger.
 - `balance_after` on every stock-ledger row: the stock on hand right after it.
   Migration `inventory.0002` backfills existing rows.
+- Orders admin console:
+  - `GET /api/v1/orders/admin/by-number/<order_number>/`;
+  - `PATCH /api/v1/orders/admin/<id>/staff-note/`;
+  - queue filters by product, variant, placement dates and Nepali fiscal year;
+  - `amount_paid`, `balance_due` and `delivered_at` on queue rows;
+  - `customer_phone` on the order detail, and each line's `product`;
+  - walk-in counter sales without a customer;
+  - refunds linked to the payment they reverse, with a note.
+
+  Migration `orders.0002`.
 - A full demo dataset for local testing: `python manage.py seed_demo_data`
   (development only) seeds 3 admins, the store profile with a generated logo
   and hero image, a 16-product catalogue with generated product imagery and a
