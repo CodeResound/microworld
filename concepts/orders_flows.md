@@ -1,7 +1,7 @@
 # FLOWS — Orders
 
 **Owner app:** `orders`
-**Updated:** 2026-08-18
+**Updated:** 2026-09-26
 **Purpose:** The user-flow binding layer for the orders app — connects the product intent in
 `concepts/orders.txt` to the callable endpoints in `backend/orders/docs/INTEGRATION.md`.
 Authored and updated by the backend author in the same commit as any endpoint change (CLAUDE.md §36).
@@ -63,12 +63,20 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 1. **Admin / Order queue** — work the status tabs (age, customer, total, payment badge; search by order number / customer) →
    `GET /api/v1/orders/admin/?status=pending` (`orders.order.list`)
    - **Requires state:** an administrator (`is_staff`) token.
-   - **Side effects:** none. Tabs map to the `Order.status` enum; `?payment_status=` drives the payment badge filter; `?q=` searches order number, customer email, name.
-   - *Failure — `VALIDATION_ERROR`:* bad tab value — build tabs from the enum, not free text.
+   - **Side effects:** none.
+     - Tabs map to the `Order.status` enum; `?payment_status=` drives the payment badge filter.
+     - `?q=` searches order number, customer email and name.
+     - `?date_from=`/`?date_to=`/`?fiscal_year=` bound the placement date.
+     - `?product=`/`?variant=` narrow to orders containing that product or variant.
+     - Rows carry `amount_paid`, `balance_due` and `delivered_at` for the money-owed board.
+   - *Failure — `VALIDATION_ERROR`:* a bad tab or filter value — build tabs from the enum, not free text.
 2. **Admin / Order detail** — open the order: items, snapshots, timeline, payments →
-   `GET /api/v1/orders/admin/<id>/` (`orders.order.read`)
+   `GET /api/v1/orders/admin/<id>/` (`orders.order.read`), or, from a link that carries the order number,
+   `GET /api/v1/orders/admin/by-number/<order_number>/` (`orders.order.read_by_number`)
    - **Requires state:** an administrator token.
    - **Side effects:** none.
+   - *Failure — `NOT_FOUND` (404):* no order with that id or number.
+   - Optionally edit the internal note → `PATCH /api/v1/orders/admin/<id>/staff-note/` (`orders.order.set_staff_note`): an overwrite, at any status, audited **(cross-app: audit)**; never shown to the customer.
 3. **Admin / Order detail** — set the delivery fee (confirm-time judgment; no zones in V1) →
    `PATCH /api/v1/orders/admin/<id>/` (`orders.order.set_fee`)
    - **Requires state:** the order is still `pending`/`confirmed` — render the field read-only afterwards.
@@ -99,7 +107,8 @@ Authored and updated by the backend author in the same commit as any endpoint ch
    - **Requires state:** an administrator token; the order is `pending`, `confirmed`, or `processing`.
    - **Side effects:** as step 1, plus an audit event **(cross-app: audit)**.
 3. **Admin / Order detail** — if money had been received, record the refund fact (see "Record payments") →
-   `POST /api/v1/orders/admin/<id>/payments/` (`orders.payment_record.create`) with a negative `amount` → `payment_status: "refunded"`.
+   `POST /api/v1/orders/admin/<id>/payments/` (`orders.payment_record.create`) with a negative `amount`, plus `reverses` (the payment being refunded) and a `note` → `payment_status: "refunded"`.
+   - *Failure — `ORDERS_PAYMENT_REVERSAL_INVALID`:* the reversal exceeds what is left of that payment, changes method, or targets a refund. Adjust it and resubmit.
 
 ## Flow: Return a delivered order
 
@@ -137,7 +146,8 @@ Authored and updated by the backend author in the same commit as any endpoint ch
    - **Requires state:** an administrator token; any order status (COD lands after delivery, refunds after cancel/return).
    - **Side effects:** `payment_status` re-derives from the net sum — partial payments accumulate (`unpaid` → `partial` → `paid`; the legacy Advance/Partial concept kept as derived math); audit event **(cross-app: audit)**. Refresh the detail for the new status and `amount_paid`.
    - *Failure — `ORDERS_PAYMENT_AMOUNT_INVALID`:* zero amount — reject in the form before posting.
-2. **Admin / Order detail** — a mistaken entry is corrected by a **compensating record** (the negative of the error), never an edit — the form should offer "reverse this entry" rather than delete.
+2. **Admin / Order detail** — a mistaken entry is corrected by a **compensating record**, never an edit. The form's "reverse this entry" posts the negative amount with the same `method`, `reverses: <that payment's id>` and a `note`. Several partial reversals are allowed, up to the original amount.
+   - *Failure — `ORDERS_PAYMENT_REVERSAL_INVALID`:* over the remaining amount, a different method, or not a positive payment on this order.
 
 ## Flow: Track my order
 
@@ -169,13 +179,70 @@ Authored and updated by the backend author in the same commit as any endpoint ch
    `GET /api/v1/customers/admin/?q=<term>` (`customers.customer.list`) **(cross-app: customers)**
    - **Requires state:** an administrator token.
    - **Side effects:** none — pick the customer `id`.
+   - A walk-in counter sale may skip this step: send no `customer` with `channel: "walk_in"`.
 2. **Admin / Order queue (new order form)** — enter lines (variant + quantity), channel (`phone` / `walk_in`), and the dictated shipping address →
    `POST /api/v1/orders/admin/` (`orders.order.place`)
-   - **Requires state:** the customer exists; every variant active, published, in stock **(cross-app: inventory)**. The address is typed inline — the customer's saved book is *not* consulted.
-   - **Side effects:** same placement core as checkout — stock consumed **(cross-app: inventory)**, `order_placed` activity on the customer's timeline **(cross-app: customers)** — plus the staff placer recorded on the order and an audit event **(cross-app: audit)**. No cart, no price-drift guard.
+   - **Requires state:** the customer exists (optional only for `walk_in`); every variant active, published, in stock **(cross-app: inventory)**. The line picker can use `GET /api/v1/inventory/variants/?q=` (`inventory.variant.list`) **(cross-app: inventory)**. The address is typed inline — the customer's saved book is *not* consulted.
+   - **Side effects:** same placement core as checkout — stock consumed **(cross-app: inventory)**, `order_placed` activity on the customer's timeline **(cross-app: customers)**, skipped for a customerless walk-in — plus the staff placer recorded on the order and an audit event **(cross-app: audit)**. No cart, no price-drift guard.
    - *Failure — `ORDERS_PLACE_ITEMS_INVALID`:* a variant id was mistyped (`details.variant`) — fix the line.
+   - *Failure — `VALIDATION_ERROR` with `details.customer`:* a phone order without a customer; pick one.
    - *Failure — `ORDERS_CHECKOUT_STOCK_INSUFFICIENT` (409):* `details.sku` short — adjust with the customer on the phone; nothing was placed.
 3. Continue in the "Fulfil an order to delivery" and "Record payments" flows (an advance often lands immediately at step 1 of the latter).
+
+## Flow: Read the Today board
+
+- **Actor:** Staff
+- **Goal:** See how trading is going: today against yesterday, the last two weeks, what sells, and what is owed.
+- **Entry point:** Admin / Today
+
+**Steps:**
+
+1. **Admin / Today (tiles)** — status counts, payment counts, money owed →
+   `GET /api/v1/orders/admin/reports/summary/` (`orders.report.summary`)
+   - **Requires state:** an administrator token.
+   - **Side effects:** none.
+2. **Admin / Today (trading chart and comparison)** →
+   `GET /api/v1/orders/admin/reports/trading/?days=14` (`orders.report.trading`)
+   - **Requires state:** an administrator token.
+   - **Side effects:** none. The stock-at-risk figure is read from the catalogue **(cross-app: inventory)**, and product views from customer activity **(cross-app: customers)**.
+   - *Failure — `VALIDATION_ERROR`:* `days` outside 1–90.
+3. **Admin / Today (top sellers)** →
+   `GET /api/v1/orders/admin/reports/top-sellers/?days=14&limit=5` (`orders.report.top_sellers`); link each row to its product by `product`.
+   - **Requires state:** an administrator token.
+   - **Side effects:** none.
+4. **Admin / Today (money owed list)** — drill into the owed orders →
+   `GET /api/v1/orders/admin/?payment_status=unpaid` and `?payment_status=partial` (`orders.order.list`); each row carries `balance_due` and `delivered_at` for ageing.
+   - **Requires state:** an administrator token.
+   - **Side effects:** none.
+
+## Flow: See catalogue and customer sales
+
+- **Actor:** Staff
+- **Goal:** Put sales next to catalogue rows and records: products, brands, one product's hero stats, and one customer's spend.
+- **Entry point:** Admin / Catalogue, Admin / Customers
+
+**Steps:**
+
+1. **Admin / Catalogue → Products list** — after loading a page of products **(cross-app: inventory)**, fetch their sales in one call →
+   `GET /api/v1/orders/admin/reports/products/?days=14&product=<id>,<id>,…` (`orders.report.product_sales`); join the rows by `product`.
+   - **Requires state:** an administrator token; 1–100 ids.
+   - **Side effects:** none.
+   - *Failure — `VALIDATION_ERROR`:* no ids, a malformed id, or more than 100.
+2. **Admin / Catalogue → Brands** →
+   `GET /api/v1/orders/admin/reports/brands/?days=14` (`orders.report.brand_sales`); brands without sales are absent, so show them as zero.
+   - **Requires state:** an administrator token.
+   - **Side effects:** none.
+3. **Admin / Product profile (hero stats and recent orders)** →
+   `GET /api/v1/orders/admin/reports/products/<product_id>/` (`orders.report.product_stats`), then
+   `GET /api/v1/orders/admin/?product=<product_id>` (`orders.order.list`) for the recent orders.
+   - **Requires state:** an administrator token; the product exists **(cross-app: inventory)**.
+   - **Side effects:** none.
+   - *Failure — `NOT_FOUND` (404):* unknown product.
+4. **Admin / Customers → record** →
+   `GET /api/v1/orders/admin/reports/customers/<customer_id>/` (`orders.report.customer_stats`)
+   - **Requires state:** an administrator token; the customer exists **(cross-app: customers)**.
+   - **Side effects:** none.
+   - *Failure — `NOT_FOUND` (404):* unknown customer.
 
 ---
 
@@ -192,12 +259,21 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 | `orders.order.read_own` | `GET /api/v1/orders/mine/<id>/` | Track my order | Timeline + net payments only |
 | `orders.order.cancel` | `POST /api/v1/orders/mine/<id>/cancel/` | Cancel an order | `pending`/`confirmed` only; restores stock |
 | `orders.order.request_return` | `POST /api/v1/orders/mine/<id>/return/` | Return a delivered order | `delivered` only; moves nothing yet |
-| `orders.order.list` | `GET /api/v1/orders/admin/` | Fulfil an order to delivery; Return a delivered order | Status tabs, payment badge, search |
-| `orders.order.place` | `POST /api/v1/orders/admin/` | Place an order for a customer | `phone`/`walk_in`; inline address |
-| `orders.order.read` | `GET /api/v1/orders/admin/<id>/` | Fulfil an order to delivery | Full staff view incl. payments |
+| `orders.order.list` | `GET /api/v1/orders/admin/` | Fulfil an order to delivery; Return a delivered order; Read the Today board; See catalogue and customer sales | Status tabs, payment badge, search; date/fiscal-year and product/variant filters; `amount_paid`/`balance_due` |
+| `orders.order.place` | `POST /api/v1/orders/admin/` | Place an order for a customer | `phone`/`walk_in`; inline address; `customer` optional for `walk_in` |
+| `orders.order.read` | `GET /api/v1/orders/admin/<id>/` | Fulfil an order to delivery | Full staff view incl. payments and `customer_phone` |
+| `orders.order.read_by_number` | `GET /api/v1/orders/admin/by-number/<order_number>/` | Fulfil an order to delivery | Same detail, addressed by `MW-…` number |
+| `orders.order.set_staff_note` | `PATCH /api/v1/orders/admin/<id>/staff-note/` | Fulfil an order to delivery | Internal note; any status; audited |
 | `orders.order.set_fee` | `PATCH /api/v1/orders/admin/<id>/` | Fulfil an order to delivery | `pending`/`confirmed` only; recomputes total |
 | `orders.order.transition` | `POST /api/v1/orders/admin/<id>/transition/` | Fulfil an order to delivery; Cancel an order; Return a delivered order | Whitelist-enforced; `cancelled`/`returned` restore stock |
-| `orders.payment_record.create` | `POST /api/v1/orders/admin/<id>/payments/` | Record payments; Cancel an order; Return a delivered order | Append-only; negative = refund |
+| `orders.payment_record.create` | `POST /api/v1/orders/admin/<id>/payments/` | Record payments; Cancel an order; Return a delivered order | Append-only; negative = refund; `reverses` links a refund to its payment |
+| `orders.report.summary` | `GET /api/v1/orders/admin/reports/summary/` | Read the Today board | Status/payment counts, `owed_total` |
+| `orders.report.trading` | `GET /api/v1/orders/admin/reports/trading/` | Read the Today board | Daily series, today vs yesterday, by channel |
+| `orders.report.top_sellers` | `GET /api/v1/orders/admin/reports/top-sellers/` | Read the Today board | By units, then revenue |
+| `orders.report.product_sales` | `GET /api/v1/orders/admin/reports/products/` | See catalogue and customer sales | 1–100 product ids; zero-filled |
+| `orders.report.product_stats` | `GET /api/v1/orders/admin/reports/products/<id>/` | See catalogue and customer sales | 14/30-day figures, last sold |
+| `orders.report.brand_sales` | `GET /api/v1/orders/admin/reports/brands/` | See catalogue and customer sales | Brands with sales only |
+| `orders.report.customer_stats` | `GET /api/v1/orders/admin/reports/customers/<id>/` | See catalogue and customer sales | Order count, spend, last order |
 
 ## Cross-app dependencies
 

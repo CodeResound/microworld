@@ -1,7 +1,7 @@
 # Integration — Authenticate
 
 **Owner app:** `authenticate`
-**Version:** 1.4.0
+**Version:** 1.5.0
 **Status:** Active
 **Created:** 2026-07-22
 
@@ -16,6 +16,8 @@
 | 1.2.0 | 2026-07-22 | AI (Claude Opus 4.8) | Phase 3 — account management (users CRUD, block/restore, admin password/MFA reset), own + admin session management, per-account auth-activity review |
 | 1.3.0 | 2026-07-25 | AI (Claude Opus 4.8) | **Breaking:** English-only names — dropped the `_np`/`_romanized` columns and renamed `_en` fields to bare (User `full_name`). Taken in place on `/api/v1/`; see the iterations log 20260725_0037 |
 | 1.4.0 | 2026-08-18 | AI (Claude Opus 5) | **Breaking:** the `staff` authority tier is removed. `authority_type` is now `superadmin` \| `admin`; an admin manages no one and gets 403 from every `users/*` endpoint; `authority_type: "staff"` on create is a 400, not a 403. Taken in place on `/api/v1/` (no consumer exists yet); `audit` events from before this date may still carry `actor_type: "staff"` |
+| 1.4.1 | 2026-09-26 | AI (Claude Opus 5.5) | §3 Refresh credential: the real cookie contract (`SameSite=Lax`, host-only, path, CORS allowlist), how a browser app calls `refresh/` (credentials included, empty body, no CSRF token) and the same-site requirement; §9 records that cross-site deployment is not supported |
+| 1.5.0 | 2026-09-26 | AI (Claude Opus 5.5) | **Breaking for admin sessions only:** every `users/*` endpoint now answers an admin with `403 PERMISSION_DENIED` before any lookup (was `404 AUTH_USER_NOT_FOUND` on `users/<id>/*`), and all eleven declare `requires_superadmin`. New `PATCH /me/` (`authenticate.user.update_self`): anyone edits their own display name, full name and phone, and their email with the current password. New **AccountAdmin** read shape on `users/*` adds `blocked_at`/`blocked_reason`. Resolves admin-portal requests 1.2, 1.3, 1.6, 1.7 |
 
 ---
 
@@ -23,20 +25,20 @@
 
 - **Name:** Authenticate — platform identity: who is calling and at what authority level. Issues session-bound JWT access tokens and revocable device sessions.
 - **Base path:** `/api/v1/auth/`
-- **Auth:** `login` and `refresh` are public. Everything else requires a Bearer access token. Self-service endpoints (`logout`, `me`, `password/change`, `mfa/*`, own `sessions/*`) act on your own account. Account-management endpoints (`users/*`) additionally require that your authority tier is exactly one above the target's, and superadmin→admin is the only rung — **an admin manages no one and is refused with 403 on all of them**. There is no registration, invitation, or forgot-password flow: accounts are provisioned by superadmin (superadmin bootstrap → admin).
+- **Auth:** `login` and `refresh` are public. Everything else requires a Bearer access token. Self-service endpoints (`logout`, `me`, `password/change`, `mfa/*`, own `sessions/*`) act on your own account. Account-management endpoints (`users/*`) are **superadmin-only**. Each one declares `requires_superadmin: true` in the policy registry, and an admin is refused with `403 PERMISSION_DENIED` on every one of them, before any lookup or validation. There is no registration, invitation, or forgot-password flow: accounts are provisioned by superadmin (superadmin bootstrap → admin).
 
 ## 2. Requires
 
 | Depends on | Kind | Why | What breaks without it |
 |------------|------|-----|------------------------|
-| `core` | framework | Response envelope, exception handler, `BaseModel`, Nepali text helpers | Responses lose the `{ success, message, data, meta }` shape; models fail to import |
+| `core` | framework | Response envelope, exception handler, `BaseModel`, Nepali text helpers, `core.permissions.require_superadmin` (the `users/*` gate) | Responses lose the `{ success, message, data, meta }` shape; models fail to import |
 | `django-axes` | framework | Sole brute-force lockout counter; login routes through `django.contrib.auth.authenticate()` so axes observes attempts | Repeated wrong passwords are never throttled/locked at the account level |
 | `rest_framework_simplejwt` | framework | Signs/verifies the access JWT | No access token can be issued or validated; every protected call returns 401 |
 | `argon2-cffi` | framework | Argon2id password hashing (primary hasher) | Passwords fall back to PBKDF2; below the app's security target |
 | `django-otp` | framework | Stores the TOTP secret (`TOTPDevice`) and verifies authenticator codes | MFA enrollment/verification and the login MFA step cannot function |
 | `audit` | service call | `record_auth_event` also emits each event to the central audit log (federated, best-effort) | Auth events stop appearing in the central `/api/v1/audit/` log; this app's own `AuthEvent` log and its `/users/<id>/events/` endpoint are unaffected (the emit is best-effort and never breaks auth) |
 
-**Note for consumers:** this app authenticates and sizes authority (`superadmin`/`admin`); it does NOT authorize access to business resources. Its own account-management authority is a fixed one-tier hierarchy enforced inline — there is no application-level permission-key engine in the request path yet.
+**Note for consumers:** this app authenticates and sizes authority (`superadmin`/`admin`); it does NOT authorize access to business resources. Its own account management is superadmin-only, enforced in each view by `core.permissions.require_superadmin`. There is no application-level permission-key engine in the request path yet.
 
 ## 3. Conventions
 
@@ -51,9 +53,19 @@
 { "success": false, "error": { "code": "AUTH_CREDENTIALS_INVALID", "message": "Invalid username or password.", "details": {} }, "meta": {} }
 ```
 
-- **Auth failures:** `AUTHENTICATION_REQUIRED` (401) when no/invalid access token. `403` is used for authority failures via specific codes (`AUTH_INVALID_AUTHORITY`, `AUTH_MFA_MANDATORY`), not a bare `PERMISSION_DENIED`; an out-of-authority *target* returns `AUTH_USER_NOT_FOUND` (404, enumeration-safe) rather than 403. Session-revocation/expiry surface as `AUTHENTICATION_REQUIRED` (401) on the next protected call.
+- **Auth failures:** `AUTHENTICATION_REQUIRED` (401) when no/invalid access token. `403` appears with three codes:
+  - `PERMISSION_DENIED`: an admin calling any `users/*` endpoint. The target's existence never changes this answer.
+  - `AUTH_INVALID_AUTHORITY`: creating an `authority_type` you may not create.
+  - `AUTH_MFA_MANDATORY`: a superadmin trying to disable MFA.
+
+  A superadmin addressing an account outside their tier (another superadmin, or an id that does not exist) gets `AUTH_USER_NOT_FOUND` (404). Session-revocation/expiry surface as `AUTHENTICATION_REQUIRED` (401) on the next protected call.
 - **Access token:** short-lived (15 min) Bearer JWT sent as `Authorization: Bearer <access>`. It carries a session id; the server re-validates the session on every request, so blocking/logout/password-change take effect immediately regardless of token lifetime.
-- **Refresh credential:** opaque, NOT a JWT. In development it is returned in the response body as `data.refresh`; in production it is set as a `Secure; HttpOnly; SameSite` cookie (`microworld_refresh`, path `/api/v1/auth/`) and must be sent back automatically by the browser — it is never readable by JavaScript.
+- **Refresh credential:** opaque, NOT a JWT. Where it travels depends on the environment:
+  - **Development:** returned in the response body as `data.refresh`, and sent back in the `refresh/` request body.
+  - **Staging and production:** set as a cookie, never placed in the body: `microworld_refresh`, with `Secure; HttpOnly; SameSite=Lax; Path=/api/v1/auth/`. No `Domain` attribute is set, so the cookie belongs to the API's exact host. JavaScript can never read it.
+  - **Calling `refresh/` from a browser app:** `POST /api/v1/auth/refresh/` with credentials included (`fetch(..., { credentials: "include" })` or axios `withCredentials: true`) and an empty body. The server reads the cookie and ignores any `refresh` field in the body. No CSRF token is needed: the auth endpoints use no cookie-session authentication, so Django's CSRF check does not apply to them.
+  - **Origin rules:** the app's origin must be listed in the deployment's `CORS_ALLOWED_ORIGINS` (credentials are allowed for listed origins only). Because of `SameSite=Lax`, the browser sends the cookie on these `fetch` calls **only when the app and the API are the same site**, meaning they share a registrable domain (e.g. `admin.example.com` and `api.example.com`). A cross-site app never gets its cookie sent back, and `refresh/` answers `AUTH_REFRESH_INVALID` (401, "No refresh credential supplied."). Serving the app from another site would need a deployment settings change that is not available today (§9 `Gaps`).
+  - A rejected refresh (reuse detected, expired, revoked) also clears the cookie. Treat any 401 from `refresh/` as "log in again".
 - **Device binding:** `login` requires a client-generated stable `device_id` — an opaque string up to 255 chars (a UUID is recommended but not server-validated; any stable non-empty string works). Persist one per browser/device. One active session per device; a user may hold at most 3 active devices concurrently. `device_name` is an optional free-text label up to 255 chars (returned in the Session read shape).
 - **HTTP status:** successes are `200` EXCEPT account creation (`POST /users/`), which returns `201`. `mfa/enroll` is `200` (not 201). Error statuses are given per endpoint below.
 - **MFA codes:** the authenticator code is a 6-digit numeric TOTP (30-second period, replay-protected — a code cannot be reused within its window). **Field-name split (by design):** `login` takes it as `otp_code`; `mfa/verify` and `mfa/disable` take it as `code`. Same value, different field name per endpoint — send the right key. `AUTH_MFA_INVALID` is `401` at `login` (an authentication failure) but `400` at `mfa/verify`/`mfa/disable` (bad input on an already-authenticated request) — branch on the code string, not the status alone.
@@ -66,7 +78,10 @@
 ## 4. Models
 
 **User** — `{ id:uuid, username:string, authority_type:string[enum], display_name:string, full_name:string, email:string, phone:string, is_active:bool, must_change_password:bool, mfa_enabled:bool, mfa_enrollment_required:bool, last_login:string|null, created_at:string }`
-- Read-only. Returned in FULL by both `login` (nested under `data.user`) and `me` — the two return the identical User object. `must_change_password` is `true` on a freshly provisioned/reset account and until the first password change. `mfa_enabled` is `true` once a TOTP device is confirmed. `mfa_enrollment_required` is `true` for a superadmin who has not yet enrolled MFA (mandatory). All timestamps are ISO 8601 UTC (`Z`); `last_login` is `null` before the first login.
+- Returned in FULL by both `login` (nested under `data.user`) and `me`; the two return the identical User object. Only `display_name`, `full_name`, `email` and `phone` can be edited, through `PATCH /me/`. `must_change_password` is `true` on a freshly provisioned/reset account and until the first password change. `mfa_enabled` is `true` once a TOTP device is confirmed. `mfa_enrollment_required` is `true` for a superadmin who has not yet enrolled MFA (mandatory). All timestamps are ISO 8601 UTC (`Z`); `last_login` is `null` before the first login.
+
+**AccountAdmin** — User plus `{ blocked_at:string|null, blocked_reason:string|null }`
+- The read shape of the account-management endpoints (`users/*` list, create, read, update). `blocked_at` and `blocked_reason` are set while the account is blocked and `null` otherwise. `blocked_reason` is the full text given to `block`; the copy in AuthEvent `reason` is cut at 100 characters. Never returned by `me` or `login`.
 
 **MFA enrollment** — `{ secret:string(base32), otpauth_url:string }`
 - Returned ONCE by `mfa/enroll`. `secret` is the base32 TOTP secret for manual entry. `otpauth_url` is a standard `otpauth://totp/<issuer>:<username>?secret=<base32>&issuer=<issuer>&algorithm=SHA1&digits=6&period=30` URI to render as a QR code (issuer defaults to `Microworld`, SHA1 / 6 digits / 30s — the standard TOTP defaults). The secret is never returned again after enrollment.
@@ -194,30 +209,40 @@
 
 ### User — `/api/v1/auth/`
 
-**Use it when:** loading the signed-in user after login, and letting them change their password (including the forced first-login change).
+**Use it when:** loading the signed-in user after login, letting them edit their own details (a "My account" screen), and changing their password (including the forced first-login change).
 
 **Methods:**
 - `GET /api/v1/auth/me/` (`authenticate.user.me`)
+- `PATCH /api/v1/auth/me/` (`authenticate.user.update_self`)
 - `POST /api/v1/auth/password/change/` (`authenticate.user.change_password`)
+
+**Send (edit own profile, partial):**
+- `display_name` (string, ≤255), `full_name` (string, ≤255), `email` (valid email or empty), `phone` (string, ≤32). Any subset.
+- `current_password` (string): required **only when `email` changes** to a different value. Sending the same email again does not need it.
+- Any other key (`username`, `authority_type`, ...) is ignored.
 
 **Send (password change):**
 - `current_password` (string, required)
 - `new_password` (string, required)
 
-**Returns:** `me` → **User**; `password change` → empty `data`.
+**Returns:** `me` (GET and PATCH) → **User**; `password change` → empty `data`.
 
 **Requires state:**
-- Both: a valid access token. `password change` is permitted even while `must_change_password` is `true` (it is how the user clears it).
+- All: a valid access token, for any authority, superadmin and admin alike. `password change` is permitted even while `must_change_password` is `true` (it is how the user clears it).
 
 **Side effects:**
+- `PATCH me`: updates the given fields (names are Unicode-normalized) and writes an `account_updated` AuthEvent with you as both actor and subject. That event is also sent to the central audit log `(audit module)`. A refused email change writes the same event with `success: false`. Sessions are not affected.
 - `password change`: replaces the password hash, sets `must_change_password=false` + `password_changed_at`, and **revokes all of the user's sessions** — the client must log in again afterward; clears the refresh cookie (prod); writes an `AuthEvent`.
 
 **Notes:**
 - After a successful password change every session (including the current one) is invalidated by design; treat a `200` as "now redirect to login".
 
 **Errors:**
-- `AUTH_PASSWORD_INCORRECT` (400) — `current_password` did not match.
+- `AUTH_PASSWORD_INCORRECT` (400):
+  - on `password change`: `current_password` did not match;
+  - on `PATCH me`: the email changed and `current_password` was missing or wrong. `error.details.current_password` is set, and nothing is saved.
 - `AUTH_PASSWORD_WEAK` (400) — `new_password` failed strength rules; offending messages are in `error.details.new_password`.
+- `VALIDATION_ERROR` (400) — `PATCH me` with an invalid email or an over-long field; per-field messages in `error.details`.
 
 ### MFA — `/api/v1/auth/mfa/`
 
@@ -262,7 +287,7 @@
 
 ### Accounts — `/api/v1/auth/users/`
 
-**Use it when:** a superadmin manages admin accounts. Superadmin manages **admins**; an admin manages no one and receives `403` from every endpoint in this group — so an admin-portal client should not render account management at all for an admin session. Nobody manages a superadmin via the API.
+**Use it when:** a superadmin manages admin accounts. Superadmin manages **admins**. An admin manages no one and receives `403 PERMISSION_DENIED` from every endpoint in this group, so an admin-portal client should not render account management for an admin session. Read that from `requires_superadmin` on the policy registry rather than hardcoding it. Nobody manages a superadmin via the API.
 
 **Methods:**
 - `GET /api/v1/auth/users/` (`authenticate.user.list`)
@@ -284,10 +309,11 @@
 
 **Send (block):** `reason` (optional). **Send (reset-password):** `password` (optional — omit to auto-generate). **Send (restore / reset-mfa):** none. **Send (sessions/revoke):** `session_id` (optional — omit to revoke all of the account's sessions).
 
-**Returns:** `list` → paginated list[User]; `create` → Account create result (`{ user, temporary_password? }`); `read`/`update` → User; `block`/`restore`/`reset-mfa` → empty `data`; `reset-password` → `{ temporary_password? }`; `sessions` → list[Session]; `sessions/revoke` → `{ revoked:int }`; `events` → paginated list[AuthEvent].
+**Returns:** `list` → paginated list[AccountAdmin]; `create` → Account create result (`{ user: AccountAdmin, temporary_password? }`); `read`/`update` → AccountAdmin; `block`/`restore`/`reset-mfa` → empty `data`; `reset-password` → `{ temporary_password? }`; `sessions` → list[Session]; `sessions/revoke` → `{ revoked:int }`; `events` → paginated list[AuthEvent].
 
 **Requires state:**
-- All: a valid access token AND the caller's authority tier must be exactly one above the target's. The target must exist within the caller's managed tier — otherwise `AUTH_USER_NOT_FOUND` (not distinguishable from "no authority", by design).
+- All: a valid access token held by the **superadmin**. Anyone else gets `403 PERMISSION_DENIED` before the target is looked up or the body is validated.
+- `users/<id>/*`: the target must be an admin account. Another superadmin, your own id, or an id that does not exist all give `AUTH_USER_NOT_FOUND` (404).
 - `create`: `authority_type` must equal the tier the caller manages, which only ever resolves to superadmin→`admin`. Sending `"staff"` is a 400 (`VALIDATION_ERROR`, `details.authority_type`) — the value no longer exists — not a 403.
 
 **Side effects:**
@@ -301,12 +327,13 @@
 
 **Notes:**
 - **Scope is by tier (type), not ownership.** A superadmin manages *every* admin in the system, not only ones they created. There is no per-creator ownership. (Microworld V1 is a single store.)
-- **Self is not manageable here.** Acting on your own id via `users/<id>/*` returns `AUTH_USER_NOT_FOUND` (404) — you are not "one tier below" yourself. Manage your own account via `me`, `password/change`, `mfa/*`, and `sessions/*`.
+- **Self is not manageable here.** A superadmin acting on their own id via `users/<id>/*` gets `AUTH_USER_NOT_FOUND` (404), because you are not "one tier below" yourself. Manage your own account via `PATCH me`, `password/change`, `mfa/*`, and `sessions/*`.
 - Pagination applies to `list` and `events` (`?page=`, `?page_size=`); `sessions` returns an unpaginated array of active sessions.
 - `temporary_password` is present once and only when generated (no `password` supplied) — the key is **absent** otherwise, not null.
 
 **Errors:**
-- `AUTH_USER_NOT_FOUND` (404) — the target is not within the caller's managed tier (or does not exist).
+- `PERMISSION_DENIED` (403) — the caller is not the superadmin. Returned on all eleven endpoints, whatever the target.
+- `AUTH_USER_NOT_FOUND` (404) — superadmin only: the target is not an admin account (another superadmin, yourself, or no such id).
 - `AUTH_INVALID_AUTHORITY` (403) — `create` with an `authority_type` the caller may not create.
 - `AUTH_USERNAME_TAKEN` (409) — `create` with an existing username.
 - `AUTH_PASSWORD_WEAK` (400) — `reset-password` with a too-weak `password`; messages in `error.details.password`.
@@ -371,6 +398,13 @@
 2. Frontend routes to enrollment: `POST /mfa/enroll/` → `POST /mfa/verify/`.
 3. `mfa_enrollment_required` becomes `false`; `disable` is refused for superadmin (`AUTH_MFA_MANDATORY`, 403).
 
+**Edit your own details** (any signed-in user)
+1. `GET /me/` → prefill the form.
+2. `PATCH /me/` with the changed fields. If `email` changed, include `current_password`.
+   - `AUTH_PASSWORD_INCORRECT` (400): the email changed and the password was missing or wrong. Ask for it and resubmit.
+   - `VALIDATION_ERROR` (400): show `error.details` inline.
+3. Re-render from the returned User.
+
 **Provision and hand off a subordinate account** (superadmin creating an admin)
 1. `POST /users/` with `{ username, authority_type: "admin" }` (no `password`) → `201` with `data.temporary_password` (shown once).
    - `AUTH_INVALID_AUTHORITY` (403): you tried an `authority_type` you can't create.
@@ -390,11 +424,11 @@
 
 - **MFA is TOTP-only, no recovery/backup codes** (a deliberate concept decision). A user who loses their authenticator is reset by their manager (`POST /users/<id>/reset-mfa/`); a superadmin is recovered only by the `reset_superadmin_mfa` deployment command (shell access). There is no self-service MFA recovery.
 - **The management hierarchy is strictly one tier deep, and only one rung remains.** Superadmin manages admins; an admin manages no one. No one manages a superadmin (recovery is the deployment commands). This is by concept design, not a limitation to work around — the store owner holds superadmin and issues one admin login per person, so account management never becomes a shared responsibility the audit log cannot attribute.
-- **Central audit app not built.** Authentication activity is reviewable per-account via `GET /users/<id>/events/`, but a cross-app `audit` domain is deferred until its concept file exists. These events are this app's own `AuthEvent` rows only.
+- **Two event logs, different reach.** `GET /users/<id>/events/` returns this app's own `AuthEvent` rows for one account. Each event is also sent, best-effort, to the central `/api/v1/audit/` log (§2). That copy can be missing if the send fails, so the per-account endpoint is the authoritative one.
 - The first superadmin is still created only by the `bootstrap_superadmin` management command (no self-service signup).
-- **No self-profile-edit endpoint.** `me` is read-only and `users/<id>/*` is tier-below only, so a user cannot currently change their own `email`/`phone`/`display_name` via the API — only a superadmin can. This bites harder since the tier removal: an admin can change nothing about their own profile. A self-edit endpoint is a candidate for a later phase.
 - **Compromise remediation is not a single call.** `block`/`restore` alone do not rotate credentials — to fully secure a compromised account, chain `block` (or `reset-password` + `reset-mfa`, which both revoke sessions) rather than relying on block/restore alone.
 - **Single-tier recovery only.** An admin's only API recoverer is a superadmin. If no superadmin is available, there is no documented API escalation — recovery requires the deployment commands (`reset_superadmin_password`, `reset_superadmin_mfa`).
+- **Cross-site browser frontends are not supported in staging or production.** The refresh cookie is `SameSite=Lax` and host-only (§3), so the app and the API must share a registrable domain. Supporting a cross-site frontend would need a `SameSite=None` setting, which does not exist today and would be a deployment settings change.
 - **Token issuance for machine clients** is not provided; only the interactive username/password login exists. In production the refresh credential is a browser HttpOnly cookie — there is no documented refresh transport for a non-browser (native/mobile) production client.
 - The exact **password strength rules** are Django's configured validators (min length 12, common-password, numeric, similarity); the precise message text is returned in `error.details.new_password` rather than enumerated here.
 - **Base URL** is not published here — obtain it from whoever runs the backend (locally `http://localhost:8000`). And the **first account** must be created server-side via `bootstrap_superadmin` (no self-service signup), so a purely external client cannot obtain its very first credential without operator help.

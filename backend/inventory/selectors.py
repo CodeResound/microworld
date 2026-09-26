@@ -8,10 +8,13 @@ N+1-free — the access patterns are documented per endpoint in
 
 from __future__ import annotations
 
+from datetime import date
 from decimal import Decimal
 from typing import Any
 
-from django.db.models import Count, Exists, F, Max, Min, OuterRef, Prefetch, Q, QuerySet
+from core.querying import narrow_to_window
+from django.db.models import Count, Exists, F, IntegerField, Max, Min, OuterRef, Prefetch, Q, QuerySet, Subquery, Value
+from django.db.models.functions import Coalesce
 
 from inventory.constants import AUTOCOMPLETE_LIMIT, ProductStatus
 from inventory.models import (
@@ -21,10 +24,31 @@ from inventory.models import (
     Category,
     Department,
     Product,
+    ProductType,
     ProductVariant,
     RelatedProduct,
     StockMovement,
 )
+
+
+def _product_count(condition: Q) -> Coalesce:
+    """A per-row count of distinct products matching ``condition`` (an ``OuterRef`` filter).
+
+    Built as a correlated subquery, not a JOIN + ``Count``, so it cannot be
+    inflated by other joins on the outer queryset, and ``distinct`` absorbs a
+    product that matches ``condition`` through more than one path. Every product
+    status counts: the admin figures describe the catalogue, not the storefront.
+    """
+    counted = (
+        Product.objects.filter(condition)
+        .order_by()
+        .annotate(_group=Value(1))
+        .values("_group")
+        .annotate(total=Count("pk", distinct=True))
+        .values("total")
+    )
+    return Coalesce(Subquery(counted, output_field=IntegerField()), Value(0))
+
 
 # ---------------------------------------------------------------------------
 # Taxonomy
@@ -46,7 +70,20 @@ def get_departments_public() -> QuerySet[Department]:
 
 
 def get_categories_admin() -> QuerySet[Category]:
-    return Category.objects.select_related("department", "parent", "product_type")
+    """Categories with ``product_count`` (direct) and ``product_count_total`` (with descendants).
+
+    The tree is at most three levels deep (``MAX_CATEGORY_DEPTH``), so "this
+    category or any descendant" is exactly three parent hops. The total matches
+    what ``GET products/?category=<id>`` counts.
+    """
+    return Category.objects.select_related("department", "parent", "product_type").annotate(
+        product_count=_product_count(Q(category=OuterRef("pk"))),
+        product_count_total=_product_count(
+            Q(category=OuterRef("pk"))
+            | Q(category__parent=OuterRef("pk"))
+            | Q(category__parent__parent=OuterRef("pk"))
+        ),
+    )
 
 
 def get_category_by_slug_public(slug: str) -> Category | None:
@@ -74,7 +111,8 @@ def get_product_by_id(product_id: Any) -> Product | None:
 
 
 def get_brands_admin() -> QuerySet[Brand]:
-    return Brand.objects.all()
+    """Brands with ``product_count`` (every status)."""
+    return Brand.objects.annotate(product_count=_product_count(Q(brand=OuterRef("pk"))))
 
 
 def get_brands_public() -> QuerySet[Brand]:
@@ -83,6 +121,32 @@ def get_brands_public() -> QuerySet[Brand]:
 
 def get_attributes_for_type(product_type_id: Any) -> QuerySet[Attribute]:
     return Attribute.objects.filter(product_type_id=product_type_id).prefetch_related("values")
+
+
+def get_attributes_admin() -> QuerySet[Attribute]:
+    return Attribute.objects.select_related("product_type")
+
+
+def get_product_types_admin() -> QuerySet[ProductType]:
+    return ProductType.objects.all()
+
+
+def get_attribute_values_admin(*, attribute_id: Any | None = None) -> QuerySet[AttributeValue]:
+    """Attribute values with ``usage_count``: how many products use each value.
+
+    A product uses a value through a product-level link or through any of its
+    variants' coordinates. Each product is counted once however many of its
+    variants carry the value.
+    """
+    queryset = AttributeValue.objects.select_related("attribute").annotate(
+        usage_count=_product_count(
+            Q(attribute_links__attribute_value=OuterRef("pk"))
+            | Q(variants__coordinates__attribute_value=OuterRef("pk"))
+        )
+    )
+    if attribute_id:
+        queryset = queryset.filter(attribute_id=attribute_id)
+    return queryset
 
 
 # ---------------------------------------------------------------------------
@@ -94,6 +158,17 @@ def _admin_product_base() -> QuerySet[Product]:
     return Product.objects.select_related("brand", "category", "product_type", "created_by")
 
 
+# `?ordering=` values accepted by the admin product list, mapped to columns.
+ADMIN_PRODUCT_ORDERING = {
+    "name": "name",
+    "-name": "-name",
+    "created_at": "created_at",
+    "-created_at": "-created_at",
+    "updated_at": "updated_at",
+    "-updated_at": "-updated_at",
+}
+
+
 def list_products_admin(
     *,
     status: str | None = None,
@@ -101,9 +176,16 @@ def list_products_admin(
     brand_id: Any | None = None,
     query: str = "",
     is_featured: bool | None = None,
+    ordering: str = "-created_at",
 ) -> QuerySet[Product]:
-    """Admin catalogue table: all statuses, filterable, searchable (trigram-backed icontains)."""
-    queryset = _admin_product_base().prefetch_related("variants")
+    """Admin catalogue table: all statuses, filterable, searchable (trigram-backed icontains).
+
+    ``variants`` and ``images`` are prefetched for the row's price range, stock
+    total and thumbnail. Prefetches are separate queries, so they cannot be
+    inflated by the ``variants__sku`` search join the way a JOIN aggregate
+    would be. ``id`` breaks ties so pagination is stable under any ordering.
+    """
+    queryset = _admin_product_base().prefetch_related("variants", "images")
     if status:
         queryset = queryset.filter(status=status)
     if category is not None:
@@ -114,7 +196,7 @@ def list_products_admin(
         queryset = queryset.filter(is_featured=is_featured)
     if query:
         queryset = queryset.filter(Q(name__icontains=query) | Q(variants__sku__icontains=query)).distinct()
-    return queryset
+    return queryset.order_by(ADMIN_PRODUCT_ORDERING.get(ordering, "-created_at"), "id")
 
 
 def get_product_admin(product_id: Any) -> Product | None:
@@ -330,18 +412,61 @@ def get_variant_by_id(variant_id: Any) -> ProductVariant | None:
     return ProductVariant.objects.select_related("product").filter(pk=variant_id).first()
 
 
+def get_variant_by_sku(sku: str) -> ProductVariant | None:
+    """Variant by its unique SKU (stored uppercase) with its product joined, any
+    status — for cross-app callers such as the orders demo seed."""
+    return ProductVariant.objects.select_related("product").filter(sku=sku.upper()).first()
+
+
+def _variant_admin_base() -> QuerySet[ProductVariant]:
+    return ProductVariant.objects.select_related("product").prefetch_related("coordinates__attribute_value__attribute")
+
+
 def get_variant_admin(variant_id: Any) -> ProductVariant | None:
-    return (
-        ProductVariant.objects.select_related("product")
-        .prefetch_related("coordinates__attribute_value__attribute")
-        .filter(pk=variant_id)
-        .first()
-    )
+    return _variant_admin_base().filter(pk=variant_id).first()
 
 
-def list_stock_movements(variant: ProductVariant) -> QuerySet[StockMovement]:
-    """Per-variant ledger, newest first (index-backed: idx_movement_variant_time)."""
-    return variant.stock_movements.select_related("created_by").order_by("-created_at")
+def list_variants_admin(
+    *,
+    query: str = "",
+    is_active: bool | None = None,
+    product_status: str | None = None,
+    on_offer: bool = False,
+) -> QuerySet[ProductVariant]:
+    """Every variant across the catalogue, for line pickers, stock pickers and the offers feed.
+
+    ``query`` matches the SKU or the product name (``icontains``). ``on_offer``
+    keeps variants with a ``compare_at_price``; the model's check constraint
+    already guarantees it is above ``price``. Ordered by product name, then SKU.
+    """
+    queryset = _variant_admin_base()
+    if query:
+        queryset = queryset.filter(Q(sku__icontains=query) | Q(product__name__icontains=query))
+    if is_active is not None:
+        queryset = queryset.filter(is_active=is_active)
+    if product_status:
+        queryset = queryset.filter(product__status=product_status)
+    if on_offer:
+        queryset = queryset.filter(compare_at_price__isnull=False)
+    return queryset.order_by("product__name", "sku")
+
+
+def list_stock_movements(
+    variant: ProductVariant,
+    *,
+    reason: str | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+) -> QuerySet[StockMovement]:
+    """Per-variant ledger, newest first (index-backed: idx_movement_variant_time).
+
+    ``date_from``/``date_to`` are inclusive NPT days (``core.querying``).
+    """
+    queryset = variant.stock_movements.select_related("created_by")
+    if reason:
+        queryset = queryset.filter(reason=reason)
+    queryset = narrow_to_window(queryset, field="created_at", date_from=date_from, date_to=date_to)
+    return queryset.order_by("-created_at")
 
 
 def list_low_stock_variants() -> QuerySet[ProductVariant]:
@@ -353,5 +478,6 @@ def list_low_stock_variants() -> QuerySet[ProductVariant]:
             stock_cached__lte=F("low_stock_threshold"),
         )
         .select_related("product")
+        .prefetch_related("coordinates__attribute_value__attribute")
         .order_by("stock_cached")
     )

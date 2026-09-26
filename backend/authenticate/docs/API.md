@@ -1,11 +1,11 @@
 # API Documentation — Authenticate
 
 **App:** `authenticate`
-**Version:** 1.3.0
+**Version:** 1.4.0
 **Base prefix:** `/api/v1/auth/`
 **Auth:** Mixed. `login`/`refresh` are public; `logout`/`me`/`password/change` require a Bearer access token validated by `authenticate.authentication.SessionBoundJWTAuthentication` (see `SECURITY.md` §1). No `is_staff` gate — the three protected endpoints are self-service (any authenticated user acting on their own account).
 **Throttle:** Custom scopes — `login` uses `LoginIPThrottle` + `LoginUsernameThrottle` (`auth_login_ip` 20/min, `auth_login_user` 10/min); `refresh` uses `RefreshThrottle` (`auth_refresh` 60/min). Stateful account lockout is handled by django-axes (see `SECURITY.md` §3), not DRF.
-**Access level:** Public (`login`, `refresh`) + authenticated self-service (`logout`, `me`, `password/change`).
+**Access level:** Public (`login`, `refresh`); authenticated self-service (`logout`, `me` GET/PATCH, `password/change`, `mfa/*`, own `sessions/*`); superadmin only (`users/*`).
 
 ---
 
@@ -17,6 +17,7 @@
 | 1.1.0 | 2026-07-22 | AI (Claude Opus 4.8) | Phase 2 MFA — 3 mfa endpoints, login `otp_code` + MFA errors, `me` mfa fields |
 | 1.2.0 | 2026-07-22 | AI (Claude Opus 4.8) | Phase 3 — account management (users CRUD + block/restore + admin password/MFA reset), session management, auth-activity review |
 | 1.3.0 | 2026-07-25 | AI (Claude Opus 4.8) | **Breaking:** English-only names — dropped the `_np`/`_romanized` columns and renamed `_en` fields to bare (User `full_name`). Taken in place on `/api/v1/`; see the iterations log 20260725_0037 |
+| 1.4.0 | 2026-09-26 | AI (Claude Opus 5.5) | §2.3 `PATCH /me/` (self-profile edit; email needs `current_password`). §4 now superadmin-only: `core.permissions.require_superadmin` runs first in all eleven handlers, so an admin gets `403 PERMISSION_DENIED` everywhere (was `404` on `users/<id>/*`); all eleven keys declare `requires_superadmin` at registry version 1.1.0. §4 read shape is now AccountAdmin (User + `blocked_at`, `blocked_reason`) |
 
 ---
 
@@ -97,6 +98,18 @@
 - `AUTHENTICATION_REQUIRED` (401).
 **Business rules:** Verifies the current password, validates new-password strength, stamps `password_changed_at`, clears `must_change_password`, then **revokes ALL of the user's sessions** — the client must log in again. Writes `password_change`/`forced_password_change` `AuthEvent`.
 
+### 2.3 Edit own profile — `PATCH /api/v1/auth/me/`
+
+**Policy key(s):** `authenticate.user.update_self` (risk: medium; requires `authenticate.user.me`)
+**Access:** Authenticated (self), any authority.
+**Request:** partial `{ display_name?, full_name?, email?, phone?, current_password? }`. Other keys are ignored. `current_password` is required only when `email` changes to a different value.
+**Response:** User (as §2.1), message "Profile updated."
+**Error codes:**
+- `AUTH_PASSWORD_INCORRECT` (400) — email changed and `current_password` missing or wrong; `error.details.current_password`.
+- `VALIDATION_ERROR` (400) — invalid email or over-long field.
+- `AUTHENTICATION_REQUIRED` (401).
+**Business rules:** `services.update_own_profile` checks the password for an email change, then delegates to `update_managed_account(actor=user, target=user)`: the same allow-listed fields, Unicode normalization (§39.2) and `account_updated` event as an administrative edit. A refused email change writes `account_updated` with `success=false`, `reason=current_password_incorrect`. The service is deliberately not `atomic`, so that event survives the error. The write itself is atomic. Sessions are untouched.
+
 ## 3. MFA
 
 TOTP-based multi-factor auth via `django-otp` (`TOTPDevice`). No recovery/backup codes (concept-locked). The TOTP secret is stored by django-otp; it is returned only once at enrollment and never logged, audited, or re-returned.
@@ -139,15 +152,16 @@ TOTP-based multi-factor auth via `django-otp` (`TOTPDevice`). No recovery/backup
 
 ## 4. Account management
 
-Cross-user account administration. Authorized by an inline authority hierarchy — superadmin→admin is the only rung, and an admin manages no one (403 `PERMISSION_DENIED` before field validation); see `SECURITY.md` §10. A target outside the caller's managed tier returns `AUTH_USER_NOT_FOUND` (404, enumeration-safe). `list` and `events` are paginated (`?page=`, `?page_size=`, default 20 / max 100).
+Cross-user account administration, **superadmin only**. Every handler calls `core.permissions.require_superadmin` first, so an admin gets `403 PERMISSION_DENIED` before any lookup or field validation, whether or not the target exists. All eleven keys declare `requires_superadmin` (registry version 1.1.0). `core/policy_engine/tests/test_superadmin_enforcement.py` holds the declaration and the gate together; see `SECURITY.md` §10. For a superadmin, a target outside the managed tier (another superadmin, self, or no such id) returns `AUTH_USER_NOT_FOUND` (404). `list` and `events` are paginated (`?page=`, `?page_size=`, default 20 / max 100).
 
 ### 4.1 List / create accounts — `GET|POST /api/v1/auth/users/`
 
 **Policy key(s):** `authenticate.user.list` (low), `authenticate.user.create` (high)
-**Access:** Authenticated; caller manages the tier below them.
+**Access:** Superadmin only (403 `PERMISSION_DENIED` otherwise).
 **Request (create):** `{ username, authority_type, display_name?, full_name?, email?, phone?, password? }`
-**Response:** `list` → paginated list[User] (`DATA_CONTRACT.md §1`); `create` → `201` `{ user, temporary_password? }` (`DATA_CONTRACT.md` Request/Response Payload Contracts).
+**Response:** `list` → paginated list[AccountAdmin] (User, `DATA_CONTRACT.md §1`, plus `blocked_at`/`blocked_reason` from `UserSecurityState`, both null unless blocked); `create` → `201` `{ user: AccountAdmin, temporary_password? }` (`DATA_CONTRACT.md` Request/Response Payload Contracts).
 **Error codes:**
+- `PERMISSION_DENIED` (403) — caller is not the superadmin.
 - `AUTH_INVALID_AUTHORITY` (403) — `authority_type` is not the tier the caller may create.
 - `AUTH_USERNAME_TAKEN` (409) — username already used.
 - `VALIDATION_ERROR` (400) — missing/invalid fields.
@@ -158,28 +172,28 @@ Cross-user account administration. Authorized by an inline authority hierarchy �
 
 **Policy key(s):** `authenticate.user.read` (low), `authenticate.user.update` (medium)
 **Request (update):** partial `{ display_name?, full_name?, email?, phone? }` — `username`/`authority_type`/status immutable.
-**Response:** User.
-**Error codes:** `AUTH_USER_NOT_FOUND` (404). **Business rules:** update writes `account_updated`.
+**Response:** AccountAdmin (see §4.1).
+**Error codes:** `PERMISSION_DENIED` (403); `AUTH_USER_NOT_FOUND` (404). **Business rules:** update writes `account_updated`.
 
 ### 4.3 Block / restore — `POST /api/v1/auth/users/<id>/block/` · `/restore/`
 
 **Policy key(s):** `authenticate.user.block` (high), `authenticate.user.restore` (medium)
 **Request (block):** `{ reason? }`. **Response:** empty `data`.
-**Error codes:** `AUTH_USER_NOT_FOUND` (404).
+**Error codes:** `PERMISSION_DENIED` (403); `AUTH_USER_NOT_FOUND` (404).
 **Business rules:** block deactivates + records block metadata + **revokes all target sessions** (`account_blocked`); restore reactivates + clears block metadata (`account_restored`).
 
 ### 4.4 Reset password / MFA — `POST /api/v1/auth/users/<id>/reset-password/` · `/reset-mfa/`
 
 **Policy key(s):** `authenticate.user.reset_password` (high), `authenticate.user.reset_mfa` (high)
 **Request (reset-password):** `{ password? }` (omit to auto-generate). **Response:** `{ temporary_password? }` / empty.
-**Error codes:** `AUTH_USER_NOT_FOUND` (404); `AUTH_PASSWORD_WEAK` (400, reset-password) — messages in `error.details.password`.
+**Error codes:** `PERMISSION_DENIED` (403); `AUTH_USER_NOT_FOUND` (404); `AUTH_PASSWORD_WEAK` (400, reset-password) — messages in `error.details.password`.
 **Business rules:** reset-password sets a temp password + `must_change_password` + **revokes all target sessions** (`admin_password_reset`); reset-mfa removes the TOTP device + **revokes all target sessions** (`mfa_reset`).
 
 ### 4.5 Account sessions & activity — `GET /users/<id>/sessions/`, `POST /users/<id>/sessions/revoke/`, `GET /users/<id>/events/`
 
 **Policy key(s):** `authenticate.user.list_sessions` (low), `authenticate.user.revoke_sessions` (high), `authenticate.user.list_events` (low)
 **Request (revoke):** `{ session_id? }` (omit to revoke all). **Response:** `sessions` → list[Session] (`DATA_CONTRACT.md` §3-style shape); `revoke` → `{ revoked:int }`; `events` → paginated list[AuthEvent].
-**Error codes:** `AUTH_USER_NOT_FOUND` (404); `AUTH_SESSION_NOT_FOUND` (404, revoke with a foreign `session_id`).
+**Error codes:** `PERMISSION_DENIED` (403); `AUTH_USER_NOT_FOUND` (404); `AUTH_SESSION_NOT_FOUND` (404, revoke with a foreign `session_id`).
 **Business rules:** revoke writes `session_revoked`. `events` lists the target's `AuthEvent` rows (auth-activity review; no secrets).
 
 ## 5. Session management (own)

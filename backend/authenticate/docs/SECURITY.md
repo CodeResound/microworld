@@ -1,7 +1,7 @@
 # Security — Authenticate
 
 **Owner app:** `authenticate`
-**Version:** 1.3.0
+**Version:** 1.4.0
 **Status:** Active
 **Created:** 2026-07-22
 
@@ -15,6 +15,8 @@
 | 1.1.0 | 2026-07-22 | AI (Claude Opus 4.8) | Phase 2 MFA — TOTP section (§9), placement/secret/mandatory/recovery |
 | 1.2.0 | 2026-07-22 | AI (Claude Opus 4.8) | Phase 3 — inline authority-hierarchy authorization (§10), enumeration-safe targeting, session-invalidating admin actions |
 | 1.3.0 | 2026-08-17 | AI (Claude Fable 5) | §11: /admin/ OTP-gated via OTPAdminSite + OTPMiddleware; password hash excluded from the user form (was readonly-rendered). Security audit S3. Old §11 renumbered §12 |
+| 1.3.1 | 2026-09-26 | AI (Claude Opus 5.5) | §2 transport: stated the actual cookie attributes (`SameSite=Lax`, host-only, path-scoped) and why no CSRF token is required |
+| 1.4.0 | 2026-09-26 | AI (Claude Opus 5.5) | §10: account management gated by `require_superadmin` before any lookup (uniform 403 for an admin; the 404 rule now applies to a superadmin's out-of-tier targets only); self-profile edit via `PATCH /me/` with a password check on email change; block reason visible to administrators only |
 
 ---
 
@@ -39,8 +41,11 @@ leak does not expose reusable credentials. Every refresh rotates the token: a ne
 session row is created in the same `family_id` with `previous_session` set, and the
 presented token's row is retired. Presenting a **retired** token (reuse) revokes the
 entire `family_id` — the standard mitigation for a stolen/copied refresh token.
-Transport: HttpOnly + Secure + SameSite cookie in production (never readable by JS,
-never in local storage); response body in development only.
+Transport: in staging and production, an `HttpOnly; Secure; SameSite=Lax` cookie scoped
+to `Path=/api/v1/auth/` with no `Domain` (host-only). It is never readable by JS and never in
+local storage. In development it travels in the response body instead. `Lax` is the CSRF defence for
+the refresh endpoint: a cross-site page cannot make the browser attach the cookie to a `POST`,
+so the endpoint needs no CSRF token. The cost is that the frontend must be same-site with the API.
 
 ## §3 Brute-force lockout — django-axes
 
@@ -134,11 +139,24 @@ request path yet — that remains a separate, separately-approved effort per `CL
   superadmin and issues one admin login per person, so no admin can create, block, or
   password-reset a colleague — and no shared login exists for the audit log to attribute
   an action to the wrong person.
-- The managed target is resolved through `get_managed_target`, which returns the account
-  only if it is in the caller's single managed tier. A target outside that tier — or a
-  non-existent one — yields the **same** `AUTH_USER_NOT_FOUND` (404), so an actor cannot
-  enumerate or probe accounts they have no authority over (self is likewise not in the
-  managed set, so self-management via these endpoints returns 404).
+- **The authority check comes first.** Every `users/*` handler calls
+  `core.permissions.require_superadmin` before resolving the target or validating the body.
+  An admin therefore gets the same `403 PERMISSION_DENIED` whether the target exists or not.
+  Before 2026-09-26 an admin got 404 on `users/<id>/*`, which was just as uninformative but
+  disagreed with the registry and with the 403 on `users/`. The eleven keys declare
+  `requires_superadmin`, and `core/policy_engine/tests/test_superadmin_enforcement.py`
+  fails if a flagged route admits an admin.
+- For the superadmin, the target is resolved through `get_managed_target`, which returns the
+  account only if it is in the managed tier (admins). Another superadmin, self, or an id
+  that does not exist all yield the **same** `AUTH_USER_NOT_FOUND` (404), so the response
+  does not reveal which of those it was.
+- **Self-service edits** go through `PATCH /me/`, not `users/<id>/`. Names and phone need
+  only the session. Changing `email` also needs the current password, because the email is
+  where the account can be reached, so a stolen session alone must not be able to redirect
+  it. A refused attempt is recorded as `account_updated` with `success=false`.
+- **Block reasons are administrator-only.** `blocked_reason` appears on the `users/*` read
+  shape and never on `me`/`login`, so what the owner wrote about an account is not shown to
+  that account's holder.
 - `create` additionally checks that the requested `authority_type` equals the tier the
   caller manages (`AUTH_INVALID_AUTHORITY`, 403).
 - **Session-invalidating side effects:** block, administrative password reset, and MFA

@@ -282,6 +282,47 @@
             "$ref": "#/components/responses/Error"
           }
         }
+      },
+      "patch": {
+        "operationId": "authenticate.user.update_self",
+        "summary": "Edit Own Profile",
+        "description": "Change the caller's own display name, full name, email, or phone. Changing email requires the current password.\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
+        "tags": [
+          "authenticate"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-permission-key": "authenticate.user.update_self",
+        "x-risk-level": "medium",
+        "x-requires-superadmin": false,
+        "x-operation-type": "update",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
       }
     },
     "/api/v1/auth/mfa/disable/": {
@@ -600,7 +641,7 @@
         ],
         "x-permission-key": "authenticate.user.list",
         "x-risk-level": "low",
-        "x-requires-superadmin": false,
+        "x-requires-superadmin": true,
         "x-operation-type": "list",
         "responses": {
           "200": {
@@ -641,7 +682,7 @@
         ],
         "x-permission-key": "authenticate.user.create",
         "x-risk-level": "high",
-        "x-requires-superadmin": false,
+        "x-requires-superadmin": true,
         "x-operation-type": "create",
         "responses": {
           "200": {
@@ -684,7 +725,7 @@
         ],
         "x-permission-key": "authenticate.user.read",
         "x-risk-level": "low",
-        "x-requires-superadmin": false,
+        "x-requires-superadmin": true,
         "x-operation-type": "read",
         "responses": {
           "200": {
@@ -735,7 +776,7 @@
         ],
         "x-permission-key": "authenticate.user.update",
         "x-risk-level": "medium",
-        "x-requires-superadmin": false,
+        "x-requires-superadmin": true,
         "x-operation-type": "update",
         "responses": {
           "200": {
@@ -788,7 +829,7 @@
         ],
         "x-permission-key": "authenticate.user.block",
         "x-risk-level": "high",
-        "x-requires-superadmin": false,
+        "x-requires-superadmin": true,
         "x-operation-type": "custom",
         "responses": {
           "200": {
@@ -841,7 +882,7 @@
         ],
         "x-permission-key": "authenticate.user.list_events",
         "x-risk-level": "low",
-        "x-requires-superadmin": false,
+        "x-requires-superadmin": true,
         "x-operation-type": "list",
         "responses": {
           "200": {
@@ -894,7 +935,7 @@
         ],
         "x-permission-key": "authenticate.user.reset_mfa",
         "x-risk-level": "high",
-        "x-requires-superadmin": false,
+        "x-requires-superadmin": true,
         "x-operation-type": "custom",
         "responses": {
           "200": {
@@ -947,7 +988,7 @@
         ],
         "x-permission-key": "authenticate.user.reset_password",
         "x-risk-level": "high",
-        "x-requires-superadmin": false,
+        "x-requires-superadmin": true,
         "x-operation-type": "custom",
         "responses": {
           "200": {
@@ -1000,7 +1041,7 @@
         ],
         "x-permission-key": "authenticate.user.restore",
         "x-risk-level": "medium",
-        "x-requires-superadmin": false,
+        "x-requires-superadmin": true,
         "x-operation-type": "custom",
         "responses": {
           "200": {
@@ -1053,7 +1094,7 @@
         ],
         "x-permission-key": "authenticate.user.list_sessions",
         "x-risk-level": "low",
-        "x-requires-superadmin": false,
+        "x-requires-superadmin": true,
         "x-operation-type": "list",
         "responses": {
           "200": {
@@ -1106,7 +1147,7 @@
         ],
         "x-permission-key": "authenticate.user.revoke_sessions",
         "x-risk-level": "high",
-        "x-requires-superadmin": false,
+        "x-requires-superadmin": true,
         "x-operation-type": "custom",
         "responses": {
           "200": {
@@ -2795,6 +2836,57 @@
           }
         ]
       },
+      "get": {
+        "operationId": "inventory.attribute_value.read",
+        "summary": "View Attribute Value",
+        "description": "Retrieve one attribute value with the same fields as the list (staff).\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
+        "tags": [
+          "inventory"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-permission-key": "inventory.attribute_value.read",
+        "x-risk-level": "low",
+        "x-requires-superadmin": false,
+        "x-operation-type": "read",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "parameters": [
+          {
+            "name": "pk",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
       "patch": {
         "operationId": "inventory.attribute_value.update",
         "summary": "Update Attribute Value",
@@ -2983,6 +3075,57 @@
           }
         ]
       },
+      "get": {
+        "operationId": "inventory.attribute.read",
+        "summary": "View Attribute",
+        "description": "Retrieve one attribute with the same fields as the list (staff).\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
+        "tags": [
+          "inventory"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-permission-key": "inventory.attribute.read",
+        "x-risk-level": "low",
+        "x-requires-superadmin": false,
+        "x-operation-type": "read",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "parameters": [
+          {
+            "name": "pk",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
       "patch": {
         "operationId": "inventory.attribute.update",
         "summary": "Update Attribute",
@@ -3136,6 +3279,57 @@
         "x-risk-level": "high",
         "x-requires-superadmin": true,
         "x-operation-type": "delete",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "parameters": [
+          {
+            "name": "pk",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "get": {
+        "operationId": "inventory.brand.read",
+        "summary": "View Brand",
+        "description": "Retrieve one brand with the same fields as the list (staff).\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
+        "tags": [
+          "inventory"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-permission-key": "inventory.brand.read",
+        "x-risk-level": "low",
+        "x-requires-superadmin": false,
+        "x-operation-type": "read",
         "responses": {
           "200": {
             "description": "Success",
@@ -3412,6 +3606,57 @@
           }
         ]
       },
+      "get": {
+        "operationId": "inventory.category.read",
+        "summary": "View Category",
+        "description": "Retrieve one category with the same fields as the list (staff).\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
+        "tags": [
+          "inventory"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-permission-key": "inventory.category.read",
+        "x-risk-level": "low",
+        "x-requires-superadmin": false,
+        "x-operation-type": "read",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "parameters": [
+          {
+            "name": "pk",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
       "patch": {
         "operationId": "inventory.category.update",
         "summary": "Update Category",
@@ -3565,6 +3810,57 @@
         "x-risk-level": "high",
         "x-requires-superadmin": true,
         "x-operation-type": "delete",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "parameters": [
+          {
+            "name": "pk",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "get": {
+        "operationId": "inventory.department.read",
+        "summary": "View Department",
+        "description": "Retrieve one department with the same fields as the list (staff).\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
+        "tags": [
+          "inventory"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-permission-key": "inventory.department.read",
+        "x-risk-level": "low",
+        "x-requires-superadmin": false,
+        "x-operation-type": "read",
         "responses": {
           "200": {
             "description": "Success",
@@ -3910,6 +4206,57 @@
         "x-risk-level": "high",
         "x-requires-superadmin": true,
         "x-operation-type": "delete",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "parameters": [
+          {
+            "name": "pk",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "get": {
+        "operationId": "inventory.product_type.read",
+        "summary": "View Product Type",
+        "description": "Retrieve one product type with the same fields as the list (staff).\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
+        "tags": [
+          "inventory"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-permission-key": "inventory.product_type.read",
+        "x-risk-level": "low",
+        "x-requires-superadmin": false,
+        "x-operation-type": "read",
         "responses": {
           "200": {
             "description": "Success",
@@ -4885,6 +5232,49 @@
         ]
       }
     },
+    "/api/v1/inventory/variants/": {
+      "get": {
+        "operationId": "inventory.variant.list",
+        "summary": "List Variants",
+        "description": "Every variant across the catalogue, paginated, with its product id and name. Filters: q (SKU or product name), active, product_status, on_offer (staff).\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
+        "tags": [
+          "inventory"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-permission-key": "inventory.variant.list",
+        "x-risk-level": "low",
+        "x-requires-superadmin": false,
+        "x-operation-type": "list",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/api/v1/inventory/variants/low-stock/": {
       "get": {
         "operationId": "inventory.variant.low_stock",
@@ -4945,6 +5335,57 @@
         "x-risk-level": "high",
         "x-requires-superadmin": true,
         "x-operation-type": "delete",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "parameters": [
+          {
+            "name": "pk",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "get": {
+        "operationId": "inventory.variant.read",
+        "summary": "View Variant",
+        "description": "Retrieve one variant with its coordinates, product id and name (staff).\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
+        "tags": [
+          "inventory"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-permission-key": "inventory.variant.read",
+        "x-risk-level": "low",
+        "x-requires-superadmin": false,
+        "x-operation-type": "read",
         "responses": {
           "200": {
             "description": "Success",
@@ -5220,6 +5661,380 @@
         }
       }
     },
+    "/api/v1/orders/admin/by-number/{order_number}/": {
+      "get": {
+        "operationId": "orders.order.read_by_number",
+        "summary": "Order Detail by Number (Admin)",
+        "description": "The admin order detail addressed by its order number (e.g. MW-2026-000042), case-insensitive.\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
+        "tags": [
+          "orders"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-permission-key": "orders.order.read_by_number",
+        "x-risk-level": "medium",
+        "x-requires-superadmin": false,
+        "x-operation-type": "read",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "parameters": [
+          {
+            "name": "order_number",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/v1/orders/admin/reports/brands/": {
+      "get": {
+        "operationId": "orders.report.brand_sales",
+        "summary": "Brand Sales Report",
+        "description": "Units and revenue per brand in the window.\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
+        "tags": [
+          "orders"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-permission-key": "orders.report.brand_sales",
+        "x-risk-level": "low",
+        "x-requires-superadmin": false,
+        "x-operation-type": "read",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/v1/orders/admin/reports/customers/{pk}/": {
+      "get": {
+        "operationId": "orders.report.customer_stats",
+        "summary": "Customer Spend Stats",
+        "description": "One customer's order count, total spent and last order.\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
+        "tags": [
+          "orders"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-permission-key": "orders.report.customer_stats",
+        "x-risk-level": "medium",
+        "x-requires-superadmin": false,
+        "x-operation-type": "read",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "parameters": [
+          {
+            "name": "pk",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/v1/orders/admin/reports/products/": {
+      "get": {
+        "operationId": "orders.report.product_sales",
+        "summary": "Product Sales Report",
+        "description": "Units and revenue in the window for up to 100 requested products.\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
+        "tags": [
+          "orders"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-permission-key": "orders.report.product_sales",
+        "x-risk-level": "low",
+        "x-requires-superadmin": false,
+        "x-operation-type": "read",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/v1/orders/admin/reports/products/{pk}/": {
+      "get": {
+        "operationId": "orders.report.product_stats",
+        "summary": "Product Sales Stats",
+        "description": "One product's units and revenue over 14 and 30 days, and when it last sold.\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
+        "tags": [
+          "orders"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-permission-key": "orders.report.product_stats",
+        "x-risk-level": "low",
+        "x-requires-superadmin": false,
+        "x-operation-type": "read",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "parameters": [
+          {
+            "name": "pk",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/v1/orders/admin/reports/summary/": {
+      "get": {
+        "operationId": "orders.report.summary",
+        "summary": "Orders Summary",
+        "description": "Order counts per status and per payment status, and the money owed on open unpaid/partial orders.\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
+        "tags": [
+          "orders"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-permission-key": "orders.report.summary",
+        "x-risk-level": "low",
+        "x-requires-superadmin": false,
+        "x-operation-type": "read",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/v1/orders/admin/reports/top-sellers/": {
+      "get": {
+        "operationId": "orders.report.top_sellers",
+        "summary": "Top Sellers Report",
+        "description": "Best-selling variants in the window by units, then revenue.\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
+        "tags": [
+          "orders"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-permission-key": "orders.report.top_sellers",
+        "x-risk-level": "low",
+        "x-requires-superadmin": false,
+        "x-operation-type": "read",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/v1/orders/admin/reports/trading/": {
+      "get": {
+        "operationId": "orders.report.trading",
+        "summary": "Trading Report",
+        "description": "Per-day revenue/orders/units for the last N NPT days, today vs yesterday (with stock at risk and product views), and orders by channel.\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
+        "tags": [
+          "orders"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-permission-key": "orders.report.trading",
+        "x-risk-level": "low",
+        "x-requires-superadmin": false,
+        "x-operation-type": "read",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/api/v1/orders/admin/{pk}/": {
       "get": {
         "operationId": "orders.order.read",
@@ -5341,6 +6156,59 @@
         "x-risk-level": "high",
         "x-requires-superadmin": false,
         "x-operation-type": "create",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "parameters": [
+          {
+            "name": "pk",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/v1/orders/admin/{pk}/staff-note/": {
+      "patch": {
+        "operationId": "orders.order.set_staff_note",
+        "summary": "Set Staff Note",
+        "description": "Overwrites the order's internal staff note at any status; audited with old and new text.\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
+        "tags": [
+          "orders"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-permission-key": "orders.order.set_staff_note",
+        "x-risk-level": "low",
+        "x-requires-superadmin": false,
+        "x-operation-type": "update",
         "responses": {
           "200": {
             "description": "Success",

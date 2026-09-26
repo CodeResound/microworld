@@ -69,6 +69,10 @@
       "display_name": "Policy Engine Administration"
     },
     {
+      "category_key": "sales_reporting",
+      "display_name": "Sales Reporting"
+    },
+    {
       "category_key": "session_management",
       "display_name": "Session Management"
     },
@@ -85,7 +89,7 @@
       "display_name": "Public Storefront"
     }
   ],
-  "endpoint_count": 130,
+  "endpoint_count": 148,
   "endpoints": [
     {
       "permission_key": "audit.event.facets",
@@ -357,10 +361,10 @@
       "route_pattern": "/api/v1/auth/users/<user_id>/block/",
       "operation_type": "custom",
       "risk_level": "high",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "account_management",
       "is_dependency_root": false,
-      "requires_superadmin": false,
+      "requires_superadmin": true,
       "dependencies": [
         {
           "target_permission_key": "authenticate.user.read",
@@ -407,10 +411,10 @@
       "route_pattern": "/api/v1/auth/users/",
       "operation_type": "create",
       "risk_level": "high",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "account_management",
       "is_dependency_root": false,
-      "requires_superadmin": false,
+      "requires_superadmin": true,
       "dependencies": [
         {
           "target_permission_key": "authenticate.user.list",
@@ -432,10 +436,10 @@
       "route_pattern": "/api/v1/auth/users/",
       "operation_type": "list",
       "risk_level": "low",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "account_management",
       "is_dependency_root": false,
-      "requires_superadmin": false,
+      "requires_superadmin": true,
       "dependencies": [
         {
           "target_permission_key": "authenticate.session.login",
@@ -457,10 +461,10 @@
       "route_pattern": "/api/v1/auth/users/<user_id>/events/",
       "operation_type": "list",
       "risk_level": "low",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "account_management",
       "is_dependency_root": false,
-      "requires_superadmin": false,
+      "requires_superadmin": true,
       "dependencies": [
         {
           "target_permission_key": "authenticate.user.read",
@@ -482,10 +486,10 @@
       "route_pattern": "/api/v1/auth/users/<user_id>/sessions/",
       "operation_type": "list",
       "risk_level": "low",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "account_management",
       "is_dependency_root": false,
-      "requires_superadmin": false,
+      "requires_superadmin": true,
       "dependencies": [
         {
           "target_permission_key": "authenticate.user.read",
@@ -532,10 +536,10 @@
       "route_pattern": "/api/v1/auth/users/<user_id>/",
       "operation_type": "read",
       "risk_level": "low",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "account_management",
       "is_dependency_root": false,
-      "requires_superadmin": false,
+      "requires_superadmin": true,
       "dependencies": [
         {
           "target_permission_key": "authenticate.user.list",
@@ -557,10 +561,10 @@
       "route_pattern": "/api/v1/auth/users/<user_id>/reset-mfa/",
       "operation_type": "custom",
       "risk_level": "high",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "account_management",
       "is_dependency_root": false,
-      "requires_superadmin": false,
+      "requires_superadmin": true,
       "dependencies": [
         {
           "target_permission_key": "authenticate.user.read",
@@ -582,10 +586,10 @@
       "route_pattern": "/api/v1/auth/users/<user_id>/reset-password/",
       "operation_type": "custom",
       "risk_level": "high",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "account_management",
       "is_dependency_root": false,
-      "requires_superadmin": false,
+      "requires_superadmin": true,
       "dependencies": [
         {
           "target_permission_key": "authenticate.user.read",
@@ -607,10 +611,10 @@
       "route_pattern": "/api/v1/auth/users/<user_id>/restore/",
       "operation_type": "custom",
       "risk_level": "medium",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "account_management",
       "is_dependency_root": false,
-      "requires_superadmin": false,
+      "requires_superadmin": true,
       "dependencies": [
         {
           "target_permission_key": "authenticate.user.read",
@@ -632,10 +636,10 @@
       "route_pattern": "/api/v1/auth/users/<user_id>/sessions/revoke/",
       "operation_type": "custom",
       "risk_level": "high",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "account_management",
       "is_dependency_root": false,
-      "requires_superadmin": false,
+      "requires_superadmin": true,
       "dependencies": [
         {
           "target_permission_key": "authenticate.user.list_sessions",
@@ -657,10 +661,10 @@
       "route_pattern": "/api/v1/auth/users/<user_id>/",
       "operation_type": "update",
       "risk_level": "medium",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "account_management",
       "is_dependency_root": false,
-      "requires_superadmin": false,
+      "requires_superadmin": true,
       "dependencies": [
         {
           "target_permission_key": "authenticate.user.read",
@@ -668,6 +672,31 @@
           "dependency_type": "requires",
           "enforcement_mode": "strict",
           "reason": "Editing requires read access to the account."
+        }
+      ]
+    },
+    {
+      "permission_key": "authenticate.user.update_self",
+      "app_key": "authenticate",
+      "model_key": "user",
+      "endpoint_key": "user-update-self",
+      "display_name": "Edit Own Profile",
+      "description": "Change the caller's own display name, full name, email, or phone. Changing email requires the current password.",
+      "http_method": "PATCH",
+      "route_pattern": "/api/v1/auth/me/",
+      "operation_type": "update",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "authentication",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "authenticate.user.me",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Editing your profile presupposes reading it."
         }
       ]
     },
@@ -1508,6 +1537,31 @@
       "dependencies": []
     },
     {
+      "permission_key": "inventory.attribute.read",
+      "app_key": "inventory",
+      "model_key": "attribute",
+      "endpoint_key": "attribute-read",
+      "display_name": "View Attribute",
+      "description": "Retrieve one attribute with the same fields as the list (staff).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/inventory/attributes/<pk>/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.attribute.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.attribute.list."
+        }
+      ]
+    },
+    {
       "permission_key": "inventory.attribute.update",
       "app_key": "inventory",
       "model_key": "attribute",
@@ -1598,6 +1652,31 @@
       "is_dependency_root": true,
       "requires_superadmin": false,
       "dependencies": []
+    },
+    {
+      "permission_key": "inventory.attribute_value.read",
+      "app_key": "inventory",
+      "model_key": "attribute_value",
+      "endpoint_key": "attribute-value-read",
+      "display_name": "View Attribute Value",
+      "description": "Retrieve one attribute value with the same fields as the list (staff).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/inventory/attribute-values/<pk>/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.attribute_value.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.attribute_value.list."
+        }
+      ]
     },
     {
       "permission_key": "inventory.attribute_value.update",
@@ -1709,6 +1788,31 @@
       "dependencies": []
     },
     {
+      "permission_key": "inventory.brand.read",
+      "app_key": "inventory",
+      "model_key": "brand",
+      "endpoint_key": "brand-read",
+      "display_name": "View Brand",
+      "description": "Retrieve one brand with the same fields as the list (staff).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/inventory/brands/<pk>/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.brand.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.brand.list."
+        }
+      ]
+    },
+    {
       "permission_key": "inventory.brand.update",
       "app_key": "inventory",
       "model_key": "brand",
@@ -1801,6 +1905,31 @@
       "dependencies": []
     },
     {
+      "permission_key": "inventory.category.read",
+      "app_key": "inventory",
+      "model_key": "category",
+      "endpoint_key": "category-read",
+      "display_name": "View Category",
+      "description": "Retrieve one category with the same fields as the list (staff).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/inventory/categories/<pk>/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.category.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.category.list."
+        }
+      ]
+    },
+    {
       "permission_key": "inventory.category.update",
       "app_key": "inventory",
       "model_key": "category",
@@ -1891,6 +2020,31 @@
       "is_dependency_root": true,
       "requires_superadmin": false,
       "dependencies": []
+    },
+    {
+      "permission_key": "inventory.department.read",
+      "app_key": "inventory",
+      "model_key": "department",
+      "endpoint_key": "department-read",
+      "display_name": "View Department",
+      "description": "Retrieve one department with the same fields as the list (staff).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/inventory/departments/<pk>/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.department.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.department.list."
+        }
+      ]
     },
     {
       "permission_key": "inventory.department.update",
@@ -2294,6 +2448,31 @@
       "dependencies": []
     },
     {
+      "permission_key": "inventory.product_type.read",
+      "app_key": "inventory",
+      "model_key": "product_type",
+      "endpoint_key": "product-type-read",
+      "display_name": "View Product Type",
+      "description": "Retrieve one product type with the same fields as the list (staff).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/inventory/product-types/<pk>/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.product_type.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.product_type.list."
+        }
+      ]
+    },
+    {
       "permission_key": "inventory.product_type.update",
       "app_key": "inventory",
       "model_key": "product_type",
@@ -2554,6 +2733,23 @@
       ]
     },
     {
+      "permission_key": "inventory.variant.list",
+      "app_key": "inventory",
+      "model_key": "variant",
+      "endpoint_key": "variant-list",
+      "display_name": "List Variants",
+      "description": "Every variant across the catalogue, paginated, with its product id and name. Filters: q (SKU or product name), active, product_status, on_offer (staff).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/inventory/variants/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": true,
+      "requires_superadmin": false,
+      "dependencies": []
+    },
+    {
       "permission_key": "inventory.variant.low_stock",
       "app_key": "inventory",
       "model_key": "variant",
@@ -2569,6 +2765,31 @@
       "is_dependency_root": true,
       "requires_superadmin": false,
       "dependencies": []
+    },
+    {
+      "permission_key": "inventory.variant.read",
+      "app_key": "inventory",
+      "model_key": "variant",
+      "endpoint_key": "variant-read",
+      "display_name": "View Variant",
+      "description": "Retrieve one variant with its coordinates, product id and name (staff).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/inventory/variants/<pk>/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.variant.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.variant.list."
+        }
+      ]
     },
     {
       "permission_key": "inventory.variant.update",
@@ -2822,6 +3043,31 @@
       ]
     },
     {
+      "permission_key": "orders.order.read_by_number",
+      "app_key": "orders",
+      "model_key": "order",
+      "endpoint_key": "admin-by-number",
+      "display_name": "Order Detail by Number (Admin)",
+      "description": "The admin order detail addressed by its order number (e.g. MW-2026-000042), case-insensitive.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/orders/admin/by-number/<order_number>/",
+      "operation_type": "read",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "order_fulfilment",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "orders.order.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use orders.order.list."
+        }
+      ]
+    },
+    {
       "permission_key": "orders.order.read_own",
       "app_key": "orders",
       "model_key": "order",
@@ -2897,6 +3143,31 @@
       ]
     },
     {
+      "permission_key": "orders.order.set_staff_note",
+      "app_key": "orders",
+      "model_key": "order",
+      "endpoint_key": "admin-staff-note",
+      "display_name": "Set Staff Note",
+      "description": "Overwrites the order's internal staff note at any status; audited with old and new text.",
+      "http_method": "PATCH",
+      "route_pattern": "/api/v1/orders/admin/<pk>/staff-note/",
+      "operation_type": "update",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "order_fulfilment",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "orders.order.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use orders.order.read."
+        }
+      ]
+    },
+    {
       "permission_key": "orders.order.transition",
       "app_key": "orders",
       "model_key": "order",
@@ -2943,6 +3214,181 @@
           "dependency_type": "requires",
           "enforcement_mode": "strict",
           "reason": "Meaningful only for a caller who can already use orders.order.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "orders.report.brand_sales",
+      "app_key": "orders",
+      "model_key": "report",
+      "endpoint_key": "report-brand-sales",
+      "display_name": "Brand Sales Report",
+      "description": "Units and revenue per brand in the window.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/orders/admin/reports/brands/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "sales_reporting",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "orders.order.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use orders.order.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "orders.report.customer_stats",
+      "app_key": "orders",
+      "model_key": "report",
+      "endpoint_key": "report-customer-stats",
+      "display_name": "Customer Spend Stats",
+      "description": "One customer's order count, total spent and last order.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/orders/admin/reports/customers/<pk>/",
+      "operation_type": "read",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "sales_reporting",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "orders.order.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use orders.order.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "orders.report.product_sales",
+      "app_key": "orders",
+      "model_key": "report",
+      "endpoint_key": "report-product-sales",
+      "display_name": "Product Sales Report",
+      "description": "Units and revenue in the window for up to 100 requested products.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/orders/admin/reports/products/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "sales_reporting",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "orders.order.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use orders.order.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "orders.report.product_stats",
+      "app_key": "orders",
+      "model_key": "report",
+      "endpoint_key": "report-product-stats",
+      "display_name": "Product Sales Stats",
+      "description": "One product's units and revenue over 14 and 30 days, and when it last sold.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/orders/admin/reports/products/<pk>/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "sales_reporting",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "orders.order.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use orders.order.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "orders.report.summary",
+      "app_key": "orders",
+      "model_key": "report",
+      "endpoint_key": "report-summary",
+      "display_name": "Orders Summary",
+      "description": "Order counts per status and per payment status, and the money owed on open unpaid/partial orders.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/orders/admin/reports/summary/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "sales_reporting",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "orders.order.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use orders.order.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "orders.report.top_sellers",
+      "app_key": "orders",
+      "model_key": "report",
+      "endpoint_key": "report-top-sellers",
+      "display_name": "Top Sellers Report",
+      "description": "Best-selling variants in the window by units, then revenue.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/orders/admin/reports/top-sellers/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "sales_reporting",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "orders.order.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use orders.order.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "orders.report.trading",
+      "app_key": "orders",
+      "model_key": "report",
+      "endpoint_key": "report-trading",
+      "display_name": "Trading Report",
+      "description": "Per-day revenue/orders/units for the last N NPT days, today vs yesterday (with stock at risk and product views), and orders by channel.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/orders/admin/reports/trading/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "sales_reporting",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "orders.order.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use orders.order.list."
         }
       ]
     },

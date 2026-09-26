@@ -1,7 +1,7 @@
 # API Documentation — Customers
 
 **Owner app:** `customers`
-**Version:** 1.0.0
+**Version:** 1.1.0
 **Status:** Active
 **Created:** 2026-08-18
 **Base prefix:** `/api/v1/customers/`
@@ -16,6 +16,7 @@
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial API docs for the customers rebuild — 28 endpoints: account/session, profile + consents, addresses, wishlist, reviews with moderation, activity log, admin oversight |
+| 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | §9.1 moderation queue: `?customer=<uuid>` and `?status=all`; rows carry `edited_at` (migration `0002_review_edited_at`) |
 
 ---
 
@@ -219,7 +220,7 @@ The refresh credential is an **opaque** 48-byte token (never a JWT); only its SH
 **Request:** partial — `rating`, `title`, `body`.
 **Response:** the updated ReviewOwn row (§5.1).
 **Error codes:** `NOT_FOUND` (404); `VALIDATION_ERROR` (400); global auth failures.
-**Business rules:** **editing resets moderation** — the review returns to `pending` (leaving the storefront if it was `published`), `is_edited` becomes true, and the prior moderation verdict (`moderated_by`, `moderated_at`, `moderation_note`) is cleared. The changed text must be re-approved. This applies to any edit, including a rejected review being reworked.
+**Business rules:** **editing resets moderation** — the review returns to `pending` (leaving the storefront if it was `published`), `is_edited` becomes true, `edited_at` is stamped, and the prior moderation verdict (`moderated_by`, `moderated_at`, `moderation_note`) is cleared. The changed text must be re-approved. This applies to any edit, including a rejected review being reworked.
 
 ### 5.4 Delete — `DELETE /api/v1/customers/me/reviews/<pk>/`
 
@@ -322,10 +323,15 @@ All §8 endpoints require a **staff** Bearer token (`is_staff` — interim §9 g
 
 **Policy key(s):** `customers.review.moderation_queue` (risk: low)
 **Access:** staff. **Paginated.**
-**Request:** `?status=pending|published|rejected` — default `pending`. Invalid values are rejected.
-**Response:** paginated `data` = ReviewModeration rows, **oldest first** (a queue): `id`, `customer_email`, `customer_name`, `product`, `product_name`, `rating`, `title`, `body`, `status`, `is_edited`, `moderation_note`, `created_at`.
-**Error codes:** `VALIDATION_ERROR` (400 — bad `status`); auth codes.
-**Query access pattern:** `selectors.get_moderation_queue` — status filter riding `idx_review_status_time`, customer + product `select_related`.
+**Request:**
+- `?status=pending|published|rejected|all`, default `pending`. `all` means every status, which a customer record's review list needs.
+- `?customer=<uuid>` narrows to one customer's reviews.
+- Invalid values are rejected.
+**Response:** paginated `data` = ReviewModeration rows, **oldest first** (a queue): `id`, `customer_email`, `customer_name`, `product`, `product_name`, `rating`, `title`, `body`, `status`, `is_edited`, `edited_at`, `moderation_note`, `created_at`.
+- `edited_at` is when the customer last edited the review. Null if never edited, and for edits made before 2026-09-26 that were moderated since.
+- Queue order stays `created_at`, so an edited review keeps its original place. Use `edited_at` to flag it.
+**Error codes:** `VALIDATION_ERROR` (400 — bad `status` or `customer`); auth codes.
+**Query access pattern:** `selectors.get_moderation_queue(status, customer_id=)` — the status filter rides `idx_review_status_time`, and the customer filter the `customer` FK index; customer + product `select_related`.
 
 ### 9.2 Moderate — `POST /api/v1/customers/admin/reviews/<pk>/moderate/`
 

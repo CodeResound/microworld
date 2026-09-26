@@ -1,7 +1,7 @@
 # Data Contract — Orders
 
 **Owner app:** `orders`
-**Version:** 1.0.0
+**Version:** 1.1.0
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** Owns the order lifecycle: the pre-order cart (`Cart`, `CartItem`), the order of record (`Order`, `OrderItem` — snapshots of price and address at placement), the enforced status machine with its append-only customer-visible log (`OrderStatusLog`), staff-entered payment facts (`PaymentRecord` — **no gateway, no accounting**), and the per-year order-number counter (`OrderCounter`, internal). It does NOT own products or stock (`inventory` — stock moves only through inventory's `consume_stock_for_sale`/`restore_stock` services), customer identity or addresses (`customers` — orders snapshot addresses, never reference them), or payment processing (out of scope by design; project overview Non-goals).
@@ -13,6 +13,8 @@
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial contract for the orders rebuild (concepts/orders.txt) |
+| 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | Migration `0002_walk_in_and_payment_reversal`: `Order.customer` nullable only for `walk_in` (`chk_order_customer_or_walk_in`); `PaymentRecord.reverses` + `note`; `staff_note` gains an API write path. Rollback notes added |
+| 1.0.1 | 2026-09-26 | AI (Claude Opus 5.5) | Status machine: added the staff-only `return_requested → delivered` (return rejected) edge that `constants.STATUS_MACHINE` has always allowed |
 
 ---
 
@@ -89,7 +91,7 @@ Deviations from the legacy `orders` models (`LEGACY_ANALYSIS.md` §6), all delib
 |-------|------|----------|----------|-----------|--------------|
 | id | UUID | — | No | Yes | Primary key |
 | order_number | CharField(20), unique | — | No | Yes | `MW-<year>-<6-digit seq>` from `OrderCounter` |
-| customer | FK → customers.Customer, PROTECT | Yes | No | No | Order history outlives everything |
+| customer | FK → customers.Customer, PROTECT | Yes, except `walk_in` | Yes | No | Order history outlives everything. Null only on a walk-in counter sale with no customer record (`chk_order_customer_or_walk_in`) |
 | status | CharField(20), choices, default `pending` | — | No | Auto | **Choices above.** Transitions only through the whitelist (§ machine below) |
 | payment_status | CharField(10), choices, default `unpaid` | — | No | Auto | **Choices above.** Derived from `PaymentRecord` sums; never client-set |
 | channel | CharField(10), choices, default `online` | No | No | No | **Choices above.** `phone`/`walk_in` are staff-placed |
@@ -112,11 +114,20 @@ Deviations from the legacy `orders` models (`LEGACY_ANALYSIS.md` §6), all delib
 - `processing` → `shipped` (staff) | `cancelled` (staff only)
 - `shipped` → `delivered` (staff; sets `delivered_at`)
 - `delivered` → `return_requested` (customer or staff)
-- `return_requested` → `returned` (staff)
+- `return_requested` → `returned` (staff) | `delivered` (staff — the return request is rejected; `delivered_at` unchanged)
 
 **Stock:** consumed at placement through `inventory.services.consume_stock_for_sale` (one ledger row per line, order number as reference; oversell aborts the whole placement); restored through `restore_stock` on `cancelled` and `returned`.
 
-**Validation Rules:** every transition writes one `OrderStatusLog` row; `delivery_fee` editable only while `pending`/`confirmed`; `payment_status` recomputed after every `PaymentRecord` write and on `cancelled`/`returned`.
+**Validation Rules:**
+- Every transition writes one `OrderStatusLog` row.
+- `delivery_fee` is editable only while `pending`/`confirmed`.
+- `payment_status` is recomputed after every `PaymentRecord` write and on `cancelled`/`returned`.
+- `customer` may be null only when `channel = walk_in`. The serializer, `services.place_order_for_customer` and the database check constraint all enforce this. A customerless order writes no `ActivityEvent`.
+- `staff_note` (≤ 500) is set through `services.set_staff_note`: an overwrite at any status, audited as `changes.staff_note.{from,to}`.
+
+**Constraints:** `chk_order_customer_or_walk_in`: `customer IS NOT NULL OR channel = 'walk_in'`.
+
+**Migration & rollback (0002):** forward is additive: NOT NULL → NULL plus a check every existing row satisfies. Reversing restores NOT NULL on `customer` and **fails while any customerless walk-in order exists**. Assign those orders to a customer, for example a dedicated counter account, before rolling back.
 
 **Indexes:** `order_number` (unique), `(status, created_at)` — the admin queue; `(customer, created_at)` — "my orders".
 
@@ -127,7 +138,7 @@ Deviations from the legacy `orders` models (`LEGACY_ANALYSIS.md` §6), all delib
 { "id": "…", "order_number": "MW-2026-000042", "status": "confirmed", "payment_status": "partial", "channel": "online", "subtotal": "250000.00", "vat_amount": "28761.06", "delivery_fee": "300.00", "grand_total": "250300.00" }
 ```
 
-**Cross-App Dependencies:** `customers.Customer` (FK, PROTECT), `authenticate.User` (`placed_by`, SET_NULL), `inventory` (service calls — stock; recorded in both `INTEGRATION.md` §2s). Placement logs an `order_placed` `ActivityEvent` through `customers.services.log_activity`.
+**Cross-App Dependencies:** `customers.Customer` (FK, PROTECT, nullable for walk-in), `authenticate.User` (`placed_by`, SET_NULL), `inventory` (service calls — stock; recorded in both `INTEGRATION.md` §2s). Placement logs an `order_placed` `ActivityEvent` through `customers.services.log_activity`.
 
 ---
 
@@ -205,18 +216,29 @@ Deviations from the legacy `orders` models (`LEGACY_ANALYSIS.md` §6), all delib
 | amount | DecimalField(12,2) | Yes | No | No | ≠ 0; negative records a refund |
 | method | CharField(15), choices | Yes | No | No | **Choices above.** |
 | reference | CharField(100), blank | No | No | No | Free-text (deposit slip no., etc.) |
+| reverses | FK → PaymentRecord (self), PROTECT | No | Yes | No | For a negative record, the positive payment it undoes. Never edited |
+| note | CharField(500), blank | No | No | No | Free-text reason, e.g. "charged twice" |
 | recorded_by | FK → authenticate.User, SET_NULL | No | Yes | Auto | |
 | created_at / updated_at | DateTimeField | — | No | Yes | |
 
-**Validation Rules:** append-only (corrections are compensating records); `payment_status` derivation: net ≤ 0 with prior payments on a `cancelled`/`returned` order → `refunded`; net ≤ 0 → `unpaid`; net < `grand_total` → `partial`; else `paid`.
+**Validation Rules:**
+- Append-only: corrections are compensating records.
+- A record with `reverses` (`services._check_reversal`, with the order row locked):
+  - has a negative amount;
+  - reverses a positive record on the same order;
+  - uses the same method;
+  - keeps `Σ reversals of it ≤ its amount`.
+- `payment_status` derivation: net ≤ 0 with prior payments on a `cancelled`/`returned` order → `refunded`; net ≤ 0 → `unpaid`; net < `grand_total` → `partial`; else `paid`.
 
-**Indexes:** `(order, created_at)`.
+**Indexes:** `(order, created_at)`; `reverses` (the FK index; serves the "already reversed" sum).
 
 **Soft Delete:** N/A — append-only.
 
+**Migration & rollback (0002):** `reverses` and `note` are new nullable/blank columns; reversing drops them, losing only links and notes written after the migration.
+
 **Example:**
 ```json
-{ "id": "…", "amount": "100000.00", "method": "bank_transfer", "reference": "NIC-dep-7781" }
+{ "id": "…", "amount": "-400.00", "method": "bank_transfer", "reference": "NIC-rev-7790", "reverses": "<id of the 100000.00 payment>", "note": "Customer charged twice" }
 ```
 
 **Cross-App Dependencies:** `authenticate.User` (`recorded_by`, SET_NULL).

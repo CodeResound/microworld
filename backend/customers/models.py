@@ -160,6 +160,11 @@ class Review(BaseModel):
     body = models.CharField(max_length=2000)
     status = models.CharField(max_length=10, choices=ReviewStatus.choices, default=ReviewStatus.PENDING)
     is_edited = models.BooleanField(default=False)
+    # When the customer last edited it. Not updated_at, because moderation also
+    # bumps that. Null on reviews never edited, and on reviews edited before
+    # 2026-09-26 that were moderated since (migration 0002 could not recover
+    # those times).
+    edited_at = models.DateTimeField(null=True, blank=True)
     moderated_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,

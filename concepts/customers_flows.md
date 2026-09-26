@@ -1,7 +1,7 @@
 # FLOWS — Customers
 
 **Owner app:** `customers`
-**Updated:** 2026-08-18
+**Updated:** 2026-09-26
 **Purpose:** The user-flow binding layer for the customers app — connects the product intent in
 `concepts/customers.txt` to the callable endpoints in `backend/customers/docs/INTEGRATION.md`.
 Authored and updated by the backend author in the same commit as any endpoint change (CLAUDE.md §36).
@@ -174,6 +174,9 @@ Authored and updated by the backend author in the same commit as any endpoint ch
    `GET /api/v1/customers/admin/<id>/activity/` (`customers.activity_event.list`)
    - **Requires state:** an administrator token.
    - **Side effects:** none. Paginated, newest first; `metadata` carries consent from/to detail.
+   - The same profile's order figures and reviews come from two more reads:
+     - `GET /api/v1/orders/admin/reports/customers/<id>/` (`orders.report.customer_stats`) **(cross-app: orders)** for order count, spend and last order;
+     - `GET /api/v1/customers/admin/reviews/?customer=<id>&status=all` (`customers.review.moderation_queue`) for every review this customer wrote.
 4. **Admin / Customer profile (block/restore action)** — block with a reason →
    `POST /api/v1/customers/admin/<id>/block/` (`customers.customer.block`)
    - **Requires state:** the customer is currently active; a non-empty reason.
@@ -196,7 +199,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 1. **Admin / Review moderation queue** — load pending reviews with product + customer context →
    `GET /api/v1/customers/admin/reviews/` (`customers.review.moderation_queue`)
    - **Requires state:** an administrator token.
-   - **Side effects:** none. Oldest first (work the backlog); `?status=published|rejected` revisits past verdicts.
+   - **Side effects:** none. Oldest first (work the backlog); `?status=published|rejected` revisits past verdicts. A row with `is_edited` shows `edited_at`: the text changed after the customer first wrote it.
    - *Failure — `VALIDATION_ERROR`:* bad `?status=` value — fix the filter control.
 2. **Admin / Review moderation queue** — approve, or reject with a note →
    `POST /api/v1/customers/admin/reviews/<id>/moderate/` (`customers.review.moderate`)
@@ -236,7 +239,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 | `customers.customer.block` | `POST /api/v1/customers/admin/<id>/block/` | Admin oversight | Revokes all sessions; audited |
 | `customers.customer.restore` | `POST /api/v1/customers/admin/<id>/restore/` | Admin oversight | Clears lockout too; audited |
 | `customers.activity_event.list` | `GET /api/v1/customers/admin/<id>/activity/` | Admin oversight | Paginated timeline |
-| `customers.review.moderation_queue` | `GET /api/v1/customers/admin/reviews/` | Review moderation | Paginated; oldest first |
+| `customers.review.moderation_queue` | `GET /api/v1/customers/admin/reviews/` | Review moderation; Admin oversight | Paginated; oldest first; `?customer=` + `?status=all` for one customer's reviews |
 | `customers.review.moderate` | `POST /api/v1/customers/admin/reviews/<id>/moderate/` | Review moderation | Pending only; audited |
 
 ## Cross-app dependencies

@@ -40,6 +40,7 @@ urlpatterns = [
     path("products/<uuid:pk>/related/", views.RelatedProductView.as_view(), name="related-create"),
     path("related/<uuid:pk>/", views.RelatedProductDetailView.as_view(), name="related-detail"),
     # Admin — variants / stock / images
+    path("variants/", views.VariantListView.as_view(), name="variant-list"),
     path("variants/low-stock/", views.LowStockView.as_view(), name="variant-low-stock"),
     path("variants/<uuid:pk>/", views.VariantDetailView.as_view(), name="variant-detail"),
     path(

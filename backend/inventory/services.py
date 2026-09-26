@@ -14,7 +14,7 @@ from typing import Any
 
 from audit.services import record_event
 from django.db import transaction
-from django.db.models import ProtectedError, Sum
+from django.db.models import ProtectedError
 from django.utils import timezone
 
 from inventory.constants import (
@@ -92,9 +92,15 @@ def update_taxonomy_record(*, actor: Any, instance: Any, entity_type: str, **dat
         and instance.values.exists()
     ):
         raise LifecycleError("value_type cannot change once values exist.", code=ErrorCode.ATTRIBUTE_TYPE_LOCKED)
+    replaced_logo = instance.logo.name if entity_type == "brand" and "logo" in data and instance.logo else None
     for field, value in data.items():
         setattr(instance, field, value)
     instance.save()
+    if replaced_logo and replaced_logo != (instance.logo.name if instance.logo else None):
+        # A removed or replaced logo is purged from storage, after commit, so a
+        # rolled-back update never leaves the brand pointing at a deleted file.
+        storage = instance.logo.storage
+        transaction.on_commit(lambda: storage.delete(replaced_logo))
     _audit(actor, f"{entity_type}_updated", entity_type, instance.id, f"Updated {entity_type} '{instance}'.")
     return instance
 
@@ -573,6 +579,7 @@ def record_stock_movement(
     movement = StockMovement.objects.create(
         variant=locked,
         quantity=quantity,
+        balance_after=new_level,
         reason=reason,
         reference=reference,
         note=note,
@@ -614,16 +621,37 @@ def restore_stock(*, variant: ProductVariant, quantity: int, order_reference: st
 
 
 def rebuild_stock_cache(*, variant: ProductVariant | None = None) -> int:
-    """Recompute ``stock_cached`` from the ledger; returns rows updated.
+    """Recompute ``stock_cached`` and every row's ``balance_after`` from the ledger.
 
-    The cache is derived state (DATA_CONTRACT "Derived / cached values");
-    exposed via ``python manage.py rebuild_stock_cache``.
+    Both are derived state (DATA_CONTRACT "Derived / cached values"); exposed via
+    ``python manage.py rebuild_stock_cache``. Returns how many variants needed a
+    correction.
+
+    Each variant is repaired inside its own transaction, holding the same row
+    lock ``record_stock_movement`` takes. The old version read the sum and wrote
+    the cache without a lock, so a movement recorded between the two was
+    overwritten by the repair itself (ROADMAP.md §3.7). Rows are walked in
+    ``(created_at, id)`` order, the ledger's order.
     """
     queryset = ProductVariant.objects.all() if variant is None else ProductVariant.objects.filter(pk=variant.pk)
-    updated = 0
-    for row in queryset.iterator():
-        total = row.stock_movements.aggregate(total=Sum("quantity"))["total"] or 0
-        if row.stock_cached != total:
-            ProductVariant.objects.filter(pk=row.pk).update(stock_cached=total)
-            updated += 1
-    return updated
+    corrected = 0
+    for variant_id in queryset.values_list("pk", flat=True).iterator():
+        with transaction.atomic():
+            locked = ProductVariant.objects.select_for_update().get(pk=variant_id)
+            running = 0
+            stale: list[StockMovement] = []
+            for movement in locked.stock_movements.order_by("created_at", "id").only(
+                "id", "quantity", "balance_after"
+            ):
+                running += movement.quantity
+                if movement.balance_after != running:
+                    movement.balance_after = running
+                    stale.append(movement)
+            if stale:
+                StockMovement.objects.bulk_update(stale, ["balance_after"])
+            cache_drifted = locked.stock_cached != running
+            if cache_drifted:
+                ProductVariant.objects.filter(pk=locked.pk).update(stock_cached=running)
+            if stale or cache_drifted:
+                corrected += 1
+    return corrected

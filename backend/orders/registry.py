@@ -8,6 +8,12 @@ from typing import Any
 
 _SHOPPING = {"category_key": "customer_shopping", "category_display_name": "Customer Shopping"}
 _FULFILMENT = {"category_key": "order_fulfilment", "category_display_name": "Order Fulfilment"}
+_REPORTING = {"category_key": "sales_reporting", "category_display_name": "Sales Reporting"}
+_REPORTS_REASON = (
+    "Admin-portal requests 2.1-2.6 and 4.5 (ROADMAP.md §16): the Today board, product/brand lists and the "
+    "customer record needed sales figures the API did not produce. Revenue follows the owner's rule "
+    "(line totals of orders not cancelled/returned, by NPT placement day). Additive read."
+)
 
 
 def _entry(
@@ -25,6 +31,11 @@ def _entry(
     risk_level: str,
     category: dict[str, str],
     requires: str | None = None,
+    change_summary: str = "Initial registration (orders rebuild).",
+    change_reason: str = (
+        "First registration of the rebuilt orders app per concepts/orders.txt; "
+        "no prior consumers, no compatibility impact (§22)."
+    ),
 ) -> dict[str, Any]:
     entry: dict[str, Any] = {
         "app_key": "orders",
@@ -42,11 +53,8 @@ def _entry(
         "risk_level": risk_level,
         "version": "1.0.0",
         "is_internal": False,
-        "change_summary": "Initial registration (orders rebuild).",
-        "change_reason": (
-            "First registration of the rebuilt orders app per concepts/orders.txt; "
-            "no prior consumers, no compatibility impact (§22)."
-        ),
+        "change_summary": change_summary,
+        "change_reason": change_reason,
         **category,
     }
     if requires:
@@ -252,6 +260,46 @@ POLICY_ENDPOINTS: list[dict[str, Any]] = [
     _entry(
         model_key="order",
         model_display_name="Order",
+        endpoint_key="admin-by-number",
+        action="read_by_number",
+        operation_type="read",
+        display_name="Order Detail by Number (Admin)",
+        description="The admin order detail addressed by its order number (e.g. MW-2026-000042), case-insensitive.",
+        http_method="GET",
+        route_pattern="/api/v1/orders/admin/by-number/<order_number>/",
+        view="OrderAdminByNumberView",
+        risk_level="medium",
+        category=_FULFILMENT,
+        requires="orders.order.list",
+        change_summary="Initial registration of the order-number lookup.",
+        change_reason=(
+            "Admin-portal request 4.1 (ROADMAP.md §16): every link in the portal carries the order number, "
+            "and opening one cost a search plus an exact match. Additive."
+        ),
+    ),
+    _entry(
+        model_key="order",
+        model_display_name="Order",
+        endpoint_key="admin-staff-note",
+        action="set_staff_note",
+        operation_type="update",
+        display_name="Set Staff Note",
+        description="Overwrites the order's internal staff note at any status; audited with old and new text.",
+        http_method="PATCH",
+        route_pattern="/api/v1/orders/admin/<pk>/staff-note/",
+        view="OrderStaffNoteView",
+        risk_level="low",
+        category=_FULFILMENT,
+        requires="orders.order.read",
+        change_summary="Initial registration of the staff-note write.",
+        change_reason=(
+            "Admin-portal request 4.3 (ROADMAP.md §16): only Django admin could write staff_note. A separate "
+            "endpoint keeps it out of orders.order.set_fee. Additive."
+        ),
+    ),
+    _entry(
+        model_key="order",
+        model_display_name="Order",
         endpoint_key="admin-fee",
         action="set_fee",
         operation_type="update",
@@ -296,5 +344,82 @@ POLICY_ENDPOINTS: list[dict[str, Any]] = [
         risk_level="high",
         category=_FULFILMENT,
         requires="orders.order.read",
+    ),
+]
+
+
+def _report(
+    action: str, display_name: str, description: str, route: str, view: str, risk: str = "low"
+) -> dict[str, Any]:
+    return _entry(
+        model_key="report",
+        model_display_name="Sales Report",
+        endpoint_key=f"report-{action.replace('_', '-')}",
+        action=action,
+        operation_type="read",
+        display_name=display_name,
+        description=description,
+        http_method="GET",
+        route_pattern=f"/api/v1/orders/admin/reports/{route}",
+        view=view,
+        risk_level=risk,
+        category=_REPORTING,
+        requires="orders.order.list",
+        change_summary=f"Initial registration of the {display_name.lower()}.",
+        change_reason=_REPORTS_REASON,
+    )
+
+
+POLICY_ENDPOINTS += [
+    _report(
+        "trading",
+        "Trading Report",
+        "Per-day revenue/orders/units for the last N NPT days, today vs yesterday (with stock at risk and "
+        "product views), and orders by channel.",
+        "trading/",
+        "TradingReportView",
+    ),
+    _report(
+        "top_sellers",
+        "Top Sellers Report",
+        "Best-selling variants in the window by units, then revenue.",
+        "top-sellers/",
+        "TopSellersReportView",
+    ),
+    _report(
+        "summary",
+        "Orders Summary",
+        "Order counts per status and per payment status, and the money owed on open unpaid/partial orders.",
+        "summary/",
+        "OrdersSummaryReportView",
+    ),
+    _report(
+        "product_sales",
+        "Product Sales Report",
+        "Units and revenue in the window for up to 100 requested products.",
+        "products/",
+        "ProductSalesReportView",
+    ),
+    _report(
+        "product_stats",
+        "Product Sales Stats",
+        "One product's units and revenue over 14 and 30 days, and when it last sold.",
+        "products/<pk>/",
+        "ProductStatsReportView",
+    ),
+    _report(
+        "brand_sales",
+        "Brand Sales Report",
+        "Units and revenue per brand in the window.",
+        "brands/",
+        "BrandSalesReportView",
+    ),
+    _report(
+        "customer_stats",
+        "Customer Spend Stats",
+        "One customer's order count, total spent and last order.",
+        "customers/<pk>/",
+        "CustomerStatsReportView",
+        risk="medium",
     ),
 ]

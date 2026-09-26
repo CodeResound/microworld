@@ -97,9 +97,16 @@ class CompanyTests(APITestCase):
         upload = SimpleUploadedFile("logo.png", png_bytes(), content_type="image/png")
         response = self.client_s.patch(reverse("v1:company:admin-profile"), {"logo_light": upload}, format="multipart")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(response.data["data"]["media"]["logo_light"], "/api/v1/company/media/logo_light/")
-        streamed = self.client.get(reverse("v1:company:media", args=["logo_light"]))
+        # The path is versioned (?v=) so a replaced image gets a new URL (core.media).
+        first_url = response.data["data"]["media"]["logo_light"]
+        self.assertRegex(first_url, r"^/api/v1/company/media/logo_light/\?v=\d+$")
+        streamed = self.client.get(first_url)
         self.assertEqual(streamed.status_code, status.HTTP_200_OK)
+        replacement = SimpleUploadedFile("logo.png", png_bytes(), content_type="image/png")
+        replaced = self.client_s.patch(
+            reverse("v1:company:admin-profile"), {"logo_light": replacement}, format="multipart"
+        )
+        self.assertNotEqual(replaced.data["data"]["media"]["logo_light"], first_url)
         missing = self.client.get(reverse("v1:company:media", args=["hero_image"]))
         self.assertEqual(missing.status_code, status.HTTP_404_NOT_FOUND)
         bogus = self.client.get(reverse("v1:company:media", args=["passwords"]))
@@ -110,3 +117,24 @@ class CompanyTests(APITestCase):
 
         self.client_s.patch(reverse("v1:company:admin-profile"), {"name": "Microworld"})
         self.assertIn("company_updated", set(AuditEvent.objects.values_list("action", flat=True)))
+
+
+class CompanyAdminHoursTests(APITestCase):
+    """The admin read carries the weekly hours (admin-portal request 5.2)."""
+
+    def setUp(self) -> None:
+        self.staff = make_user("adminhours", AuthorityType.ADMIN)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token_for(self.staff)}")
+
+    def test_admin_get_and_patch_include_hours(self) -> None:
+        week = [{"weekday": day, "opens_at": "10:00", "closes_at": "19:00", "is_closed": day == 6} for day in range(7)]
+        self.client.put(reverse("v1:company:admin-hours"), week, format="json")
+        read = self.client.get(reverse("v1:company:admin-profile"))
+        self.assertEqual(read.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(read.data["data"]["hours"]), 7)
+        self.assertTrue(read.data["data"]["hours"][6]["is_closed"])
+        patched = self.client.patch(reverse("v1:company:admin-profile"), {"tagline": "Tech for all"}, format="json")
+        self.assertEqual(len(patched.data["data"]["hours"]), 7)
+
+    def test_hours_are_empty_before_they_are_set(self) -> None:
+        self.assertEqual(self.client.get(reverse("v1:company:admin-profile")).data["data"]["hours"], [])

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from authenticate import services as auth_services
 from authenticate.constants import AuthorityType
@@ -195,6 +195,35 @@ class TestDateRangeFilter(APITestCase):
             resp = self.client.get(reverse("v1:audit:event-list"), params)
             self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST, params)
             self.assertEqual(resp.data["error"]["code"], "VALIDATION_ERROR")
+
+
+class TestFiscalYearFilter(APITestCase):
+    """``fiscal_year`` spans Shrawan 1 00:00 NPT to the end of Ashadh's last day.
+
+    FY 2081/82 runs 2024-07-16 to 2025-07-16 (a 32-day Ashadh). Each boundary
+    event sits within minutes of an NPT midnight that falls on the previous UTC
+    day, so comparing against UTC midnight would misplace it.
+    """
+
+    def setUp(self) -> None:
+        self.admin = make("adminfy", AuthorityType.ADMIN)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token_for(self.admin)}")
+        self._at("before_start", datetime(2024, 7, 15, 23, 50, tzinfo=NEPAL_TZ))
+        self._at("first_moment", datetime(2024, 7, 16, 0, 10, tzinfo=NEPAL_TZ))
+        self._at("last_day", datetime(2025, 7, 16, 23, 50, tzinfo=NEPAL_TZ))
+        self._at("after_end", datetime(2025, 7, 17, 0, 10, tzinfo=NEPAL_TZ))
+
+    def _at(self, action: str, when: datetime) -> None:
+        event = audit_services.record_event(app_label="leads", action=action, summary=action)
+        AuditEvent.objects.filter(pk=event.pk).update(created_at=when)
+
+    def test_includes_both_ends_of_the_year_and_nothing_outside(self) -> None:
+        resp = self.client.get(reverse("v1:audit:event-list"), {"fiscal_year": "2081/82", "page_size": 10})
+        self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
+        self.assertEqual(
+            sorted(row["action"] for row in resp.data["data"]),
+            ["first_moment", "last_day"],
+        )
 
 
 class TestOrdering(APITestCase):

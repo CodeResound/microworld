@@ -73,6 +73,8 @@ class ErrorCode:
     ORDER_FEE_LOCKED = "ORDERS_ORDER_FEE_LOCKED"
     PAYMENT_AMOUNT_INVALID = "ORDERS_PAYMENT_AMOUNT_INVALID"
     PLACE_ITEMS_INVALID = "ORDERS_PLACE_ITEMS_INVALID"
+    PLACE_CUSTOMER_REQUIRED = "ORDERS_PLACE_CUSTOMER_REQUIRED"
+    PAYMENT_REVERSAL_INVALID = "ORDERS_PAYMENT_REVERSAL_INVALID"
 
 
 # VAT is presented, not accounted (DATA_CONTRACT Deliberate Deviations):
@@ -87,3 +89,13 @@ ORDER_NUMBER_PREFIX = "MW"
 # on top of the row lock in ``services.checkout`` — the lock makes a duplicate
 # order impossible, the throttle stops a client hammering the attempt.
 THROTTLE_SCOPE_CHECKOUT = "orders_checkout"
+
+# Sales reports (ROADMAP.md §16, Phase 6). A report's window is the last `days`
+# Nepal-time days, today included.
+REPORT_DAYS_DEFAULT = 14
+REPORT_DAYS_MAX = 90
+TOP_SELLERS_LIMIT_DEFAULT = 10
+TOP_SELLERS_LIMIT_MAX = 50
+REPORT_PRODUCT_IDS_MAX = 100
+# The two windows the per-product stats report (days).
+PRODUCT_STATS_WINDOWS = (14, 30)

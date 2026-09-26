@@ -107,9 +107,22 @@ class CheckoutSerializer(serializers.Serializer):
 
 
 class OrderItemSerializer(serializers.ModelSerializer):
+    # A variant never moves to another product, so the line's product is stable.
+    product = serializers.UUIDField(source="variant.product_id", read_only=True)
+
     class Meta:
         model = OrderItem
-        fields = ["id", "variant", "product_name", "variant_suffix", "sku", "unit_price", "quantity", "line_total"]
+        fields = [
+            "id",
+            "variant",
+            "product",
+            "product_name",
+            "variant_suffix",
+            "sku",
+            "unit_price",
+            "quantity",
+            "line_total",
+        ]
         read_only_fields = fields
 
 
@@ -204,22 +217,43 @@ class PaymentRecordSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = PaymentRecord
-        fields = ["id", "amount", "method", "reference", "recorded_by_username", "created_at"]
+        fields = ["id", "amount", "method", "reference", "reverses", "note", "recorded_by_username", "created_at"]
         read_only_fields = fields
 
 
 class OrderAdminRowSerializer(OrderRowSerializer):
-    customer_email = serializers.CharField(source="customer.email", read_only=True)
-    customer_name = serializers.CharField(source="customer.name", read_only=True)
+    """Queue row. ``amount_paid``/``balance_due`` come from ``selectors.list_orders_admin``.
+
+    The ``customer*`` fields are null on a walk-in order with no customer.
+    """
+
+    customer_email = serializers.CharField(source="customer.email", read_only=True, default=None)
+    customer_name = serializers.CharField(source="customer.name", read_only=True, default=None)
+    amount_paid = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    balance_due = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    delivered_at_bs = serializers.SerializerMethodField()
 
     class Meta(OrderRowSerializer.Meta):
-        fields = OrderRowSerializer.Meta.fields + ["customer", "customer_email", "customer_name", "channel"]
+        fields = OrderRowSerializer.Meta.fields + [
+            "customer",
+            "customer_email",
+            "customer_name",
+            "channel",
+            "amount_paid",
+            "balance_due",
+            "delivered_at",
+            "delivered_at_bs",
+        ]
         read_only_fields = fields
+
+    def get_delivered_at_bs(self, obj: Order) -> dict[str, Any] | None:
+        return _bs(obj.delivered_at)
 
 
 class OrderAdminDetailSerializer(OrderDetailSerializer):
-    customer_email = serializers.CharField(source="customer.email", read_only=True)
-    customer_name = serializers.CharField(source="customer.name", read_only=True)
+    customer_email = serializers.CharField(source="customer.email", read_only=True, default=None)
+    customer_name = serializers.CharField(source="customer.name", read_only=True, default=None)
+    customer_phone = serializers.CharField(source="customer.phone", read_only=True, default=None)
     payments = PaymentRecordSerializer(many=True, read_only=True)
     placed_by_username = serializers.CharField(source="placed_by.username", read_only=True, default=None)
 
@@ -228,6 +262,7 @@ class OrderAdminDetailSerializer(OrderDetailSerializer):
             "customer",
             "customer_email",
             "customer_name",
+            "customer_phone",
             "staff_note",
             "placed_by_username",
             "payments",
@@ -255,8 +290,20 @@ class PaymentCreateSerializer(serializers.Serializer):
     amount = serializers.DecimalField(max_digits=12, decimal_places=2)
     method = serializers.ChoiceField(choices=PaymentMethod.choices)
     reference = serializers.CharField(max_length=100, required=False, allow_blank=True, default="")
+    reverses = serializers.UUIDField(required=False, allow_null=True, default=None)
+    note = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
 
     def validate_reference(self, value: str) -> str:
+        return _normalize(value) if value else value
+
+    def validate_note(self, value: str) -> str:
+        return _normalize(value) if value else value
+
+
+class StaffNoteSerializer(serializers.Serializer):
+    staff_note = serializers.CharField(max_length=500, allow_blank=True, trim_whitespace=True)
+
+    def validate_staff_note(self, value: str) -> str:
         return _normalize(value) if value else value
 
 
@@ -284,7 +331,8 @@ class PlaceItemSerializer(serializers.Serializer):
 
 
 class AdminPlaceSerializer(serializers.Serializer):
-    customer = serializers.UUIDField()
+    # Optional only for a walk-in counter sale (checked in validate()).
+    customer = serializers.UUIDField(required=False, allow_null=True, default=None)
     channel = serializers.ChoiceField(choices=[(OrderChannel.PHONE, "Phone"), (OrderChannel.WALK_IN, "Walk-in")])
     items = PlaceItemSerializer(many=True, allow_empty=False)
     shipping_address = AddressPayloadSerializer()
@@ -292,3 +340,131 @@ class AdminPlaceSerializer(serializers.Serializer):
 
     def validate_customer_note(self, value: str) -> str:
         return _normalize(value) if value else value
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        if attrs.get("customer") is None and attrs.get("channel") != OrderChannel.WALK_IN:
+            raise serializers.ValidationError({"customer": ["Required unless the channel is walk_in."]})
+        return attrs
+
+
+# ---------------------------------------------------------------------------
+# Sales reports (output only; shapes built by selectors.*_report)
+# ---------------------------------------------------------------------------
+
+
+def _money() -> serializers.DecimalField:
+    return serializers.DecimalField(max_digits=14, decimal_places=2, read_only=True)
+
+
+class _ReportWindowSerializer(serializers.Serializer):
+    date_from = serializers.DateField(read_only=True)
+    date_to = serializers.DateField(read_only=True)
+    days = serializers.IntegerField(read_only=True)
+    date_from_bs = serializers.SerializerMethodField()
+    date_to_bs = serializers.SerializerMethodField()
+
+    def get_date_from_bs(self, obj: dict[str, Any]) -> dict[str, Any] | None:
+        return _bs(obj["date_from"])
+
+    def get_date_to_bs(self, obj: dict[str, Any]) -> dict[str, Any] | None:
+        return _bs(obj["date_to"])
+
+
+class _SeriesPointSerializer(serializers.Serializer):
+    date = serializers.DateField(read_only=True)
+    date_bs = serializers.SerializerMethodField()
+    revenue = _money()
+    orders = serializers.IntegerField(read_only=True)
+    units = serializers.IntegerField(read_only=True)
+
+    def get_date_bs(self, obj: dict[str, Any]) -> dict[str, Any] | None:
+        return _bs(obj["date"])
+
+
+class _DayFiguresSerializer(serializers.Serializer):
+    revenue = _money()
+    orders = serializers.IntegerField(read_only=True)
+    units = serializers.IntegerField(read_only=True)
+    average_order = serializers.DecimalField(max_digits=14, decimal_places=2, read_only=True, allow_null=True)
+    stock_at_risk = serializers.IntegerField(read_only=True, allow_null=True)
+    product_views = serializers.IntegerField(read_only=True)
+
+
+class _ChannelFiguresSerializer(serializers.Serializer):
+    channel = serializers.CharField(read_only=True)
+    orders = serializers.IntegerField(read_only=True)
+    revenue = _money()
+
+
+class TradingReportSerializer(_ReportWindowSerializer):
+    series = _SeriesPointSerializer(many=True, read_only=True)
+    today = _DayFiguresSerializer(read_only=True)
+    yesterday = _DayFiguresSerializer(read_only=True)
+    by_channel = _ChannelFiguresSerializer(many=True, read_only=True)
+
+
+class _TopSellerSerializer(serializers.Serializer):
+    variant = serializers.UUIDField(read_only=True)
+    sku = serializers.CharField(read_only=True)
+    product = serializers.UUIDField(read_only=True)
+    product_name = serializers.CharField(read_only=True)
+    units = serializers.IntegerField(read_only=True)
+    revenue = _money()
+
+
+class TopSellersReportSerializer(_ReportWindowSerializer):
+    rows = _TopSellerSerializer(many=True, read_only=True)
+
+
+class OrdersSummarySerializer(serializers.Serializer):
+    orders_by_status = serializers.DictField(child=serializers.IntegerField(), read_only=True)
+    orders_by_payment_status = serializers.DictField(child=serializers.IntegerField(), read_only=True)
+    owed_total = _money()
+    owed_orders = serializers.IntegerField(read_only=True)
+
+
+class _SalesFiguresSerializer(serializers.Serializer):
+    units = serializers.IntegerField(read_only=True)
+    revenue = _money()
+
+
+class _ProductSalesRowSerializer(_SalesFiguresSerializer):
+    product = serializers.UUIDField(read_only=True)
+
+
+class ProductSalesReportSerializer(_ReportWindowSerializer):
+    rows = _ProductSalesRowSerializer(many=True, read_only=True)
+
+
+class _WindowFiguresSerializer(_SalesFiguresSerializer):
+    days = serializers.IntegerField(read_only=True)
+
+
+class ProductStatsReportSerializer(serializers.Serializer):
+    product = serializers.UUIDField(read_only=True)
+    windows = _WindowFiguresSerializer(many=True, read_only=True)
+    last_sold_at = serializers.DateTimeField(read_only=True, allow_null=True)
+    last_sold_at_bs = serializers.SerializerMethodField()
+
+    def get_last_sold_at_bs(self, obj: dict[str, Any]) -> dict[str, Any] | None:
+        return _bs(obj["last_sold_at"])
+
+
+class _BrandSalesRowSerializer(_SalesFiguresSerializer):
+    brand = serializers.UUIDField(read_only=True)
+    brand_name = serializers.CharField(read_only=True)
+
+
+class BrandSalesReportSerializer(_ReportWindowSerializer):
+    rows = _BrandSalesRowSerializer(many=True, read_only=True)
+
+
+class CustomerStatsReportSerializer(serializers.Serializer):
+    customer = serializers.UUIDField(read_only=True)
+    order_count = serializers.IntegerField(read_only=True)
+    total_spent = _money()
+    last_order_at = serializers.DateTimeField(read_only=True, allow_null=True)
+    last_order_at_bs = serializers.SerializerMethodField()
+
+    def get_last_order_at_bs(self, obj: dict[str, Any]) -> dict[str, Any] | None:
+        return _bs(obj["last_order_at"])

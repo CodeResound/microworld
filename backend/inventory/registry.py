@@ -10,6 +10,12 @@ from typing import Any
 
 _CATALOGUE = {"category_key": "catalogue_management", "category_display_name": "Catalogue Management"}
 _STOCK = {"category_key": "stock_management", "category_display_name": "Stock Management"}
+
+_ADMIN_PORTAL_READS = (
+    "Admin-portal requests 3.1-3.4 (ROADMAP.md §16): reading one record meant fetching a whole list, "
+    "and finding a SKU meant a product search plus a detail read per match. Additive read; no "
+    "compatibility impact."
+)
 _STOREFRONT = {"category_key": "storefront", "category_display_name": "Public Storefront"}
 
 
@@ -30,6 +36,11 @@ def _entry(
     requires: str | None = None,
     is_dependency_root: bool = False,
     requires_superadmin: bool = False,
+    change_summary: str = "Initial registration (inventory rebuild).",
+    change_reason: str = (
+        "First registration of the rebuilt inventory app per concepts/inventory.txt; "
+        "no prior consumers, no compatibility impact (§22)."
+    ),
 ) -> dict[str, Any]:
     entry: dict[str, Any] = {
         "app_key": "inventory",
@@ -48,11 +59,8 @@ def _entry(
         "version": "1.0.0",
         "is_internal": False,
         "requires_superadmin": requires_superadmin,
-        "change_summary": "Initial registration (inventory rebuild).",
-        "change_reason": (
-            "First registration of the rebuilt inventory app per concepts/inventory.txt; "
-            "no prior consumers, no compatibility impact (§22)."
-        ),
+        "change_summary": change_summary,
+        "change_reason": change_reason,
         **category,
     }
     if is_dependency_root:
@@ -83,7 +91,7 @@ def _crud(
     list_desc: str,
     delete_risk: str = "high",
 ) -> list[dict[str, Any]]:
-    """The four uniform admin CRUD registrations for one taxonomy resource."""
+    """The five uniform admin CRUD registrations for one taxonomy resource."""
     list_key = f"inventory.{model_key}.list"
     return [
         _entry(
@@ -100,6 +108,23 @@ def _crud(
             risk_level="low",
             category=_CATALOGUE,
             is_dependency_root=True,
+        ),
+        _entry(
+            model_key=model_key,
+            model_display_name=model_display_name,
+            endpoint_key=f"{model_key.replace('_', '-')}-read",
+            action="read",
+            operation_type="read",
+            display_name=f"View {model_display_name}",
+            description=f"Retrieve one {model_display_name.lower()} with the same fields as the list (staff).",
+            http_method="GET",
+            route_pattern=f"{base_route}<pk>/",
+            view=f"{view_prefix}DetailView",
+            risk_level="low",
+            category=_CATALOGUE,
+            requires=list_key,
+            change_summary=f"Initial registration of the {model_display_name.lower()} detail read.",
+            change_reason=_ADMIN_PORTAL_READS,
         ),
         _entry(
             model_key=model_key,
@@ -382,6 +407,43 @@ POLICY_ENDPOINTS: list[dict[str, Any]] = [
         risk_level="medium",
         category=_CATALOGUE,
         requires="inventory.product.read",
+    ),
+    _entry(
+        model_key="variant",
+        model_display_name="Product Variant",
+        endpoint_key="variant-list",
+        action="list",
+        operation_type="list",
+        display_name="List Variants",
+        description=(
+            "Every variant across the catalogue, paginated, with its product id and name. "
+            "Filters: q (SKU or product name), active, product_status, on_offer (staff)."
+        ),
+        http_method="GET",
+        route_pattern="/api/v1/inventory/variants/",
+        view="VariantListView",
+        risk_level="low",
+        category=_CATALOGUE,
+        is_dependency_root=True,
+        change_summary="Initial registration of the catalogue-wide variant list.",
+        change_reason=_ADMIN_PORTAL_READS,
+    ),
+    _entry(
+        model_key="variant",
+        model_display_name="Product Variant",
+        endpoint_key="variant-read",
+        action="read",
+        operation_type="read",
+        display_name="View Variant",
+        description="Retrieve one variant with its coordinates, product id and name (staff).",
+        http_method="GET",
+        route_pattern="/api/v1/inventory/variants/<pk>/",
+        view="VariantDetailView",
+        risk_level="low",
+        category=_CATALOGUE,
+        requires="inventory.variant.list",
+        change_summary="Initial registration of the variant detail read.",
+        change_reason=_ADMIN_PORTAL_READS,
     ),
     _entry(
         model_key="variant",

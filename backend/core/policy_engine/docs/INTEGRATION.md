@@ -1,7 +1,7 @@
 # Integration — Core Policy Engine
 
 **Owner app:** `core.policy_engine`
-**Version:** 1.0.0
+**Version:** 1.1.0
 **Status:** Active
 **Created:** 2026-07-21
 
@@ -12,6 +12,7 @@
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
 | 1.0.0 | 2026-07-21 | AI (Claude Opus 4.8) | Initial integration contract for the 7 read-only endpoints |
+| 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | `requires_superadmin` added to PolicyEndpoint and PermissionTreeNode, plus a flow step for hiding owner-only actions. Additive |
 
 ---
 
@@ -47,10 +48,11 @@
 **PolicyApplication** — `{ id, key, display_name, description, current_version, is_active, is_deprecated, created_at, updated_at }`
 - Retrieve-only extras on `GET /apps/<app_key>/`: `policy_models[]` and `endpoints[]`, each a nested list.
 
-**PolicyEndpoint** — `{ id, application_key, model_key, key, permission_key, http_method, route_pattern, operation_type:[enum], display_name, risk_level:[enum], current_version, is_internal, is_dependency_root, is_active, is_deprecated, deprecated_at?, disabled_at?, sunset_at?, replaced_by_permission_key, removal_ticket, removal_reason }`
+**PolicyEndpoint** — `{ id, application_key, model_key, key, permission_key, http_method, route_pattern, operation_type:[enum], display_name, risk_level:[enum], current_version, is_internal, is_dependency_root, requires_superadmin, is_active, is_deprecated, deprecated_at?, disabled_at?, sunset_at?, replaced_by_permission_key, removal_ticket, removal_reason }`
 - The six retirement fields are `null`/empty for a fully active endpoint.
+- `requires_superadmin` is `true` when only the superadmin authority may call the endpoint. An admin gets 403 `PERMISSION_DENIED` from it.
 
-**PermissionTreeNode** — `{ key, label, operation:[enum], description, risk_level:[enum], is_sensitive, is_active, is_deprecated, deprecated_at?, disabled_at?, sunset_at?, replaced_by_permission_key, removal_ticket, removal_reason, dependencies:[string] }`
+**PermissionTreeNode** — `{ key, label, operation:[enum], description, risk_level:[enum], is_sensitive, requires_superadmin, is_active, is_deprecated, deprecated_at?, disabled_at?, sunset_at?, replaced_by_permission_key, removal_ticket, removal_reason, dependencies:[string] }`
 - Returned nested as `data[].groups[].permissions[]`, grouped by app then by category.
 
 **PolicyDependencyEdge** — `{ target_endpoint__permission_key, dependency_type:[enum], enforcement_mode:[enum], reason }`
@@ -81,6 +83,7 @@ One realistic `data` payload per shape above, so no field type has to be inferre
   "current_version": "1.0.0",
   "is_internal": false,
   "is_dependency_root": true,
+  "requires_superadmin": false,
   "is_active": true,
   "is_deprecated": false,
   "deprecated_at": null,
@@ -110,6 +113,7 @@ One realistic `data` payload per shape above, so no field type has to be inferre
             "description": "Retrieve one registered policy application.",
             "risk_level": "low",
             "is_sensitive": false,
+            "requires_superadmin": false,
             "is_active": true,
             "is_deprecated": false,
             "deprecated_at": null,
@@ -265,6 +269,7 @@ One realistic `data` payload per shape above, so no field type has to be inferre
 **Render a role editor and save a valid selection**
 1. `GET /api/v1/policy/permissions/tree/` → the full grouped surface.
 2. Render `data[].groups[].permissions[]`, using `risk_level` and `is_sensitive` to style high-risk entries.
+   - An entry with `requires_superadmin: true` is owner-only. Hide or disable it for an admin session instead of hardcoding which actions are owner-only.
 3. When the operator selects a permission, also select everything in its `dependencies` array.
    - If a dependency is unavailable, block the save: a `strict` dependency will be rejected server-side by the permissions authority, not by this module.
 4. Submit the selection to the permission-granting API (a different app — not part of this module).

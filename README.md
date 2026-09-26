@@ -59,6 +59,47 @@ python backend/manage.py bootstrap_superadmin --username <name>
 python backend/manage.py runserver
 ```
 
+## Demo data
+
+To test the admin portal or the storefront against realistic data, seed the demo dataset. It is
+development-only: the commands refuse to run unless `DEBUG` is on.
+
+```bash
+python backend/manage.py seed_demo_data            # add the demo dataset (safe to re-run)
+python backend/manage.py seed_demo_data --remove   # remove it — demo rows only
+python backend/manage.py seed_demo_data --reset    # remove, then seed afresh
+```
+
+It fills every app with related records, written through each app's own services:
+
+- 3 admins
+- the store profile, with logo, hero image and business hours
+- a 16-product catalogue, with generated images and a stock history
+- 10 shoppers, with addresses, wishlists and reviews
+- 13 orders covering every status, channel and payment state
+- 3 open carts
+
+| Portal | Login | Password |
+|--------|-------|----------|
+| Admin | `demo.manager` (also `demo.sales`, `demo.inventory`) | `Demo-Admin-Pass-24` |
+| Storefront | `demo.shopper@example.com` (other shoppers are on `@demo.microworld.test`) | `Demo-Shopper-Pass-24` |
+
+`--remove` keeps everything that is not demo data, including your own products and the categories
+and brands they use, the superadmin, and the append-only auth and audit logs. It also returns the
+stock that deleted orders still held.
+
+Each app seeds its own rows, and they can be run one at a time, in this order:
+
+1. `seed_demo_staff`
+2. `seed_demo_company`
+3. `seed_demo_catalogue`
+4. `seed_demo_customers`
+5. `seed_demo_orders`
+
+Every one accepts `--remove`; remove in the reverse order. Flags and what each command creates are
+in `requirements/README.md` (Management commands). If the server runs from a different checkout
+than the command, set `MEDIA_ROOT` so the generated images land where the server reads them.
+
 ## Editor setup
 
 The Django project root is `backend/`, not the repository root — `manage.py` and

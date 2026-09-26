@@ -1,5 +1,43 @@
 # Debug History — Inventory
 
+## 2026-09-26 — `rebuild_stock_cache` could overwrite the stock it was repairing
+
+**Endpoint/module:** `inventory.services.rebuild_stock_cache` (`python manage.py rebuild_stock_cache`)
+**Problem:** The repair tool read a variant's ledger sum, then wrote `stock_cached`, with no lock in between. A movement committed in that gap (a sale, a goods receipt) was overwritten, so running the tool during trading could create the drift it exists to fix. This was ROADMAP.md §3.7 (P1), recorded 2026-08-18. No occurrence has been observed.
+**Root cause:** The function was written as a batch job, as though nothing else writes stock while it runs. Every normal writer goes through `record_stock_movement`, which locks the variant row. The repair tool bypassed that lock.
+**Changed files:** `inventory/services.py`, `inventory/tests/test_transaction_safety.py` (new), `inventory/tests/test_balance_after.py` (new)
+**Fix summary:** Each variant is repaired in its own transaction, holding the same `select_for_update` row lock. A concurrent movement waits for the repair to commit, then applies on top of the corrected value. The same pass also repairs the new `balance_after` column, because extending the unlocked version would have widened the race.
+**Contract impact:** None to any endpoint. The command's output and flags are unchanged. It now also corrects `balance_after`.
+**Tests added/updated:** `inventory/tests/test_transaction_safety.py::RebuildVersusConcurrentMovementTests` (PostgreSQL only):
+- a movement started while the rebuild holds the lock must park on the lock (checked through `pg_stat_activity`) and survive it: final `stock_cached` 15, with the ledger reading `(10, 10), (5, 15)`;
+- it fails against the old service.
+
+`inventory/tests/test_balance_after.py::RebuildRepairsBalanceTests` covers the repair and that a second run corrects nothing.
+**Notes for future AI:** A maintenance command that writes to a table the request path also writes must take the request path's lock. A batch job that assumes nothing else is writing is wrong for any command an operator might run during business hours.
+
+---
+
+## 2026-09-26 — A removed or replaced brand logo left its file in storage; the low-stock list was N+1
+
+**Endpoint/module:** `PATCH /api/v1/inventory/brands/<pk>/` (`inventory.services.update_taxonomy_record`); `GET /api/v1/inventory/variants/low-stock/` (`inventory.selectors.list_low_stock_variants`)
+**Problem:** There were two separate defects, both found while building the admin-portal reads.
+1. Sending `logo: null` removed a brand's logo in the database, and uploading a new logo replaced it, but in both cases the old file stayed on disk. Nothing referenced it again, so every logo change leaked a file. The frontend request (3.9) said logos "can only be replaced". Removal already worked; it was untested and undocumented.
+2. The low-stock list serialized each variant's `coordinates` without prefetching them, which cost three queries per row.
+**Root cause:**
+1. `update_taxonomy_record` is a generic `setattr` + `save()` for five resources. Django does not delete a `FileField`'s previous file when the field changes, and the generic path had no brand-specific step. The draft-product delete (`services.py`) and image delete already purge their files explicitly; the logo path had simply never been given the same step.
+2. `list_low_stock_variants` used `select_related("product")` but no `prefetch_related` for coordinates. `get_variant_admin` had the prefetch; the list selector did not copy it.
+**Changed files:** `inventory/services.py`, `inventory/selectors.py`, `inventory/tests/test_admin_reads.py`
+**Fix summary:**
+1. When a brand's `logo` changes, the service remembers the old file name and deletes it in `transaction.on_commit`. A rolled-back update keeps both the old reference and the old file.
+2. The low-stock selector now prefetches `coordinates__attribute_value__attribute`, like `get_variant_admin`. The new catalogue-wide variant list shares the same base (`_variant_admin_base`).
+**Contract impact:** None to response shapes. `API.md` §3 and `INTEGRATION.md` now state that `logo: null` removes the logo and that the previous file is purged.
+**Tests added/updated:** `inventory/tests/test_admin_reads.py`:
+- `BrandLogoRemovalTests`: removal, replacement, and an unrelated edit that must keep the file. The removal and replacement tests failed against the old service.
+- `LowStockProductFieldsTests`: asserts a constant query count as rows grow.
+**Notes for future AI:** A `FileField` change never deletes the old file. Every path that clears or replaces one must delete it, after commit, as the image and product-delete paths already do. And when a list selector and a detail selector feed the same serializer, the list needs every prefetch the detail has.
+
+---
+
 ## 2026-08-18 — Storefront price and stock filters were satisfied by different variants
 
 **Endpoint/module:** `GET /api/v1/inventory/public/products/` (`inventory.selectors.list_products_public`)

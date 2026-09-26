@@ -15,7 +15,9 @@ from typing import Any
 
 from core.pagination import StandardPagination
 from core.permissions import require_superadmin
+from core.querying import parse_date_window
 from core.responses import error_response, success_response
+from django.db.models import QuerySet
 from django.http import FileResponse
 from rest_framework import status
 from rest_framework.exceptions import NotAuthenticated, NotFound, PermissionDenied
@@ -26,7 +28,7 @@ from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
 from inventory import selectors, services
-from inventory.constants import ErrorCode, ProductStatus
+from inventory.constants import ErrorCode, ProductStatus, StockMovementReason
 from inventory.exceptions import InventoryError, RecordInUseError, StockError
 from inventory.models import (
     Attribute,
@@ -86,14 +88,31 @@ def _domain_error(exc: InventoryError) -> Response:
 
 
 def _get_or_404(model: type, pk: str) -> Any:
+    return _get_from_or_404(model.objects.all(), pk)
+
+
+def _get_from_or_404(queryset: QuerySet, pk: str) -> Any:
+    """One row of ``queryset`` by primary key, keeping its annotations, or a 404."""
     try:
         uuid.UUID(str(pk))
     except (ValueError, TypeError) as exc:
         raise NotFound from exc
-    instance = model.objects.filter(pk=pk).first()
+    instance = queryset.filter(pk=pk).first()
     if instance is None:
         raise NotFound
     return instance
+
+
+def _parse_bool(raw: str | None) -> bool | None:
+    """``true``/``1`` → True, ``false``/``0`` → False, absent → None; anything else raises ValueError."""
+    if raw is None or raw == "":
+        return None
+    lowered = raw.lower()
+    if lowered in ("true", "1"):
+        return True
+    if lowered in ("false", "0"):
+        return False
+    raise ValueError(raw)
 
 
 # ---------------------------------------------------------------------------
@@ -108,8 +127,12 @@ class _TaxonomyListCreateView(APIView):
     serializer_class: type
     entity_type: str
 
-    def get_queryset(self, request: Request):
-        raise NotImplementedError
+    def base_queryset(self) -> QuerySet:
+        """The resource's admin selector, carrying any count annotations its serializer reads."""
+        return self.model.objects.all()
+
+    def get_queryset(self, request: Request) -> QuerySet:
+        return self.base_queryset()
 
     def get(self, request: Request) -> Response:
         _require_staff(request)
@@ -134,6 +157,8 @@ class _TaxonomyListCreateView(APIView):
                 )
         except InventoryError as exc:
             return _domain_error(exc)
+        # Re-read through the selector so the response carries the same counts as the list.
+        instance = self.base_queryset().get(pk=instance.pk)
         return success_response(self.serializer_class(instance).data, http_status=status.HTTP_201_CREATED)
 
 
@@ -142,6 +167,14 @@ class _TaxonomyDetailView(APIView):
     model: type
     serializer_class: type
     entity_type: str
+
+    def base_queryset(self) -> QuerySet:
+        """The resource's admin selector, carrying any count annotations its serializer reads."""
+        return self.model.objects.all()
+
+    def get(self, request: Request, pk: str) -> Response:
+        _require_staff(request)
+        return success_response(self.serializer_class(_get_from_or_404(self.base_queryset(), pk)).data)
 
     def patch(self, request: Request, pk: str) -> Response:
         _require_staff(request)
@@ -164,6 +197,7 @@ class _TaxonomyDetailView(APIView):
                 )
         except InventoryError as exc:
             return _domain_error(exc)
+        instance = self.base_queryset().get(pk=instance.pk)
         return success_response(self.serializer_class(instance).data)
 
     def delete(self, request: Request, pk: str) -> Response:
@@ -184,7 +218,7 @@ class _TaxonomyDetailView(APIView):
 class DepartmentAdminView(_TaxonomyListCreateView):
     model, serializer_class, entity_type = Department, DepartmentSerializer, "department"
 
-    def get_queryset(self, request: Request):
+    def base_queryset(self) -> QuerySet:
         return selectors.get_departments_admin()
 
 
@@ -195,30 +229,36 @@ class DepartmentAdminDetailView(_TaxonomyDetailView):
 class CategoryAdminView(_TaxonomyListCreateView):
     model, serializer_class, entity_type = Category, CategorySerializer, "category"
 
-    def get_queryset(self, request: Request):
+    def base_queryset(self) -> QuerySet:
         return selectors.get_categories_admin()
 
 
 class CategoryAdminDetailView(_TaxonomyDetailView):
     model, serializer_class, entity_type = Category, CategorySerializer, "category"
 
+    def base_queryset(self) -> QuerySet:
+        return selectors.get_categories_admin()
+
 
 class BrandAdminView(_TaxonomyListCreateView):
     model, serializer_class, entity_type = Brand, BrandSerializer, "brand"
 
-    def get_queryset(self, request: Request):
+    def base_queryset(self) -> QuerySet:
         return selectors.get_brands_admin()
 
 
 class BrandAdminDetailView(_TaxonomyDetailView):
     model, serializer_class, entity_type = Brand, BrandSerializer, "brand"
 
+    def base_queryset(self) -> QuerySet:
+        return selectors.get_brands_admin()
+
 
 class ProductTypeAdminView(_TaxonomyListCreateView):
     model, serializer_class, entity_type = ProductType, ProductTypeSerializer, "product_type"
 
-    def get_queryset(self, request: Request):
-        return ProductType.objects.all()
+    def base_queryset(self) -> QuerySet:
+        return selectors.get_product_types_admin()
 
 
 class ProductTypeAdminDetailView(_TaxonomyDetailView):
@@ -228,11 +268,14 @@ class ProductTypeAdminDetailView(_TaxonomyDetailView):
 class AttributeAdminView(_TaxonomyListCreateView):
     model, serializer_class, entity_type = Attribute, AttributeSerializer, "attribute"
 
-    def get_queryset(self, request: Request):
+    def base_queryset(self) -> QuerySet:
+        return selectors.get_attributes_admin()
+
+    def get_queryset(self, request: Request) -> QuerySet:
         product_type_id = request.query_params.get("product_type")
         if product_type_id:
             return selectors.get_attributes_for_type(product_type_id)
-        return self.model.objects.select_related("product_type").all()
+        return self.base_queryset()
 
 
 class AttributeAdminDetailView(_TaxonomyDetailView):
@@ -242,16 +285,18 @@ class AttributeAdminDetailView(_TaxonomyDetailView):
 class AttributeValueAdminView(_TaxonomyListCreateView):
     model, serializer_class, entity_type = AttributeValue, AttributeValueSerializer, "attribute_value"
 
-    def get_queryset(self, request: Request):
-        queryset = AttributeValue.objects.select_related("attribute")
-        attribute_id = request.query_params.get("attribute")
-        if attribute_id:
-            queryset = queryset.filter(attribute_id=attribute_id)
-        return queryset
+    def base_queryset(self) -> QuerySet:
+        return selectors.get_attribute_values_admin()
+
+    def get_queryset(self, request: Request) -> QuerySet:
+        return selectors.get_attribute_values_admin(attribute_id=request.query_params.get("attribute") or None)
 
 
 class AttributeValueAdminDetailView(_TaxonomyDetailView):
     model, serializer_class, entity_type = AttributeValue, AttributeValueSerializer, "attribute_value"
+
+    def base_queryset(self) -> QuerySet:
+        return selectors.get_attribute_values_admin()
 
 
 # ---------------------------------------------------------------------------
@@ -269,12 +314,19 @@ class ProductAdminView(APIView):
         if category_id:
             category = _get_or_404(Category, category_id)
         featured = request.query_params.get("featured")
+        ordering = request.query_params.get("ordering", "-created_at")
+        if ordering not in selectors.ADMIN_PRODUCT_ORDERING:
+            allowed = ", ".join(selectors.ADMIN_PRODUCT_ORDERING)
+            return error_response(
+                "VALIDATION_ERROR", "Invalid input.", details={"ordering": [f"Must be one of: {allowed}."]}
+            )
         rows = selectors.list_products_admin(
             status=request.query_params.get("status"),
             category=category,
             brand_id=request.query_params.get("brand") or None,
             query=request.query_params.get("q", "").strip(),
             is_featured=None if featured is None else featured.lower() in ("true", "1"),
+            ordering=ordering,
         )
         paginator = StandardPagination()
         page = paginator.paginate_queryset(rows, request)
@@ -450,8 +502,44 @@ class VariantCreateView(APIView):
         )
 
 
+class VariantListView(APIView):
+    """GET /api/v1/inventory/variants/ — every variant, searchable and filterable (staff)."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request: Request) -> Response:
+        _require_staff(request)
+        params = request.query_params
+        errors: dict[str, list[str]] = {}
+        flags: dict[str, bool | None] = {}
+        for key in ("active", "on_offer"):
+            try:
+                flags[key] = _parse_bool(params.get(key))
+            except ValueError:
+                errors[key] = ["Must be 'true' or 'false'."]
+        product_status = params.get("product_status") or None
+        if product_status and product_status not in ProductStatus.values:
+            errors["product_status"] = [f"Must be one of: {', '.join(ProductStatus.values)}."]
+        if errors:
+            return error_response("VALIDATION_ERROR", "Invalid input.", details=errors)
+        rows = selectors.list_variants_admin(
+            query=params.get("q", "").strip(),
+            is_active=flags.get("active"),
+            product_status=product_status,
+            on_offer=bool(flags.get("on_offer")),
+        )
+        paginator = StandardPagination()
+        page = paginator.paginate_queryset(rows, request)
+        return paginator.get_paginated_response(VariantAdminReadSerializer(page, many=True).data)
+
+
 class VariantDetailView(APIView):
     permission_classes = [IsAuthenticated]
+
+    def get(self, request: Request, pk: str) -> Response:
+        _require_staff(request)
+        variant = _get_or_404(ProductVariant, pk)
+        return success_response(VariantAdminReadSerializer(selectors.get_variant_admin(variant.pk)).data)
 
     def patch(self, request: Request, pk: str) -> Response:
         _require_staff(request)
@@ -518,7 +606,15 @@ class StockMovementView(APIView):
     def get(self, request: Request, pk: str) -> Response:
         _require_staff(request)
         variant = _get_or_404(ProductVariant, pk)
-        rows = selectors.list_stock_movements(variant)
+        errors: dict[str, list[str]] = {}
+        reason = request.query_params.get("reason") or None
+        if reason and reason not in StockMovementReason.values:
+            errors["reason"] = [f"Must be one of: {', '.join(StockMovementReason.values)}."]
+        window, window_errors = parse_date_window(request.query_params, allow_fiscal_year=False)
+        errors.update(window_errors)
+        if errors:
+            return error_response("VALIDATION_ERROR", "Invalid input.", details=errors)
+        rows = selectors.list_stock_movements(variant, reason=reason, **window)
         paginator = StandardPagination()
         page = paginator.paginate_queryset(rows, request)
         return paginator.get_paginated_response(StockMovementReadSerializer(page, many=True).data)

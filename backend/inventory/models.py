@@ -343,6 +343,12 @@ class StockMovement(BaseModel):
 
     variant = models.ForeignKey(ProductVariant, on_delete=models.PROTECT, related_name="stock_movements")
     quantity = models.IntegerField()
+    # Stock on hand right after this row. Written under the variant's row lock by
+    # services.record_stock_movement, so it is exact for every row written since
+    # 2026-09-26. Older rows were backfilled by migration 0002. Derived: the
+    # ledger's quantities stay the source of truth, and rebuild_stock_cache
+    # repairs this column along with stock_cached.
+    balance_after = models.IntegerField(null=True, blank=True)
     reason = models.CharField(max_length=20, choices=StockMovementReason.choices)
     reference = models.CharField(max_length=100, blank=True)
     note = models.CharField(max_length=255, blank=True)

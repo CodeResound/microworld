@@ -144,7 +144,7 @@ def snapshot_address(address: Address) -> dict[str, str]:
 
 def _build_order(
     *,
-    customer: Customer,
+    customer: Customer | None,
     lines: list[tuple[ProductVariant, int]],
     shipping_address: dict[str, str],
     billing_address: dict[str, str] | None,
@@ -199,14 +199,15 @@ def _build_order(
         ]
     )
     _log(order, from_status="", to_status=OrderStatus.PENDING, actor_type=actor_type, actor_label=actor_label)
-    log_activity(
-        customer=customer,
-        event_type=ActivityEventType.ORDER_PLACED,
-        metadata={
-            "order_number": order.order_number,
-            "grand_total": str(order.grand_total),
-        },
-    )
+    if customer is not None:
+        log_activity(
+            customer=customer,
+            event_type=ActivityEventType.ORDER_PLACED,
+            metadata={
+                "order_number": order.order_number,
+                "grand_total": str(order.grand_total),
+            },
+        )
     return order
 
 
@@ -278,13 +279,25 @@ def _require_orderable_checkout(variant: ProductVariant) -> None:
 def place_order_for_customer(
     *,
     actor: Any,
-    customer: Customer,
+    customer: Customer | None,
     items: list[tuple[ProductVariant, int]],
     shipping_address: dict[str, str],
     channel: str,
     customer_note: str = "",
 ) -> Order:
-    """Staff-placed order (phone / walk-in) — same core as checkout, audited."""
+    """Staff-placed order (phone / walk-in): the same core as checkout, audited.
+
+    ``customer`` may be None only for a walk-in counter sale. The order then has
+    no customer, appears in no one's "my orders", and writes no customer
+    activity. The database enforces the same rule
+    (``chk_order_customer_or_walk_in``).
+    """
+    if customer is None and channel != OrderChannel.WALK_IN:
+        raise CheckoutError(
+            "A customer is required unless the sale is walk-in.",
+            code=ErrorCode.PLACE_CUSTOMER_REQUIRED,
+            details={"customer": ["Required unless the channel is walk_in."]},
+        )
     if not items:
         raise CheckoutError("At least one item is required.", code=ErrorCode.PLACE_ITEMS_INVALID)
     for variant, quantity in items:
@@ -301,7 +314,8 @@ def place_order_for_customer(
         actor_type=LogActorType.STAFF,
         actor_label=getattr(actor, "username", ""),
     )
-    _staff_audit(actor, "order_placed_by_staff", order, f"Placed {order.order_number} for {customer.email}.")
+    who = customer.email if customer is not None else "a walk-in customer"
+    _staff_audit(actor, "order_placed_by_staff", order, f"Placed {order.order_number} for {who}.")
     return order
 
 
@@ -386,6 +400,30 @@ def set_delivery_fee(*, actor: Any, order: Order, delivery_fee: Decimal, note: s
     return order
 
 
+@transaction.atomic
+def set_staff_note(*, actor: Any, order: Order, staff_note: str) -> Order:
+    """Overwrite the order's internal note (any status); audited with old and new text.
+
+    Staff-only and never shown to the customer, so it writes no timeline row.
+    The previous text is kept in the audit event, since the column holds only
+    the current version.
+    """
+    order = Order.objects.select_for_update().get(pk=order.pk)
+    previous = order.staff_note
+    if staff_note == previous:
+        return order
+    order.staff_note = staff_note
+    order.save(update_fields=["staff_note", "updated_at"])
+    _staff_audit(
+        actor,
+        "order_staff_note_set",
+        order,
+        f"{order.order_number}: staff note updated.",
+        changes={"staff_note": {"from": previous, "to": staff_note}},
+    )
+    return order
+
+
 # ---------------------------------------------------------------------------
 # Payments
 # ---------------------------------------------------------------------------
@@ -409,21 +447,63 @@ def _derive_payment_status(order: Order) -> None:
         order.save(update_fields=["payment_status", "updated_at"])
 
 
+def _check_reversal(*, order: Order, amount: Decimal, method: str, reverses: PaymentRecord) -> None:
+    """The rules a linked reversal must satisfy. Called with the order row locked."""
+
+    def refuse(message: str) -> None:
+        raise TransitionError(message, code=ErrorCode.PAYMENT_REVERSAL_INVALID)
+
+    if reverses.order_id != order.id:
+        refuse("The payment being reversed belongs to another order.")
+    if reverses.amount <= 0:
+        refuse("Only a positive payment can be reversed.")
+    if amount >= 0:
+        refuse("A reversal must be a negative amount.")
+    if method != reverses.method:
+        refuse(f"A reversal must use the original payment's method ({reverses.method}).")
+    already = reverses.reversals.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+    remaining = reverses.amount + already  # `already` is negative
+    if -amount > remaining:
+        refuse(f"Only {remaining} of that payment is left to reverse.")
+
+
 @transaction.atomic
-def record_payment(*, actor: Any, order: Order, amount: Decimal, method: str, reference: str = "") -> PaymentRecord:
+def record_payment(
+    *,
+    actor: Any,
+    order: Order,
+    amount: Decimal,
+    method: str,
+    reference: str = "",
+    reverses: PaymentRecord | None = None,
+    note: str = "",
+) -> PaymentRecord:
     """Append one payment fact (negative = refund); payment_status re-derives.
 
     The order row is re-fetched under a lock: deriving from a caller-held stale
     instance (e.g. status changed since it was loaded) would mis-derive.
+
+    ``reverses`` links a refund to the payment it undoes (``_check_reversal``):
+    - the amount must be negative;
+    - the original must be a positive payment on this order, with the same method;
+    - all reversals of one payment together may not exceed it.
+
+    The order lock serializes concurrent reversals of the same payment. An
+    unlinked negative amount is still accepted as a general refund or correction.
     """
     if amount == 0:
         raise TransitionError("Amount must not be zero.", code=ErrorCode.PAYMENT_AMOUNT_INVALID)
     order = Order.objects.select_for_update().get(pk=order.pk)
+    amount = amount.quantize(_TWO_PLACES)
+    if reverses is not None:
+        _check_reversal(order=order, amount=amount, method=method, reverses=reverses)
     payment = PaymentRecord.objects.create(
         order=order,
-        amount=amount.quantize(_TWO_PLACES),
+        amount=amount,
         method=method,
         reference=reference,
+        reverses=reverses,
+        note=note,
         recorded_by=actor,
     )
     _derive_payment_status(order)
@@ -432,6 +512,6 @@ def record_payment(*, actor: Any, order: Order, amount: Decimal, method: str, re
         "payment_recorded",
         order,
         f"{order.order_number}: {payment.amount} via {method}.",
-        metadata={"reference": reference},
+        metadata={"reference": reference, "reverses": str(reverses.id) if reverses else None},
     )
     return payment

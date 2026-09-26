@@ -1,7 +1,7 @@
 # API Documentation — Orders
 
 **Owner app:** `orders`
-**Version:** 1.1.0
+**Version:** 1.3.0
 **Status:** Active
 **Created:** 2026-08-18
 **Base prefix:** `/api/v1/orders/`
@@ -17,6 +17,15 @@
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial API docs for the orders rebuild — 15 endpoints: cart, checkout with stock/price guards, my-orders tracking with cancel/return, staff fulfilment queue with the status machine, delivery fee, staff placement, and payment facts |
 | 1.1.0 | 2026-08-18 | AI (Claude Opus 5) | Checkout: the cart is now row-locked for the whole placement, so a duplicate submission returns `ORDERS_CART_EMPTY` instead of placing a second order; new scoped `orders_checkout` throttle (20/minute) makes 429 reachable on this endpoint |
+| 1.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | §5 Sales reports: seven staff read endpoints under `admin/reports/` (trading, top sellers, summary, product sales, product stats, brand sales, customer stats), with the owner's revenue rule |
+| 1.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | Admin order console (admin-portal requests):
+- §4.1 queue filters (`variant`, `product`, `date_from`/`date_to`, `fiscal_year`) and row money/delivery fields
+- §4.2 walk-in placement without a customer (migration `0002`)
+- §4.3 `customer_phone`, and `product` on items
+- §4.6 linked reversals (`reverses`, `note`) with their rules
+- new §4.7 lookup by order number and §4.8 staff note
+- two error codes |
+| 1.1.1 | 2026-09-26 | AI (Claude Opus 5.5) | Docs caught up with code (no behavior change): `closed_at`/`closed_at_bs` listed on OrderDetail and in the BS-twins note; the staff-only `return_requested → delivered` (return rejected) edge added to the status-machine table |
 
 ---
 
@@ -65,6 +74,7 @@
 | `shipped` | `delivered` | staff only | `delivered_at` set |
 | `delivered` | `return_requested` | customer or staff | — |
 | `return_requested` | `returned` | staff only | stock restored; `closed_at` set; `payment_status` re-derived |
+| `return_requested` | `delivered` | staff only | — (the return request is rejected; the order stands and `delivered_at` is unchanged) |
 
 Every transition writes one append-only `OrderStatusLog` row (`DATA_CONTRACT.md §5`) — the customer's tracking timeline. The transition runs under `select_for_update` on the order row, so concurrent transitions serialize. Stock restoration on `cancelled`/`returned` emits one `restore_stock` ledger row per order line, referenced by the order number.
 
@@ -80,7 +90,7 @@ Every transition writes one append-only `OrderStatusLog` row (`DATA_CONTRACT.md 
 
 ### BS date twins (§39.4)
 
-Placement and delivery times are user-facing, so they carry Bikram Sambat twins: `placed_at`/`placed_at_bs` (placement = `created_at`), `delivered_at`/`delivered_at_bs`, and each timeline row's `created_at`/`created_at_bs`. The BS object is `{ "year": 2083, "month": 5, "day": 2, "month_name": "Bhadra", "display": "2083 Bhadra 2" }`; the `_bs` twin is `null` when the Gregorian value is null.
+Placement and delivery times are user-facing, so they carry Bikram Sambat twins: `placed_at`/`placed_at_bs` (placement = `created_at`), `delivered_at`/`delivered_at_bs`, `closed_at`/`closed_at_bs` (set on `cancelled`/`returned`), and each timeline row's `created_at`/`created_at_bs`. The BS object is `{ "year": 2083, "month": 5, "day": 2, "month_name": "Bhadra", "display": "2083 Bhadra 2" }`; the `_bs` twin is `null` when the Gregorian value is null.
 
 ---
 
@@ -153,7 +163,7 @@ Placement and delivery times are user-facing, so they carry Bikram Sambat twins:
 ### 3.2 Detail — `GET /api/v1/orders/mine/<pk>/`
 
 **Policy key(s):** `orders.order.read_own` (risk: low)
-**Response:** `data` = OrderDetail: every §3.1 field plus `channel`, `shipping_address` (the placement snapshot), `billing_address` (null = same as shipping), `subtotal`, `vat_amount`, `delivery_fee`, `customer_note`, `delivered_at`, `delivered_at_bs`, `items` (frozen OrderItem snapshots — `DATA_CONTRACT.md §4`), `timeline` (the status log, oldest first: `from_status`, `to_status`, `actor_type`, `actor_label`, `note`, `created_at`, `created_at_bs`), and `amount_paid` (the net sum of payment facts, as a decimal string). **Never** `staff_note`, individual payment records, or `placed_by` — those are staff-only internals.
+**Response:** `data` = OrderDetail: every §3.1 field plus `channel`, `shipping_address` (the placement snapshot), `billing_address` (null = same as shipping), `subtotal`, `vat_amount`, `delivery_fee`, `customer_note`, `delivered_at`, `delivered_at_bs`, `closed_at`, `closed_at_bs`, `items` (frozen OrderItem snapshots — `DATA_CONTRACT.md §4`), `timeline` (the status log, oldest first: `from_status`, `to_status`, `actor_type`, `actor_label`, `note`, `created_at`, `created_at_bs`), and `amount_paid` (the net sum of payment facts, as a decimal string). **Never** `staff_note`, individual payment records, or `placed_by` — those are staff-only internals.
 **Error codes:** `NOT_FOUND` (404 — unknown id or another customer's order); global auth failures.
 **Query access pattern:** `selectors.get_own_order` — `_order_base`: customer `select_related`; items, status logs, and payments prefetched.
 
@@ -184,10 +194,26 @@ All §4 endpoints require a **staff** Bearer token (`is_staff` — interim §9 g
 
 **Policy key(s):** `orders.order.list` (risk: medium)
 **Access:** staff. **Paginated.**
-**Request:** `?status=<OrderStatus>` (the queue's tabs), `?payment_status=<PaymentStatus>` (the payment badge filter) — both validated against their enums, invalid values are a `VALIDATION_ERROR`; `?q=<term>` — case-insensitive substring over order number, customer email, or customer name; standard `?page=`/`?page_size=`.
-**Response:** paginated `data` = OrderAdminRow rows, newest first: every §3.1 field plus `customer` (UUID), `customer_email`, `customer_name`, `channel`.
-**Error codes:** `VALIDATION_ERROR` (400 — bad `status`/`payment_status` value); auth codes.
-**Query access pattern:** `selectors.list_orders_admin` — status/payment filters ride `idx_order_status_time`; search is `icontains` OR across `order_number`, `customer__email`, `customer__name` (the name leg rides the customers app's trigram index, §39.6).
+**Request:** all optional, AND-combined:
+- `?status=<OrderStatus>` (the queue's tabs) and `?payment_status=<PaymentStatus>` (the payment badge filter), validated against their enums.
+- `?q=<term>`: a case-insensitive substring over order number, customer email or customer name.
+- `?variant=<uuid>` / `?product=<uuid>`: orders containing a line of that variant, or of any variant of that product.
+- `?date_from=`/`?date_to=` (`YYYY-MM-DD`, inclusive NPT days on `created_at`, the placement time) and `?fiscal_year=` (`YYYY/YY`), parsed by `core.querying.parse_date_window`.
+- The standard `?page=`/`?page_size=`.
+**Response:** paginated `data` = OrderAdminRow rows, newest first: every §3.1 field plus:
+- `customer` (UUID), `customer_email`, `customer_name`: all null on a customerless walk-in sale;
+- `channel`;
+- `amount_paid` (net of refunds);
+- `balance_due` (`grand_total − amount_paid`; negative when overpaid; not zeroed on cancelled or returned orders);
+- `delivered_at`, `delivered_at_bs`.
+**Error codes:** `VALIDATION_ERROR` (400 — any bad filter value, per field); auth codes.
+**Query access pattern:** `selectors.list_orders_admin`:
+- Status and payment filters ride `idx_order_status_time`.
+- Search is an `icontains` OR across `order_number`, `customer__email` and `customer__name`; the name leg rides the customers app's trigram index (§39.6).
+- The line filters are `Exists` subqueries over `OrderItem`, so an order is never duplicated.
+- The window uses `narrow_to_window` on `created_at`.
+- `amount_paid` is a correlated `SUM` subquery over `PaymentRecord` (served by `idx_payment_order_time`).
+- The query count is constant in the number of rows (asserted in `tests/test_admin_console.py`).
 
 ### 4.2 Place order for customer — `POST /api/v1/orders/admin/`
 
@@ -195,25 +221,25 @@ All §4 endpoints require a **staff** Bearer token (`is_staff` — interim §9 g
 **Request:**
 ```json
 {
-  "customer": "<customer uuid>",
+  "customer": "<customer uuid, or null for a walk-in sale>",
   "channel": "phone",
   "items": [ { "variant": "<uuid>", "quantity": 1 } ],
   "shipping_address": { "label": "", "recipient_name": "Sita Sharma", "phone": "98XXXXXXXX", "street": "Baluwatar-4", "city": "Kathmandu", "district": "Kathmandu", "landmark": "" },
   "customer_note": "Called at 14:00"
 }
 ```
-`channel` must be `phone` or `walk_in` (`online` is reserved for checkout); `items` non-empty; `shipping_address` is an **inline** snapshot-shaped address (staff type what the caller dictates — the customer's saved book is not consulted); `label`/`landmark`/`customer_note` optional; all text normalized.
+`channel` must be `phone` or `walk_in` (`online` is reserved for checkout). `customer` is required unless `channel` is `walk_in`; a counter sale may omit it or send null. `items` non-empty; `shipping_address` is an **inline** snapshot-shaped address (staff type what the caller dictates — the customer's saved book is not consulted); `label`/`landmark`/`customer_note` optional; all text normalized.
 **Response:** 201, `data` = the full OrderAdminDetail (§4.3) at `status: "pending"`, message `"Order MW-2026-000043 placed."`.
 **Validation rules:** per line: quantity 1–20, variant active on a published product.
-**Error codes:** `ORDERS_PLACE_ITEMS_INVALID` (400 — empty items list, or a variant id that does not exist; `details.variant` names it); `ORDERS_CART_QUANTITY_INVALID` (400); `ORDERS_CART_ITEM_UNAVAILABLE` (400 — `details.sku`); `ORDERS_CHECKOUT_STOCK_INSUFFICIENT` (**409** — `details.sku`); `VALIDATION_ERROR` (400); `NOT_FOUND` (404 — unknown customer); auth codes.
-**Business rules:** the same one-transaction placement core as checkout (§2.1) — order number, snapshots, per-line stock consumption, opening timeline row (actor staff), and the customer's `order_placed` activity event — plus: `placed_by` records the staff actor, the opening log's `actor_type` is `staff`, no cart is involved, no `expected_total` guard exists (staff quote live prices), and one central audit event (`order_placed_by_staff`) is emitted.
+**Error codes:** `ORDERS_PLACE_ITEMS_INVALID` (400 — empty items list, or a variant id that does not exist; `details.variant` names it); `ORDERS_CART_QUANTITY_INVALID` (400); `ORDERS_CART_ITEM_UNAVAILABLE` (400 — `details.sku`); `ORDERS_CHECKOUT_STOCK_INSUFFICIENT` (**409** — `details.sku`); `VALIDATION_ERROR` (400 — including `details.customer` when a non-walk-in order has no customer); `NOT_FOUND` (404 — unknown customer); auth codes.
+**Business rules:** the same one-transaction placement core as checkout (§2.1) — order number, snapshots, per-line stock consumption, opening timeline row (actor staff), and the customer's `order_placed` activity event (skipped for a customerless walk-in sale) — plus: `placed_by` records the staff actor, the opening log's `actor_type` is `staff`, no cart is involved, no `expected_total` guard exists (staff quote live prices), and one central audit event (`order_placed_by_staff`) is emitted.
 
 ### 4.3 Order detail — `GET /api/v1/orders/admin/<pk>/`
 
 **Policy key(s):** `orders.order.read` (risk: medium)
-**Response:** `data` = OrderAdminDetail: every customer OrderDetail field (§3.2, including `amount_paid`) plus `customer` (UUID), `customer_email`, `customer_name`, `staff_note`, `placed_by_username` (null for online orders), and `payments` — the full append-only PaymentRecord list: `id`, `amount`, `method`, `reference`, `recorded_by_username`, `created_at`.
+**Response:** `data` = OrderAdminDetail: every customer OrderDetail field (§3.2, including `amount_paid`) plus `customer` (UUID), `customer_email`, `customer_name`, `customer_phone` (the account's phone; all four null on a customerless walk-in sale), `staff_note`, `placed_by_username` (null for online orders), and `payments`: the full append-only PaymentRecord list with `id`, `amount`, `method`, `reference`, `reverses`, `note`, `recorded_by_username`, `created_at`. Each item carries `product` (the variant's product UUID) on both this view and the customer's.
 **Error codes:** `NOT_FOUND` (404); auth codes.
-**Query access pattern:** `selectors.get_order_admin` — `_order_base` plus `placed_by` `select_related`.
+**Query access pattern:** `selectors.get_order_admin` — `_order_base` (items with their variants prefetched, for `product`) plus `placed_by` `select_related`.
 
 ### 4.4 Set delivery fee — `PATCH /api/v1/orders/admin/<pk>/`
 
@@ -235,10 +261,98 @@ All §4 endpoints require a **staff** Bearer token (`is_staff` — interim §9 g
 ### 4.6 Record payment — `POST /api/v1/orders/admin/<pk>/payments/`
 
 **Policy key(s):** `orders.payment_record.create` (risk: high)
-**Request:** `{ "amount": "100000.00", "method": "bank_transfer", "reference": "NIC-dep-7781" }` — `amount` (≠ 0; **negative records a refund**) and `method` (`cash` | `bank_transfer` | `cod` | `other`) required; `reference` (≤ 100, normalized) optional.
+**Request:** `{ "amount": "100000.00", "method": "bank_transfer", "reference": "NIC-dep-7781" }`. Required: `amount` (≠ 0; **negative records a refund**) and `method` (`cash` | `bank_transfer` | `cod` | `other`). Optional:
+- `reference` (≤ 100, normalized);
+- `reverses` (the UUID of a payment on this order that the refund undoes);
+- `note` (≤ 500, normalized).
 **Response:** 201, `data` = the created PaymentRecord (§4.3 `payments` shape).
-**Error codes:** `ORDERS_PAYMENT_AMOUNT_INVALID` (400 — zero amount); `VALIDATION_ERROR` (400); `NOT_FOUND` (404); auth codes.
+**Error codes:** `ORDERS_PAYMENT_AMOUNT_INVALID` (400 — zero amount); `ORDERS_PAYMENT_REVERSAL_INVALID` (400 — `reverses` is not a payment on this order (`details.reverses`), or a reversal rule is broken); `VALIDATION_ERROR` (400); `NOT_FOUND` (404); auth codes.
+**Reversal rules** (`services._check_reversal`, run with the order row locked, so concurrent reversals of one payment serialize):
+- the amount is negative;
+- the reversed record is positive and on this order;
+- the method matches;
+- all reversals linked to one payment together are at most its amount.
+
+An unlinked negative amount remains a valid general refund or correction.
 **Business rules:** append-only facts — there is no update or delete; a mistake is corrected by a compensating record (`DATA_CONTRACT.md §6`). Partial payments accumulate: `payment_status` re-derives from the net sum after every record (§ "Money"), so two half payments read `partial` then `paid`, and a full negative refund on a cancelled/returned order reads `refunded`. No gateway, no webhooks, no idempotency key — a human types what happened. Emits a `payment_recorded` audit event (the reference in metadata). Any order status accepts payment facts (COD is recorded after delivery).
+
+### 4.7 Order by number — `GET /api/v1/orders/admin/by-number/<order_number>/`
+
+**Policy key(s):** `orders.order.read_by_number` (risk: medium)
+**Access:** staff.
+**Response:** `data` = OrderAdminDetail (§4.3).
+**Error codes:** `NOT_FOUND` (404 — no such number); auth codes.
+**Query access pattern:** `selectors.get_order_admin_by_number` — an exact match on the unique `order_number` index after `strip().upper()`.
+
+### 4.8 Set staff note — `PATCH /api/v1/orders/admin/<pk>/staff-note/`
+
+**Policy key(s):** `orders.order.set_staff_note` (risk: low)
+**Access:** staff.
+**Request:** `{ "staff_note": "Customer collects at the counter" }` — required; ≤ 500; normalized; an empty string clears it.
+**Response:** the updated OrderAdminDetail (§4.3).
+**Error codes:** `VALIDATION_ERROR` (400); `NOT_FOUND` (404); auth codes.
+**Business rules:** overwrites the note at any status, closed orders included. It is kept separate from §4.4, so the fee's `set_fee` key does not also grant note edits. `services.set_staff_note` locks the order row and emits `order_staff_note_set` with `changes = { staff_note: { from, to } }`; an unchanged note writes nothing. It writes no timeline row, because the note is never customer-visible. The demo seed stores a `demo-seed:<key>` marker in this note for idempotency, so overwriting it on a seeded order makes the seed re-create that order.
+
+---
+
+## 5. Sales reports (staff)
+
+All seven are staff-only (`_require_staff`), read-only, unpaginated, and use the project default throttles. The figures follow one rule (owner decision, `ROADMAP.md` §16.1):
+- **A sale** is an `OrderItem` whose order's status is not in `STOCK_RESTORING_STATUSES` (`cancelled`, `returned`).
+- **Revenue** = `Σ line_total`: VAT-inclusive, delivery fee excluded. **Units** = `Σ quantity`.
+- Figures are bucketed by the **NPT day of `Order.created_at`** (`TruncDate(..., tzinfo=Asia/Kathmandu)`).
+- A window is `report_window(days)`: the last `days` NPT days ending today (`nepal_today()`), both ends inclusive.
+
+**Common params:** `days` 1–90 (default 14); `limit` 1–50 (default 10, top sellers only); `product` 1–100 UUIDs (product sales only; repeated or comma-separated). An out-of-range, non-numeric or malformed value is a `VALIDATION_ERROR` (400) with per-field `details`.
+**Common error codes:** `VALIDATION_ERROR` (400); `NOT_FOUND` (404, the two `<id>` reports); auth codes.
+**Query access pattern:** every report is a **fixed** number of aggregate queries (`values().annotate()` / `aggregate()` over `OrderItem` joined to `Order`); nothing runs per row. The window filter on `order__created_at` has no dedicated index. A scan of the orders table is fine at store scale. Add a `created_at` index if the table grows past ~100k orders.
+
+### 5.1 Trading — `GET /api/v1/orders/admin/reports/trading/`
+
+**Policy key(s):** `orders.report.trading` (risk: low)
+**Response:** `{ date_from, date_to, date_from_bs, date_to_bs, days, series, today, yesterday, by_channel }`:
+- `series`: `days` zero-filled points `{ date, date_bs, revenue, orders, units }`, oldest first. `orders` counts distinct orders.
+- `today`/`yesterday`: `{ revenue, orders, units, average_order, stock_at_risk, product_views }`.
+  - `average_order` = revenue/orders, 2 places, null when there are no orders.
+  - `stock_at_risk` = `inventory.selectors.list_low_stock_variants().count()`, today only. It is null for yesterday: no history is kept (`CHANGELOG.md` Deferred).
+  - `product_views` = `customers.selectors.count_activity_events(product_viewed)`, which covers signed-in customers only.
+- `by_channel`: all three channels with `orders` and `revenue`.
+
+### 5.2 Top sellers — `GET /api/v1/orders/admin/reports/top-sellers/`
+
+**Policy key(s):** `orders.report.top_sellers` (risk: low)
+**Response:** window fields plus `rows[]` of `{ variant, sku, product, product_name, units, revenue }`, grouped by variant, ordered `-units, -revenue, sku`, at most `limit` rows. `sku`/`product_name` are the live catalogue values, read through the variant FK, not the line snapshots, so a renamed SKU groups as one.
+
+### 5.3 Summary — `GET /api/v1/orders/admin/reports/summary/`
+
+**Policy key(s):** `orders.report.summary` (risk: low)
+**Response:** `{ orders_by_status, orders_by_payment_status, owed_total, owed_orders }`.
+- The two maps are zero-filled over every enum value and count **all** orders, whatever their age.
+- `owed_total` = Σ `balance_due` (`grand_total − net payments`, from `_with_amount_paid`) over orders with `payment_status ∈ {unpaid, partial}` and not `cancelled`/`returned` (owner definition).
+**Business rules:** replaces the admin board's twelve `page_size=1` count calls with one read.
+
+### 5.4 Product sales — `GET /api/v1/orders/admin/reports/products/`
+
+**Policy key(s):** `orders.report.product_sales` (risk: low)
+**Request:** `?product=<uuid>` (required, 1–100, repeated or comma-separated) and `?days=`.
+**Response:** window fields plus `rows[]` of `{ product, units, revenue }`: one per requested id, in request order, zero-filled. An id that is not a product simply reads zero.
+
+### 5.5 Product stats — `GET /api/v1/orders/admin/reports/products/<pk>/`
+
+**Policy key(s):** `orders.report.product_stats` (risk: low)
+**Response:** `{ product, windows: [{ days: 14, units, revenue }, { days: 30, … }], last_sold_at, last_sold_at_bs }`. `last_sold_at` is the newest `created_at` among the product's kept orders, or null.
+**Error codes:** `NOT_FOUND` (404 — no such product, via `inventory.selectors.get_product_by_id`).
+
+### 5.6 Brand sales — `GET /api/v1/orders/admin/reports/brands/`
+
+**Policy key(s):** `orders.report.brand_sales` (risk: low)
+**Response:** window fields plus `rows[]` of `{ brand, brand_name, units, revenue }`: brands with sales in the window only, ordered `-revenue, brand_name`.
+
+### 5.7 Customer stats — `GET /api/v1/orders/admin/reports/customers/<pk>/`
+
+**Policy key(s):** `orders.report.customer_stats` (risk: medium — a customer's spend)
+**Response:** `{ customer, order_count, total_spent, last_order_at, last_order_at_bs }`. `order_count` and `total_spent` follow the revenue rule, so cancelled and returned orders are excluded. `last_order_at` is the newest order of **any** status.
+**Error codes:** `NOT_FOUND` (404 — no such customer, via `customers.selectors.get_customer_by_id`).
 
 ---
 
@@ -259,6 +373,8 @@ All `ORDERS_*` codes are defined in `orders/constants.py` (`ErrorCode`). Domain 
 | `ORDERS_ORDER_FEE_LOCKED` | 400 | Delivery fee change after the order left `pending`/`confirmed` |
 | `ORDERS_PAYMENT_AMOUNT_INVALID` | 400 | Payment fact with amount 0 |
 | `ORDERS_PLACE_ITEMS_INVALID` | 400 | Staff placement with no items, or a nonexistent variant id (`details.variant`) |
+| `ORDERS_PLACE_CUSTOMER_REQUIRED` | 400 | Service-level guard: a non-walk-in placement without a customer. Over HTTP the serializer answers first with `VALIDATION_ERROR` (`details.customer`), so a client normally never sees this code |
+| `ORDERS_PAYMENT_REVERSAL_INVALID` | 400 | A linked reversal that is not negative, targets a refund or another order's payment, changes method, or exceeds what is left of the original |
 | `VALIDATION_ERROR` | 400 | Serializer/param validation failure; per-field messages in `error.details` |
 | `AUTHENTICATION_REQUIRED` | 401 | No token on an authenticated endpoint |
 | `AUTHENTICATION_FAILED` | 401 | Bad/expired token, revoked session, wrong token kind, blocked account |

@@ -71,6 +71,7 @@ class PolicyEndpointSerializer(serializers.ModelSerializer):
             "risk_level",
             "is_internal",
             "is_dependency_root",
+            "requires_superadmin",
             "is_active",
             "is_deprecated",
             "deprecated_at",

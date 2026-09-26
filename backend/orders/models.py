@@ -52,7 +52,11 @@ class Order(BaseModel):
     """The order of record; totals and addresses frozen at placement."""
 
     order_number = models.CharField(max_length=20, unique=True)
-    customer = models.ForeignKey("customers.Customer", on_delete=models.PROTECT, related_name="orders")
+    # Null only for a walk-in counter sale with no customer record
+    # (chk_order_customer_or_walk_in); every other channel names a customer.
+    customer = models.ForeignKey(
+        "customers.Customer", on_delete=models.PROTECT, related_name="orders", null=True, blank=True
+    )
     status = models.CharField(max_length=20, choices=OrderStatus.choices, default=OrderStatus.PENDING)
     payment_status = models.CharField(max_length=10, choices=PaymentStatus.choices, default=PaymentStatus.UNPAID)
     channel = models.CharField(max_length=10, choices=OrderChannel.choices, default=OrderChannel.ONLINE)
@@ -77,6 +81,12 @@ class Order(BaseModel):
 
     class Meta:
         ordering = ["-created_at"]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(customer__isnull=False) | models.Q(channel="walk_in"),
+                name="chk_order_customer_or_walk_in",
+            ),
+        ]
         indexes = [
             # Admin queue tabs (status), newest first.
             models.Index(fields=["status", "created_at"], name="idx_order_status_time"),
@@ -134,6 +144,10 @@ class PaymentRecord(BaseModel):
     amount = models.DecimalField(max_digits=12, decimal_places=2)
     method = models.CharField(max_length=15, choices=PaymentMethod.choices)
     reference = models.CharField(max_length=100, blank=True)
+    # A reversal (negative amount) names the positive payment it undoes.
+    # services.record_payment enforces the rules; the link is never edited.
+    reverses = models.ForeignKey("self", on_delete=models.PROTECT, related_name="reversals", null=True, blank=True)
+    note = models.CharField(max_length=500, blank=True)
     recorded_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,

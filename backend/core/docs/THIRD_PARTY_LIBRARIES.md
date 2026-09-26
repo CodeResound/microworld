@@ -178,10 +178,10 @@
 | **Purpose** | Adds CORS (Cross-Origin Resource Sharing) response headers and preflight (`OPTIONS`) handling, so a frontend served from a different origin/port than the Django API can call it from a browser |
 | **Package** | `django-cors-headers==4.9.0` |
 | **Docs** | https://github.com/adamchainz/django-cors-headers |
-| **Files used** | `core/settings/base.py` (`INSTALLED_APPS`, `MIDDLEWARE`), `core/settings/development.py` (`CORS_ALLOWED_ORIGINS`, `CSRF_TRUSTED_ORIGINS`, `CORS_ALLOW_CREDENTIALS`) |
+| **Files used** | `core/settings/base.py` (`INSTALLED_APPS`, `MIDDLEWARE`), `core/settings/development.py`, `core/settings/staging.py`, `core/settings/production.py` (`CORS_ALLOWED_ORIGINS`, `CSRF_TRUSTED_ORIGINS`, `CORS_ALLOW_CREDENTIALS`) |
 | **Alternatives considered** | Hand-rolled middleware adding `Access-Control-Allow-*` headers manually (rejected — reinvents preflight/credentials/Vary-header handling that this library already gets right; would be the only hand-rolled security-relevant middleware in the project) |
 | **Redundancy check** | None — no existing CORS handling anywhere in the project |
-| **Security concerns** | `CorsMiddleware` must sit high in `MIDDLEWARE` (before `CommonMiddleware`). Development uses an explicit allowlist for `localhost`, `127.0.0.1`, and `192.168.110.58:3000`, plus `CSRF_TRUSTED_ORIGINS` for browser sessions. Staging/production still inherit no CORS allowlist until one is explicitly configured there. |
+| **Security concerns** | `CorsMiddleware` must sit high in `MIDDLEWARE` (before `CommonMiddleware`). Development uses an explicit allowlist for `localhost`, `127.0.0.1`, and `192.168.110.58:3000`, plus `CSRF_TRUSTED_ORIGINS` for browser sessions. Staging and production read `CORS_ALLOWED_ORIGINS` and `CSRF_TRUSTED_ORIGINS` from required environment values (no default, so a missing value fails at startup) and set `CORS_ALLOW_CREDENTIALS = True`; `CORS_ALLOW_ALL_ORIGINS` is never set. |
 | **Maintenance status** | Active |
 | **Final decision** | Approved — human-approved for the development-environment CORS fix (2026-06-29) |
 

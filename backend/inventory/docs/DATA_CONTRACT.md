@@ -1,7 +1,7 @@
 # Data Contract — Inventory
 
 **Owner app:** `inventory`
-**Version:** 1.2.0
+**Version:** 1.4.0
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** Owns the catalogue and stock: classification (`Department`, `Category`, `Brand`, `ProductType`), the typed attribute system (`Attribute`, `AttributeValue`), sellable items (`Product`, `ProductVariant`, `VariantAttributeValue`, `ProductAttributeValue`), presentation (`ProductSpecification`, `ProductImage`, `RelatedProduct`), and the append-only stock ledger (`StockMovement`). It does NOT own customers, wishlists, or reviews (`customers` app), orders or price-at-sale snapshots (`orders` app — order lines snapshot variant data into their own tables), or the store profile (`company` app).
@@ -14,6 +14,8 @@
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial contract for the inventory rebuild (concepts/inventory.txt) |
 | 1.2.0 | 2026-08-18 | AI (Claude Fable 5) | Recorded the customers app's inbound references to `Product` (WishlistItem CASCADE / Review PROTECT / ActivityEvent SET_NULL) under §7 Cross-App Dependencies |
+| 1.4.0 | 2026-09-26 | AI (Claude Opus 5.5) | §13 `StockMovement.balance_after` (migration `0002_stockmovement_balance_after`, backfilled). Append-only now reads "append-only except this derived column"; rollback note added |
+| 1.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | No schema change. Derived-values table lists the new read-time counts and product-row figures; §3 records that a removed or replaced logo file is purged after commit |
 | 1.1.0 | 2026-08-18 | AI (Claude Fable 5) | Added `ProductAttributeValue` (§10): non-variant-axis filterable attributes had no product link, so facets would only have worked for variant axes. Sections 10–13 renumbered to 11–14 |
 
 ---
@@ -105,7 +107,7 @@ Deviations from the legacy schema (`LEGACY_ANALYSIS.md` §6), all deliberate:
 | id | UUID | — | No | Yes | Primary key |
 | name | CharField(100), unique | Yes | No | No | |
 | slug | SlugField(120), unique | Yes | No | No | ASCII |
-| logo | ImageField, blank | No | Yes | No | Stored under `MEDIA_ROOT/inventory/brands/`; see §14 block in `API.md` |
+| logo | ImageField, blank | No | Yes | No | Stored under `MEDIA_ROOT/inventory/brands/`; see §14 block in `API.md`. Set to null to remove. On removal or replacement the previous file is deleted after the transaction commits |
 | description | TextField, blank | No | No | No | |
 | is_active | BooleanField, default True | No | No | No | |
 | created_at / updated_at | DateTimeField | — | No | Yes | |
@@ -414,6 +416,7 @@ Deviations from the legacy schema (`LEGACY_ANALYSIS.md` §6), all deliberate:
 | id | UUID | — | No | Yes | Primary key |
 | variant | FK → ProductVariant, PROTECT | Yes | No | No | |
 | quantity | IntegerField (≠ 0) | Yes | No | No | Signed: positive receives, negative consumes |
+| balance_after | IntegerField | No | Yes | Auto | Stock on hand right after this row. Set by `record_stock_movement` under the variant row lock; derived, repaired by `rebuild_stock_cache`. Null never occurs after migration 0002 |
 | reason | CharField(20), choices | Yes | No | No | **Choices above.** |
 | reference | CharField(100), blank | No | No | No | e.g. an order number for `sale`/`cancellation_return` |
 | note | CharField(255), blank | No | No | No | |
@@ -422,7 +425,8 @@ Deviations from the legacy schema (`LEGACY_ANALYSIS.md` §6), all deliberate:
 
 **Validation Rules:**
 - `quantity != 0`. A consuming movement may not take the ledger sum below 0 — enforced in `services.record_stock_movement` with a row lock on the variant (oversell guard).
-- Append-only: no update or delete endpoint exists; corrections are new `correction` rows.
+- Append-only: no update or delete endpoint exists; corrections are new `correction` rows. The one column ever rewritten is the derived `balance_after`, and only by `rebuild_stock_cache` when it disagrees with the running sum of `quantity`.
+- **Migration & rollback (0002):** adds `balance_after` as nullable and backfills it with a running sum per variant in `(created_at, id)` order, in the same migration. Reversing drops the column. That loses only derived data, which the backfill or `rebuild_stock_cache` recreates.
 - `sale`/`cancellation_return` rows are written by the orders app through `services.consume_stock_for_sale` / `services.restore_stock`, carrying the order reference.
 
 **Indexes:** `(variant, created_at)`.
@@ -468,6 +472,11 @@ Deviations from the legacy schema (`LEGACY_ANALYSIS.md` §6), all deliberate:
 | Value | Lives on | Source of truth | Rebuild |
 |-------|----------|-----------------|---------|
 | `ProductVariant.stock_cached` | variant row | `StockMovement` ledger sum | `python manage.py rebuild_stock_cache` |
+| `StockMovement.balance_after` | ledger row | running sum of the variant's `quantity` in `(created_at, id)` order | `python manage.py rebuild_stock_cache` (same run, same lock) |
 | `ProductVariant.coordinates_key` | variant row | its `VariantAttributeValue` rows | recomputed by the service on coordinate change |
 | `AttributeValue.value_number` | value row | `value_text` + attribute type | recomputed by the service on write |
 | Availability (`in_stock` / `low_stock` / `out_of_stock`) | serialized only | `stock_cached` vs `low_stock_threshold` | derived at read; never stored |
+| `Category.product_count` / `product_count_total` | serialized only (admin) | `Product.category` (direct / category + two descendant levels), every status | correlated subquery at read; never stored |
+| `Brand.product_count` | serialized only (admin) | `Product.brand`, every status | correlated subquery at read; never stored |
+| `AttributeValue.usage_count` | serialized only (admin) | distinct products via `ProductAttributeValue` or `VariantAttributeValue` | correlated subquery at read; never stored |
+| Admin product row `price_min` / `price_max` / `stock_total` / `primary_image_url` | serialized only (admin) | active variants' `price`; all variants' `stock_cached`; primary-else-first `ProductImage` | computed from prefetched rows at read; never stored |

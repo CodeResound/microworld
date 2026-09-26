@@ -1,7 +1,7 @@
 # Integration — Microworld Backend
 
 **Owner app:** `core`
-**Version:** 1.6.0
+**Version:** 1.7.0
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** The entry point for anyone — human or AI — integrating a client against this backend from outside the repository. Read this file first, then the per-app `INTEGRATION.md` for each app you consume.
@@ -14,6 +14,9 @@
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial project-level integration entry point for the Microworld remake: platform infrastructure ported (core + policy engine) with `authenticate` and `audit`; inventory reset to those three apps. The commerce apps (`inventory`, `customers`, `orders`, `company`) are rebuilt in subsequent sessions and join this inventory as they ship |
 | 1.1.0 | 2026-08-18 | AI (Claude Fable 5) | Added `inventory` (`/api/v1/inventory/`) to the app inventory and dependency graph — the first commerce app, and **the first app with a public (unauthenticated) surface**: the storefront endpoints under `/api/v1/inventory/public/` plus two media-streaming routes. §10's "no public API surface" gap is corrected accordingly |
+| 1.7.0 | 2026-09-26 | AI (Claude Opus 5.5) | §3 Media URLs: relative, and versioned with `?v=`, so the day-long cache never serves a replaced image |
+| 1.6.2 | 2026-09-26 | AI (Claude Opus 5.5) | Superadmin-only actions: the `users/*` declaration now matches enforcement (uniform 403), and the flag is also served over HTTP by the policy engine's endpoint and permission-tree reads |
+| 1.6.1 | 2026-09-26 | AI (Claude Opus 5.5) | Refresh credential: stated the real cookie attributes and the same-site requirement for browser frontends; details in `authenticate/docs/INTEGRATION.md` §3 |
 | 1.6.0 | 2026-08-18 | AI (Claude Fable 5) | Added `company` (`/api/v1/company/`) — the last commerce app; the remake's app inventory is complete. The "Planned" block is retired |
 | 1.5.0 | 2026-08-18 | AI (Claude Fable 5) | Added `orders` (`/api/v1/orders/`) to the inventory and dependency graph — the first app that **writes another app's ledger** (stock, exclusively through inventory's `consume_stock_for_sale`/`restore_stock` services) and the completion of the commerce loop: cart → checkout → enforced status machine → payment facts |
 | 1.4.0 | 2026-08-18 | AI (Claude Fable 5) | §19.5 consumer-review fixes (customers contract review): the stale "Read first" box claimed customer accounts do not exist while §6/§7 shipped them — replaced with the two-issuer rule; `AUTHENTICATION_FAILED` added to the global code list (it was emitted project-wide but listed nowhere); message-strings-not-contractual stated; the lockout 429's missing `Retry-After` documented |
@@ -140,6 +143,8 @@ An unpaginated list endpoint returns the same bare array in `data` with `meta: {
 
 **Money.** Decimal, serialized as a string to avoid float precision loss. Never parse as a native float.
 
+**Media URLs.** Every image URL in a JSON response (company logos and hero, brand logos) is a **relative** path to a streaming endpoint, e.g. `/api/v1/inventory/brands/<id>/logo/?v=1787045400000000`. Prefix your API origin. Keep the query string as given: the bytes are served with `Cache-Control: public, max-age=86400`, and `v` changes whenever the owning record is saved, so a replaced image always arrives under a new URL. Product image URLs need no version, because every upload gets a new id.
+
 ## 4. Authentication
 
 JWT via SimpleJWT, sent as `Authorization: Bearer <access_token>`.
@@ -152,8 +157,10 @@ change revoke access immediately regardless of token lifetime.
 
 - Access token lifetime: 15 minutes (24 hours in development).
 - Refresh credential: opaque, server-stored, rotated on use, with reuse detection (7-day absolute /
-  12-hour idle lifetime). In production it is a `Secure; HttpOnly; SameSite` cookie; in development it
-  is returned in the login/refresh response body.
+  12-hour idle lifetime). In staging and production it is a host-only `Secure; HttpOnly; SameSite=Lax`
+  cookie on `/api/v1/auth/`, so a browser frontend must be same-site with the API (e.g. `admin.` and
+  `api.` of one domain) and send requests with credentials included. In development it is returned in the
+  login/refresh response body. See `authenticate/docs/INTEGRATION.md` §3.
 
 **Getting a token today.** Create the initial superadmin with
 `python backend/manage.py bootstrap_superadmin --username <name>`, then `POST /api/v1/auth/login/`.
@@ -168,8 +175,11 @@ tier inherits a lower tier's access.
 **Superadmin-only actions.** A short, enumerated set of endpoints is reserved to `superadmin`:
 account management (`/api/v1/auth/users/*`) and the eight structural catalogue deletes in
 `inventory`. Each declares `requires_superadmin` in its app's registry, so the set is discoverable
-from `registry_export.json` (field `requires_superadmin`) and `openapi.json` (`x-requires-superadmin`)
-— an admin portal should read it rather than hardcode the list. This is not a permission engine:
+from `registry_export.json` (field `requires_superadmin`), `openapi.json` (`x-requires-superadmin`),
+and at runtime from `GET /api/v1/policy/endpoints/<permission_key>/` and
+`GET /api/v1/policy/permissions/tree/` (field `requires_superadmin`). An admin portal should read it
+rather than hardcode the list. An admin calling any of these endpoints gets `403 PERMISSION_DENIED`
+before any lookup. This is not a permission engine:
 there are no roles or grants, only one authority comparison.
 
 **Authorization today.** `authenticate`'s own protected endpoints (`logout`, `me`, `password/change`)

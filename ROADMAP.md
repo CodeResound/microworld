@@ -1,7 +1,7 @@
 # Roadmap — Microworld V2
 
 **Owner app:** `core`
-**Version:** 1.5.0
+**Version:** 1.7.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -11,6 +11,15 @@
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
+| 1.7.0 | 2026-09-26 | AI (Claude Opus 5.5) | §16 complete: all nine phases shipped (PRs #6–#16); only the §16.3 deferrals remain |
+| 1.6.7 | 2026-09-26 | AI (Claude Opus 5.5) | §16.2: Phase 7 done (PR #15); Phase 8 in progress |
+| 1.6.6 | 2026-09-26 | AI (Claude Opus 5.5) | §16.2: Phase 6 done (PR #14), Phase 7 in progress |
+| 1.6.5 | 2026-09-26 | AI (Claude Opus 5.5) | §16.2: Phase 5 done (PR #13), Phase 6 in progress |
+| 1.6.4 | 2026-09-26 | AI (Claude Opus 5.5) | §16.2: Phase 4 done (PR #11), Phase 5 in progress |
+| 1.6.3 | 2026-09-26 | AI (Claude Opus 5.5) | §3.7 DONE (rebuild runs under the row lock). §16.2: Phase 3 done (PR #10), Phase 4 in progress |
+| 1.6.2 | 2026-09-26 | AI (Claude Opus 5.5) | §16.2 status: Phase 2 done (PR #8), Phase 3 in progress |
+| 1.6.1 | 2026-09-26 | AI (Claude Opus 5.5) | §16.2 status: Phase 1 done (PR #7), Phase 2 in progress |
+| 1.6.0 | 2026-09-26 | AI (Claude Opus 5.5) | §16 added — the admin-portal (microworld-admin) request list of 2026-09-18, the owner's decisions on it, its nine-phase delivery order, and the items deferred out of it |
 | 1.5.0 | 2026-09-14 | AI (Claude Opus 5) | §12 `grandway_ci` leftovers marked DONE — the CI job and `scripts/ci.sh` no longer name another project, and the long-standing CI failure was fixed in the same session |
 | 1.0.0 | 2026-08-18 | AI (Claude) | Initial version — V1 audit findings plus the mudita.com.np parity scope agreed with the owner on 2026-08-18 |
 | 1.1.0 | 2026-08-18 | AI (Claude Opus 5) | §3.1, §3.2 and §3.3 fixed and marked DONE; §1.1 records the owner's gateway selection |
@@ -152,7 +161,12 @@ listing query per request, on an unauthenticated endpoint throttled at 120/min/I
 
 **Fix:** a single grouped aggregate over the attribute-value join.
 
-### 3.7 P1 — `rebuild_stock_cache` can corrupt the value it repairs
+### 3.7 P1 — `rebuild_stock_cache` can corrupt the value it repairs — **DONE 2026-09-26**
+
+> Fixed alongside `StockMovement.balance_after` (§16, Phase 4): each variant is repaired under the
+> `select_for_update` row lock `record_stock_movement` takes. Guarded by
+> `inventory/tests/test_transaction_safety.py` (PostgreSQL-only; fails against the old code). See
+> `inventory/docs/DEBUG_HISTORY.md`. Original description retained below.
 
 `inventory/services.py:624-627` — one aggregate then one update per variant, with no lock. A
 concurrent `record_stock_movement` landing between them is silently overwritten by the repair tool.
@@ -464,6 +478,12 @@ to inventory's card shape silently changes the wishlist and recently-viewed payl
 `inventory/management/commands/` and `customers/management/commands/` already exist; the orchestrator
 can stay in `core/` as a thin command that calls per-app ones.
 
+**Resolved 2026-09-26** (`chore/expand_demo_seed_20260926_1243`): each app now seeds its own rows from
+its own `seed_demo_*` command (`authenticate`, `company`, `inventory`, `customers`, `orders`), and
+`core`'s `seed_demo_data` only fixes their order. What remains in `core/` is `core/demo_seed.py` — the
+development guard, the demo-identity markers, and the Pillow image renderer — a shared utility used by
+five apps, which §2 allows.
+
 ### 11.5 Tests
 
 551 methods, but the distribution is inverted against risk:
@@ -588,3 +608,52 @@ It does not authorize a build. Each new app in §6–§9 requires, in order: an 
 `concepts/<app_name>.txt` (§36), the `new-app` compatibility review, the §25 pre-coding gates, and
 the §28 approvals named in each track. Each track in §3 and §10–§12 requires the §25/§26 gates
 appropriate to its scope classification.
+
+---
+
+## 16. Track 10 — Admin-portal requests (2026-09-18)
+
+The admin portal (`microworld-admin`) sent 40 requests for things the API does not cover yet. The
+list came as `new_additions.md`, which the frontend team owns and which is not committed here. Each
+item was checked against the code on 2026-09-26. Item numbers below are theirs.
+
+### 16.1 Owner decisions (2026-09-26)
+
+| Decision | Rulebook gate |
+|---|---|
+| **Revenue** = `Σ OrderItem.line_total` (VAT-inclusive, no delivery fee) over orders not cancelled or returned, bucketed by the NPT day the order was placed. **Units** = `Σ quantity` under the same rule. Used by every report | §32 (no invented business rules) |
+| All sales-derived figures are served by `orders` report endpoints. Inventory and customers rows do not carry them, so no reverse app dependency is created | §4 |
+| Walk-in sales: `Order.customer` becomes nullable, and may be null only when `channel = walk_in` | §20 |
+| `requires_superadmin` is set on the 11 account-management keys and enforced as a uniform 403 (an admin currently gets 404 on `users/<id>/*`) | §28 items 4, 5; §29 |
+| Changing your own email needs `current_password`; display name, full name and phone do not | §28 item 5 |
+| `staff_note` is overwritten on each save, editable at any status, and audit-logged with the old and new values | — |
+| `owed_total` = `grand_total − net payments` over orders that are unpaid or partially paid and not cancelled or returned | — |
+
+### 16.2 Delivery — one pull request per phase
+
+| Phase | Items | Status |
+|---|---|---|
+| 0 — fiscal-year window fix | prerequisite for 4.2 and the reports | **DONE 2026-09-26** (PR #6) |
+| 1 — docs-only corrections | 4.4, 5.1, 1.4 | **DONE 2026-09-26** (PR #7) |
+| 2 — account self-service | 1.2, 1.3, 1.6, 1.7 | **DONE 2026-09-26** (PR #8) |
+| 3 — catalogue admin reads | 2.4 (non-sales part), 3.1–3.6, 3.8–3.11 | **DONE 2026-09-26** (PR #10) |
+| 4 — stock ledger balance | 3.7 (migration) | **DONE 2026-09-26** (PR #11) |
+| 5 — order admin console | 2.7, 4.1–4.3, 4.6, 4.8, 4.10–4.12 (migrations) | **DONE 2026-09-26** (PR #13) |
+| 6 — order reports | 2.1–2.3, 2.4 (units), 2.5, 2.6, 4.5 | **DONE 2026-09-26** (PR #14) |
+| 7 — review moderation | 4.7, 4.9 (migration) | **DONE 2026-09-26** (PR #15) |
+| 8 — company admin and media | 5.2, 5.3 | **DONE 2026-09-26** (PR #16) |
+
+**Track status: complete (2026-09-26).** Every non-deferred item is shipped. The frontend should retire the matching `*.pending.ts` stubs and re-sync its contracts.
+
+### 16.3 Deferred
+
+- **1.1 Self-service password reset.** `concepts/authenticate.txt` rules this out for V1, and it
+  would need an email integration that does not exist (§28 items 1, 9, 10). The concept file must
+  be revised first.
+- **1.5 MFA backup codes.** `concepts/authenticate.txt` also rules this out. When it is revisited,
+  django-otp's bundled `otp_static` plugin provides it without a new package.
+- **2.1 Yesterday's "stock at risk".** The trading report can give today's low-stock count only.
+  A day-over-day comparison needs a daily snapshot or a replay of the stock ledger.
+- **Product views from anonymous visitors.** Only logged-in customers' `product_viewed` events are
+  recorded, so the trading report's view count covers those customers only.
+
