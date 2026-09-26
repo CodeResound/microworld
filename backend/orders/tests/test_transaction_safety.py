@@ -19,6 +19,7 @@ See ``docs/DEBUG_HISTORY.md`` (2026-08-18).
 from __future__ import annotations
 
 import threading
+from decimal import Decimal
 from unittest import mock, skipUnless
 
 from authenticate.constants import AuthorityType
@@ -32,8 +33,8 @@ from inventory.tests.factories import make_user as make_staff_user
 
 from orders import services
 from orders.constants import ErrorCode
-from orders.exceptions import CheckoutError
-from orders.models import Order
+from orders.exceptions import CheckoutError, TransitionError
+from orders.models import Order, PaymentRecord
 
 requires_postgres = skipUnless(
     connection.vendor == "postgresql",
@@ -150,3 +151,99 @@ class ConcurrentCheckoutTests(TransactionTestCase):
             1,
             "stock was consumed more than once",
         )
+
+
+@requires_postgres
+class ConcurrentReversalTests(TransactionTestCase):
+    """Two simultaneous reversals of one payment must not together exceed it.
+
+    `_check_reversal` sums the payment's existing reversals and compares. Without
+    the order row lock, both calls would read "nothing reversed yet" and both
+    would pass, reversing 1,200 of a 1,000 payment.
+    """
+
+    def setUp(self) -> None:
+        self.customer = make_customer()
+        self.staff = make_staff_user("adminrev", AuthorityType.ADMIN)
+        self.taxonomy = make_taxonomy()
+        self.product, self.variant = make_product(self.taxonomy, self.staff, stock=10)
+        self.order = services.place_order_for_customer(
+            actor=self.staff,
+            customer=self.customer,
+            items=[(self.variant, 1)],
+            shipping_address={
+                "recipient_name": "Sita Sharma",
+                "phone": "9800000000",
+                "street": "Baluwatar-4",
+                "city": "Kathmandu",
+                "district": "Kathmandu",
+            },
+            channel="phone",
+        )
+        self.payment = services.record_payment(
+            actor=self.staff, order=self.order, amount=Decimal("1000.00"), method="cash"
+        )
+
+    def _blocked_backend_count(self) -> int:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
+            )
+            return cursor.fetchone()[0]
+
+    def test_the_second_reversal_waits_and_is_refused(self) -> None:
+        first_holds_lock = threading.Event()
+        release_first = threading.Event()
+        results: dict[str, object] = {}
+        real_check = services._check_reversal
+        calls = {"n": 0}
+
+        def paused_check(**kwargs: object) -> None:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                first_holds_lock.set()
+                release_first.wait(timeout=10)
+            real_check(**kwargs)
+
+        def reverse(label: str) -> None:
+            try:
+                results[label] = services.record_payment(
+                    actor=self.staff,
+                    order=self.order,
+                    amount=Decimal("-600.00"),
+                    method="cash",
+                    reverses=self.payment,
+                )
+            except Exception as exc:  # noqa: BLE001 — asserted below
+                results[label] = exc
+            finally:
+                connections.close_all()
+
+        patcher = mock.patch.object(services, "_check_reversal", paused_check)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+        first = threading.Thread(target=reverse, args=("first",))
+        first.start()
+        self.assertTrue(first_holds_lock.wait(timeout=10), "first reversal never reached its check")
+        second = threading.Thread(target=reverse, args=("second",))
+        second.start()
+        for _ in range(100):
+            if self._blocked_backend_count() > 0:
+                break
+            second.join(timeout=0.1)
+        else:
+            release_first.set()
+            first.join(timeout=10)
+            second.join(timeout=10)
+            self.fail("the second reversal never waited on the order row lock")
+
+        release_first.set()
+        first.join(timeout=10)
+        second.join(timeout=10)
+
+        self.assertIsInstance(results.get("first"), PaymentRecord, repr(results.get("first")))
+        second_result = results.get("second")
+        self.assertIsInstance(second_result, TransitionError, repr(second_result))
+        self.assertEqual(second_result.code, ErrorCode.PAYMENT_REVERSAL_INVALID)
+        self.assertEqual(PaymentRecord.objects.filter(reverses=self.payment).count(), 1)

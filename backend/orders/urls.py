@@ -19,7 +19,13 @@ urlpatterns = [
     path("mine/<uuid:pk>/return/", views.MyOrderReturnView.as_view(), name="my-order-return"),
     # Staff — fulfilment
     path("admin/", views.OrderAdminListView.as_view(), name="admin-list"),
+    path(
+        "admin/by-number/<str:order_number>/",
+        views.OrderAdminByNumberView.as_view(),
+        name="admin-by-number",
+    ),
     path("admin/<uuid:pk>/", views.OrderAdminDetailView.as_view(), name="admin-detail"),
+    path("admin/<uuid:pk>/staff-note/", views.OrderStaffNoteView.as_view(), name="admin-staff-note"),
     path("admin/<uuid:pk>/transition/", views.OrderTransitionView.as_view(), name="admin-transition"),
     path("admin/<uuid:pk>/payments/", views.OrderPaymentsView.as_view(), name="admin-payments"),
 ]

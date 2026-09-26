@@ -8,7 +8,10 @@ and staff fulfilment (interim §9 `is_staff` gate). Business logic lives in
 
 from __future__ import annotations
 
+import uuid
+
 from core.pagination import StandardPagination
+from core.querying import parse_date_window
 from core.responses import error_response, success_response
 from customers.authentication import CustomerJWTAuthentication
 from customers.models import Customer
@@ -45,6 +48,7 @@ from orders.serializers import (
     PaymentCreateSerializer,
     PaymentRecordSerializer,
     ReasonSerializer,
+    StaffNoteSerializer,
     TransitionSerializer,
 )
 
@@ -260,12 +264,26 @@ class OrderAdminListView(APIView):
             errors["status"] = [f"Must be one of: {', '.join(OrderStatus.values)}."]
         if payment_param and payment_param not in PaymentStatus.values:
             errors["payment_status"] = [f"Must be one of: {', '.join(PaymentStatus.values)}."]
+        line_filters: dict[str, uuid.UUID | None] = {}
+        for key in ("variant", "product"):
+            raw = request.query_params.get(key)
+            line_filters[key] = None
+            if raw:
+                try:
+                    line_filters[key] = uuid.UUID(raw)
+                except ValueError:
+                    errors[key] = ["Must be a UUID."]
+        window, window_errors = parse_date_window(request.query_params)
+        errors.update(window_errors)
         if errors:
             return error_response("VALIDATION_ERROR", "Invalid input.", details=errors)
         rows = selectors.list_orders_admin(
             status=status_param or None,
             payment_status=payment_param or None,
             query=request.query_params.get("q", "").strip(),
+            variant_id=line_filters["variant"],
+            product_id=line_filters["product"],
+            **window,
         )
         paginator = StandardPagination()
         page = paginator.paginate_queryset(rows, request)
@@ -277,9 +295,11 @@ class OrderAdminListView(APIView):
         serializer = AdminPlaceSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
-        customer = get_customer_by_id(data["customer"])
-        if customer is None:
-            raise NotFound
+        customer = None
+        if data.get("customer") is not None:
+            customer = get_customer_by_id(data["customer"])
+            if customer is None:
+                raise NotFound
         items = []
         for line in data["items"]:
             variant = get_variant_by_id(line["variant"])
@@ -338,6 +358,35 @@ class OrderAdminDetailView(APIView):
         return success_response(OrderAdminDetailSerializer(selectors.get_order_admin(pk)).data)
 
 
+class OrderAdminByNumberView(APIView):
+    """GET /api/v1/orders/admin/by-number/<order_number>/ — the admin detail, addressed by number."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request: Request, order_number: str) -> Response:
+        _require_staff(request)
+        order = selectors.get_order_admin_by_number(order_number)
+        if order is None:
+            raise NotFound
+        return success_response(OrderAdminDetailSerializer(order).data)
+
+
+class OrderStaffNoteView(APIView):
+    """PATCH /api/v1/orders/admin/<id>/staff-note/ — overwrite the internal staff note."""
+
+    permission_classes = [IsAuthenticated]
+
+    def patch(self, request: Request, pk: str) -> Response:
+        _require_staff(request)
+        order = selectors.get_order_admin(pk)
+        if order is None:
+            raise NotFound
+        serializer = StaffNoteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        services.set_staff_note(actor=request.user, order=order, staff_note=serializer.validated_data["staff_note"])
+        return success_response(OrderAdminDetailSerializer(selectors.get_order_admin(pk)).data)
+
+
 class OrderTransitionView(APIView):
     permission_classes = [IsAuthenticated]
 
@@ -372,8 +421,19 @@ class OrderPaymentsView(APIView):
             raise NotFound
         serializer = PaymentCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        data = dict(serializer.validated_data)
+        reverses = None
+        if data.get("reverses") is not None:
+            reverses = selectors.get_payment_on_order(order, data["reverses"])
+            if reverses is None:
+                return error_response(
+                    ErrorCode.PAYMENT_REVERSAL_INVALID,
+                    "The payment being reversed is not a payment on this order.",
+                    details={"reverses": ["Not a payment on this order."]},
+                )
+        data["reverses"] = reverses
         try:
-            payment = services.record_payment(actor=request.user, order=order, **serializer.validated_data)
+            payment = services.record_payment(actor=request.user, order=order, **data)
         except OrdersError as exc:
             return _domain_error(exc)
         return success_response(PaymentRecordSerializer(payment).data, http_status=status.HTTP_201_CREATED)

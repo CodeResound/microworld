@@ -1,7 +1,7 @@
 """Queryset helpers shared by more than one app (§2, "shared utilities used by 2+ apps").
 
 Only one thing lives here, and it earns its place by being needed identically in
-seven apps: narrowing a queryset to a time window. Every app's dashboard summary
+several apps: parsing and applying a time window. Every app's dashboard summary
 selectors accept the same three ways of expressing "when" — an explicit
 ``date_from``/``date_to`` pair and a Nepali fiscal year — and duplicating the
 resolution of those across seven ``selectors.py`` files is exactly the
@@ -29,6 +29,7 @@ from __future__ import annotations
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
+from django.core.exceptions import ValidationError
 from django.db.models import QuerySet
 
 from core.nepal.calendar import fiscal_year_gregorian_range
@@ -67,6 +68,40 @@ def resolve_window(
         end = date_to + timedelta(days=1)
 
     return start, end
+
+
+def parse_date_window(params: Any, *, allow_fiscal_year: bool = True) -> tuple[dict[str, Any], dict[str, list[str]]]:
+    """Parse ``date_from``/``date_to`` (and ``fiscal_year``) from query params.
+
+    Returns ``(kwargs, errors)``. ``kwargs`` feeds ``narrow_to_window`` directly,
+    and ``errors`` is the per-field ``details`` for a ``VALIDATION_ERROR``. Dates
+    are ISO ``YYYY-MM-DD``; ``date_to`` earlier than ``date_from`` is refused, as
+    is a fiscal year that does not resolve (``validate_fiscal_year_label``).
+    Views own parsing (§6), and this keeps every app's messages identical.
+    """
+    from core.validators import validate_fiscal_year_label
+
+    kwargs: dict[str, Any] = {"date_from": None, "date_to": None}
+    errors: dict[str, list[str]] = {}
+    for key in ("date_from", "date_to"):
+        raw = params.get(key)
+        if raw:
+            try:
+                kwargs[key] = date.fromisoformat(raw)
+            except ValueError:
+                errors[key] = ["Must be a date in YYYY-MM-DD form."]
+    if kwargs["date_from"] and kwargs["date_to"] and kwargs["date_to"] < kwargs["date_from"]:
+        errors["date_to"] = ["Must not be earlier than date_from."]
+    if allow_fiscal_year:
+        kwargs["fiscal_year"] = None
+        raw = params.get("fiscal_year")
+        if raw:
+            try:
+                validate_fiscal_year_label(raw)
+                kwargs["fiscal_year"] = raw
+            except ValidationError as exc:
+                errors["fiscal_year"] = list(exc.messages)
+    return kwargs, errors
 
 
 def narrow_to_window(
