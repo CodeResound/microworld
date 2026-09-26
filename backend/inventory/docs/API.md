@@ -1,7 +1,7 @@
 # API Documentation — Inventory
 
 **Owner app:** `inventory`
-**Version:** 1.5.0
+**Version:** 1.5.1
 **Status:** Active
 **Created:** 2026-08-18
 **Base prefix:** `/api/v1/inventory/`
@@ -19,6 +19,7 @@
 | 1.0.1 | 2026-08-18 | AI (Claude Fable 5) | Staff (`is_staff`) may stream draft/archived products' images and inactive brands' logos (admin preview); public product detail now carries `meta_title`/`meta_description` for SSR/SEO; spec bulk-set rejects duplicate rows with `INVENTORY_PRODUCT_SPEC_DUPLICATE` (400) |
 | 1.2.0 | 2026-08-18 | AI (Claude Opus 5) | The eight structural deletes are superadmin-only — an admin gets 403. Declared as `requires_superadmin` in `registry.py`, enforced by `core.permissions.require_superadmin`, and held in agreement by `core/policy_engine/tests/test_superadmin_enforcement.py` |
 | 1.5.0 | 2026-09-26 | AI (Claude Opus 5.5) | Brand logo URLs carry `?v=<version>` (`core.media.versioned_media_url`, from `Brand.updated_at` in microseconds); the admin Brand row gains `logo_url` |
+| 1.5.1 | 2026-09-26 | AI (Claude Opus 5.5) | §3: deleting a brand purges its logo file after commit |
 | 1.4.0 | 2026-09-26 | AI (Claude Opus 5.5) | §11: ledger rows carry `balance_after` (migration 0002, backfilled); `rebuild_stock_cache` now repairs it and runs each variant under the row lock |
 | 1.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | Admin-portal reads (additive; ROADMAP.md §16): §1.5 single-record GET for all six taxonomy resources; count fields on categories (§2), brands (§3) and attribute values (§6); §7.1 `?ordering=` and four row figures; §9.0 catalogue-wide variant list and §9.4 variant read; `product_id`/`product_name` on the admin variant shape; §11.1 ledger filters; §11.3 coordinates prefetch (an N+1 fixed); §3 `logo: null` removal, with the previous file purged on removal or replacement |
 | 1.1.0 | 2026-08-18 | AI (Claude Opus 5) | Public listing §5.3: `price_min`/`price_max`/`in_stock` are now enforced against a single variant rather than across variants (they were three independent joins), and the rule is stated explicitly; query access pattern updated to the `Exists()` subquery |
@@ -146,7 +147,7 @@ Same CRUD shape as §1 at `/api/v1/inventory/brands/` and `/api/v1/inventory/bra
 **Response:** Brand row — `DATA_CONTRACT.md §3`, plus read-only `product_count` (products of the brand, any status; a correlated subquery in `selectors.get_brands_admin`).
 **Validation rules:** `logo` is content-validated per the §14 block above (2 MB limit); a rejected file surfaces as `VALIDATION_ERROR` with the reason in `error.details.logo`.
 **Error codes:** `INVENTORY_BRAND_IN_USE` (409 — products reference it); `VALIDATION_ERROR` (400); `NOT_FOUND` (404); auth codes.
-**Business rules:** the logo URL is `/api/v1/inventory/brands/<pk>/logo/?v=<version>` (§13.2), surfaced as `logo_url` on the admin and public brand serializers (`serializers.brand_logo_url`). `v` is `Brand.updated_at` in microseconds: it changes on every save, so a replaced logo gets a new URL under the day-long cache. The stream ignores the query string. `logo: null` on update removes the logo. When a logo is removed or replaced, `update_taxonomy_record` deletes the previous file from storage in a `transaction.on_commit` hook, so a rolled-back update never loses the file (`DEBUG_HISTORY.md`, 2026-09-26).
+**Business rules:** the logo URL is `/api/v1/inventory/brands/<pk>/logo/?v=<version>` (§13.2), surfaced as `logo_url` on the admin and public brand serializers (`serializers.brand_logo_url`). `v` is `Brand.updated_at` in microseconds: it changes on every save, so a replaced logo gets a new URL under the day-long cache. The stream ignores the query string. `logo: null` on update removes the logo. When a logo is removed or replaced, `update_taxonomy_record` deletes the previous file from storage in a `transaction.on_commit` hook, so a rolled-back update never loses the file (`DEBUG_HISTORY.md`, 2026-09-26). Deleting a brand purges its logo file the same way, only after the row is actually gone: a refused (409) delete keeps both.
 
 ---
 

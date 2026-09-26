@@ -379,3 +379,38 @@ class VersionedLogoUrlTests(_AdminBase):
     def test_no_logo_means_null_url(self) -> None:
         response = self.client.get(reverse("v1:inventory:brand-detail", args=[self.taxonomy["brand"].id]))
         self.assertIsNone(response.data["data"]["logo_url"])
+
+
+class BrandDeletePurgesLogoTests(_AdminBase):
+    """Deleting a brand deletes its logo file; a refused delete keeps it."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.superadmin = make_user("root-brand-del", AuthorityType.SUPERADMIN)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token_for(self.superadmin)}")
+
+    def _brand_with_logo(self, slug: str) -> Brand:
+        brand = Brand.objects.create(name=slug.title(), slug=slug)
+        brand.logo = uploaded_png(f"{slug}.png")
+        brand.save()
+        return brand
+
+    def test_delete_removes_the_logo_file(self) -> None:
+        brand = self._brand_with_logo("acer")
+        name, storage = brand.logo.name, brand.logo.storage
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.delete(reverse("v1:inventory:brand-detail", args=[brand.id]))
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertFalse(storage.exists(name))
+
+    def test_refused_delete_keeps_the_file(self) -> None:
+        brand = self.taxonomy["brand"]
+        make_product(self.taxonomy, self.admin)  # the brand is now in use
+        brand.logo = uploaded_png("asus-kept.png")
+        brand.save()
+        name, storage = brand.logo.name, brand.logo.storage
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.delete(reverse("v1:inventory:brand-detail", args=[brand.id]))
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+        self.assertTrue(storage.exists(name))
+        brand.logo.delete(save=False)

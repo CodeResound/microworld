@@ -106,9 +106,17 @@ def update_taxonomy_record(*, actor: Any, instance: Any, entity_type: str, **dat
 
 
 def delete_taxonomy_record(*, actor: Any, instance: Any, entity_type: str) -> None:
-    """Delete a taxonomy record; PROTECT references surface as a stable in-use error."""
+    """Delete a taxonomy record; PROTECT references surface as a stable in-use error.
+
+    A deleted brand's logo file is purged too, after commit and only once the
+    row is actually gone. A refused (in-use) delete keeps both the row and the file.
+    """
     label, instance_id = str(instance), instance.id
+    logo = instance.logo.name if entity_type == "brand" and instance.logo else None
+    storage = instance.logo.storage if logo else None
     _delete_guarded(instance, code=_TAXONOMY_IN_USE[entity_type], label=entity_type.replace("_", " ").capitalize())
+    if logo:
+        transaction.on_commit(lambda: storage.delete(logo))
     _audit(actor, f"{entity_type}_deleted", entity_type, instance_id, f"Deleted {entity_type} '{label}'.")
 
 
