@@ -163,3 +163,59 @@ class ConcurrentOneTimeSecretTests(TransactionTestCase):
             lambda: services.confirm_password_reset(raw_token=raw, new_password="Race-Winner-Phrase-58")
         )
         self.assertEqual(outcomes, ["CUSTOMERS_TOKEN_INVALID", "ok"])
+
+
+@requires_postgres
+class ConcurrentRatingCopyTests(TransactionTestCase):
+    """Two moderations of one product committing together must both count
+    (ROADMAP.md §18 Phase 2). ``refresh_product_rating`` locks the product row
+    before it reads the summary, so the second waits and then sees the first's
+    commit. Without the lock each reads only its own review and the last write
+    leaves the count at 1.
+    """
+
+    def test_parallel_moderations_both_reach_the_copy(self) -> None:
+        from authenticate.constants import AuthorityType
+        from inventory.models import Product
+        from inventory.services import refresh_product_rating as real_refresh
+        from inventory.tests.factories import make_product, make_taxonomy
+        from inventory.tests.factories import make_user as make_staff_user
+
+        staff = make_staff_user("adm-rating-race", AuthorityType.ADMIN)
+        product, _ = make_product(make_taxonomy(), staff)
+        reviews = [
+            services.submit_review(
+                customer=make_customer(f"rater{index}@example.com", f"Rater {index}"),
+                product=product,
+                rating=4,
+                body="Good",
+            )
+            for index in range(2)
+        ]
+        # Both reviews are saved (uncommitted) before either reads the summary.
+        barrier = threading.Barrier(2, timeout=10)
+
+        def synchronized_refresh(**kwargs: object) -> None:
+            barrier.wait()
+            real_refresh(**kwargs)
+
+        errors: list[BaseException] = []
+
+        def moderate(review: object) -> None:
+            try:
+                services.moderate_review(actor=staff, review=review, approve=True)
+            except BaseException as exc:  # surfaced below, not swallowed
+                errors.append(exc)
+            finally:
+                connections.close_all()
+
+        with mock.patch.object(services, "refresh_product_rating", synchronized_refresh):
+            threads = [threading.Thread(target=moderate, args=(review,)) for review in reviews]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=15)
+
+        self.assertEqual(errors, [])
+        product = Product.objects.get(pk=product.pk)
+        self.assertEqual(product.rating_count, 2, "a concurrent moderation was lost from the copy")

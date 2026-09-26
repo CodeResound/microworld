@@ -1,7 +1,7 @@
 # Data Contract — Inventory
 
 **Owner app:** `inventory`
-**Version:** 1.5.0
+**Version:** 1.6.0
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** Owns the catalogue and stock: classification (`Department`, `Category`, `Brand`, `ProductType`), the typed attribute system (`Attribute`, `AttributeValue`), sellable items (`Product`, `ProductVariant`, `VariantAttributeValue`, `ProductAttributeValue`), presentation (`ProductSpecification`, `ProductImage`, `RelatedProduct`), and the append-only stock ledger (`StockMovement`). It does NOT own customers, wishlists, or reviews (`customers` app), orders or price-at-sale snapshots (`orders` app — order lines snapshot variant data into their own tables), or the store profile (`company` app).
@@ -19,6 +19,7 @@
 | 1.5.0 | 2026-09-26 | AI (Claude Opus 5.5) | §15 `StockRiskSnapshot` and §16 `ProductViewDaily` (migration `0003_stock_risk_and_product_views`, two new tables, additive) for the trading report's history (ROADMAP.md §17 Phase 6) |
 | 1.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | No schema change. Derived-values table lists the new read-time counts and product-row figures; §3 records that a removed or replaced logo file is purged after commit |
 | 1.1.0 | 2026-08-18 | AI (Claude Fable 5) | Added `ProductAttributeValue` (§10): non-variant-axis filterable attributes had no product link, so facets would only have worked for variant axes. Sections 10–13 renumbered to 11–14 |
+| 1.6.0 | 2026-09-26 | AI (Claude Opus 5.5) | §7 `Product.rating_average` / `rating_count`: a copy of the published-review summary, written by the customers app through `services.refresh_product_rating` (migrations `inventory.0004`, backfill `customers.0004`). Derived-values table: the rating copy and the public card's default variant and price range. ROADMAP.md §18 Phase 2 |
 
 ---
 
@@ -239,9 +240,12 @@ Deviations from the legacy schema (`LEGACY_ANALYSIS.md` §6), all deliberate:
 | meta_title | CharField(70), blank | No | No | No | SEO |
 | meta_description | CharField(160), blank | No | No | No | SEO |
 | created_by | FK → authenticate.User, SET_NULL | No | Yes | Auto | Creating staff account |
+| rating_average | Decimal(3,2) | No | Yes | Auto | Average of the product's **published** reviews, to two places (half up); null with none. A copy owned by the customers app |
+| rating_count | PositiveInteger, default 0 | No | No | Auto | Number of published reviews. A copy owned by the customers app |
 | created_at / updated_at | DateTimeField | — | No | Yes | |
 
 **Validation Rules:**
+- `rating_average` / `rating_count` are never authored here and are not writable through any inventory endpoint. `services.refresh_product_rating` rewrites them, under the product row lock, from the summary the customers app passes in (`customers.selectors.get_rating_summary`); it uses `QuerySet.update`, so `updated_at` does not move. Migration `inventory.0004` adds them; `customers.0004` backfills them.
 - Lifecycle: `draft → published → archived`, `archived → published` (restore). Publish requires ≥ 1 active variant and ≥ 1 image. Hard delete permitted only for `draft` products never published and with no stock movements.
 - `category.product_type` must be set; `product_type` is copied and kept equal by the service (re-categorization to a category of a different type is rejected while variants carry attribute coordinates).
 - `tags`: list of ≤ 20 strings, each ≤ 30 chars, lowercased + normalized.
@@ -256,7 +260,7 @@ Deviations from the legacy schema (`LEGACY_ANALYSIS.md` §6), all deliberate:
 { "id": "…", "name": "MacBook Air M3", "slug": "macbook-air-m3", "brand": "…", "category": "…", "status": "published", "is_featured": true, "tags": ["apple", "ultrabook"], "release_year": 2024 }
 ```
 
-**Cross-App Dependencies:** `authenticate.User` (`created_by`, SET_NULL). Inbound: `customers.WishlistItem` (CASCADE), `customers.Review` (PROTECT — a product with reviews cannot be hard-deleted), `customers.ActivityEvent` (SET_NULL) all reference `Product` (see `customers/docs/DATA_CONTRACT.md`). `orders.OrderItem` PROTECT-references `ProductVariant` and `orders.CartItem` CASCADE-references it; the `orders` app is also the sole writer of `sale`/`cancellation_return` `StockMovement` rows (through this app's services — see `orders/docs/DATA_CONTRACT.md`).
+**Cross-App Dependencies:** `authenticate.User` (`created_by`, SET_NULL). Inbound: `customers.WishlistItem` (CASCADE), `customers.Review` (PROTECT — a product with reviews cannot be hard-deleted), `customers.ActivityEvent` (SET_NULL) all reference `Product` (see `customers/docs/DATA_CONTRACT.md`). The customers app writes `rating_average` / `rating_count` through `services.refresh_product_rating` (service call; the summary selector is passed in, so inventory never imports customers). `orders.OrderItem` PROTECT-references `ProductVariant` and `orders.CartItem` CASCADE-references it; the `orders` app is also the sole writer of `sale`/`cancellation_return` `StockMovement` rows (through this app's services — see `orders/docs/DATA_CONTRACT.md`).
 
 ---
 
@@ -542,4 +546,6 @@ Deviations from the legacy schema (`LEGACY_ANALYSIS.md` §6), all deliberate:
 | `Category.product_count` / `product_count_total` | serialized only (admin) | `Product.category` (direct / category + two descendant levels), every status | correlated subquery at read; never stored |
 | `Brand.product_count` | serialized only (admin) | `Product.brand`, every status | correlated subquery at read; never stored |
 | `AttributeValue.usage_count` | serialized only (admin) | distinct products via `ProductAttributeValue` or `VariantAttributeValue` | correlated subquery at read; never stored |
+| `Product.rating_average` / `rating_count` | product row | published `customers.Review` rows of the product (any product status) | `customers.services.refresh_rating_copy(product_id)` per product, or re-run migration `customers.0004`'s backfill |
+| Public card `default_variant` / `price_min` / `price_max` | serialized only (storefront) | the product's active variants (`is_default` else the first; min/max `price`) | computed from prefetched rows at read; never stored |
 | Admin product row `price_min` / `price_max` / `stock_total` / `primary_image_url` | serialized only (admin) | active variants' `price`; all variants' `stock_cached`; primary-else-first `ProductImage` | computed from prefetched rows at read; never stored |

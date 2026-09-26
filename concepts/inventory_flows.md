@@ -107,13 +107,14 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 2. **Store / Category listing** — load the listing with the facet panel →
    `GET /api/v1/inventory/public/products/?category=<slug>&include_facets=true` (`inventory.storefront.browse`)
    - **Requires state:** none; refine with `brands`, `price_min`/`price_max`, `in_stock`, `values` (facet value ids), numeric sliders as `attr.<code>_min`/`attr.<code>_max` (e.g. `attr.ram_min=16`), `ordering`, `page`.
-   - **Side effects:** none. Facets arrive under `meta.facets`; attribute facets only when the category is type-bound.
+   - **Side effects:** none. Facets arrive under `meta.facets`; attribute facets only when the category is type-bound. The listing header uses the category's `description` from step 1's navigation. Each card carries `default_variant` (so "Add to cart" can post it straight to the orders module), `price_min`/`price_max` (show "from `price_min`" when they differ — the price sorts use it) and `rating_average`/`rating_count` for stars.
    - *Failure — `VALIDATION_ERROR`:* fix the offending param from `error.details`; treat an unknown category slug as a 404-style empty state.
+   - *Brand listing (`?brands=<slug>`):* the header comes from `GET /api/v1/inventory/public/brands/<slug>/` (`inventory.storefront.brand_detail`) — name, logo, description; a 404 means the brand is gone, so show the empty state.
    - *Failure — `RATE_LIMIT_EXCEEDED` (429):* back off for `Retry-After` seconds.
 3. **Store / Product detail** — open a card →
    `GET /api/v1/inventory/public/products/<slug>/` (`inventory.storefront.detail`)
    - **Requires state:** the product is published, under an active brand and an active category.
-   - **Side effects:** none. Variant picker chips come from `variants[].coordinates`; spec accordion from `specifications`; related strip from `related`.
+   - **Side effects:** none. Variant picker chips come from `variants[].coordinates`, preselecting the variant with `is_default`; spec accordion from `specifications`; related strip from `related`, whose entries are full cards (image, price, availability) needing no further call.
    - *Failure — `NOT_FOUND`:* the product was unpublished/archived (or its brand or category deactivated) since the listing loaded — show not-found with a back-to-category link.
 4. **Store / Product detail** — count the view, once per page open, without waiting →
    `POST /api/v1/inventory/public/products/<slug>/view/` (`inventory.storefront.record_view`)
@@ -137,7 +138,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 1. **Store / Search results (search box)** — suggest while typing (debounced, ≥ 2 chars) →
    `GET /api/v1/inventory/public/search/autocomplete/?q=<term>` (`inventory.storefront.autocomplete`)
    - **Requires state:** none.
-   - **Side effects:** none. Returns up to 10 name strings (the closest names when nothing contains the term); a picked suggestion feeds step 2's `q`.
+   - **Side effects:** none. Returns `products` (up to 10, with slug, image and price — a pick opens the product page directly), `categories` and `brands` (up to 5 each — a pick opens the listing with `?category=` / `?brands=`). With no substring hit, `products` holds the closest names. Pressing Enter instead runs step 2 with the typed term.
    - *Failure — `RATE_LIMIT_EXCEEDED` (429):* increase the debounce; the scope is 60/minute/IP.
 2. **Store / Search results** — run the search into the listing shell →
    `GET /api/v1/inventory/public/products/?q=<term>&include_facets=true` (`inventory.storefront.browse`)
@@ -236,6 +237,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 | `inventory.image.delete` | `DELETE /api/v1/inventory/images/<id>/` | — | `admin utility — gallery cleanup; a published product keeps its last image` |
 | `inventory.storefront.navigation` | `GET /api/v1/inventory/public/navigation/` | Shop the catalogue | PUBLIC |
 | `inventory.storefront.brands` | `GET /api/v1/inventory/public/brands/` | Shop the catalogue | PUBLIC |
+| `inventory.storefront.brand_detail` | `GET /api/v1/inventory/public/brands/<slug>/` | Shop the catalogue | PUBLIC; brand listing header; cacheable 60 s |
 | `inventory.storefront.browse` | `GET /api/v1/inventory/public/products/` | Shop the catalogue; Search | PUBLIC; paginated; facets under `meta.facets`; numeric `attr.<code>_min`/`_max` ranges; cacheable 60 s |
 | `inventory.storefront.detail` | `GET /api/v1/inventory/public/products/<slug>/` | Shop the catalogue | PUBLIC; slug-addressed |
 | `inventory.storefront.record_view` | `POST /api/v1/inventory/public/products/<slug>/view/` | Shop the catalogue | PUBLIC; fire and forget; `storefront_view` throttle; identity-free |

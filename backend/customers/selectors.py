@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from django.db.models import Avg, Count, Prefetch, Q, QuerySet
@@ -137,16 +138,13 @@ def get_published_reviews_for_product(product_id: Any) -> QuerySet[Review]:
     )
 
 
-def get_rating_aggregate(product_id: Any) -> dict[str, Any]:
-    """Average + count over published reviews of a published product — derived at read, never stored."""
-    aggregate = Review.objects.filter(
-        product_id=product_id, status=ReviewStatus.PUBLISHED, product__status=ProductStatus.PUBLISHED
-    ).aggregate(average=Avg("rating"), count=Count("id"))
-    average = aggregate["average"]
-    return {
-        "average": round(float(average), 1) if average is not None else None,
-        "count": aggregate["count"],
-    }
+def get_rating_aggregate(product_id: Any) -> tuple[Decimal | None, int]:
+    """(average to two places, count) over published reviews of a published
+    product, for the public review list's ``meta.rating``. The view rounds it
+    for display with inventory's ``display_rating``, like the product card."""
+    if not Review.objects.filter(product_id=product_id, product__status=ProductStatus.PUBLISHED).exists():
+        return None, 0
+    return get_rating_summary(product_id)
 
 
 def get_review_by_id(review_id: Any) -> Review | None:
@@ -168,6 +166,19 @@ def get_moderation_queue(
     if customer_id is not None:
         queryset = queryset.filter(customer_id=customer_id)
     return queryset.order_by("created_at")
+
+
+def get_rating_summary(product_id: Any) -> tuple[Decimal | None, int]:
+    """The (average to two places, count) of a product's published reviews,
+    whatever the product's own status: the copy inventory stores on the product
+    (``inventory.services.refresh_product_rating``), correct again the moment an
+    archived product is republished."""
+    aggregate = Review.objects.filter(product_id=product_id, status=ReviewStatus.PUBLISHED).aggregate(
+        average=Avg("rating"), count=Count("id")
+    )
+    average = aggregate["average"]
+    rounded = Decimal(str(average)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) if average is not None else None
+    return rounded, aggregate["count"]
 
 
 def get_recently_viewed(customer: Customer) -> list[ActivityEvent]:

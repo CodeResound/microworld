@@ -1,7 +1,7 @@
 # Integration — Notifications
 
 **Owner app:** `notifications`
-**Version:** 1.2.0
+**Version:** 1.3.0
 **Status:** Active
 **Created:** 2026-09-26
 
@@ -14,6 +14,7 @@
 | 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | The test email needs a verified superadmin address |
 | 1.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | Product announcements (`admin/announcements/…`, 4 endpoints) and the public one-click unsubscribe (`unsubscribe/<token>/`, GET and POST) — ROADMAP.md §17 Phase 5. Additive |
 | 1.0.0 | 2026-09-26 | AI (Claude Opus 5.5) | Initial integration contract — 4 staff endpoints: the delivery log (list, detail), retry of a failed message, and the superadmin test email |
+| 1.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | §4 Announcement `products`: snapshots taken from 2026-09-26 carry the inventory ProductCard's newer fields (`default_variant`, `price_min`, `price_max`, `rating_average`, `rating_count`); older ones do not (ROADMAP.md §18 Phase 2) |
 
 ---
 
@@ -77,7 +78,7 @@
 - Oldest first. One per try; append-only.
 
 **Announcement** — `{ id, subject, intro, products:[ProductCard], status:[enum], audience_size, queued_count, pending_count, sent_count, failed_count, cancelled_count, created_by_username?, created_at, completed_at?, cancelled_at? }`
-- `products` is a list of the inventory module's public **ProductCard** shape — `{ id, name, slug, brand_name, category_slug, short_description, is_featured, price?, compare_at_price?, availability, primary_image?:{ url, alt_text } }` — snapshotted when the announcement was created (a later price change or archive does not alter the email).
+- `products` is a list of the inventory module's public **ProductCard** shape — `{ id, name, slug, brand_name, category_slug, short_description, is_featured, price?, compare_at_price?, availability, primary_image?:{ url, alt_text } }` — snapshotted when the announcement was created (a later price change or archive does not alter the email). Announcements created from 2026-09-26 also carry the card's newer fields (`default_variant`, `price_min`, `price_max`, `rating_average`, `rating_count`); older snapshots do not, so treat those as optional.
 - `audience_size` is how many customers qualified at creation (0 is accepted: the announcement completes on the worker's next cycle with no email). `queued_count` is how many emails the worker has created so far; the other four count those emails by delivery status now (`pending` = queued or sending) and add up to `queued_count`. An email stopped because its customer unsubscribed mid-send, or by a cancel, counts as `cancelled`.
 - `completed_at` is when every recipient had an email created, not when they were delivered; delivery continues after it (watch `pending_count`).
 - `created_by_username` is null only if the announcing account was removed.

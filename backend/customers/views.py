@@ -18,6 +18,7 @@ from core.responses import PublicCacheMixin, error_response, success_response
 from django.conf import settings
 from inventory.constants import ProductStatus
 from inventory.selectors import get_product_by_id
+from inventory.serializers import display_rating
 from rest_framework import status
 from rest_framework.exceptions import NotAuthenticated, NotFound, PermissionDenied
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -824,7 +825,8 @@ class ProductReviewsPublicView(PublicCacheMixin, APIView):
         paginator = StandardPagination()
         page = paginator.paginate_queryset(rows, request)
         response = paginator.get_paginated_response(ReviewPublicSerializer(page, many=True).data)
-        response.data["meta"]["rating"] = selectors.get_rating_aggregate(product_id)
+        average, count = selectors.get_rating_aggregate(product_id)
+        response.data["meta"]["rating"] = {"average": display_rating(average), "count": count}
         return response
 
 

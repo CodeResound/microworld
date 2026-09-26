@@ -218,3 +218,27 @@ POLICY_ENDPOINTS += [
         **_NEWSLETTER,
     ),
 ]
+
+# Storefront requests Phase 2 (ROADMAP.md §18): the ProductCard shape grew.
+_SF2_REASON = (
+    "Storefront requests Phase 2 (ROADMAP.md §18): inventory's ProductCard gained default_variant, "
+    "price_min, price_max, rating_average and rating_count. Additive."
+)
+_SF2_REVISIONS: dict[str, tuple[str, str]] = {
+    "notifications.announcement.create": (
+        "1.1.0",
+        "New announcements snapshot products in the larger ProductCard shape; earlier snapshots keep theirs.",
+    ),
+    "notifications.announcement.read": (
+        "1.1.0",
+        "products is each announcement's snapshot: newer ones carry the larger ProductCard shape.",
+    ),
+    "notifications.announcement.list": (
+        "1.1.0",
+        "products is each announcement's snapshot: newer ones carry the larger ProductCard shape.",
+    ),
+}
+for _declaration in POLICY_ENDPOINTS:
+    if _declaration["permission_key"] in _SF2_REVISIONS:
+        _version, _summary = _SF2_REVISIONS[_declaration["permission_key"]]
+        _declaration.update(version=_version, change_summary=_summary, change_reason=_SF2_REASON)

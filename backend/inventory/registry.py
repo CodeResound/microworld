@@ -703,6 +703,26 @@ POLICY_ENDPOINTS: list[dict[str, Any]] = [
             "the owner chose an identity-free daily count. Additive; no compatibility impact (§22)."
         ),
     ),
+    _entry(
+        model_key="storefront",
+        model_display_name="Storefront",
+        endpoint_key="public-brand-detail",
+        action="brand_detail",
+        operation_type="read",
+        display_name="Storefront Brand",
+        description="PUBLIC. One active brand by slug, with its description: the header of a brand's filtered listing.",
+        http_method="GET",
+        route_pattern="/api/v1/inventory/public/brands/<slug>/",
+        view="BrandDetailPublicView",
+        risk_level="low",
+        category=_STOREFRONT,
+        requires="inventory.storefront.brands",
+        change_summary="Initial registration of the public brand detail.",
+        change_reason=(
+            "Storefront requests Phase 2 (ROADMAP.md §18, request 2.12): a filtered listing had only the "
+            "brand's name for its header. Additive; no compatibility impact (§22)."
+        ),
+    ),
 ]
 
 # Phase 7 of the email and recovery track (ROADMAP.md §17): documented gaps closed.
@@ -777,3 +797,31 @@ for _decl in POLICY_ENDPOINTS:
     if _decl["permission_key"] in _SF1_REVISIONS:
         _version, _summary = _SF1_REVISIONS[_decl["permission_key"]]
         _decl.update(version=_version, change_summary=_summary, change_reason=_SF1_REASON)
+
+# Storefront requests Phase 2 (ROADMAP.md §18): product cards and detail.
+_SF2_REASON = (
+    "Storefront requests Phase 2 (ROADMAP.md §18, requests 2.1, 2.2, 2.3, 2.10, 2.11, 2.12): cards could "
+    "not add to cart, showed a price the sort did not use, and had no rating; related products and "
+    "autocomplete suggestions could not link or show a picture. Additive except the autocomplete data "
+    "shape (owner-approved in place, nothing released; CHANGELOG Changed)."
+)
+_SF2_REVISIONS: dict[str, tuple[str, str]] = {
+    "inventory.storefront.navigation": ("1.3.0", "Each category carries its description."),
+    "inventory.storefront.brands": ("1.3.0", "Each brand carries its description."),
+    "inventory.storefront.browse": (
+        "1.3.0",
+        "ProductCard gains default_variant, price_min, price_max, rating_average and rating_count (additive).",
+    ),
+    "inventory.storefront.detail": (
+        "1.3.0",
+        "ProductCard gains default_variant, price_min, price_max, rating_average and rating_count (additive). Each variant carries is_default. Each related entry is a full ProductCard plus product_id and relation.",
+    ),
+    "inventory.storefront.autocomplete": (
+        "2.0.0",
+        "data is an object: products (id, name, slug, category_slug, primary_image, price), categories and brands (name, slug). It was a bare list of product names.",
+    ),
+}
+for _decl in POLICY_ENDPOINTS:
+    if _decl["permission_key"] in _SF2_REVISIONS:
+        _version, _summary = _SF2_REVISIONS[_decl["permission_key"]]
+        _decl.update(version=_version, change_summary=_summary, change_reason=_SF2_REASON)

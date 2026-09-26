@@ -26,6 +26,7 @@ from django.utils import timezone
 from django.utils.crypto import constant_time_compare, salted_hmac
 from inventory.constants import ProductStatus
 from inventory.models import Product
+from inventory.services import refresh_product_rating
 from notifications import services as mail
 from rest_framework_simplejwt.tokens import AccessToken
 
@@ -85,6 +86,7 @@ from customers.selectors import (
     customer_email_in_use,
     get_active_session_by_refresh_hash_for_update,
     get_customer_by_email,
+    get_rating_summary,
     get_session_by_refresh_hash,
     get_trusted_device_by_secret,
 )
@@ -601,11 +603,23 @@ def edit_review(*, customer: Customer, review: Review, **data: Any) -> Review:
     review.moderated_at = None
     review.moderation_note = ""
     review.save()
+    refresh_rating_copy(review.product_id)
     return review
 
 
+@transaction.atomic
 def delete_review(*, review: Review) -> None:
+    product_id = review.product_id
     review.delete()
+    refresh_rating_copy(product_id)
+
+
+def refresh_rating_copy(product_id: Any) -> None:
+    """Keep inventory's copy of the product's published-review summary current.
+    Called after every change that can move the published set: submitting does
+    not (a new review is pending); editing, deleting and moderating can, and so
+    does removing a customer with reviews (the demo seed's ``--remove``)."""
+    refresh_product_rating(product_id=product_id, read_summary=get_rating_summary)
 
 
 @transaction.atomic
@@ -617,6 +631,7 @@ def moderate_review(*, actor: Any, review: Review, approve: bool, note: str = ""
     review.moderated_at = timezone.now()
     review.moderation_note = note
     review.save(update_fields=["status", "moderated_by", "moderated_at", "moderation_note", "updated_at"])
+    refresh_rating_copy(review.product_id)
     _staff_audit(
         actor,
         "review_moderated",

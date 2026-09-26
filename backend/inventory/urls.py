@@ -52,6 +52,7 @@ urlpatterns = [
     # Public storefront
     path("public/navigation/", views.StorefrontNavView.as_view(), name="public-navigation"),
     path("public/brands/", views.BrandListPublicView.as_view(), name="public-brand-list"),
+    path("public/brands/<slug:slug>/", views.BrandDetailPublicView.as_view(), name="public-brand-detail"),
     path("public/products/", views.ProductListPublicView.as_view(), name="public-product-list"),
     path("public/products/<slug:slug>/", views.ProductDetailPublicView.as_view(), name="public-product-detail"),
     path("public/products/<slug:slug>/view/", views.ProductViewBeaconView.as_view(), name="public-product-view"),

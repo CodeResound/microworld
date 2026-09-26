@@ -1,7 +1,7 @@
 # API Documentation — Customers
 
 **Owner app:** `customers`
-**Version:** 2.2.0
+**Version:** 2.3.0
 **Status:** Active
 **Created:** 2026-08-18
 **Base prefix:** `/api/v1/customers/`
@@ -20,6 +20,7 @@
 | 2.0.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §17 Phase 3, migration `0003_customer_email_security`. **Contract changes:** §1.1 register always 202 (no `CUSTOMERS_EMAIL_TAKEN`); §1.2 login on an untrusted device → 401 `CUSTOMERS_OTP_REQUIRED`; refresh and trust secret in cookies in staging/production, `Origin` checked on §1.3/§1.4. New §1.5–§1.6 (codes), §10 (links and recovery), §11 (email change, devices, the always-ask setting, deletion), §8.6 (staff wishlist read). §6.2/§7.1 hide unpublished products; §8.1 `?status=` validated; consent provenance; `error.details.reason` on 401s |
 | 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | §9.1 moderation queue: `?customer=<uuid>` and `?status=all`; rows carry `edited_at` (migration `0002_review_edited_at`) |
 | 2.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 1 (storefront 0.1, 0.4): §7.1 public reviews run no authentication, so a customer token is ignored instead of refused with 401; §4.1 the wishlist and §6.2 recently viewed list only products the storefront still shows (published, active brand, active category) — hidden items are kept; the staff read (§8.6) still lists every item |
+| 2.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 2: §5.3, §5.4 and §9.2 also rewrite inventory's rating copy on the product; §7.1 `meta.rating.average` rounds halves up (the card's rule, so the two never disagree); embedded ProductCards gain `default_variant`, `price_min`, `price_max`, `rating_average`, `rating_count` |
 
 ---
 
@@ -244,14 +245,14 @@ The refresh credential is an **opaque** 48-byte token (never a JWT); only its SH
 **Request:** partial — `rating`, `title`, `body`.
 **Response:** the updated ReviewOwn row (§5.1).
 **Error codes:** `NOT_FOUND` (404); `VALIDATION_ERROR` (400); global auth failures.
-**Business rules:** **editing resets moderation** — the review returns to `pending` (leaving the storefront if it was `published`), `is_edited` becomes true, `edited_at` is stamped, and the prior moderation verdict (`moderated_by`, `moderated_at`, `moderation_note`) is cleared. The changed text must be re-approved. This applies to any edit, including a rejected review being reworked.
+**Business rules:** **editing resets moderation** — the review returns to `pending` (leaving the storefront if it was `published`), `is_edited` becomes true, `edited_at` is stamped, and the prior moderation verdict (`moderated_by`, `moderated_at`, `moderation_note`) is cleared. The changed text must be re-approved. This applies to any edit, including a rejected review being reworked. `services.refresh_rating_copy` then rewrites inventory's rating copy on the product (`Product.rating_average`/`rating_count`, the figures product cards show) in the same transaction.
 
 ### 5.4 Delete — `DELETE /api/v1/customers/me/reviews/<pk>/`
 
 **Policy key(s):** `customers.review.delete` (risk: low)
 **Response:** `{ "success": true, "message": "Deleted." }`
 **Error codes:** `NOT_FOUND` (404); global auth failures.
-**Business rules:** hard delete — frees the one-review-per-product slot and removes the review from the storefront and its rating aggregate immediately.
+**Business rules:** hard delete — frees the one-review-per-product slot and removes the review from the storefront and its rating aggregate immediately. `services.refresh_rating_copy` then rewrites inventory's rating copy on the product (`Product.rating_average`/`rating_count`, the figures product cards show) in the same transaction.
 
 ---
 
@@ -288,9 +289,9 @@ The refresh credential is an **opaque** 48-byte token (never a JWT); only its SH
 ```json
 "meta": { "count": 12, "page": 1, "page_size": 20, "next": null, "previous": null, "rating": { "average": 4.6, "count": 12 } }
 ```
-`rating.average` is rounded to 1 decimal, `null` when there are no published reviews; `rating.count` counts **published** reviews (equals `meta.count` unfiltered — both cover published only).
+`rating.average` is rounded to 1 decimal with halves rounding up (`inventory.serializers.display_rating`, the same rule as the product card's `rating_average`), `null` when there are no published reviews; `rating.count` counts **published** reviews (equals `meta.count` unfiltered — both cover published only).
 **Error codes:** `VALIDATION_ERROR` (400 — `product` missing or not a UUID); `RATE_LIMIT_EXCEEDED` (429).
-**Business rules:** `published` reviews of a product whose own status is `published` — pending and rejected reviews, and every review of a product no longer published, are invisible here (the aggregate follows the same filter). An unknown product UUID returns an empty page with `rating: { "average": null, "count": 0 }`, not a 404 (no product-existence probing through this app). The aggregate is **derived at read time**, never stored on the product (`DATA_CONTRACT.md §5`).
+**Business rules:** `published` reviews of a product whose own status is `published` — pending and rejected reviews, and every review of a product no longer published, are invisible here (the aggregate follows the same filter). An unknown product UUID returns an empty page with `rating: { "average": null, "count": 0 }`, not a 404 (no product-existence probing through this app). The aggregate is **derived at read time** from the reviews (`selectors.get_rating_aggregate`); the copy on the product that cards show is kept equal to it (`DATA_CONTRACT.md §5`).
 **Query access pattern:** `selectors.get_published_reviews_for_product` — `(product, status)` filter riding `idx_review_product_status`, customer `select_related` for the reviewer name; `selectors.get_rating_aggregate` — one `Avg`/`Count` aggregate over the same filter.
 
 ---
@@ -369,7 +370,7 @@ All §8 endpoints require a **staff** Bearer token (`is_staff` — interim §9 g
 **Request:** `{ "approve": true, "note": "" }` — `approve` required; `note` optional (≤ 255, normalized), returned to the customer via §5.1 on rejection.
 **Response:** the ReviewModeration row (§9.1) with the new `status`.
 **Error codes:** `CUSTOMERS_REVIEW_STATUS_INVALID` (400 — only a `pending` review can be moderated); `VALIDATION_ERROR` (400); `NOT_FOUND` (404); auth codes.
-**Business rules:** `approve: true` → `published` (appears on the storefront list and in the rating aggregate immediately); `approve: false` → `rejected` (invisible publicly; still occupies the customer's one-review-per-product slot). Stamps `moderated_by`/`moderated_at`. A published or rejected review re-enters the queue only if the customer edits it (§5.3). Emits a `review_moderated` audit event carrying the decision.
+**Business rules:** `approve: true` → `published` (appears on the storefront list and in the rating aggregate immediately); `approve: false` → `rejected` (invisible publicly; still occupies the customer's one-review-per-product slot). Stamps `moderated_by`/`moderated_at`. A published or rejected review re-enters the queue only if the customer edits it (§5.3). Emits a `review_moderated` audit event carrying the decision. `services.refresh_rating_copy` then rewrites inventory's rating copy on the product (`Product.rating_average`/`rating_count`, the figures product cards show) in the same transaction.
 
 ---
 

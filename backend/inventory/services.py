@@ -10,6 +10,7 @@ order reference instead of a staff actor.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Callable
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -687,6 +688,25 @@ def record_product_view(*, product_id: uuid.UUID) -> None:
             ProductViewDaily.objects.create(product_id=product_id, day=day, count=1)
     except IntegrityError:
         ProductViewDaily.objects.filter(product_id=product_id, day=day).update(count=F("count") + 1)
+
+
+@transaction.atomic
+def refresh_product_rating(
+    *, product_id: uuid.UUID, read_summary: Callable[[uuid.UUID], tuple[Decimal | None, int]]
+) -> None:
+    """Rewrite a product's rating copy from its owner's current review summary.
+
+    The customers app owns reviews and calls this after any change that can
+    move the published set; ``read_summary`` is its selector, so this app never
+    imports customers. The product row is locked before the summary is read,
+    so two moderations committing together cannot leave a stale average: the
+    second waits, then reads what the first committed. ``QuerySet.update`` keeps
+    ``updated_at`` untouched, since a new review is not an edit of the product.
+    """
+    if not list(Product.objects.select_for_update().filter(pk=product_id).values_list("pk", flat=True)):
+        return
+    average, count = read_summary(product_id)
+    Product.objects.filter(pk=product_id).update(rating_average=average, rating_count=count)
 
 
 def snapshot_stock_at_risk(*, day: date | None = None) -> StockRiskSnapshot:

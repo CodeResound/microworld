@@ -147,9 +147,27 @@ class PublicStorefrontTests(APITestCase):
 
     def test_autocomplete_bounded_and_min_length(self) -> None:
         response = self.client.get(reverse("v1:inventory:public-autocomplete"), {"q": "z"})
-        self.assertEqual(response.data["data"], [])
+        self.assertEqual(response.data["data"], {"products": [], "categories": [], "brands": []})
         response = self.client.get(reverse("v1:inventory:public-autocomplete"), {"q": "zeph"})
-        self.assertEqual(response.data["data"], ["Zephyrus G14"])
+        suggestion = response.data["data"]["products"][0]
+        self.assertEqual(set(suggestion), {"id", "name", "slug", "category_slug", "primary_image", "price"})
+        self.assertEqual(
+            (suggestion["name"], suggestion["slug"], suggestion["price"]),
+            ("Zephyrus G14", "zephyrus-g14", "250000.00"),
+        )
+        self.assertEqual(
+            suggestion["primary_image"]["url"], f"/api/v1/inventory/images/{self.published.images.first().id}/file/"
+        )
+
+    def test_autocomplete_suggests_active_categories_and_brands(self) -> None:
+        response = self.client.get(reverse("v1:inventory:public-autocomplete"), {"q": "as"})
+        self.assertEqual(response.data["data"]["brands"], [{"name": "Asus", "slug": "asus"}])
+        response = self.client.get(reverse("v1:inventory:public-autocomplete"), {"q": "lapt"})
+        self.assertEqual(response.data["data"]["categories"], [{"name": "Laptops", "slug": "laptops"}])
+        self.taxonomy["category"].is_active = False
+        self.taxonomy["category"].save()
+        response = self.client.get(reverse("v1:inventory:public-autocomplete"), {"q": "lapt"})
+        self.assertEqual(response.data["data"]["categories"], [])
 
     def test_image_file_streams_published_only(self) -> None:
         image = self.published.images.first()
@@ -207,7 +225,7 @@ class PublicStorefrontTests(APITestCase):
                 beacon = self.client.post(reverse("v1:inventory:public-product-view", args=["zephyrus-g14"]))
                 self.assertEqual(beacon.status_code, status.HTTP_404_NOT_FOUND)
                 suggestions = self.client.get(reverse("v1:inventory:public-autocomplete"), {"q": "zeph"})
-                self.assertEqual(suggestions.data["data"], [])
+                self.assertEqual(suggestions.data["data"]["products"], [])
                 type(record).objects.filter(pk=record.pk).update(is_active=True)
 
 

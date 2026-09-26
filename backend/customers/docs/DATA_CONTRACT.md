@@ -1,7 +1,7 @@
 # Data Contract — Customers
 
 **Owner app:** `customers`
-**Version:** 2.0.0
+**Version:** 2.1.0
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** Owns the shopper: the public-portal identity (`Customer`, `CustomerSession` — deliberately separate from the staff `authenticate.User`), the address book (`Address`), wishlist (`WishlistItem`), product reviews with moderation (`Review`), and the append-only behaviour/preference log (`ActivityEvent`). It does NOT own products (`inventory`), orders (`orders`, future — orders will reference `Customer` and snapshot `Address` rows into its own tables), or staff identity (`authenticate`).
@@ -15,6 +15,7 @@
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial contract for the customers rebuild (concepts/customers.txt) |
 | 2.0.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §17 Phase 3, migration `0003_customer_email_security`: Customer `email_verified_at`, `pending_email`, `always_require_otp`, `otp_failures`, `otp_failures_since`, `deleted_at` (and anonymizing deletion, §1 Soft Delete); CustomerSession `auth_time` and revocation reasons `email_change_reverted`, `account_deleted`; new `CustomerToken` (§7), `EmailChallenge` (§8), `TrustedDevice` (§9); `consent_changed` metadata carries `ip_address` and `wording_version`; ActivityEvent gains a second sanctioned delete path (account deletion) |
 | 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | `Review.edited_at` (migration `0002_review_edited_at`, partially backfilled) |
+| 2.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | §5 Review: the published-review summary is now also copied onto `inventory.Product` (`rating_average`, `rating_count`) by `services.refresh_rating_copy` after every edit, deletion and moderation; migration `0004_backfill_product_rating_copy` fills it for existing reviews. ROADMAP.md §18 Phase 2 |
 
 ---
 
@@ -183,7 +184,7 @@ Deviations from the legacy `customers` models (`LEGACY_ANALYSIS.md` §6), all de
 
 ## 5. Review
 
-**Purpose:** One customer's review of one product, with a moderation lifecycle. The storefront shows `published` reviews only; a product's rating aggregate is **derived from published reviews at read time** (avg + count in the public list response's `meta`) — never stored on the product.
+**Purpose:** One customer's review of one product, with a moderation lifecycle. The storefront shows `published` reviews only; a product's rating aggregate is **derived from published reviews** (avg + count in the public list response's `meta`). Since 2026-09-26 this app also keeps a copy of it on the product itself (`inventory.Product.rating_average`/`rating_count`) so product cards need no review query: it is written only by `services.refresh_rating_copy` (through `inventory.services.refresh_product_rating`, under the product row lock) after every edit, deletion and moderation, and never hand-edited. Migration `customers.0004` backfilled it.
 **Table:** `customers_review`
 **`status` choices:** `pending`, `published`, `rejected`
 
@@ -216,7 +217,7 @@ Deviations from the legacy `customers` models (`LEGACY_ANALYSIS.md` §6), all de
 { "id": "…", "product": "…", "rating": 5, "title": "Great battery", "body": "Two days per charge.", "status": "published", "created_at": "2026-08-18T09:20:00Z" }
 ```
 
-**Cross-App Dependencies:** `inventory.Product` (FK, PROTECT), `authenticate.User` (`moderated_by`, SET_NULL).
+**Cross-App Dependencies:** `inventory.Product` (FK, PROTECT), `authenticate.User` (`moderated_by`, SET_NULL). Writes inventory's `Product.rating_average`/`rating_count` through `inventory.services.refresh_product_rating` (service call; this app's `selectors.get_rating_summary` is passed in, so inventory never imports customers).
 
 ---
 

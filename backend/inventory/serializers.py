@@ -8,6 +8,7 @@ is Unicode-normalized on write (§39.2). Public serializers never expose
 
 from __future__ import annotations
 
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from core.media import versioned_media_url
@@ -45,6 +46,24 @@ def _normalize(value: str | None) -> str | None:
 def image_file_url(image_id: Any) -> str:
     """Public path of the image-streaming endpoint (inventory.productimage.file)."""
     return f"/api/v1/inventory/images/{image_id}/file/"
+
+
+def display_rating(average: Decimal | None) -> float | None:
+    """A rating average as the storefront shows it everywhere (cards, product
+    detail, the review list's ``meta.rating``): one decimal place, halves up."""
+    if average is None:
+        return None
+    return float(Decimal(average).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
+
+
+def primary_image_ref(product: Product) -> dict[str, Any] | None:
+    """``{url, alt_text}`` of a product's primary image (else its first by
+    display order), read from prefetched ``images``; None when it has none."""
+    images = list(product.images.all())
+    if not images:
+        return None
+    primary = next((image for image in images if image.is_primary), images[0])
+    return {"url": image_file_url(primary.id), "alt_text": primary.alt_text}
 
 
 def brand_logo_url(brand: Brand) -> str | None:
@@ -541,7 +560,7 @@ class ProductAdminDetailSerializer(ProductAdminListSerializer):
 class CategoryNavSerializer(serializers.ModelSerializer):
     class Meta:
         model = Category
-        fields = ["id", "name", "slug", "parent", "display_order"]
+        fields = ["id", "name", "slug", "parent", "display_order", "description"]
         read_only_fields = fields
 
 
@@ -563,7 +582,7 @@ class BrandPublicSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Brand
-        fields = ["id", "name", "slug", "logo_url"]
+        fields = ["id", "name", "slug", "logo_url", "description"]
         read_only_fields = fields
 
     def get_logo_url(self, obj: Brand) -> str | None:
@@ -578,7 +597,7 @@ class VariantPublicSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = ProductVariant
-        fields = ["id", "sku", "name_suffix", "price", "compare_at_price", "availability", "coordinates"]
+        fields = ["id", "sku", "name_suffix", "is_default", "price", "compare_at_price", "availability", "coordinates"]
         read_only_fields = fields
 
     def get_availability(self, obj: ProductVariant) -> str:
@@ -596,14 +615,23 @@ class VariantPublicSerializer(serializers.ModelSerializer):
 
 
 class ProductCardSerializer(serializers.ModelSerializer):
-    """Listing card: primary image, brand, price range, availability."""
+    """Listing card: primary image, brand, price range, availability, rating.
+
+    Every variant figure is read from the prefetched *active* variants, so the
+    card is the same wherever it is embedded (listing, related, wishlist,
+    recently viewed, announcements) with no annotation required.
+    """
 
     brand_name = serializers.CharField(source="brand.name", read_only=True)
     category_slug = serializers.CharField(source="category.slug", read_only=True)
+    default_variant = serializers.SerializerMethodField()
     price = serializers.SerializerMethodField()
     compare_at_price = serializers.SerializerMethodField()
+    price_min = serializers.SerializerMethodField()
+    price_max = serializers.SerializerMethodField()
     availability = serializers.SerializerMethodField()
     primary_image = serializers.SerializerMethodField()
+    rating_average = serializers.SerializerMethodField()
 
     class Meta:
         model = Product
@@ -615,10 +643,15 @@ class ProductCardSerializer(serializers.ModelSerializer):
             "category_slug",
             "short_description",
             "is_featured",
+            "default_variant",
             "price",
             "compare_at_price",
+            "price_min",
+            "price_max",
             "availability",
             "primary_image",
+            "rating_average",
+            "rating_count",
         ]
         read_only_fields = fields
 
@@ -628,9 +661,24 @@ class ProductCardSerializer(serializers.ModelSerializer):
             return None
         return next((variant for variant in variants if variant.is_default), variants[0])
 
+    def get_default_variant(self, obj: Product) -> str | None:
+        variant = self._default_variant(obj)
+        return str(variant.id) if variant else None
+
     def get_price(self, obj: Product) -> str | None:
         variant = self._default_variant(obj)
         return str(variant.price) if variant else None
+
+    def get_price_min(self, obj: Product) -> str | None:
+        prices = [variant.price for variant in obj.variants.all()]
+        return str(min(prices)) if prices else None
+
+    def get_price_max(self, obj: Product) -> str | None:
+        prices = [variant.price for variant in obj.variants.all()]
+        return str(max(prices)) if prices else None
+
+    def get_rating_average(self, obj: Product) -> float | None:
+        return display_rating(obj.rating_average)
 
     def get_compare_at_price(self, obj: Product) -> str | None:
         variant = self._default_variant(obj)
@@ -648,11 +696,15 @@ class ProductCardSerializer(serializers.ModelSerializer):
         return Availability.OUT_OF_STOCK
 
     def get_primary_image(self, obj: Product) -> dict[str, Any] | None:
-        images = list(obj.images.all())  # prefetched, display_order
-        if not images:
-            return None
-        primary = next((image for image in images if image.is_primary), images[0])
-        return {"url": image_file_url(primary.id), "alt_text": primary.alt_text}
+        return primary_image_ref(obj)
+
+
+class AutocompleteProductSerializer(ProductCardSerializer):
+    """A search-box suggestion: enough to link to the product and show a thumbnail."""
+
+    class Meta(ProductCardSerializer.Meta):
+        fields = ["id", "name", "slug", "category_slug", "primary_image", "price"]
+        read_only_fields = fields
 
 
 class ProductDetailPublicSerializer(ProductCardSerializer):
@@ -693,12 +745,12 @@ class ProductDetailPublicSerializer(ProductCardSerializer):
         ]
 
     def get_related(self, obj: Product) -> list[dict[str, Any]]:
+        """Each related product as a full ProductCard, plus ``product_id`` (the
+        same as ``id``, kept for existing clients) and ``relation``."""
         return [
             {
+                **ProductCardSerializer(link.to_product).data,
                 "product_id": str(link.to_product_id),
-                "name": link.to_product.name,
-                "slug": link.to_product.slug,
-                "brand_name": link.to_product.brand.name,
                 "relation": link.relation,
             }
             for link in obj.related_links.all()
