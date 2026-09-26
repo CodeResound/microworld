@@ -10,6 +10,9 @@ from __future__ import annotations
 
 import hashlib
 import secrets
+import uuid
+from collections.abc import Callable
+from datetime import datetime, timedelta
 from typing import Any
 
 from audit.services import record_event
@@ -17,40 +20,73 @@ from django.conf import settings
 from django.contrib.auth.hashers import check_password, make_password
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import F
 from django.utils import timezone
+from django.utils.crypto import constant_time_compare, salted_hmac
 from inventory.constants import ProductStatus
 from inventory.models import Product
+from notifications import services as mail
 from rest_framework_simplejwt.tokens import AccessToken
 
 from customers.constants import (
+    CHALLENGES_PER_HOUR,
     CLAIM_CUSTOMER_ID,
     CLAIM_CUSTOMER_SESSION_ID,
     CLAIM_TOKEN_KIND,
+    CODE_DIGITS,
+    CODE_FAILURE_LIMIT,
+    CODE_FAILURE_WINDOW,
+    CODE_MAX_ATTEMPTS,
+    CODE_TTL,
+    CONSENT_WORDING_VERSION,
+    DELETED_EMAIL_DOMAIN,
+    DELETED_NAME,
+    EMAIL_TOKEN_BYTES,
     LOCKOUT_COOLOFF_MINUTES,
     LOCKOUT_FAILURE_LIMIT,
+    MAIL_ACCOUNT_EXISTS,
+    MAIL_CODE,
+    MAIL_EMAIL_CHANGE_NOTICE,
+    MAIL_NOTICE,
+    MAIL_PASSWORD_RESET,
+    MAIL_SECRET_PURPOSES,
+    MAIL_VERIFY_EMAIL,
     MAX_ADDRESSES_PER_CUSTOMER,
+    RECOVERY_PASSWORD_RESET,
     REFRESH_TOKEN_BYTES,
     TOKEN_KIND_CUSTOMER,
+    TRUST_SECRET_BYTES,
+    TRUSTED_DEVICE_TTL,
+    UNVERIFIED_PURGE_AFTER,
     ActivityEventType,
+    ChallengePurpose,
     ErrorCode,
+    Gender,
+    NoticeKind,
+    PreferredChannel,
     ReviewStatus,
     SessionRevocationReason,
+    TokenPurpose,
 )
-from customers.exceptions import AuthError, RuleError
+from customers.exceptions import AuthError, DeletionBlockedError, OtpRequiredError, RuleError
 from customers.models import (
     ActivityEvent,
     Address,
     Customer,
     CustomerSession,
+    CustomerToken,
+    EmailChallenge,
     Review,
+    TrustedDevice,
     WishlistItem,
 )
 from customers.selectors import (
+    customer_email_in_use,
     get_active_session_by_refresh_hash_for_update,
     get_customer_by_email,
     get_session_by_refresh_hash,
+    get_trusted_device_by_secret,
 )
 
 
@@ -102,13 +138,21 @@ def _validate_password_strength(raw_password: str) -> None:
         raise AuthError("; ".join(exc.messages), code=ErrorCode.PASSWORD_WEAK) from exc
 
 
+def _consent_provenance(ip_address: str | None) -> dict[str, Any]:
+    """What the store must be able to show about a consent change: where and what wording."""
+    return {"ip_address": ip_address, "wording_version": CONSENT_WORDING_VERSION}
+
+
 @transaction.atomic
-def register_customer(*, email: str, password: str, name: str, **extra: Any) -> Customer:
-    email = email.strip().lower()
-    if get_customer_by_email(email) is not None:
-        raise RuleError("An account with this email already exists.", code=ErrorCode.EMAIL_TAKEN)
-    _validate_password_strength(password)
-    customer = Customer.objects.create(email=email, password=make_password(password), name=name, **extra)
+def create_customer_account(
+    *, email: str, password_hash: str, name: str, ip_address: str | None = None, **extra: Any
+) -> Customer:
+    """Insert the customer and its initial consent record. Sends nothing.
+
+    ``register_customer`` wraps this for the public endpoint; the demo seed and
+    tests call it directly. Raises ``IntegrityError`` if the email is taken.
+    """
+    customer = Customer.objects.create(email=email.strip().lower(), password=password_hash, name=name, **extra)
     log_activity(
         customer=customer,
         event_type=ActivityEventType.CONSENT_CHANGED,
@@ -116,9 +160,40 @@ def register_customer(*, email: str, password: str, name: str, **extra: Any) -> 
             "newsletter_opt_in": customer.newsletter_opt_in,
             "marketing_opt_in": customer.marketing_opt_in,
             "note": "initial consents at registration",
+            **_consent_provenance(ip_address),
         },
     )
     return customer
+
+
+def register_customer(
+    *, email: str, password: str, name: str, ip_address: str | None = None, **extra: Any
+) -> Customer | None:
+    """Public registration that never reveals whether the address is taken.
+
+    A new address gets an account and a verification link; an address that
+    already has an account gets a "you already have an account" email and
+    nothing else changes. The password is hashed either way, so both paths cost
+    the same. Returns the new customer, or ``None`` when the address was taken.
+    Raises ``AuthError`` (``PASSWORD_WEAK``) before anything else.
+    """
+    email = email.strip().lower()
+    _validate_password_strength(password)
+    password_hash = make_password(password)
+    existing = get_customer_by_email(email)
+    if existing is None:
+        try:
+            with transaction.atomic():
+                customer = create_customer_account(
+                    email=email, password_hash=password_hash, name=name, ip_address=ip_address, **extra
+                )
+                _queue_secret(customer, MAIL_VERIFY_EMAIL, {"email": email})
+            return customer
+        except IntegrityError:
+            existing = get_customer_by_email(email)  # a concurrent registration won
+    if existing is not None:
+        _queue_secret(existing, MAIL_ACCOUNT_EXISTS, {}, ttl=timedelta(hours=24))
+    return None
 
 
 def build_customer_access_token(customer: Customer, session: CustomerSession) -> str:
@@ -161,6 +236,7 @@ def issue_customer_session(
     ip_address: str | None = None,
     user_agent: str = "",
     family_id: Any | None = None,
+    auth_time: datetime | None = None,
 ) -> tuple[CustomerSession, str]:
     """Create a device-bound session. Re-login on a device replaces its session;
     a device beyond ``CUSTOMER_MAX_ACTIVE_DEVICES`` evicts the least-recently
@@ -185,6 +261,7 @@ def issue_customer_session(
         "expires_at": expires_at,
         "idle_expires_at": idle_expires_at,
         "last_used_at": now,
+        "auth_time": auth_time or now,
         "ip_address": ip_address,
         "user_agent": user_agent[:255],
     }
@@ -194,23 +271,72 @@ def issue_customer_session(
     return session, raw_refresh
 
 
+def session_predates_password_change(session: CustomerSession, customer: Customer) -> bool:
+    """True when the session's credentials were proven before the last password change.
+
+    Uses ``auth_time``, which rotation carries forward, so a session rotated
+    after a reset from an older login is refused too.
+    """
+    if customer.password_changed_at is None:
+        return False
+    return (session.auth_time or session.created_at) < customer.password_changed_at
+
+
+def _complete_login(
+    customer: Customer, *, device_id: str, device_name: str, ip_address: str | None, user_agent: str
+) -> tuple[CustomerSession, str, str]:
+    """The success path shared by a trusted-device login and a confirmed code."""
+    with transaction.atomic():
+        now = timezone.now()
+        customer.failed_login_count = 0
+        customer.lockout_until = None
+        customer.otp_failures = 0
+        customer.otp_failures_since = None
+        customer.last_login_at = now
+        customer.save(
+            update_fields=[
+                "failed_login_count",
+                "lockout_until",
+                "otp_failures",
+                "otp_failures_since",
+                "last_login_at",
+                "updated_at",
+            ]
+        )
+        session, raw_refresh = issue_customer_session(
+            customer=customer,
+            device_id=device_id,
+            device_name=device_name,
+            ip_address=ip_address,
+            user_agent=user_agent,
+        )
+        log_activity(customer=customer, event_type=ActivityEventType.LOGIN)
+    return session, build_customer_access_token(customer, session), raw_refresh
+
+
 def login_customer(
     *,
     email: str,
     password: str,
     device_id: str,
     device_name: str = "",
+    trust_secret: str = "",
     ip_address: str | None = None,
     user_agent: str = "",
 ) -> tuple[Customer, CustomerSession, str, str]:
     """Verify credentials under the lockout rules; returns (customer, session,
     access_token, raw_refresh_token).
 
+    A correct password is not enough on a device the customer has not trusted,
+    or on any device when they asked for a code every time: then a code is
+    emailed and ``OtpRequiredError`` carries the challenge id. A blocked account is
+    refused before any code is sent. The lockout counter and ``last_login_at``
+    are reset only when a session is actually issued.
+
     Deliberately NOT wrapped in ``atomic()`` as a whole: the failure-path
-    writes (the lockout counter) must COMMIT even though the call ends in a
-    raise — an exception inside one enclosing transaction would roll the
-    counter back and the lockout could never engage. Only the success path
-    (profile update + session issue + activity row) is atomic.
+    writes (the lockout counter, the challenge) must COMMIT even though the call
+    ends in a raise — an exception inside one enclosing transaction would roll
+    them back.
     """
     customer = get_customer_by_email(email)
     if customer is None:
@@ -236,20 +362,48 @@ def login_customer(
         raise AuthError("Invalid email or password.", code=ErrorCode.CREDENTIALS_INVALID)
     if not customer.is_active:
         raise AuthError("This account has been blocked.", code=ErrorCode.ACCOUNT_BLOCKED)
-    with transaction.atomic():
-        customer.failed_login_count = 0
-        customer.lockout_until = None
-        customer.last_login_at = now
-        customer.save(update_fields=["failed_login_count", "lockout_until", "last_login_at", "updated_at"])
-        session, raw_refresh = issue_customer_session(
-            customer=customer,
-            device_id=device_id,
-            device_name=device_name,
-            ip_address=ip_address,
-            user_agent=user_agent,
+    device = None if customer.always_require_otp else get_trusted_device_by_secret(customer, device_id, trust_secret)
+    if device is None:
+        challenge = open_challenge(
+            customer=customer, purpose=ChallengePurpose.LOGIN, device_id=device_id, device_name=device_name
         )
-        log_activity(customer=customer, event_type=ActivityEventType.LOGIN)
-    return customer, session, build_customer_access_token(customer, session), raw_refresh
+        # Same ISO form as every other timestamp in the API (DRF renders UTC as "Z").
+        raise OtpRequiredError(str(challenge.id), challenge.expires_at.isoformat().replace("+00:00", "Z"))
+    TrustedDevice.objects.filter(pk=device.pk).update(last_seen_at=now)
+    session, access, raw_refresh = _complete_login(
+        customer, device_id=device_id, device_name=device_name, ip_address=ip_address, user_agent=user_agent
+    )
+    return customer, session, access, raw_refresh
+
+
+def verify_login_code(
+    *,
+    challenge_id: Any,
+    code: str,
+    device_id: str,
+    trust_device: bool = False,
+    ip_address: str | None = None,
+    user_agent: str = "",
+) -> tuple[Customer, CustomerSession, str, str, str | None]:
+    """Finish a login with its emailed code; returns (customer, session, access,
+    refresh, trust_secret or None).
+
+    The code must come from the device that asked for it. Entering it proves the
+    inbox, so it also verifies the email it was sent to. With ``trust_device``
+    the device may skip the code for 90 days; the returned secret is its proof.
+    """
+    challenge = _check_code(challenge_id=challenge_id, code=code, purpose=ChallengePurpose.LOGIN, device_id=device_id)
+    customer = challenge.customer
+    _mark_verified_by_code(customer, challenge)
+    session, access, raw_refresh = _complete_login(
+        customer,
+        device_id=challenge.device_id,
+        device_name=challenge.device_name,
+        ip_address=ip_address,
+        user_agent=user_agent,
+    )
+    secret = _trust_device(customer, challenge.device_id, challenge.device_name) if trust_device else None
+    return customer, session, access, raw_refresh, secret
 
 
 def refresh_customer_session(*, raw_refresh: str) -> tuple[Customer, CustomerSession, str, str]:
@@ -281,6 +435,9 @@ def refresh_customer_session(*, raw_refresh: str) -> tuple[Customer, CustomerSes
             elif not customer.is_active:
                 revoke_session(session, SessionRevocationReason.BLOCKED)
                 failure = AuthError("This account has been blocked.", code=ErrorCode.ACCOUNT_BLOCKED)
+            elif session_predates_password_change(session, customer):
+                revoke_session(session, SessionRevocationReason.PASSWORD_CHANGE)
+                failure = AuthError("Session predates a password change.", code=ErrorCode.REFRESH_INVALID)
             else:
                 revoke_session(session, SessionRevocationReason.ROTATED)
                 new_session, raw_new_refresh = issue_customer_session(
@@ -290,6 +447,7 @@ def refresh_customer_session(*, raw_refresh: str) -> tuple[Customer, CustomerSes
                     ip_address=session.ip_address,
                     user_agent=session.user_agent,
                     family_id=session.family_id,
+                    auth_time=session.auth_time or session.created_at,
                 )
                 return (
                     customer,
@@ -313,6 +471,8 @@ def change_password(*, customer: Customer, current_password: str, new_password: 
     customer.password_changed_at = timezone.now()
     customer.save(update_fields=["password", "password_changed_at", "updated_at"])
     revoke_all_sessions(customer, SessionRevocationReason.PASSWORD_CHANGE)
+    _after_credential_event(customer)
+    queue_notice(customer, NoticeKind.PASSWORD_CHANGED)
 
 
 # ---------------------------------------------------------------------------
@@ -323,8 +483,12 @@ _CONSENT_FIELDS = ("newsletter_opt_in", "marketing_opt_in", "preferred_channel")
 
 
 @transaction.atomic
-def update_profile(*, customer: Customer, **data: Any) -> Customer:
-    """Update profile + consents; every consent change is logged (provable opt-in)."""
+def update_profile(*, customer: Customer, ip_address: str | None = None, **data: Any) -> Customer:
+    """Update profile + consents; every consent change is logged (provable opt-in).
+
+    The log records the IP and the consent wording version, so the store can show
+    where and against what text each opt-in was given.
+    """
     consent_changes: dict[str, Any] = {}
     for field in _CONSENT_FIELDS:
         if field in data and data[field] != getattr(customer, field):
@@ -333,7 +497,11 @@ def update_profile(*, customer: Customer, **data: Any) -> Customer:
         setattr(customer, field, value)
     customer.save()
     if consent_changes:
-        log_activity(customer=customer, event_type=ActivityEventType.CONSENT_CHANGED, metadata=consent_changes)
+        log_activity(
+            customer=customer,
+            event_type=ActivityEventType.CONSENT_CHANGED,
+            metadata={**consent_changes, **_consent_provenance(ip_address)},
+        )
     return customer
 
 
@@ -463,18 +631,23 @@ def moderate_review(*, actor: Any, review: Review, approve: bool, note: str = ""
 
 @transaction.atomic
 def block_customer(*, actor: Any, customer: Customer, reason: str) -> Customer:
+    if customer.is_deleted:
+        raise RuleError("This account was deleted by its owner.", code=ErrorCode.CUSTOMER_DELETED)
     if not customer.is_active:
         raise RuleError("Customer is already blocked.", code=ErrorCode.CUSTOMER_ALREADY_BLOCKED)
     customer.is_active = False
     customer.blocked_reason = reason
     customer.save(update_fields=["is_active", "blocked_reason", "updated_at"])
     revoke_all_sessions(customer, SessionRevocationReason.BLOCKED)
+    _after_credential_event(customer)
     _staff_audit(actor, "customer_blocked", customer, f"Blocked customer '{customer.email}'.", reason=reason)
     return customer
 
 
 @transaction.atomic
 def restore_customer(*, actor: Any, customer: Customer, reason: str = "") -> Customer:
+    if customer.is_deleted:
+        raise RuleError("This account was deleted by its owner.", code=ErrorCode.CUSTOMER_DELETED)
     if customer.is_active:
         raise RuleError("Customer is not blocked.", code=ErrorCode.CUSTOMER_NOT_BLOCKED)
     customer.is_active = True
@@ -491,3 +664,555 @@ def prune_activity_events(*, older_than_days: int) -> int:
     cutoff = timezone.now() - timezone.timedelta(days=older_than_days)
     deleted, _ = ActivityEvent.objects.filter(created_at__lt=cutoff).delete()
     return deleted
+
+
+# ---------------------------------------------------------------------------
+# Email security (ROADMAP.md §17, Phase 3)
+# ---------------------------------------------------------------------------
+#
+# Mail goes through the notifications outbox. A security message stores no
+# body: the renderers in ``email_handlers`` create any link or code when the
+# worker sends it, and keep only its hash. Nothing is sent inside a request.
+
+_ACCOUNT_TYPE = "customer"
+
+
+def _queue_secret(customer: Customer, purpose: str, context: dict[str, Any], *, ttl: timedelta = CODE_TTL * 3) -> None:
+    mail.queue_security_email(
+        purpose=purpose, account_type=_ACCOUNT_TYPE, account_id=str(customer.id), context=context, ttl=ttl
+    )
+
+
+def queue_notice(customer: Customer, kind: str) -> None:
+    """A notice with no link, to a verified address only."""
+    if customer.is_email_verified and not customer.is_deleted:
+        _queue_secret(customer, MAIL_NOTICE, {"kind": kind}, ttl=timedelta(hours=24))
+
+
+def _after_credential_event(customer: Customer) -> None:
+    """Kill every outstanding link, code and trusted device, sent or still queued.
+
+    Called on a password change or reset, a verified email change, a block and a
+    deletion. "This wasn't me" links survive (``TokenPurpose.EMAIL_REVERT``).
+    """
+    CustomerToken.objects.filter(customer=customer).exclude(purpose=TokenPurpose.EMAIL_REVERT).delete()
+    EmailChallenge.objects.filter(customer=customer, consumed_at__isnull=True).delete()
+    TrustedDevice.objects.filter(customer=customer).delete()
+    mail.cancel_queued_for_account(
+        account_type=_ACCOUNT_TYPE, account_id=str(customer.id), purposes=MAIL_SECRET_PURPOSES
+    )
+
+
+# --- emailed codes ------------------------------------------------------------
+
+
+def _code_hmac(challenge_id: Any, code: str) -> str:
+    """Keyed hash of a code; a database read alone cannot brute-force 10^6 codes."""
+    return salted_hmac("customers.email_challenge", f"{challenge_id}:{code}", algorithm="sha256").hexdigest()
+
+
+def open_challenge(
+    *,
+    customer: Customer,
+    purpose: str,
+    device_id: str = "",
+    device_name: str = "",
+    payload: dict[str, Any] | None = None,
+) -> EmailChallenge:
+    """Create a code challenge and queue its email. At most 5 new codes an hour."""
+    now = timezone.now()
+    recent = EmailChallenge.objects.filter(customer=customer, created_at__gte=now - timedelta(hours=1)).count()
+    if recent >= CHALLENGES_PER_HOUR:
+        raise RuleError("Too many codes were requested. Try again later.", code=ErrorCode.OTP_RATE_LIMITED)
+    with transaction.atomic():
+        challenge = EmailChallenge.objects.create(
+            customer=customer,
+            purpose=purpose,
+            device_id=device_id,
+            device_name=device_name,
+            payload=payload or {},
+            expires_at=now + CODE_TTL,
+        )
+        _queue_secret(customer, MAIL_CODE, {"challenge_id": str(challenge.id)}, ttl=CODE_TTL)
+    return challenge
+
+
+def mint_challenge_code(challenge: EmailChallenge) -> str:
+    """Create the code at send time; store only its HMAC. A resend replaces the code."""
+    code = f"{secrets.randbelow(10**CODE_DIGITS):0{CODE_DIGITS}d}"
+    EmailChallenge.objects.filter(pk=challenge.pk).update(
+        code_hmac=_code_hmac(challenge.pk, code), sent_to=challenge.customer.email, updated_at=timezone.now()
+    )
+    return code
+
+
+def _challenge_is_live(challenge: EmailChallenge, now: datetime) -> bool:
+    customer = challenge.customer
+    return (
+        challenge.consumed_at is None
+        and challenge.expires_at > now
+        and challenge.attempts < CODE_MAX_ATTEMPTS
+        and customer.is_active
+        and not customer.is_deleted
+    )
+
+
+def resend_challenge(*, challenge_id: Any, device_id: str | None = None, customer: Customer | None = None) -> None:
+    """Email a fresh code for a live challenge. The attempt count is not reset."""
+    challenge = EmailChallenge.objects.select_related("customer").filter(pk=challenge_id).first()
+    if (
+        challenge is None
+        or not _challenge_is_live(challenge, timezone.now())
+        or (device_id is not None and challenge.device_id != device_id)
+        or (customer is not None and challenge.customer_id != customer.id)
+    ):
+        raise RuleError("This code request has expired. Start again.", code=ErrorCode.CHALLENGE_INVALID)
+    _queue_secret(challenge.customer, MAIL_CODE, {"challenge_id": str(challenge.id)}, ttl=CODE_TTL)
+
+
+def _record_code_failure(customer_pk: Any, now: datetime) -> None:
+    """Count a wrong code for the account; ten in an hour set the login lockout."""
+    with transaction.atomic():
+        customer = Customer.objects.select_for_update().get(pk=customer_pk)
+        if customer.otp_failures_since is None or now - customer.otp_failures_since > CODE_FAILURE_WINDOW:
+            customer.otp_failures, customer.otp_failures_since = 0, now
+        customer.otp_failures += 1
+        if customer.otp_failures >= CODE_FAILURE_LIMIT:
+            customer.lockout_until = now + timedelta(minutes=LOCKOUT_COOLOFF_MINUTES)
+            customer.otp_failures, customer.otp_failures_since = 0, None
+        customer.save(update_fields=["otp_failures", "otp_failures_since", "lockout_until", "updated_at"])
+
+
+def _check_code(
+    *,
+    challenge_id: Any,
+    code: str,
+    purpose: str,
+    device_id: str | None = None,
+    customer: Customer | None = None,
+) -> EmailChallenge:
+    """Consume a challenge if ``code`` is right; otherwise count the miss and raise.
+
+    The failure writes must commit although the call raises, so the error is
+    raised after the transaction that recorded it.
+    """
+    now = timezone.now()
+    failure: RuleError | None = None
+    with transaction.atomic():
+        challenge = (
+            EmailChallenge.objects.select_for_update(of=("self",))
+            .select_related("customer")
+            .filter(pk=challenge_id, purpose=purpose)
+            .first()
+        )
+        if (
+            challenge is None
+            or not _challenge_is_live(challenge, now)
+            or (device_id is not None and challenge.device_id != device_id)
+            or (customer is not None and challenge.customer_id != customer.id)
+        ):
+            raise RuleError("This code request has expired. Start again.", code=ErrorCode.CHALLENGE_INVALID)
+        owner = challenge.customer
+        if owner.lockout_until is not None and now < owner.lockout_until:
+            raise AuthError("Too many failed attempts; try again later.", code=ErrorCode.ACCOUNT_LOCKED)
+        if challenge.code_hmac and constant_time_compare(challenge.code_hmac, _code_hmac(challenge.pk, code.strip())):
+            challenge.consumed_at = now
+            challenge.save(update_fields=["consumed_at", "updated_at"])
+            return challenge
+        EmailChallenge.objects.filter(pk=challenge.pk).update(attempts=F("attempts") + 1)
+        failure = RuleError("The code is wrong or has expired.", code=ErrorCode.OTP_INVALID)
+    _record_code_failure(challenge.customer_id, now)
+    raise failure
+
+
+def _mark_verified_by_code(customer: Customer, challenge: EmailChallenge) -> None:
+    """A correct code proves the inbox it went to."""
+    if customer.email_verified_at is None and challenge.sent_to and challenge.sent_to == customer.email:
+        customer.email_verified_at = timezone.now()
+        customer.save(update_fields=["email_verified_at", "updated_at"])
+
+
+# --- trusted devices ----------------------------------------------------------
+
+
+def _hash_secret(raw: str) -> str:
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def _trust_device(customer: Customer, device_id: str, device_name: str) -> str:
+    """Trust a device for 90 days; return the secret its cookie must present."""
+    raw = secrets.token_urlsafe(TRUST_SECRET_BYTES)
+    now = timezone.now()
+    TrustedDevice.objects.update_or_create(
+        customer=customer,
+        device_id=device_id,
+        defaults={
+            "secret_hash": _hash_secret(raw),
+            "device_name": device_name,
+            "last_seen_at": now,
+            "trusted_until": now + TRUSTED_DEVICE_TTL,
+        },
+    )
+    return raw
+
+
+def forget_trusted_device(*, device: TrustedDevice) -> None:
+    device.delete()
+
+
+# --- emailed links ------------------------------------------------------------
+
+
+def hash_email_token(raw_token: str) -> str:
+    return hashlib.sha256(raw_token.encode()).hexdigest()
+
+
+def mint_email_token(*, customer: Customer, purpose: str, target_email: str, ttl: timedelta) -> str:
+    """Create a one-time link token, keeping only its hash. Called at send time.
+
+    A new verify or reset link replaces the unused one of its kind and is bound
+    to the password epoch. Revert links are never replaced or bound.
+    """
+    epoch = None
+    if purpose != TokenPurpose.EMAIL_REVERT:
+        CustomerToken.objects.filter(customer=customer, purpose=purpose, used_at__isnull=True).delete()
+        epoch = customer.password_changed_at
+    raw = secrets.token_urlsafe(EMAIL_TOKEN_BYTES)
+    CustomerToken.objects.create(
+        customer=customer,
+        purpose=purpose,
+        token_hash=hash_email_token(raw),
+        target_email=target_email,
+        credential_epoch=epoch,
+        expires_at=timezone.now() + ttl,
+    )
+    return raw
+
+
+def _token_matches_account(token: CustomerToken) -> bool:
+    customer = token.customer
+    if customer.is_deleted:
+        return False
+    if token.purpose == TokenPurpose.EMAIL_REVERT:
+        return True
+    if not customer.is_active or token.credential_epoch != customer.password_changed_at:
+        return False
+    if token.purpose == TokenPurpose.PASSWORD_RESET:
+        return token.target_email == customer.email
+    return token.target_email == customer.pending_email or (
+        token.target_email == customer.email and customer.email_verified_at is None
+    )
+
+
+def _current_token(raw_token: str, purpose: str) -> CustomerToken:
+    """Lock and return a live, matching token, or raise ``TOKEN_INVALID``. Call inside atomic."""
+    token = (
+        CustomerToken.objects.select_for_update(of=("self",))
+        .select_related("customer")
+        .filter(token_hash=hash_email_token(raw_token), purpose=purpose)
+        .first()
+    )
+    if (
+        token is None
+        or token.used_at is not None
+        or token.expires_at <= timezone.now()
+        or not _token_matches_account(token)
+    ):
+        raise RuleError("This link is invalid or has expired. Ask for a new one.", code=ErrorCode.TOKEN_INVALID)
+    return token
+
+
+def _consume(token: CustomerToken) -> None:
+    if CustomerToken.objects.filter(pk=token.pk, used_at__isnull=True).update(used_at=timezone.now()) != 1:
+        raise RuleError("This link is invalid or has expired. Ask for a new one.", code=ErrorCode.TOKEN_INVALID)
+
+
+# --- email verification and change -------------------------------------------
+
+
+def resend_verification(customer: Customer) -> str:
+    """Send a fresh link to the pending address, else to an unverified current one."""
+    address = customer.pending_email or (customer.email if customer.email_verified_at is None else "")
+    if not address:
+        raise RuleError("There is no unverified email address.", code=ErrorCode.EMAIL_NOTHING_TO_VERIFY)
+    _queue_secret(customer, MAIL_VERIFY_EMAIL, {"email": address})
+    return address
+
+
+def confirm_email_verification(*, raw_token: str) -> Customer:
+    """Verify an address from its link; a pending address becomes the account's email."""
+    with transaction.atomic():
+        token = _current_token(raw_token, TokenPurpose.VERIFY_EMAIL)
+        customer = token.customer
+        changed = token.target_email == customer.pending_email
+        if changed and customer_email_in_use(token.target_email, exclude_pk=customer.pk):
+            raise RuleError("That address already belongs to another account.", code=ErrorCode.EMAIL_TAKEN)
+        _consume(token)
+        if changed:
+            customer.email, customer.pending_email = token.target_email, ""
+        customer.email_verified_at = timezone.now()
+        try:
+            with transaction.atomic():
+                customer.save(update_fields=["email", "pending_email", "email_verified_at", "updated_at"])
+        except IntegrityError as exc:
+            raise RuleError("That address already belongs to another account.", code=ErrorCode.EMAIL_TAKEN) from exc
+        if changed:
+            _after_credential_event(customer)
+            queue_notice(customer, NoticeKind.EMAIL_CHANGED)
+    return customer
+
+
+def request_email_change(*, customer: Customer, new_email: str, current_password: str) -> Customer:
+    """Propose a new address; it replaces the current one only once verified.
+
+    The answer never says whether another account holds the address: the new
+    address gets either a verification link or, if it is taken, a plain notice.
+    A verified current address gets a notice with a 7-day "this wasn't me" link.
+    Sending the current address again cancels a pending change.
+    """
+    if not check_password(current_password, customer.password):
+        raise AuthError("Current password is incorrect.", code=ErrorCode.PASSWORD_INCORRECT)
+    new = new_email.strip().lower()
+    with transaction.atomic():
+        CustomerToken.objects.filter(
+            customer=customer, purpose=TokenPurpose.VERIFY_EMAIL, used_at__isnull=True
+        ).delete()
+        mail.cancel_queued_for_account(
+            account_type=_ACCOUNT_TYPE, account_id=str(customer.id), purposes=[MAIL_VERIFY_EMAIL]
+        )
+        customer.pending_email = "" if new == customer.email else new
+        customer.save(update_fields=["pending_email", "updated_at"])
+        if customer.pending_email:
+            _queue_secret(customer, MAIL_VERIFY_EMAIL, {"email": new})
+            if customer.is_email_verified:
+                _queue_secret(
+                    customer,
+                    MAIL_EMAIL_CHANGE_NOTICE,
+                    {"old_email": customer.email, "new_email": new},
+                    ttl=timedelta(hours=24),
+                )
+    return customer
+
+
+def revert_email_change(*, raw_token: str) -> Customer:
+    """ "This wasn't me": restore the previous address and shut every door.
+
+    Signs out every device, forgets trusted devices, kills every link and code,
+    and makes the password unusable, so whoever changed the address is locked
+    out. The owner then sets a new password with "Forgot password" at the
+    restored address. Works for 7 days and survives a password change.
+    """
+    with transaction.atomic():
+        token = _current_token(raw_token, TokenPurpose.EMAIL_REVERT)
+        _consume(token)
+        customer = Customer.objects.select_for_update().get(pk=token.customer_id)
+        now = timezone.now()
+        if not customer_email_in_use(token.target_email, exclude_pk=customer.pk):
+            customer.email, customer.email_verified_at = token.target_email, now
+        customer.pending_email = ""
+        customer.password = make_password(None)
+        customer.password_changed_at = now
+        customer.failed_login_count, customer.lockout_until = 0, None
+        customer.save()
+        revoke_all_sessions(customer, SessionRevocationReason.EMAIL_CHANGE_REVERTED)
+        _after_credential_event(customer)
+        CustomerToken.objects.filter(customer=customer).delete()
+        record_event(
+            app_label="customers",
+            action="email_change_reverted",
+            entity_type="customer",
+            entity_id=str(customer.id),
+            source="customers",
+            summary="An email change was reverted from the previous address.",
+        )
+    return customer
+
+
+# --- password reset -----------------------------------------------------------
+
+
+def request_password_reset(*, email: str, ip_address: str | None = None) -> None:
+    """Record a reset request; identical work and answer for every address."""
+    mail.record_recovery_request(kind=RECOVERY_PASSWORD_RESET, identifier=email, ip_address=ip_address)
+
+
+def resolve_password_reset_request(request: Any) -> None:
+    """Worker side: queue a reset link for an active account with that email."""
+    customer = get_customer_by_email(request.identifier)
+    if customer is None or not customer.is_active or customer.is_deleted:
+        return
+    _queue_secret(customer, MAIL_PASSWORD_RESET, {})
+
+
+def confirm_password_reset(*, raw_token: str, new_password: str) -> Customer:
+    """Set a new password from a reset link.
+
+    Signs out every device, clears the lockout, verifies the email (the link
+    proved the inbox), cancels a pending email change, and kills every other
+    link, code and trusted device. If the address was unverified until now,
+    whoever registered it first may not have been its owner, so their addresses
+    and consents are cleared. A weak password leaves the link usable.
+    """
+    with transaction.atomic():
+        token = _current_token(raw_token, TokenPurpose.PASSWORD_RESET)
+        _validate_password_strength(new_password)
+        _consume(token)
+        customer = Customer.objects.select_for_update().get(pk=token.customer_id)
+        now = timezone.now()
+        was_unverified = customer.email_verified_at is None
+        customer.password = make_password(new_password)
+        customer.password_changed_at = now
+        customer.failed_login_count, customer.lockout_until = 0, None
+        customer.otp_failures, customer.otp_failures_since = 0, None
+        customer.email_verified_at = customer.email_verified_at or now
+        customer.pending_email = ""
+        if was_unverified:
+            customer.addresses.all().delete()
+            if customer.newsletter_opt_in or customer.marketing_opt_in:
+                log_activity(
+                    customer=customer,
+                    event_type=ActivityEventType.CONSENT_CHANGED,
+                    metadata={
+                        "newsletter_opt_in": {"from": customer.newsletter_opt_in, "to": False},
+                        "marketing_opt_in": {"from": customer.marketing_opt_in, "to": False},
+                        "note": "cleared when a password reset first verified the address",
+                        **_consent_provenance(None),
+                    },
+                )
+            customer.newsletter_opt_in = customer.marketing_opt_in = False
+        customer.save()
+        revoke_all_sessions(customer, SessionRevocationReason.PASSWORD_CHANGE)
+        _after_credential_event(customer)
+        queue_notice(customer, NoticeKind.PASSWORD_CHANGED)
+    return customer
+
+
+# --- the "always ask for a code" setting --------------------------------------
+
+
+def request_otp_setting(*, customer: Customer, enabled: bool) -> EmailChallenge | None:
+    """Start changing ``always_require_otp``; ``None`` when it already has that value."""
+    if customer.always_require_otp == enabled:
+        return None
+    return open_challenge(customer=customer, purpose=ChallengePurpose.OTP_SETTING, payload={"enabled": enabled})
+
+
+def confirm_otp_setting(*, customer: Customer, challenge_id: Any, code: str) -> Customer:
+    challenge = _check_code(
+        challenge_id=challenge_id, code=code, purpose=ChallengePurpose.OTP_SETTING, customer=customer
+    )
+    _mark_verified_by_code(customer, challenge)
+    customer.always_require_otp = bool(challenge.payload.get("enabled"))
+    customer.save(update_fields=["always_require_otp", "updated_at"])
+    queue_notice(customer, NoticeKind.OTP_SETTING_CHANGED)
+    return customer
+
+
+# --- account deletion ---------------------------------------------------------
+#
+# Another module can veto a deletion without this module importing it: orders
+# registers a guard at start-up that names the customer's open orders. This
+# keeps the customers → orders direction free of a dependency (orders already
+# depends on customers).
+
+DeletionGuard = Callable[[Customer], list[str]]
+_DELETION_GUARDS: list[DeletionGuard] = []
+
+
+def register_deletion_guard(guard: DeletionGuard) -> None:
+    if guard not in _DELETION_GUARDS:
+        _DELETION_GUARDS.append(guard)
+
+
+def open_obligations(customer: Customer) -> list[str]:
+    """References (order numbers) that must be settled before the account can go."""
+    blockers: list[str] = []
+    for guard in _DELETION_GUARDS:
+        blockers.extend(guard(customer))
+    return sorted(set(blockers))
+
+
+def request_account_deletion(*, customer: Customer, password: str) -> EmailChallenge:
+    if not check_password(password, customer.password):
+        raise AuthError("Current password is incorrect.", code=ErrorCode.PASSWORD_INCORRECT)
+    blockers = open_obligations(customer)
+    if blockers:
+        raise DeletionBlockedError(blockers)
+    return open_challenge(customer=customer, purpose=ChallengePurpose.DELETE_ACCOUNT)
+
+
+def confirm_account_deletion(*, customer: Customer, challenge_id: Any, code: str) -> None:
+    """Anonymize the account after its emailed code.
+
+    Name, email, phone, birth date and consents are scrambled or cleared;
+    addresses, wishlist, activity, devices, links and codes are deleted; every
+    session ends and queued mail is cancelled. Orders keep their shipping
+    snapshot for the store's books, and reviews stay, shown as "Former customer".
+    """
+    _check_code(challenge_id=challenge_id, code=code, purpose=ChallengePurpose.DELETE_ACCOUNT, customer=customer)
+    blockers = open_obligations(customer)
+    if blockers:
+        raise DeletionBlockedError(blockers)
+    with transaction.atomic():
+        customer = Customer.objects.select_for_update().get(pk=customer.pk)
+        customer.email = f"deleted-{uuid.uuid4().hex}@{DELETED_EMAIL_DOMAIN}"
+        customer.name = DELETED_NAME
+        customer.phone = ""
+        customer.gender = Gender.UNSPECIFIED
+        customer.date_of_birth = None
+        customer.newsletter_opt_in = customer.marketing_opt_in = False
+        customer.preferred_channel = PreferredChannel.EMAIL
+        customer.password = make_password(None)
+        customer.is_active = False
+        customer.blocked_reason = ""
+        customer.email_verified_at = None
+        customer.pending_email = ""
+        customer.always_require_otp = False
+        customer.failed_login_count, customer.lockout_until = 0, None
+        customer.otp_failures, customer.otp_failures_since = 0, None
+        customer.deleted_at = timezone.now()
+        customer.save()
+        customer.addresses.all().delete()
+        customer.wishlist_items.all().delete()
+        customer.activity_events.all().delete()
+        CustomerToken.objects.filter(customer=customer).delete()
+        EmailChallenge.objects.filter(customer=customer).delete()
+        TrustedDevice.objects.filter(customer=customer).delete()
+        revoke_all_sessions(customer, SessionRevocationReason.ACCOUNT_DELETED)
+        mail.cancel_queued_for_account(account_type=_ACCOUNT_TYPE, account_id=str(customer.id))
+        record_event(
+            app_label="customers",
+            action="account_deleted",
+            entity_type="customer",
+            entity_id=str(customer.id),
+            source="customers",
+            summary="A customer deleted their account; it was anonymized.",
+        )
+
+
+# --- housekeeping -------------------------------------------------------------
+
+
+def purge_expired_security_records(*, now: datetime | None = None) -> dict[str, int]:
+    """Delete dead links, codes and trusted devices, and squatted accounts.
+
+    An account is purged when its email was never verified, nobody ever signed
+    in to it, it is older than 7 days and it has no orders: whoever registered
+    it never proved the address was theirs.
+    """
+    now = now or timezone.now()
+    tokens, _ = CustomerToken.objects.filter(expires_at__lt=now).delete()
+    challenges, _ = EmailChallenge.objects.filter(expires_at__lt=now - timedelta(days=1)).delete()
+    devices, _ = TrustedDevice.objects.filter(trusted_until__lt=now).delete()
+    squatted = Customer.objects.filter(
+        email_verified_at__isnull=True,
+        last_login_at__isnull=True,
+        deleted_at__isnull=True,
+        created_at__lt=now - UNVERIFIED_PURGE_AFTER,
+        orders__isnull=True,
+    ).distinct()
+    purged = 0
+    for customer in squatted:
+        customer.delete()
+        purged += 1
+    return {"tokens": tokens, "challenges": challenges, "trusted_devices": devices, "unverified_accounts": purged}

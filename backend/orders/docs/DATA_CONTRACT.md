@@ -1,7 +1,7 @@
 # Data Contract — Orders
 
 **Owner app:** `orders`
-**Version:** 1.2.0
+**Version:** 1.3.0
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** Owns the order lifecycle: the pre-order cart (`Cart`, `CartItem`), the order of record (`Order`, `OrderItem` — snapshots of price and address at placement), the enforced status machine with its append-only customer-visible log (`OrderStatusLog`), staff-entered payment facts (`PaymentRecord` — **no gateway, no accounting**), and the per-year order-number counter (`OrderCounter`, internal). It does NOT own products or stock (`inventory` — stock moves only through inventory's `consume_stock_for_sale`/`restore_stock` services), customer identity or addresses (`customers` — orders snapshot addresses, never reference them), or payment processing (out of scope by design; project overview Non-goals).
@@ -14,6 +14,7 @@
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial contract for the orders rebuild (concepts/orders.txt) |
 | 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | Migration `0002_walk_in_and_payment_reversal`: `Order.customer` nullable only for `walk_in` (`chk_order_customer_or_walk_in`); `PaymentRecord.reverses` + `note`; `staff_note` gains an API write path. Rollback notes added |
+| 1.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | No schema change: checkout reads `customers.Customer.email_verified_at`; the deletion guard reads open orders per customer (ROADMAP.md §17 Phase 3) |
 | 1.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | `idx_order_created` on `Order.created_at` (migration `0003`); the order-number year is taken in Nepal time |
 | 1.0.1 | 2026-09-26 | AI (Claude Opus 5.5) | Status machine: added the staff-only `return_requested → delivered` (return rejected) edge that `constants.STATUS_MACHINE` has always allowed |
 
@@ -143,7 +144,7 @@ Deviations from the legacy `orders` models (`LEGACY_ANALYSIS.md` §6), all delib
 { "id": "…", "order_number": "MW-2026-000042", "status": "confirmed", "payment_status": "partial", "channel": "online", "subtotal": "250000.00", "vat_amount": "28761.06", "delivery_fee": "300.00", "grand_total": "250300.00" }
 ```
 
-**Cross-App Dependencies:** `customers.Customer` (FK, PROTECT, nullable for walk-in), `authenticate.User` (`placed_by`, SET_NULL), `inventory` (service calls — stock; recorded in both `INTEGRATION.md` §2s). Placement logs an `order_placed` `ActivityEvent` through `customers.services.log_activity`.
+**Cross-App Dependencies:** `customers.Customer` (FK, PROTECT, nullable for walk-in), `authenticate.User` (`placed_by`, SET_NULL), `inventory` (service calls — stock; recorded in both `INTEGRATION.md` §2s). Placement logs an `order_placed` `ActivityEvent` through `customers.services.log_activity`. Checkout refuses a customer whose `email_verified_at` is null. `selectors.open_order_numbers_for_customer` is registered with `customers.services.register_deletion_guard`, so a customer with an open order or money owed either way cannot delete their account; a deleted customer's orders keep their shipping snapshot (recipient, phone, address) for the store's books.
 
 ---
 

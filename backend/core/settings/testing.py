@@ -45,5 +45,12 @@ REST_FRAMEWORK = {
         "auth_password_reset_identifier": None,
         "auth_token_confirm": None,
         "auth_email_resend": None,
+        "customer_register": None,
+        "customer_login_ip": None,
+        "customer_password_reset_ip": None,
+        "customer_password_reset_email": None,
+        "customer_token_confirm": None,
+        "customer_code": None,
+        "customer_email_resend": None,
     },
 }

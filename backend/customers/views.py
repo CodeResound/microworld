@@ -12,8 +12,10 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
+from core.network import client_ip
 from core.pagination import StandardPagination
 from core.responses import error_response, success_response
+from django.conf import settings
 from inventory.constants import ProductStatus
 from inventory.selectors import get_product_by_id
 from rest_framework import status
@@ -21,7 +23,7 @@ from rest_framework.exceptions import NotAuthenticated, NotFound, PermissionDeni
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
-from rest_framework.throttling import ScopedRateThrottle
+from rest_framework.throttling import ScopedRateThrottle, SimpleRateThrottle
 from rest_framework.views import APIView
 
 from customers import selectors, services
@@ -29,24 +31,38 @@ from customers.authentication import CustomerJWTAuthentication
 from customers.constants import (
     REVIEW_STATUS_ALL,
     THROTTLE_SCOPE_ACTIVITY,
+    THROTTLE_SCOPE_CODE,
+    THROTTLE_SCOPE_EMAIL_RESEND,
     THROTTLE_SCOPE_LOGIN,
     THROTTLE_SCOPE_REFRESH,
     THROTTLE_SCOPE_REGISTER,
+    THROTTLE_SCOPE_RESET_EMAIL,
+    THROTTLE_SCOPE_RESET_IP,
+    THROTTLE_SCOPE_TOKEN_CONFIRM,
+    TRUSTED_DEVICE_TTL,
     ErrorCode,
     ReviewStatus,
 )
-from customers.exceptions import AuthError, CustomersError
+from customers.exceptions import AuthError, CustomersError, DeletionBlockedError, OtpRequiredError
 from customers.models import Customer
 from customers.serializers import (
     ActivityEventAdminSerializer,
     ActivityTrackSerializer,
     AddressSerializer,
     BlockSerializer,
+    ChallengeResendSerializer,
     ChangePasswordSerializer,
+    CodeConfirmSerializer,
     CustomerAdminDetailSerializer,
     CustomerAdminListSerializer,
+    DeleteAccountSerializer,
+    EmailChangeSerializer,
     LoginSerializer,
+    LoginVerifySerializer,
     ModerateSerializer,
+    OtpSettingSerializer,
+    PasswordResetConfirmSerializer,
+    PasswordResetRequestSerializer,
     ProfileSerializer,
     RecentlyViewedSerializer,
     RefreshSerializer,
@@ -55,6 +71,8 @@ from customers.serializers import (
     ReviewOwnSerializer,
     ReviewPublicSerializer,
     ReviewWriteSerializer,
+    TokenSerializer,
+    TrustedDeviceSerializer,
     WishlistItemSerializer,
 )
 
@@ -73,22 +91,121 @@ def _require_staff(request: Request) -> None:
         raise PermissionDenied("Staff access required.")
 
 
+# Codes whose status is not the class default (AuthError 401, RuleError 400).
+_STATUS_BY_CODE: dict[str, int] = {
+    ErrorCode.ACCOUNT_LOCKED: status.HTTP_429_TOO_MANY_REQUESTS,
+    ErrorCode.OTP_RATE_LIMITED: status.HTTP_429_TOO_MANY_REQUESTS,
+    ErrorCode.PASSWORD_WEAK: status.HTTP_400_BAD_REQUEST,
+    ErrorCode.PASSWORD_INCORRECT: status.HTTP_400_BAD_REQUEST,
+    ErrorCode.EMAIL_TAKEN: status.HTTP_409_CONFLICT,
+    ErrorCode.DELETION_BLOCKED: status.HTTP_409_CONFLICT,
+    ErrorCode.CUSTOMER_DELETED: status.HTTP_409_CONFLICT,
+}
+
+
 def _domain_error(exc: CustomersError) -> Response:
-    http = status.HTTP_400_BAD_REQUEST
-    if isinstance(exc, AuthError):
-        http = status.HTTP_401_UNAUTHORIZED
-        if exc.code == ErrorCode.ACCOUNT_LOCKED:
-            http = status.HTTP_429_TOO_MANY_REQUESTS
-        if exc.code in (ErrorCode.PASSWORD_WEAK, ErrorCode.PASSWORD_INCORRECT):
-            http = status.HTTP_400_BAD_REQUEST
-    return error_response(exc.code, exc.message, http_status=http)
+    default = status.HTTP_401_UNAUTHORIZED if isinstance(exc, AuthError) else status.HTTP_400_BAD_REQUEST
+    details: dict[str, Any] | None = None
+    if isinstance(exc, OtpRequiredError):
+        details = {"challenge_id": exc.challenge_id, "expires_at": exc.expires_at}
+    elif isinstance(exc, DeletionBlockedError):
+        details = {"order_numbers": exc.order_numbers}
+    elif exc.code == ErrorCode.PASSWORD_INCORRECT:
+        details = {"current_password": ["Incorrect."]}
+    return error_response(exc.code, exc.message, details=details, http_status=_STATUS_BY_CODE.get(exc.code, default))
 
 
 def _client_meta(request: Request) -> dict[str, Any]:
+    # Proxy-aware (NUM_PROXIES), matching what the throttles count.
     return {
-        "ip_address": request.META.get("REMOTE_ADDR"),
+        "ip_address": client_ip(request),
         "user_agent": request.META.get("HTTP_USER_AGENT", ""),
     }
+
+
+# ---------------------------------------------------------------------------
+# Cookie transport (staging/production) and the Origin check
+# ---------------------------------------------------------------------------
+#
+# Development returns the refresh token and the trusted-device secret in the
+# body. Staging and production (AUTH_REFRESH_COOKIE_ENABLED) keep both in
+# Secure, HttpOnly, SameSite=Lax cookies scoped to /api/v1/customers/, which
+# JavaScript can never read.
+
+
+def _cookies_enabled() -> bool:
+    return bool(settings.AUTH_REFRESH_COOKIE_ENABLED)
+
+
+def _set_cookie(response: Response, name: str, value: str, *, max_age: int | None = None) -> None:
+    response.set_cookie(
+        name,
+        value,
+        max_age=max_age,
+        secure=settings.AUTH_REFRESH_COOKIE_SECURE,
+        httponly=True,
+        samesite=settings.AUTH_REFRESH_COOKIE_SAMESITE,
+        path=settings.CUSTOMER_COOKIE_PATH,
+    )
+
+
+def _emit_refresh(response: Response, raw: str) -> None:
+    if _cookies_enabled():
+        _set_cookie(response, settings.CUSTOMER_REFRESH_COOKIE_NAME, raw)
+    else:
+        response.data["data"]["refresh"] = raw
+
+
+def _emit_trust(response: Response, raw: str | None) -> None:
+    if raw is None:
+        return
+    if _cookies_enabled():
+        _set_cookie(
+            response, settings.CUSTOMER_DEVICE_COOKIE_NAME, raw, max_age=int(TRUSTED_DEVICE_TTL.total_seconds())
+        )
+    else:
+        response.data["data"]["trust_token"] = raw
+
+
+def _clear_refresh(response: Response) -> None:
+    if _cookies_enabled():
+        response.delete_cookie(settings.CUSTOMER_REFRESH_COOKIE_NAME, path=settings.CUSTOMER_COOKIE_PATH)
+
+
+def _refresh_token(request: Request, validated: dict[str, Any]) -> str:
+    if _cookies_enabled():
+        return request.COOKIES.get(settings.CUSTOMER_REFRESH_COOKIE_NAME, "")
+    return validated.get("refresh", "")
+
+
+def _trust_secret(request: Request, validated: dict[str, Any]) -> str:
+    if _cookies_enabled():
+        return request.COOKIES.get(settings.CUSTOMER_DEVICE_COOKIE_NAME, "")
+    return validated.get("trust_token", "")
+
+
+def _origin_refused(request: Request) -> Response | None:
+    """When the refresh travels in a cookie, only an allow-listed Origin may use it.
+
+    SameSite=Lax still lets a sibling subdomain send the cookie, so the Origin
+    header is checked too. Not applied in development, where no cookie is used.
+    """
+    if not _cookies_enabled():
+        return None
+    origin = request.headers.get("Origin", "")
+    if origin and origin in getattr(settings, "CORS_ALLOWED_ORIGINS", []):
+        return None
+    return error_response(
+        ErrorCode.ORIGIN_NOT_ALLOWED,
+        "This request did not come from an allowed site.",
+        http_status=status.HTTP_403_FORBIDDEN,
+    )
+
+
+def _session_response(customer: Customer, access: str, refresh: str, message: str) -> Response:
+    response = success_response({"access": access, "customer": ProfileSerializer(customer).data}, message=message)
+    _emit_refresh(response, refresh)
+    return response
 
 
 # ---------------------------------------------------------------------------
@@ -106,13 +223,13 @@ class RegisterView(APIView):
         serializer = RegisterSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
-            customer = services.register_customer(**serializer.validated_data)
+            services.register_customer(**serializer.validated_data, ip_address=_client_meta(request)["ip_address"])
         except CustomersError as exc:
             return _domain_error(exc)
+        # The same answer whether or not the address already had an account.
         return success_response(
-            ProfileSerializer(customer).data,
-            message="Account created. Please log in.",
-            http_status=status.HTTP_201_CREATED,
+            message="Check your email to finish creating your account.",
+            http_status=status.HTTP_202_ACCEPTED,
         )
 
 
@@ -125,20 +242,56 @@ class LoginView(APIView):
     def post(self, request: Request) -> Response:
         serializer = LoginSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        data = dict(serializer.validated_data)
+        trust = _trust_secret(request, data)
+        data.pop("trust_token", None)
         try:
             customer, _session, access, refresh = services.login_customer(
+                **data, trust_secret=trust, **_client_meta(request)
+            )
+        except CustomersError as exc:
+            return _domain_error(exc)
+        return _session_response(customer, access, refresh, "Logged in.")
+
+
+class LoginVerifyView(APIView):
+    """POST /api/v1/customers/login/verify/ — public. Finish a login with its emailed code."""
+
+    authentication_classes: list = []
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = THROTTLE_SCOPE_CODE
+
+    def post(self, request: Request) -> Response:
+        serializer = LoginVerifySerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            customer, _session, access, refresh, trust = services.verify_login_code(
                 **serializer.validated_data, **_client_meta(request)
             )
         except CustomersError as exc:
             return _domain_error(exc)
-        return success_response(
-            {
-                "access": access,
-                "refresh": refresh,
-                "customer": ProfileSerializer(customer).data,
-            },
-            message="Logged in.",
-        )
+        response = _session_response(customer, access, refresh, "Logged in.")
+        _emit_trust(response, trust)
+        return response
+
+
+class LoginResendView(APIView):
+    """POST /api/v1/customers/login/resend/ — public. Email a fresh code for a live login."""
+
+    authentication_classes: list = []
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = THROTTLE_SCOPE_CODE
+
+    def post(self, request: Request) -> Response:
+        serializer = ChallengeResendSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            services.resend_challenge(**serializer.validated_data)
+        except CustomersError as exc:
+            return _domain_error(exc)
+        return success_response(message="A new code is on its way.", http_status=status.HTTP_202_ACCEPTED)
 
 
 class RefreshView(APIView):
@@ -148,15 +301,25 @@ class RefreshView(APIView):
     throttle_scope = THROTTLE_SCOPE_REFRESH
 
     def post(self, request: Request) -> Response:
+        refused = _origin_refused(request)
+        if refused is not None:
+            return refused
         serializer = RefreshSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        try:
-            _customer, _session, access, refresh = services.refresh_customer_session(
-                raw_refresh=serializer.validated_data["refresh"]
+        raw = _refresh_token(request, serializer.validated_data)
+        if not raw:
+            return error_response(
+                ErrorCode.REFRESH_INVALID, "No refresh credential supplied.", http_status=status.HTTP_401_UNAUTHORIZED
             )
+        try:
+            _customer, _session, access, refresh = services.refresh_customer_session(raw_refresh=raw)
         except CustomersError as exc:
-            return _domain_error(exc)
-        return success_response({"access": access, "refresh": refresh})
+            response = _domain_error(exc)
+            _clear_refresh(response)
+            return response
+        response = success_response({"access": access})
+        _emit_refresh(response, refresh)
+        return response
 
 
 class LogoutView(APIView):
@@ -165,10 +328,15 @@ class LogoutView(APIView):
 
     def post(self, request: Request) -> Response:
         _require_customer(request)
+        refused = _origin_refused(request)
+        if refused is not None:
+            return refused
         session = selectors.get_session_by_id(str(request.auth.get("csid", "")))
         if session is not None:
             services.logout_customer(session=session)
-        return success_response(message="Logged out.")
+        response = success_response(message="Logged out.")
+        _clear_refresh(response)
+        return response
 
 
 # ---------------------------------------------------------------------------
@@ -188,7 +356,9 @@ class MeView(APIView):
         customer = _require_customer(request)
         serializer = ProfileSerializer(customer, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
-        services.update_profile(customer=customer, **serializer.validated_data)
+        services.update_profile(
+            customer=customer, ip_address=_client_meta(request)["ip_address"], **serializer.validated_data
+        )
         return success_response(ProfileSerializer(customer).data)
 
 
@@ -204,7 +374,264 @@ class PasswordChangeView(APIView):
             services.change_password(customer=customer, **serializer.validated_data)
         except CustomersError as exc:
             return _domain_error(exc)
-        return success_response(message="Password changed. Please log in again.")
+        response = success_response(message="Password changed. Please log in again.")
+        _clear_refresh(response)
+        return response
+
+
+# ---------------------------------------------------------------------------
+# Email links, recovery and account security (ROADMAP.md §17, Phase 3)
+# ---------------------------------------------------------------------------
+#
+# The link pages are public: the customer may be signed out or on another
+# device. The token travels in the POST body, taken by the storefront from the
+# URL fragment, so opening a link consumes nothing.
+
+
+class VerifyEmailView(APIView):
+    """POST /api/v1/customers/verify-email/ — public. Confirm an address from its link."""
+
+    authentication_classes: list = []
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = THROTTLE_SCOPE_TOKEN_CONFIRM
+
+    def post(self, request: Request) -> Response:
+        serializer = TokenSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            services.confirm_email_verification(raw_token=serializer.validated_data["token"])
+        except CustomersError as exc:
+            return _domain_error(exc)
+        return success_response(message="Email address confirmed.")
+
+
+class VerifyEmailResendView(APIView):
+    """POST /api/v1/customers/me/verify-email/resend/ — send another verification link."""
+
+    authentication_classes = [CustomerJWTAuthentication]
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = THROTTLE_SCOPE_EMAIL_RESEND
+
+    def post(self, request: Request) -> Response:
+        customer = _require_customer(request)
+        try:
+            address = services.resend_verification(customer)
+        except CustomersError as exc:
+            return _domain_error(exc)
+        return success_response(
+            {"email": address}, message="A verification link is on its way.", http_status=status.HTTP_202_ACCEPTED
+        )
+
+
+class _ResetEmailThrottle(SimpleRateThrottle):
+    """Per submitted email, applied before any lookup and counted whether or not an account has it."""
+
+    scope = THROTTLE_SCOPE_RESET_EMAIL
+
+    def get_cache_key(self, request: Request, view: Any) -> str | None:
+        email = str(request.data.get("email", "")).strip().lower()
+        if not email:
+            return None
+        return self.cache_format % {"scope": self.scope, "ident": email}
+
+
+class PasswordResetView(APIView):
+    """POST /api/v1/customers/password/reset/ — public. Always 202, whatever the email."""
+
+    authentication_classes: list = []
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle, _ResetEmailThrottle]
+    throttle_scope = THROTTLE_SCOPE_RESET_IP
+
+    def post(self, request: Request) -> Response:
+        serializer = PasswordResetRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        services.request_password_reset(
+            email=serializer.validated_data["email"], ip_address=_client_meta(request)["ip_address"]
+        )
+        return success_response(
+            message="If an account uses that email, a reset link is on its way.",
+            http_status=status.HTTP_202_ACCEPTED,
+        )
+
+
+class PasswordResetConfirmView(APIView):
+    """POST /api/v1/customers/password/reset/confirm/ — public. Set a new password from the link."""
+
+    authentication_classes: list = []
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = THROTTLE_SCOPE_TOKEN_CONFIRM
+
+    def post(self, request: Request) -> Response:
+        serializer = PasswordResetConfirmSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            services.confirm_password_reset(
+                raw_token=serializer.validated_data["token"],
+                new_password=serializer.validated_data["new_password"],
+            )
+        except CustomersError as exc:
+            return _domain_error(exc)
+        response = success_response(message="Password changed. Sign in with the new password.")
+        _clear_refresh(response)
+        return response
+
+
+class EmailRevertView(APIView):
+    """POST /api/v1/customers/email/revert/ — public. "This wasn't me" from the previous address."""
+
+    authentication_classes: list = []
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = THROTTLE_SCOPE_TOKEN_CONFIRM
+
+    def post(self, request: Request) -> Response:
+        serializer = TokenSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            services.revert_email_change(raw_token=serializer.validated_data["token"])
+        except CustomersError as exc:
+            return _domain_error(exc)
+        return success_response(
+            message="Your previous email address is back and every device was signed out. "
+            "Use 'Forgot password' to choose a new password."
+        )
+
+
+class EmailChangeView(APIView):
+    """POST /api/v1/customers/me/email/ — ask to move the account to a new address."""
+
+    authentication_classes = [CustomerJWTAuthentication]
+    permission_classes = [AllowAny]
+
+    def post(self, request: Request) -> Response:
+        customer = _require_customer(request)
+        serializer = EmailChangeSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            customer = services.request_email_change(customer=customer, **serializer.validated_data)
+        except CustomersError as exc:
+            return _domain_error(exc)
+        return success_response(
+            ProfileSerializer(customer).data,
+            message="Check the new address for a confirmation link.",
+            http_status=status.HTTP_202_ACCEPTED,
+        )
+
+
+class TrustedDeviceListView(APIView):
+    """GET /api/v1/customers/me/devices/ — devices that skip the login code."""
+
+    authentication_classes = [CustomerJWTAuthentication]
+    permission_classes = [AllowAny]
+
+    def get(self, request: Request) -> Response:
+        customer = _require_customer(request)
+        return success_response(TrustedDeviceSerializer(selectors.get_trusted_devices(customer), many=True).data)
+
+
+class TrustedDeviceDetailView(APIView):
+    """DELETE /api/v1/customers/me/devices/<id>/ — stop trusting a device."""
+
+    authentication_classes = [CustomerJWTAuthentication]
+    permission_classes = [AllowAny]
+
+    def delete(self, request: Request, pk: str) -> Response:
+        customer = _require_customer(request)
+        device = selectors.get_trusted_device(customer, pk)
+        if device is None:
+            raise NotFound
+        services.forget_trusted_device(device=device)
+        return success_response(message="The device will be asked for a code next time.")
+
+
+class OtpSettingView(APIView):
+    """POST /api/v1/customers/me/security/otp/ — start changing "always ask for a code"."""
+
+    authentication_classes = [CustomerJWTAuthentication]
+    permission_classes = [AllowAny]
+
+    def post(self, request: Request) -> Response:
+        customer = _require_customer(request)
+        serializer = OtpSettingSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            challenge = services.request_otp_setting(customer=customer, enabled=serializer.validated_data["enabled"])
+        except CustomersError as exc:
+            return _domain_error(exc)
+        if challenge is None:
+            return success_response(ProfileSerializer(customer).data, message="Nothing to change.")
+        return success_response(
+            {"challenge_id": str(challenge.id), "expires_at": challenge.expires_at},
+            message="A code is on its way to your email.",
+            http_status=status.HTTP_202_ACCEPTED,
+        )
+
+
+class OtpSettingConfirmView(APIView):
+    """POST /api/v1/customers/me/security/otp/confirm/ — apply it with the emailed code."""
+
+    authentication_classes = [CustomerJWTAuthentication]
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = THROTTLE_SCOPE_CODE
+
+    def post(self, request: Request) -> Response:
+        customer = _require_customer(request)
+        serializer = CodeConfirmSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            customer = services.confirm_otp_setting(customer=customer, **serializer.validated_data)
+        except CustomersError as exc:
+            return _domain_error(exc)
+        return success_response(ProfileSerializer(customer).data, message="Setting changed.")
+
+
+class DeleteAccountView(APIView):
+    """POST /api/v1/customers/me/delete/ — start deleting the account (password, then a code)."""
+
+    authentication_classes = [CustomerJWTAuthentication]
+    permission_classes = [AllowAny]
+
+    def post(self, request: Request) -> Response:
+        customer = _require_customer(request)
+        serializer = DeleteAccountSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            challenge = services.request_account_deletion(
+                customer=customer, password=serializer.validated_data["password"]
+            )
+        except CustomersError as exc:
+            return _domain_error(exc)
+        return success_response(
+            {"challenge_id": str(challenge.id), "expires_at": challenge.expires_at},
+            message="A code is on its way to your email.",
+            http_status=status.HTTP_202_ACCEPTED,
+        )
+
+
+class DeleteAccountConfirmView(APIView):
+    """POST /api/v1/customers/me/delete/confirm/ — delete (anonymize) the account with the code."""
+
+    authentication_classes = [CustomerJWTAuthentication]
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = THROTTLE_SCOPE_CODE
+
+    def post(self, request: Request) -> Response:
+        customer = _require_customer(request)
+        serializer = CodeConfirmSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            services.confirm_account_deletion(customer=customer, **serializer.validated_data)
+        except CustomersError as exc:
+            return _domain_error(exc)
+        response = success_response(message="Your account was deleted.")
+        _clear_refresh(response)
+        return response
 
 
 class AddressView(APIView):
@@ -485,6 +912,19 @@ class CustomerActivityAdminView(APIView):
         paginator = StandardPagination()
         page = paginator.paginate_queryset(rows, request)
         return paginator.get_paginated_response(ActivityEventAdminSerializer(page, many=True).data)
+
+
+class CustomerWishlistAdminView(APIView):
+    """GET /api/v1/customers/admin/<id>/wishlist/ — one customer's wishlist (staff)."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request: Request, pk: str) -> Response:
+        _require_staff(request)
+        customer = selectors.get_customer_by_id(pk)
+        if customer is None:
+            raise NotFound
+        return success_response(WishlistItemSerializer(selectors.get_wishlist(customer), many=True).data)
 
 
 class ReviewModerationQueueView(APIView):

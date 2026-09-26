@@ -15,7 +15,7 @@ from inventory.serializers import ProductCardSerializer
 from rest_framework import serializers
 
 from customers.constants import ActivityEventType
-from customers.models import ActivityEvent, Address, Customer, Review, WishlistItem
+from customers.models import ActivityEvent, Address, Customer, Review, TrustedDevice, WishlistItem
 
 
 def _normalize(value: str | None) -> str | None:
@@ -41,6 +41,11 @@ class RegisterSerializer(NormalizedTextMixin, serializers.ModelSerializer):
     normalized_fields = ("name", "phone")
 
     password = serializers.CharField(write_only=True, max_length=128)
+    # Declared, not generated from the model: the model field is unique, and the
+    # generated uniqueness check would answer "already exists" with a 400 — the
+    # very enumeration non-revealing registration exists to prevent. The service
+    # handles a taken address without saying so.
+    email = serializers.EmailField(max_length=254)
 
     class Meta:
         model = Customer
@@ -65,13 +70,73 @@ class LoginSerializer(serializers.Serializer):
     password = serializers.CharField(max_length=128)
     device_id = serializers.CharField(max_length=100)
     device_name = serializers.CharField(max_length=150, required=False, allow_blank=True, default="")
+    # Development only: the trusted-device secret, which staging and production
+    # carry in an HttpOnly cookie instead.
+    trust_token = serializers.CharField(max_length=128, required=False, allow_blank=True, default="")
 
     def validate_email(self, value: str) -> str:
         return value.strip().lower()
 
 
 class RefreshSerializer(serializers.Serializer):
-    refresh = serializers.CharField(max_length=256)
+    # Development only; staging and production read the refresh cookie.
+    refresh = serializers.CharField(max_length=256, required=False, allow_blank=True, default="")
+
+
+class LoginVerifySerializer(serializers.Serializer):
+    challenge_id = serializers.UUIDField()
+    code = serializers.CharField(max_length=10)
+    device_id = serializers.CharField(max_length=100)
+    trust_device = serializers.BooleanField(required=False, default=False)
+
+
+class ChallengeResendSerializer(serializers.Serializer):
+    challenge_id = serializers.UUIDField()
+    device_id = serializers.CharField(max_length=100)
+
+
+class CodeConfirmSerializer(serializers.Serializer):
+    challenge_id = serializers.UUIDField()
+    code = serializers.CharField(max_length=10)
+
+
+class TokenSerializer(serializers.Serializer):
+    # From the link's URL fragment (#token=...).
+    token = serializers.CharField(max_length=128)
+
+
+class PasswordResetRequestSerializer(serializers.Serializer):
+    email = serializers.EmailField()
+
+    def validate_email(self, value: str) -> str:
+        return value.strip().lower()
+
+
+class PasswordResetConfirmSerializer(TokenSerializer):
+    new_password = serializers.CharField(max_length=128)
+
+
+class EmailChangeSerializer(serializers.Serializer):
+    new_email = serializers.EmailField()
+    current_password = serializers.CharField(max_length=128)
+
+    def validate_new_email(self, value: str) -> str:
+        return value.strip().lower()
+
+
+class OtpSettingSerializer(serializers.Serializer):
+    enabled = serializers.BooleanField()
+
+
+class DeleteAccountSerializer(serializers.Serializer):
+    password = serializers.CharField(max_length=128)
+
+
+class TrustedDeviceSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = TrustedDevice
+        fields = ["id", "device_id", "device_name", "last_seen_at", "trusted_until", "created_at"]
+        read_only_fields = fields
 
 
 class ChangePasswordSerializer(serializers.Serializer):
@@ -87,11 +152,16 @@ class ChangePasswordSerializer(serializers.Serializer):
 class ProfileSerializer(NormalizedTextMixin, serializers.ModelSerializer):
     normalized_fields = ("name", "phone")
 
+    email_verified = serializers.BooleanField(source="is_email_verified", read_only=True)
+
     class Meta:
         model = Customer
         fields = [
             "id",
             "email",
+            "email_verified",
+            "pending_email",
+            "always_require_otp",
             "name",
             "phone",
             "gender",
@@ -101,7 +171,7 @@ class ProfileSerializer(NormalizedTextMixin, serializers.ModelSerializer):
             "preferred_channel",
             "created_at",
         ]
-        read_only_fields = ["id", "email", "created_at"]
+        read_only_fields = ["id", "email", "pending_email", "always_require_otp", "created_at"]
 
 
 class AddressSerializer(NormalizedTextMixin, serializers.ModelSerializer):
@@ -259,9 +329,21 @@ class ActivityEventAdminSerializer(serializers.ModelSerializer):
 
 
 class CustomerAdminListSerializer(serializers.ModelSerializer):
+    email_verified = serializers.BooleanField(source="is_email_verified", read_only=True)
+
     class Meta:
         model = Customer
-        fields = ["id", "email", "name", "phone", "is_active", "last_login_at", "created_at"]
+        fields = [
+            "id",
+            "email",
+            "email_verified",
+            "name",
+            "phone",
+            "is_active",
+            "deleted_at",
+            "last_login_at",
+            "created_at",
+        ]
         read_only_fields = fields
 
 

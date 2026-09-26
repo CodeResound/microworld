@@ -1,7 +1,7 @@
 # Data Contract — Customers
 
 **Owner app:** `customers`
-**Version:** 1.1.0
+**Version:** 2.0.0
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** Owns the shopper: the public-portal identity (`Customer`, `CustomerSession` — deliberately separate from the staff `authenticate.User`), the address book (`Address`), wishlist (`WishlistItem`), product reviews with moderation (`Review`), and the append-only behaviour/preference log (`ActivityEvent`). It does NOT own products (`inventory`), orders (`orders`, future — orders will reference `Customer` and snapshot `Address` rows into its own tables), or staff identity (`authenticate`).
@@ -13,6 +13,7 @@
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial contract for the customers rebuild (concepts/customers.txt) |
+| 2.0.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §17 Phase 3, migration `0003_customer_email_security`: Customer `email_verified_at`, `pending_email`, `always_require_otp`, `otp_failures`, `otp_failures_since`, `deleted_at` (and anonymizing deletion, §1 Soft Delete); CustomerSession `auth_time` and revocation reasons `email_change_reverted`, `account_deleted`; new `CustomerToken` (§7), `EmailChallenge` (§8), `TrustedDevice` (§9); `consent_changed` metadata carries `ip_address` and `wording_version`; ActivityEvent gains a second sanctioned delete path (account deletion) |
 | 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | `Review.edited_at` (migration `0002_review_edited_at`, partially backfilled) |
 
 ---
@@ -22,7 +23,7 @@
 Deviations from the legacy `customers` models (`LEGACY_ANALYSIS.md` §6), all deliberate:
 
 - Customer identity is its own model with its own session table and token surface — never a variant of the staff user. Self-signup vs provisioned accounts are different lifecycles; a staff token can never act as a customer nor vice versa (enforced by disjoint JWT claims).
-- The legacy OAuth subject (`sub`), OTP fields, and `profile_pic` (required!) are dropped from V1 — social login and OTP flows return only when an email/SMS channel exists (concept open question); an avatar is not required to shop.
+- The legacy OAuth subject (`sub`), OTP fields, and `profile_pic` (required!) are dropped — social login is out of scope and an avatar is not required to shop. Emailed codes returned on 2026-09-26 in a new design (`EmailChallenge`, §8): the code is created at send time and stored only as an HMAC.
 - Replies/likes/dislikes on reviews are out of V1; `Review` gains a moderation lifecycle instead (the legacy `Comment` had a bare status bool and no moderation path).
 - The legacy broken `on_delete=models.ForeignKey` bug class is structurally impossible here (reviewed FKs; `LEGACY_ANALYSIS.md` §2.3).
 - Addresses become a real address book with default flags; orders will snapshot them (legacy copied free-text strings).
@@ -53,25 +54,32 @@ Deviations from the legacy `customers` models (`LEGACY_ANALYSIS.md` §6), all de
 | failed_login_count | PositiveSmallIntegerField, default 0 | No | No | Auto | Lockout counter; reset on success |
 | lockout_until | DateTimeField | No | Yes | Auto | Account soft-lock horizon after repeated failures |
 | password_changed_at | DateTimeField | No | Yes | Auto | Sessions created before this are invalid |
-| last_login_at | DateTimeField | No | Yes | Auto | |
+| last_login_at | DateTimeField | No | Yes | Auto | Set only when a session is issued (after the code, on an untrusted device) |
+| email_verified_at | DateTimeField | No | Yes | Auto | When `email` was proven (link, code or reset); null = unverified; checkout requires it |
+| pending_email | EmailField(254), blank | No | No | No | Requested new address until its link is opened; not unique |
+| always_require_otp | BooleanField, default False | No | No | No | Ask for a code at every login, even on trusted devices; changed only with a code |
+| otp_failures | PositiveSmallIntegerField, default 0 | No | No | Auto | Wrong codes in the current 1-hour window; 10 set `lockout_until` |
+| otp_failures_since | DateTimeField | No | Yes | Auto | Start of that window |
+| deleted_at | DateTimeField | No | Yes | Auto | Set when the customer deleted the account (row anonymized) |
 | created_at / updated_at | DateTimeField | — | No | Yes | |
 
 **Validation Rules:**
 - Email lowercased + unique; password through Django's validators (min length 12 etc.) with Argon2 hashing; name normalized.
-- Lockout: 5 consecutive failures → `lockout_until = now + 15 min`; counter resets on success. (Same numbers as the staff surface; enforced in `services.login_customer`.)
+- Lockout: 5 consecutive failures → `lockout_until = now + 15 min`; counter resets only when a session is issued. (Same numbers as the staff surface; enforced in `services.login_customer`.) Ten wrong emailed codes in an hour set the same lockout (`services._record_code_failure`, under `select_for_update`).
+- `email_verified_at`, `pending_email`, `always_require_otp`, `deleted_at` and the lock fields change only through services (read-only in the Django admin).
 
 **Indexes:** `email` (unique), trigram GIN on `name` (§39.6 — admin customer search).
 
-**Soft Delete:** `is_active=False` (block) is the only deactivation; customers are never hard-deleted (orders/reviews reference them). Blocked customers cannot log in and their sessions are revoked.
+**Soft Delete:** Two deactivations. `is_active=False` alone is a staff block (sessions revoked). **Account deletion** (the customer's own, `services.confirm_account_deletion`) anonymizes the row instead of removing it — orders reference it (PROTECT): `email` → `deleted-<hex>@invalid`, `name` → `Former customer`, phone, birth date and consents cleared, password unusable, `is_active=False`, `deleted_at` set; addresses, wishlist items, activity events, tokens, challenges and trusted devices are deleted. The only hard delete is `purge_expired_tokens`, which removes accounts never verified, never signed in to, older than 7 days and without orders (squatted addresses).
 
 **Example:**
 ```json
 { "id": "…", "email": "sita@example.com", "name": "Sita Sharma", "phone": "98XXXXXXXX", "gender": "female", "newsletter_opt_in": true, "marketing_opt_in": false, "preferred_channel": "email", "is_active": true }
 ```
 
-**Security Notes:** `password`, `failed_login_count`, `lockout_until` never serialized; admin reads exclude the hash structurally (explicit fields).
+**Security Notes:** `password`, `failed_login_count`, `lockout_until`, `otp_failures` never serialized; admin reads exclude the hash structurally (explicit fields). Serialized derived field: `email_verified` (Profile, admin rows).
 
-**Cross-App Dependencies:** Inbound: `orders.Order.customer` (PROTECT — a customer with orders can never be hard-deleted) and `orders.Cart.customer` (OneToOne, CASCADE); the orders app also writes `order_placed` `ActivityEvent` rows through `services.log_activity` (see `orders/docs/DATA_CONTRACT.md`).
+**Cross-App Dependencies:** Inbound: `orders.Order.customer` (PROTECT — a customer with orders can never be hard-deleted, so deletion anonymizes) and `orders.Cart.customer` (OneToOne, CASCADE); the orders app also writes `order_placed` `ActivityEvent` rows through `services.log_activity`, reads `email_verified_at` at checkout, and registers a deletion guard (`services.register_deletion_guard`) (see `orders/docs/DATA_CONTRACT.md`). Outbound: `notifications` (service call — security mail, `account_type="customer"`, account id as a string; no model coupling).
 
 ---
 
@@ -92,10 +100,13 @@ Deviations from the legacy `customers` models (`LEGACY_ANALYSIS.md` §6), all de
 | expires_at | DateTimeField | Yes | No | Auto | Absolute lifetime (reuses `AUTH_SESSION_ABSOLUTE_LIFETIME`) |
 | idle_expires_at | DateTimeField | Yes | No | Auto | Idle lifetime (reuses `AUTH_SESSION_IDLE_LIFETIME`); pushed forward on refresh |
 | last_used_at | DateTimeField | Yes | No | Auto | |
+| auth_time | DateTimeField | No | Yes | Auto | When the login behind the session happened; copied through rotation; a session whose `auth_time` (or `created_at` on older rows) precedes `password_changed_at` is refused |
 | ip_address | GenericIPAddressField | No | Yes | Auto | |
 | user_agent | CharField(255), blank | No | No | Auto | |
 | revoked_at / revoked_reason | DateTimeField / CharField(30) | No | Yes/blank | Auto | |
 | created_at / updated_at | DateTimeField | — | No | Yes | |
+
+**`revoked_reason` choices:** `logout`, `password_change`, `replaced_same_device`, `rotated`, `rotated_reuse`, `device_limit`, `blocked`, `email_change_reverted`, `account_deleted`
 
 **Validation Rules:**
 - One active session per `(customer, device_id)` (partial unique); at most `CUSTOMER_MAX_ACTIVE_DEVICES` (default 5) active devices — the oldest is revoked, not refused (shoppers, unlike staff, should never be locked out of a new phone).
@@ -222,14 +233,14 @@ Deviations from the legacy `customers` models (`LEGACY_ANALYSIS.md` §6), all de
 | event_type | CharField(20), choices | Yes | No | No | **Choices above.** |
 | product | FK → inventory.Product, SET_NULL | No | Yes | No | For product-scoped events |
 | search_query | CharField(200), blank | No | No | No | For `product_searched` |
-| metadata | JSONField, default dict | No | No | No | e.g. consent `{field, from, to}` |
+| metadata | JSONField, default dict | No | No | No | e.g. consent `{field: {from, to}, ip_address, wording_version}` |
 | created_at / updated_at | DateTimeField | — | No | Yes | `created_at` is the event time |
 
-**Validation Rules:** append-only — no update/delete endpoint; rows older than 12 months are pruned by `python manage.py prune_activity_events` (the documented retention policy).
+**Validation Rules:** append-only — no update/delete endpoint; rows older than 12 months are pruned by `python manage.py prune_activity_events` (the documented retention policy), and a customer's own account deletion deletes their rows. `consent_changed` rows record the request IP and `wording_version` (`CONSENT_WORDING_VERSION`).
 
 **Indexes:** `(customer, created_at)`, `(event_type)`, `(customer, event_type, created_at)` — the recently-viewed path.
 
-**Soft Delete:** N/A — append-only with time-based pruning (the one sanctioned delete path, via the management command only).
+**Soft Delete:** N/A — append-only; the two sanctioned delete paths are time-based pruning (management command) and the customer's account deletion.
 
 **Example:**
 ```json
@@ -237,3 +248,99 @@ Deviations from the legacy `customers` models (`LEGACY_ANALYSIS.md` §6), all de
 ```
 
 **Cross-App Dependencies:** `inventory.Product` (FK, SET_NULL — history survives catalogue deletion of drafts).
+
+---
+
+## 7. CustomerToken
+
+**Purpose:** A one-time emailed link — verify an email, reset the password, or revert an email change. Minted by the notifications worker at send time (`email_handlers.py`); only its hash is stored.
+**Table:** `customers_customertoken`
+**`purpose` choices:** `verify_email`, `password_reset`, `email_revert`
+
+| Field | Type | Required | Nullable | Generated | Description |
+|-------|------|----------|----------|-----------|-------------|
+| id | UUID | — | No | Yes | Primary key |
+| customer | FK → Customer, CASCADE | Yes | No | No | `related_name="tokens"` |
+| purpose | CharField(20), choices | Yes | No | No | **Choices above.** |
+| token_hash | CharField(64), unique | Yes | No | Auto | SHA-256 of the 32-byte URL-safe token |
+| target_email | EmailField(254) | Yes | No | No | verify: the address proven; reset: the current `email`; revert: the address to restore |
+| credential_epoch | DateTimeField | No | Yes | Auto | `password_changed_at` at mint time (verify, reset); null for revert |
+| expires_at | DateTimeField | Yes | No | Auto | +24 h (verify), +30 min (reset), +7 days (revert) |
+| used_at | DateTimeField | No | Yes | No | Set on consumption |
+| created_at / updated_at | DateTimeField | — | No | Yes | |
+
+**Validation Rules:**
+- Live only while unused, unexpired, the account not deleted; verify and reset also need the account active, `credential_epoch == password_changed_at`, and `target_email` equal to `pending_email`/unverified `email` (verify) or `email` (reset).
+- Consumed by `UPDATE … WHERE used_at IS NULL`, read under `select_for_update(of=("self",))`.
+- A new verify or reset token deletes the unused one of the same purpose. Credential events delete every verify and reset token; revert tokens survive them and are deleted only by a revert or deletion.
+
+**Indexes:** `token_hash` (unique); `idx_ctoken_customer_purpose` (`customer`, `purpose`) — the replace-on-mint and wipe deletes.
+
+**Soft Delete:** N/A — deleted when superseded, wiped, or expired (`purge_expired_tokens`).
+
+**Example:**
+```json
+{ "purpose": "password_reset", "target_email": "sita@example.com", "expires_at": "2026-09-26T11:30:00Z", "used_at": null }
+```
+
+---
+
+## 8. EmailChallenge
+
+**Purpose:** An emailed 6-digit code confirming one action: a login from an untrusted device, changing the always-ask setting, or deleting the account. The `id` is the `challenge_id` the client returns with the code.
+**Table:** `customers_emailchallenge`
+**`purpose` choices:** `login`, `otp_setting`, `delete_account`
+
+| Field | Type | Required | Nullable | Generated | Description |
+|-------|------|----------|----------|-----------|-------------|
+| id | UUID | — | No | Yes | The public `challenge_id` |
+| customer | FK → Customer, CASCADE | Yes | No | No | `related_name="challenges"` |
+| purpose | CharField(20), choices | Yes | No | No | **Choices above.** |
+| device_id / device_name | CharField(100) / CharField(150), blank | No | No | No | The device a login challenge is bound to |
+| payload | JSONField, default dict | No | No | No | The confirmed action's parameters, e.g. `{"enabled": true}`; never a secret |
+| code_hmac | CharField(64), blank | No | No | Auto | HMAC-SHA256 (`salted_hmac`, key derived from `SECRET_KEY`) of `"<id>:<code>"`; blank until sent; replaced by a resend |
+| sent_to | EmailField(254), blank | No | No | Auto | Where the current code went (a correct login code verifies it) |
+| attempts | PositiveSmallIntegerField, default 0 | No | No | Auto | Wrong tries; 5 kill the challenge |
+| expires_at | DateTimeField | Yes | No | Auto | Creation + 10 minutes |
+| consumed_at | DateTimeField | No | Yes | Auto | Set by the correct code |
+| created_at / updated_at | DateTimeField | — | No | Yes | |
+
+**Validation Rules:** at most 5 created per customer per rolling hour (`CUSTOMERS_OTP_RATE_LIMITED`); the code is compared in constant time under a row lock; a wrong code increments `attempts` (F-expression) and the customer's `otp_failures`.
+
+**Indexes:** `idx_challenge_customer_time` (`customer`, `created_at`) — the per-hour cap count.
+
+**Soft Delete:** N/A — unconsumed challenges are deleted by credential events; expired ones by `purge_expired_tokens` a day after expiry.
+
+**Example:**
+```json
+{ "id": "5d0c9e7a-2b41-4f5e-9a3c-8e1f6d2b7c40", "purpose": "login", "device_id": "web-chrome", "attempts": 0, "expires_at": "2026-09-26T10:10:00Z" }
+```
+
+---
+
+## 9. TrustedDevice
+
+**Purpose:** A device that may skip the login code for 90 days. Trust requires the secret from the device's cookie (`microworld_customer_device`); `device_id` alone is only a client-chosen label.
+**Table:** `customers_trusteddevice`
+
+| Field | Type | Required | Nullable | Generated | Description |
+|-------|------|----------|----------|-----------|-------------|
+| id | UUID | — | No | Yes | Primary key (used to forget the device) |
+| customer | FK → Customer, CASCADE | Yes | No | No | `related_name="trusted_devices"` |
+| device_id | CharField(100) | Yes | No | No | Client label |
+| device_name | CharField(150), blank | No | No | No | |
+| secret_hash | CharField(64), unique | Yes | No | Auto | SHA-256 of the 32-byte secret; never serialized or shown in the admin |
+| last_seen_at | DateTimeField | Yes | No | Auto | Bumped on each trusted login |
+| trusted_until | DateTimeField | Yes | No | Auto | Trusting time + 90 days |
+| created_at / updated_at | DateTimeField | — | No | Yes | |
+
+**Validation Rules:** unique `(customer, device_id)` (`uniq_trusted_device_per_customer`) — re-trusting replaces the secret. Ignored when `always_require_otp` is on. Deleted by credential events (password change or reset, verified email change, block, revert, deletion).
+
+**Indexes:** `secret_hash` (unique); the `(customer, device_id)` unique constraint.
+
+**Soft Delete:** N/A — forgotten devices are deleted; expired ones by `purge_expired_tokens`.
+
+**Example:**
+```json
+{ "id": "…", "device_id": "web-chrome", "device_name": "Chrome on Mac", "last_seen_at": "2026-09-26T09:00:00Z", "trusted_until": "2026-12-25T09:00:00Z" }
+```

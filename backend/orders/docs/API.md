@@ -1,7 +1,7 @@
 # API Documentation — Orders
 
 **Owner app:** `orders`
-**Version:** 1.3.1
+**Version:** 1.4.0
 **Status:** Active
 **Created:** 2026-08-18
 **Base prefix:** `/api/v1/orders/`
@@ -17,6 +17,7 @@
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial API docs for the orders rebuild — 15 endpoints: cart, checkout with stock/price guards, my-orders tracking with cancel/return, staff fulfilment queue with the status machine, delivery fee, staff placement, and payment facts |
 | 1.1.0 | 2026-08-18 | AI (Claude Opus 5) | Checkout: the cart is now row-locked for the whole placement, so a duplicate submission returns `ORDERS_CART_EMPTY` instead of placing a second order; new scoped `orders_checkout` throttle (20/minute) makes 429 reachable on this endpoint |
+| 1.4.0 | 2026-09-26 | AI (Claude Opus 5.5) | §2.1 checkout refuses an unverified email (`ORDERS_CHECKOUT_EMAIL_UNVERIFIED`, 403); `selectors.open_order_numbers_for_customer` backs the customers deletion guard (ROADMAP.md §17 Phase 3) |
 | 1.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | §5 Sales reports: seven staff read endpoints under `admin/reports/` (trading, top sellers, summary, product sales, product stats, brand sales, customer stats), with the owner's revenue rule |
 | 1.3.1 | 2026-09-26 | AI (Claude Opus 5.5) | Order-number year is taken in Nepal time; the report and queue date windows are index-backed (`idx_order_created`) |
 | 1.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | Admin order console (admin-portal requests):
@@ -48,7 +49,8 @@
 ```
 
 **AI debugging notes (app-wide):**
-- All business logic lives in `services.py`; views only translate. Domain errors (`OrdersError` subclasses — `CartError`, `CheckoutError`, `TransitionError` in `orders/exceptions.py`) map onto the envelope in `views._domain_error`: `ORDERS_CHECKOUT_STOCK_INSUFFICIENT` and `ORDERS_CHECKOUT_PRICE_CHANGED` → HTTP **409**, every other `ORDERS_*` code → **400**. Serializer failures surface as the generic `VALIDATION_ERROR` (400) with per-field messages in `error.details`.
+- All business logic lives in `services.py`; views only translate. Domain errors (`OrdersError` subclasses — `CartError`, `CheckoutError`, `TransitionError` in `orders/exceptions.py`) map onto the envelope in `views._domain_error`: `ORDERS_CHECKOUT_STOCK_INSUFFICIENT` and `ORDERS_CHECKOUT_PRICE_CHANGED` → HTTP **409**, `ORDERS_CHECKOUT_EMAIL_UNVERIFIED` → **403**, every other `ORDERS_*` code → **400**.
+- **Account deletion guard.** `apps.OrdersConfig.ready` registers `selectors.open_order_numbers_for_customer` with `customers.services.register_deletion_guard`. It lists the customer's orders that block deletion: any non-terminal status; `delivered` with a non-zero `balance_due`; `cancelled`/`returned` still holding a non-zero net `amount_paid` (a refund due). One query (the `_with_amount_paid` annotation). Serializer failures surface as the generic `VALIDATION_ERROR` (400) with per-field messages in `error.details`.
 - Missing records surface as the core generic `NOT_FOUND` (404). On the customer surface this includes records that exist but belong to a **different** customer — `selectors.get_own_order` and `selectors.get_cart_item` filter on the authenticated customer first, so "not mine" and "does not exist" are deliberately indistinguishable.
 - Placement (checkout §2.1 and staff placement §4.2) runs as **one transaction**: order-number allocation, snapshots, stock consumption, order + items + opening log row, activity event. Any failure — including a single out-of-stock line — rolls back the whole placement; no partial orders exist.
 - Stock never moves through this app's own code: placement calls `inventory.services.consume_stock_for_sale` per line and the `cancelled`/`returned` transitions call `restore_stock` — one inventory `StockMovement` ledger row per line, with the **order number** as `order_reference`. To trace an order in the stock ledger, search inventory movements by the order number.
@@ -140,7 +142,7 @@ Placement and delivery times are user-facing, so they carry Bikram Sambat twins:
 **Request:** `{ "address": "<address uuid>", "customer_note": "Ring the bell", "expected_total": "250000.00" }` — `address` (an id from the customer's own address book, `customers.address.list`) required; `customer_note` (≤ 500, normalized) and `expected_total` optional.
 **Response:** 201, `data` = the full customer OrderDetail (§3.2 shape) at `status: "pending"`, message `"Order MW-2026-000042 placed."`.
 **Validation rules:** the cart must be non-empty; the address must belong to the caller; every line's variant must still be active on a published product.
-**Error codes:** `ORDERS_CART_EMPTY` (400); `ORDERS_CHECKOUT_ADDRESS_INVALID` (400 — address not in the caller's book, or not a valid choice); `ORDERS_CART_ITEM_UNAVAILABLE` (400 — a line's variant left the catalogue; `details.sku` names it); `ORDERS_CHECKOUT_STOCK_INSUFFICIENT` (**409** — oversell; `details.sku` names the losing line); `ORDERS_CHECKOUT_PRICE_CHANGED` (**409** — see below; `details.current_total` carries the live total); `VALIDATION_ERROR` (400); global auth failures.
+**Error codes:** `ORDERS_CHECKOUT_EMAIL_UNVERIFIED` (**403** — `customer.email_verified_at` is null; checked before the cart is locked); `ORDERS_CART_EMPTY` (400); `ORDERS_CHECKOUT_ADDRESS_INVALID` (400 — address not in the caller's book, or not a valid choice); `ORDERS_CART_ITEM_UNAVAILABLE` (400 — a line's variant left the catalogue; `details.sku` names it); `ORDERS_CHECKOUT_STOCK_INSUFFICIENT` (**409** — oversell; `details.sku` names the losing line); `ORDERS_CHECKOUT_PRICE_CHANGED` (**409** — see below; `details.current_total` carries the live total); `VALIDATION_ERROR` (400); global auth failures.
 **Business rules:**
 - **The `expected_total` price-drift guard:** the client sends the cart total it last showed the shopper. If any live price drifted so the totals no longer match (compared at 2 decimal places), placement is refused with 409 `ORDERS_CHECKOUT_PRICE_CHANGED` and the current total in `details.current_total` — the client re-renders the cart and the shopper re-confirms. Omitting `expected_total` skips the guard.
 - One transaction: allocate the order number (row-locked counter) → snapshot prices and the chosen address into the order (`shipping_address` JSON; `billing_address` stays null = same as shipping) → consume stock per line via `inventory.services.consume_stock_for_sale` with the order number as ledger reference (lines processed in stable variant-id order to prevent deadlock between concurrent placements; **any** insufficient line aborts everything, 409) → create order items + the opening timeline row (`"" → pending`, actor customer) → log the `order_placed` activity event → **clear the cart**.
@@ -359,7 +361,7 @@ All seven are staff-only (`_require_staff`), read-only, unpaginated, and use the
 
 ## Error code reference
 
-All `ORDERS_*` codes are defined in `orders/constants.py` (`ErrorCode`). Domain errors map to HTTP status in `views._domain_error`: `ORDERS_CHECKOUT_STOCK_INSUFFICIENT` and `ORDERS_CHECKOUT_PRICE_CHANGED` → **409 Conflict** (the request was well-formed; the world changed underneath it), everything else → 400. Generic codes come from `core/constants.py` via serializer validation and the global exception handler.
+All `ORDERS_*` codes are defined in `orders/constants.py` (`ErrorCode`). Domain errors map to HTTP status in `views._domain_error`: `ORDERS_CHECKOUT_STOCK_INSUFFICIENT` and `ORDERS_CHECKOUT_PRICE_CHANGED` → **409 Conflict** (the request was well-formed; the world changed underneath it), `ORDERS_CHECKOUT_EMAIL_UNVERIFIED` → **403**, everything else → 400. Generic codes come from `core/constants.py` via serializer validation and the global exception handler.
 
 | Code | HTTP | Notes |
 |---|---|---|
@@ -368,6 +370,7 @@ All `ORDERS_*` codes are defined in `orders/constants.py` (`ErrorCode`). Domain 
 | `ORDERS_CART_EMPTY` | 400 | Checkout with an empty cart |
 | `ORDERS_CHECKOUT_ADDRESS_INVALID` | 400 | Address id not in the caller's own address book |
 | `ORDERS_CHECKOUT_STOCK_INSUFFICIENT` | 409 | A line lost the stock race — whole placement rolled back; `details.sku` names the line |
+| `ORDERS_CHECKOUT_EMAIL_UNVERIFIED` | 403 | The customer's email is not verified; checked before the cart |
 | `ORDERS_CHECKOUT_PRICE_CHANGED` | 409 | Live total ≠ `expected_total` — `details.current_total` carries the live total for re-confirmation |
 | `ORDERS_ORDER_TRANSITION_INVALID` | 400 | The requested edge is not in the status-machine whitelist from the current status |
 | `ORDERS_ORDER_TRANSITION_FORBIDDEN` | 400 | A customer attempted a staff-only edge (e.g. cancelling a `processing` order) |

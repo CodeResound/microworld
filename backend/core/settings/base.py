@@ -298,6 +298,14 @@ REST_FRAMEWORK = {
         "customer_login_ip": "20/minute",
         "customer_refresh": "60/minute",
         "customer_activity": "120/minute",
+        # Customer email security (ROADMAP.md §17, Phase 3): reset requests per IP
+        # and per submitted email (before any lookup); emailed-link confirmation
+        # and code entry per IP; a customer asking for another verification link.
+        "customer_password_reset_ip": "20/hour",
+        "customer_password_reset_email": "5/hour",
+        "customer_token_confirm": "20/minute",
+        "customer_code": "20/minute",
+        "customer_email_resend": "5/hour",
         # orders app: checkout consumes stock, so it gets its own per-customer
         # ceiling rather than falling back to the global user 1000/hour.
         "orders_checkout": "20/minute",
@@ -394,6 +402,12 @@ AUTH_REFRESH_COOKIE_SECURE = True
 AUTH_REFRESH_COOKIE_HTTPONLY = True
 AUTH_REFRESH_COOKIE_SAMESITE = "Lax"
 AUTH_REFRESH_COOKIE_PATH = "/api/v1/auth/"
+# The customer portal uses the same transport rules under its own names and
+# path: the refresh token, and the secret that lets a trusted device skip the
+# login code (ROADMAP.md §17, Phase 3).
+CUSTOMER_REFRESH_COOKIE_NAME = "microworld_customer_refresh"
+CUSTOMER_DEVICE_COOKIE_NAME = "microworld_customer_device"
+CUSTOMER_COOKIE_PATH = "/api/v1/customers/"
 
 LOGGING = {
     "version": 1,

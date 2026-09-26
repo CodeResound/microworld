@@ -1,7 +1,7 @@
 # Integration — Orders
 
 **Owner app:** `orders`
-**Version:** 1.3.1
+**Version:** 1.4.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -16,6 +16,7 @@
 | 1.1.0 | 2026-08-18 | AI (Claude Opus 5) | Checkout §7: duplicate submissions can no longer create two orders (cart row lock) — the loser returns `ORDERS_CART_EMPTY`, which clients must treat as "probably succeeded"; checkout rate limited at 20/minute |
 | 1.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | Seven staff sales reports under `admin/reports/` (admin-portal requests 2.1–2.6 and 4.5): trading, top sellers, summary, product sales, product stats, brand sales, customer stats. Revenue is the owner's rule: line totals of orders not cancelled or returned, by NPT placement day. §2 records the new selector reads from inventory and customers |
 | 1.3.1 | 2026-09-26 | AI (Claude Opus 5.5) | Order numbers take their year in Nepal time; the §9 gap describing the UTC behavior is retired |
+| 1.4.0 | 2026-09-26 | AI (Claude Opus 5.5) | Checkout refuses a customer whose email is not verified: `ORDERS_CHECKOUT_EMAIL_UNVERIFIED` (403). The module now also tells the customers module which of a customer's orders keep them from deleting their account (ROADMAP.md §17 Phase 3) |
 | 1.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | Admin order console (admin-portal requests 2.7, 4.1–4.3, 4.6, 4.8, 4.10–4.12), all additive:
 - `GET admin/by-number/<order_number>/`
 - `PATCH admin/<id>/staff-note/`
@@ -41,7 +42,7 @@
 | Depends on | Kind | Why | What breaks without it |
 |------------|------|-----|------------------------|
 | `core` | framework | Response envelope, pagination (the two paginated lists), global exception handler, project default throttles, Unicode normalization of user-entered text, BS calendar rendering for the `_bs` date twins | Responses lose the `{ success, message, data, meta }` shape; pagination meta and the 401/403/404/429 codes disappear; BS date twins cannot be derived |
-| `customers` | framework + service call + FK + selector reuse | `CustomerJWTAuthentication` authenticates the whole customer surface and supplies the customer identity; `Order.customer` (PROTECT; null only for a walk-in sale with no customer record) and `Cart.customer` (OneToOne, CASCADE) anchor every cart and order to a customer; checkout resolves the shipping address through the customers module's ownership-scoped address selector (the address book is the checkout picker); every placement logs an `order_placed` activity event into the customer's timeline through the customers activity service; the trading report counts store-wide `product_viewed` events through the customers selector `count_activity_events`, and the customer stats report resolves its customer through `get_customer_by_id` | No customer can authenticate, so the cart/checkout/tracking surface is unreachable; orders have no owner; checkout has no address source; placements vanish from the customer's behavioural timeline |
+| `customers` | framework + service call + FK + selector reuse | `CustomerJWTAuthentication` authenticates the whole customer surface and supplies the customer identity; `Order.customer` (PROTECT; null only for a walk-in sale with no customer record) and `Cart.customer` (OneToOne, CASCADE) anchor every cart and order to a customer; checkout resolves the shipping address through the customers module's ownership-scoped address selector (the address book is the checkout picker); every placement logs an `order_placed` activity event into the customer's timeline through the customers activity service; the trading report counts store-wide `product_viewed` events through the customers selector `count_activity_events`, the customer stats report resolves its customer through `get_customer_by_id`, checkout reads the customer's email verification, and at start-up this module registers a deletion guard with the customers service `register_deletion_guard` naming a customer's open orders | No customer can authenticate, so the cart/checkout/tracking surface is unreachable; orders have no owner; checkout has no address source; placements vanish from the customer's behavioural timeline |
 | `inventory` | service call + FK + selector reuse | Stock moves **only** through the inventory module's `consume_stock_for_sale` / `restore_stock` services. The orders module never writes stock itself: one inventory ledger row per order line, referenced by the order number. Inventory selectors are read too: `get_variant_by_id` (staff placement), `get_product_by_id` (product stats report) and `list_low_stock_variants` (the trading report's stock at risk). `OrderItem.variant` (PROTECT — order history outlives the catalogue) and `CartItem.variant` (CASCADE — cart rows are disposable) reference inventory variants; cart rows serialize live inventory price/availability | Placement cannot reserve stock and cancellations/returns cannot restore it (placement fails outright — the calls are synchronous inside the transaction); carts and order lines have nothing to reference |
 | `authenticate` | framework + FK | Supplies the staff request user for the fulfilment gate (`is_authenticated` + `is_staff`); FK targets `Order.placed_by` and `PaymentRecord.recorded_by` (SET_NULL) attribute staff placements and payment facts | Every `admin/…` endpoint returns 401/403 for everyone; staff placements and payment facts lose their author attribution |
 | `audit` | service call | Staff-side mutations — placement for a customer, every transition, fee changes, payment facts — emit one central audit event through the audit module's `record_event` service | Those staff mutations fail (the emit is synchronous inside the write path); fulfilment actions lose their accountability trail |
@@ -272,7 +273,7 @@ Entering `cancelled` or `returned` restores every line's stock (inventory module
 **Send (create/update):**
 - `address` (UUID from the caller's address book); `customer_note` (optional, ≤ 500); `expected_total` (optional — the total the client last displayed)
 **Returns:** 201 OrderDetail at `status: "pending"` — the confirmation screen renders straight from it (`order_number` is the headline).
-**Requires state:** a valid customer access token; a non-empty cart whose every line is still orderable; the address belongs to the caller `(customers module)`; every line's live stock covers its quantity `(inventory module)`.
+**Requires state:** a valid customer access token; the customer's **email is verified** `(customers module)`; a non-empty cart whose every line is still orderable; the address belongs to the caller `(customers module)`; every line's live stock covers its quantity `(inventory module)`.
 **Side effects:** one transaction — an order number is allocated (`MW-<year>-<seq>`), prices and the chosen address are snapshotted into the order, **stock is consumed line-by-line in the inventory ledger** (reference = the order number) `(inventory module)`, the opening timeline row is written, an `order_placed` activity event lands in the customer's timeline `(customers module)`, and **the cart is emptied**. On any failure nothing at all happens — no partial orders, no partial stock.
 **Notes:**
 - Send `expected_total` (the cart's displayed total) so a price change between render and click surfaces as a 409 with `details.current_total` instead of a silently different bill.
@@ -280,6 +281,7 @@ Entering `cancelled` or `returned` restores every line's stock (inventory module
 - Rate limited at **20/minute** per customer; exceeding it returns `RATE_LIMIT_EXCEEDED` (429) with `Retry-After`.
 - `channel` is always `online` here; `billing_address` is not collected (null = same as shipping).
 **Errors:**
+- `ORDERS_CHECKOUT_EMAIL_UNVERIFIED` (403) — checked first, before the cart; send the shopper to verify their email (a verification link, a login code or a password reset verifies it — customers module), then retry.
 - `ORDERS_CART_EMPTY` (400) — nothing to place; return to the cart. Also returned to the loser of a duplicate submission — see Notes.
 - `ORDERS_CHECKOUT_ADDRESS_INVALID` (400) — the address id is not in the caller's book; re-open the picker.
 - `ORDERS_CART_ITEM_UNAVAILABLE` (400) — a line left the catalogue (`details.sku`); flag it in the cart.

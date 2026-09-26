@@ -71,6 +71,26 @@ def _protocol_headers(exc: Exception) -> dict[str, str]:
     return headers
 
 
+def _auth_failure_details(exc: Exception) -> dict:
+    """Name why a token was refused (``session_revoked``, ``session_stale``, ...).
+
+    Additive: the code stays ``AUTHENTICATION_FAILED``. A client can tell "you
+    were signed out elsewhere" from "your account was blocked" without parsing
+    the message. Only the specific reasons the authenticators raise are shown.
+    """
+    if not isinstance(exc, AuthenticationFailed):
+        return {}
+    detail = getattr(exc, "detail", None)
+    if isinstance(detail, dict):  # simplejwt carries {"detail": <message>, "code": <reason>}
+        reason = str(detail.get("code", ""))
+    else:
+        codes = exc.get_codes()
+        reason = codes if isinstance(codes, str) else ""
+    if reason and reason != AuthenticationFailed.default_code:
+        return {"reason": reason}
+    return {}
+
+
 def global_exception_handler(exc: Exception, context: dict) -> Response:
     response = drf_exception_handler(exc, context)
 
@@ -94,11 +114,13 @@ def global_exception_handler(exc: Exception, context: dict) -> Response:
     for exc_class, (code, http_status) in _EXCEPTION_MAP.items():
         if isinstance(exc, exc_class):
             detail = exc.detail if hasattr(exc, "detail") else str(exc)
+            if isinstance(detail, dict) and "detail" in detail:
+                detail = detail["detail"]  # simplejwt's shape; show the sentence, not the dict
             message = detail if isinstance(detail, str) else str(detail)
             return _error_response(
                 code=code,
                 message=message,
-                details={},
+                details=_auth_failure_details(exc),
                 http_status=http_status,
                 headers=_protocol_headers(exc),
             )

@@ -20,3 +20,23 @@ class AuthError(CustomersError):
 
 class RuleError(CustomersError):
     """A business rule refused the action (400-shaped)."""
+
+
+class OtpRequiredError(AuthError):
+    """The password was right; an emailed code must now confirm the login (401)."""
+
+    def __init__(self, challenge_id: str, expires_at: str) -> None:
+        super().__init__("A sign-in code was sent to your email.", code="CUSTOMERS_OTP_REQUIRED")
+        self.challenge_id = challenge_id
+        self.expires_at = expires_at
+
+
+class DeletionBlockedError(RuleError):
+    """The account cannot be deleted while orders are open or money is owed (409)."""
+
+    def __init__(self, order_numbers: list[str]) -> None:
+        super().__init__(
+            "The account cannot be deleted while an order is open or money is owed either way.",
+            code="CUSTOMERS_DELETION_BLOCKED",
+        )
+        self.order_numbers = order_numbers

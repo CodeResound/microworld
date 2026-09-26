@@ -67,6 +67,25 @@ def _with_amount_paid(queryset: QuerySet[Order]) -> QuerySet[Order]:
     ).annotate(balance_due=F("grand_total") - F("amount_paid"))
 
 
+_SETTLED_STATUSES = (OrderStatus.DELIVERED, OrderStatus.CANCELLED, OrderStatus.RETURNED)
+
+
+def open_order_numbers_for_customer(customer: Customer) -> list[str]:
+    """Order numbers that keep a customer from deleting their account.
+
+    An order still moving through the status machine; a delivered order with
+    money still owed either way; or a cancelled or returned order that still
+    holds a payment not yet refunded.
+    """
+    rows = _with_amount_paid(Order.objects.filter(customer=customer).order_by())
+    blocking = rows.filter(
+        ~Q(status__in=_SETTLED_STATUSES)
+        | (Q(status=OrderStatus.DELIVERED) & ~Q(balance_due=Decimal("0.00")))
+        | (Q(status__in=(OrderStatus.CANCELLED, OrderStatus.RETURNED)) & ~Q(amount_paid=Decimal("0.00")))
+    )
+    return list(blocking.values_list("order_number", flat=True))
+
+
 def get_own_orders(customer: Customer) -> QuerySet[Order]:
     """ "My orders", newest first (idx_order_customer_time)."""
     return Order.objects.filter(customer=customer).prefetch_related("items").order_by("-created_at")

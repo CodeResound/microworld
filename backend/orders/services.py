@@ -238,6 +238,12 @@ def checkout(
     emptied cart and is refused with ``CART_EMPTY`` instead. See
     ``docs/DEBUG_HISTORY.md`` (2026-08-18).
     """
+    if customer.email_verified_at is None:
+        # Order and payment mail must reach the customer, and an address nobody
+        # has proven might not be theirs (concepts/orders.txt, revision 2026-09-26).
+        raise CheckoutError(
+            "Confirm your email address before placing an order.", code=ErrorCode.CHECKOUT_EMAIL_UNVERIFIED
+        )
     cart = get_or_create_cart(customer)
     cart = Cart.objects.select_for_update().get(pk=cart.pk)
     items = list(cart.items.select_related("variant", "variant__product"))

@@ -16,7 +16,7 @@ from inventory.tests.factories import token_for as staff_token
 from rest_framework import status
 from rest_framework.test import APITestCase
 
-from orders.constants import ErrorCode, OrderStatus, PaymentStatus
+from orders.constants import ErrorCode, LogActorType, OrderStatus, PaymentStatus
 from orders.models import Order
 from orders.services import record_payment, transition_order
 
@@ -378,3 +378,47 @@ class OwnershipAndAdminTests(OrdersBase):
         )
         actions = set(AuditEvent.objects.values_list("action", flat=True))
         self.assertIn("order_transitioned", actions)
+
+
+class EmailGateAndDeletionGuardTests(OrdersBase):
+    """ROADMAP.md §17, Phase 3: checkout needs a verified email; open orders block deletion."""
+
+    def test_unverified_customer_cannot_check_out(self) -> None:
+        from customers.models import Customer
+
+        Customer.objects.filter(pk=self.customer.pk).update(email_verified_at=None)
+        self._fill_cart()
+        response = self._checkout()
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(response.data["error"]["code"], ErrorCode.CHECKOUT_EMAIL_UNVERIFIED)
+        self.assertFalse(Order.objects.exists())
+
+    def test_what_counts_as_an_open_obligation(self) -> None:
+        from customers.services import open_obligations
+
+        from orders.selectors import open_order_numbers_for_customer
+
+        self._fill_cart(quantity=1)
+        order = Order.objects.get(pk=self._checkout().data["data"]["id"])
+        self.assertEqual(open_order_numbers_for_customer(self.customer), [order.order_number])  # pending
+        self.assertEqual(open_obligations(self.customer), [order.order_number])  # the registered guard
+        for step in ("confirmed", "processing", "shipped", "delivered"):
+            order = transition_order(
+                order=order, to_status=step, actor_type=LogActorType.STAFF, actor_label="t", actor=self.staff
+            )
+        self.assertEqual(open_order_numbers_for_customer(self.customer), [order.order_number])  # unpaid
+        record_payment(actor=self.staff, order=order, amount=order.grand_total, method="cash")
+        self.assertEqual(open_order_numbers_for_customer(self.customer), [])  # delivered and settled
+
+    def test_a_cancelled_order_blocks_only_while_money_is_held(self) -> None:
+        from orders.selectors import open_order_numbers_for_customer
+
+        self._fill_cart(quantity=1)
+        order = Order.objects.get(pk=self._checkout().data["data"]["id"])
+        record_payment(actor=self.staff, order=order, amount=Decimal("1000.00"), method="cash")
+        order = transition_order(
+            order=order, to_status="cancelled", actor_type=LogActorType.STAFF, actor_label="t", actor=self.staff
+        )
+        self.assertEqual(open_order_numbers_for_customer(self.customer), [order.order_number])  # refund due
+        record_payment(actor=self.staff, order=order, amount=Decimal("-1000.00"), method="cash")
+        self.assertEqual(open_order_numbers_for_customer(self.customer), [])

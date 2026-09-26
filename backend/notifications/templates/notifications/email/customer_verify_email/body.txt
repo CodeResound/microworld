@@ -1,0 +1,5 @@
+{% extends "notifications/email/layout.txt" %}{% block content %}Confirm this email address for your {{ store_name }} account by opening this link within 24 hours:
+
+{{ link }}
+
+If you did not create an account or ask for this, ignore this email.{% endblock %}

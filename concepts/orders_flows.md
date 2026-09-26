@@ -45,8 +45,9 @@ Authored and updated by the backend author in the same commit as any endpoint ch
    - **Side effects:** none.
 5. **Store / Checkout** — place the order →
    `POST /api/v1/orders/checkout/` (`orders.order.checkout`) with `{ address, customer_note?, expected_total: <total from step 2> }`
-   - **Requires state:** non-empty cart, every line still orderable, the address belongs to the caller.
+   - **Requires state:** the customer's email is verified **(cross-app: customers)**; non-empty cart, every line still orderable, the address belongs to the caller.
    - **Side effects:** one transaction — order number allocated, prices + address snapshotted, **stock consumed line-by-line in inventory's ledger (reference = order number)** **(cross-app: inventory)**, opening timeline row written, an `order_placed` activity event appended to the customer's timeline **(cross-app: customers)**, and the cart emptied. Show the confirmation screen from the response (`order_number` is the headline).
+   - *Failure — `ORDERS_CHECKOUT_EMAIL_UNVERIFIED` (403):* show "confirm your email to place an order" with a resend button → `POST /api/v1/customers/me/verify-email/resend/` (`customers.customer.resend_verification`) **(cross-app: customers)**; keep the cart; retry after the link is opened.
    - *Failure — `ORDERS_CHECKOUT_STOCK_INSUFFICIENT` (409):* flag the `details.sku` line in the cart, let the shopper adjust, retry — nothing was placed.
    - *Failure — `ORDERS_CHECKOUT_PRICE_CHANGED` (409):* show the old vs new total (`details.current_total`), re-confirm, retry with the new `expected_total`.
    - *Failure — `ORDERS_CART_EMPTY`:* placed in another tab — refresh to Store / My orders.
@@ -254,7 +255,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 | `orders.cart_item.create` | `POST /api/v1/orders/cart/items/` | Build a cart and place the order | Sets quantity on duplicates |
 | `orders.cart_item.update` | `PATCH /api/v1/orders/cart/items/<id>/` | Build a cart and place the order | Quantity 1–20 |
 | `orders.cart_item.delete` | `DELETE /api/v1/orders/cart/items/<id>/` | Build a cart and place the order | |
-| `orders.order.checkout` | `POST /api/v1/orders/checkout/` | Build a cart and place the order | Consumes inventory stock; clears the cart |
+| `orders.order.checkout` | `POST /api/v1/orders/checkout/` | Build a cart and place the order | Needs a verified email (403); consumes inventory stock; clears the cart |
 | `orders.order.list_own` | `GET /api/v1/orders/mine/` | Track my order | Paginated; BS date twins |
 | `orders.order.read_own` | `GET /api/v1/orders/mine/<id>/` | Track my order | Timeline + net payments only |
 | `orders.order.cancel` | `POST /api/v1/orders/mine/<id>/cancel/` | Cancel an order | `pending`/`confirmed` only; restores stock |

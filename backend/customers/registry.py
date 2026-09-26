@@ -495,3 +495,286 @@ POLICY_ENDPOINTS: list[dict[str, Any]] = [
         requires="customers.review.moderation_queue",
     ),
 ]
+
+
+# --- Email security (ROADMAP.md §17, Phase 3) --------------------------------
+_P3_REASON = (
+    "Email and recovery track Phase 3 (ROADMAP.md §17; concepts/customers.txt, revision "
+    "2026-09-26): non-revealing registration, email verification before checkout, login codes on "
+    "untrusted devices, password reset, confirmed email change, and account deletion. "
+    "Owner-approved (§28 items 4 and 9)."
+)
+
+
+def _p3(**fields: Any) -> dict[str, Any]:
+    entry = _entry(**fields)
+    entry["change_summary"] = f"Initial registration of {fields['display_name'].lower()}."
+    entry["change_reason"] = _P3_REASON
+    return entry
+
+
+POLICY_ENDPOINTS += [
+    _p3(
+        model_key="session",
+        model_display_name="Customer Session",
+        endpoint_key="login-verify",
+        action="verify_code",
+        operation_type="custom",
+        display_name="Confirm Login Code",
+        description="PUBLIC. Finish a login with its emailed 6-digit code; optionally trust the device for 90 days.",
+        http_method="POST",
+        route_pattern="/api/v1/customers/login/verify/",
+        view="LoginVerifyView",
+        risk_level="high",
+        category=_ACCOUNT,
+        requires="customers.session.login",
+    ),
+    _p3(
+        model_key="session",
+        model_display_name="Customer Session",
+        endpoint_key="login-resend",
+        action="resend_code",
+        operation_type="custom",
+        display_name="Resend Login Code",
+        description="PUBLIC. Email a fresh code for a live login challenge; the attempt count is kept.",
+        http_method="POST",
+        route_pattern="/api/v1/customers/login/resend/",
+        view="LoginResendView",
+        risk_level="low",
+        category=_ACCOUNT,
+        requires="customers.session.login",
+    ),
+    _p3(
+        model_key="customer",
+        model_display_name="Customer",
+        endpoint_key="verify-email",
+        action="verify_email",
+        operation_type="custom",
+        display_name="Verify Email",
+        description="PUBLIC. Confirm an address from its emailed link; a pending address becomes current.",
+        http_method="POST",
+        route_pattern="/api/v1/customers/verify-email/",
+        view="VerifyEmailView",
+        risk_level="medium",
+        category=_ACCOUNT,
+        is_dependency_root=True,
+    ),
+    _p3(
+        model_key="customer",
+        model_display_name="Customer",
+        endpoint_key="verify-email-resend",
+        action="resend_verification",
+        operation_type="custom",
+        display_name="Resend Verification Email",
+        description="Send another verification link to the pending or unverified address.",
+        http_method="POST",
+        route_pattern="/api/v1/customers/me/verify-email/resend/",
+        view="VerifyEmailResendView",
+        risk_level="low",
+        category=_ACCOUNT,
+        requires="customers.customer.me",
+    ),
+    _p3(
+        model_key="customer",
+        model_display_name="Customer",
+        endpoint_key="password-reset",
+        action="reset_password_request",
+        operation_type="custom",
+        display_name="Request Password Reset",
+        description="PUBLIC. Always 202; an active account with that email is sent a 30-minute link.",
+        http_method="POST",
+        route_pattern="/api/v1/customers/password/reset/",
+        view="PasswordResetView",
+        risk_level="medium",
+        category=_ACCOUNT,
+        is_dependency_root=True,
+    ),
+    _p3(
+        model_key="customer",
+        model_display_name="Customer",
+        endpoint_key="password-reset-confirm",
+        action="reset_password_confirm",
+        operation_type="custom",
+        display_name="Confirm Password Reset",
+        description="PUBLIC. Set a new password from the link; signs out every device and verifies the email.",
+        http_method="POST",
+        route_pattern="/api/v1/customers/password/reset/confirm/",
+        view="PasswordResetConfirmView",
+        risk_level="high",
+        category=_ACCOUNT,
+        requires="customers.customer.reset_password_request",
+    ),
+    _p3(
+        model_key="customer",
+        model_display_name="Customer",
+        endpoint_key="email-revert",
+        action="revert_email",
+        operation_type="custom",
+        display_name="Revert Email Change",
+        description=(
+            "PUBLIC. 'This wasn't me' from the previous address: restores it, signs out every device "
+            "and voids the password so the owner resets it."
+        ),
+        http_method="POST",
+        route_pattern="/api/v1/customers/email/revert/",
+        view="EmailRevertView",
+        risk_level="high",
+        category=_ACCOUNT,
+        is_dependency_root=True,
+    ),
+    _p3(
+        model_key="customer",
+        model_display_name="Customer",
+        endpoint_key="email-change",
+        action="change_email",
+        operation_type="custom",
+        display_name="Change My Email",
+        description="Propose a new address (current password required); it applies once verified.",
+        http_method="POST",
+        route_pattern="/api/v1/customers/me/email/",
+        view="EmailChangeView",
+        risk_level="high",
+        category=_ACCOUNT,
+        requires="customers.customer.me",
+    ),
+    _p3(
+        model_key="trusted_device",
+        model_display_name="Trusted Device",
+        endpoint_key="device-list",
+        action="list",
+        operation_type="list",
+        display_name="My Trusted Devices",
+        description="Devices that may skip the login code, with when they were last seen.",
+        http_method="GET",
+        route_pattern="/api/v1/customers/me/devices/",
+        view="TrustedDeviceListView",
+        risk_level="low",
+        category=_ACCOUNT,
+        requires="customers.session.login",
+    ),
+    _p3(
+        model_key="trusted_device",
+        model_display_name="Trusted Device",
+        endpoint_key="device-forget",
+        action="delete",
+        operation_type="delete",
+        display_name="Forget Trusted Device",
+        description="Stop trusting one device; its next login asks for a code.",
+        http_method="DELETE",
+        route_pattern="/api/v1/customers/me/devices/<pk>/",
+        view="TrustedDeviceDetailView",
+        risk_level="low",
+        category=_ACCOUNT,
+        requires="customers.trusted_device.list",
+    ),
+    _p3(
+        model_key="customer",
+        model_display_name="Customer",
+        endpoint_key="otp-setting",
+        action="request_otp_setting",
+        operation_type="custom",
+        display_name="Change Sign-in Code Setting",
+        description="Start switching 'always ask for a code'; emails a code to confirm.",
+        http_method="POST",
+        route_pattern="/api/v1/customers/me/security/otp/",
+        view="OtpSettingView",
+        risk_level="medium",
+        category=_ACCOUNT,
+        requires="customers.customer.me",
+    ),
+    _p3(
+        model_key="customer",
+        model_display_name="Customer",
+        endpoint_key="otp-setting-confirm",
+        action="confirm_otp_setting",
+        operation_type="custom",
+        display_name="Confirm Sign-in Code Setting",
+        description="Apply the setting change with its emailed code.",
+        http_method="POST",
+        route_pattern="/api/v1/customers/me/security/otp/confirm/",
+        view="OtpSettingConfirmView",
+        risk_level="medium",
+        category=_ACCOUNT,
+        requires="customers.customer.request_otp_setting",
+    ),
+    _p3(
+        model_key="customer",
+        model_display_name="Customer",
+        endpoint_key="delete-account",
+        action="request_deletion",
+        operation_type="custom",
+        display_name="Delete My Account",
+        description="Start deleting the account (password); refused while an order is open or money is owed.",
+        http_method="POST",
+        route_pattern="/api/v1/customers/me/delete/",
+        view="DeleteAccountView",
+        risk_level="critical",
+        category=_ACCOUNT,
+        requires="customers.customer.me",
+    ),
+    _p3(
+        model_key="customer",
+        model_display_name="Customer",
+        endpoint_key="delete-account-confirm",
+        action="confirm_deletion",
+        operation_type="custom",
+        display_name="Confirm Account Deletion",
+        description="Anonymize the account with its emailed code; orders and reviews stay, anonymized.",
+        http_method="POST",
+        route_pattern="/api/v1/customers/me/delete/confirm/",
+        view="DeleteAccountConfirmView",
+        risk_level="critical",
+        category=_ACCOUNT,
+        requires="customers.customer.request_deletion",
+    ),
+    _p3(
+        model_key="wishlist_item",
+        model_display_name="Wishlist Item",
+        endpoint_key="admin-wishlist",
+        action="list_admin",
+        operation_type="list",
+        display_name="Customer Wishlist (staff)",
+        description="One customer's wishlist, for staff.",
+        http_method="GET",
+        route_pattern="/api/v1/customers/admin/<pk>/wishlist/",
+        view="CustomerWishlistAdminView",
+        risk_level="low",
+        category=_OVERSIGHT,
+        requires="customers.customer.read",
+    ),
+]
+
+# Existing endpoints whose behavior or response changed in Phase 3.
+_P3_REVISIONS: dict[str, str] = {
+    "customers.customer.register": (
+        "Contract change: always 202 with empty data, whether or not the address has an account "
+        "(was 201 with the profile, or 400 CUSTOMERS_EMAIL_TAKEN). A new account is sent a "
+        "verification link; an existing one a 'you already have an account' email."
+    ),
+    "customers.session.login": (
+        "An untrusted device, or an account set to always ask, is sent a code and answered "
+        "401 CUSTOMERS_OTP_REQUIRED with details.challenge_id. In staging/production the refresh "
+        "token is a cookie, not in the body; trust_token (development) accepted."
+    ),
+    "customers.session.refresh": (
+        "Staging/production read the refresh cookie and require an allowed Origin "
+        "(CUSTOMERS_ORIGIN_NOT_ALLOWED, 403); a session older than a password change is refused."
+    ),
+    "customers.session.logout": "Clears the refresh cookie; checks Origin in staging/production.",
+    "customers.customer.me": "Adds email_verified, pending_email and always_require_otp. Additive.",
+    "customers.customer.update_me": "Consent changes record the IP and consent wording version.",
+    "customers.customer.change_password": "Also forgets trusted devices, kills links and codes, and emails a notice.",
+    "customers.activity_event.recently_viewed": "Only products still published are listed.",
+    "customers.review.list_public": "Reviews of a product that is no longer published are not shown.",
+    "customers.customer.list": "Rows gain email_verified and deleted_at. Additive.",
+    "customers.customer.read": "Adds email_verified and deleted_at. Additive.",
+    "customers.customer.block": "Refuses a deleted account (CUSTOMERS_CUSTOMER_DELETED); kills links and devices.",
+    "customers.customer.restore": "Refuses a deleted account (CUSTOMERS_CUSTOMER_DELETED).",
+}
+for _entry_dict in POLICY_ENDPOINTS:
+    if _entry_dict["permission_key"] in _P3_REVISIONS:
+        _entry_dict.update(
+            version="1.1.0",
+            change_summary=_P3_REVISIONS[_entry_dict["permission_key"]],
+            change_reason=_P3_REASON,
+        )

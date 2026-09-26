@@ -10,3 +10,17 @@
 **Contract impact:** None. No request or response shape changes; the endpoint simply enforces the limit it already documented.
 **Tests added/updated:** `customers/tests/test_transaction_safety.py::ConcurrentLockoutCounterTests` — PostgreSQL-only. Four threads synchronized on a `threading.Barrier` inside the password check, so every thread provably holds its own stale copy before any writes; asserts the counter reaches 4. A second test asserts the lockout still engages at the limit. Verified to fail against the pre-fix code.
 **Notes for future AI:** A residual race remains and is benign: two threads can both observe the count crossing the threshold and both write the same `lockout_until`. That is idempotent, so it is left alone rather than serialized with a row lock the login path does not otherwise need. Separately — `mock.patch` inside worker threads races on the restore and leaks into the next test; patch from the main thread around the thread lifecycle.
+
+---
+
+## 2026-09-26 — A refresh racing a password change could mint a session that outlived it
+
+**Endpoint/module:** `customers.services.refresh_customer_session`, `customers.authentication.CustomerJWTAuthentication`
+**Problem:** Found while building email recovery (ROADMAP.md §17), the same race fixed on the staff surface in Phase 2. A password change revokes every session it can see and stamps `password_changed_at`; a refresh already holding its row lock could commit a new session just after, which the revoke pass never saw and whose `created_at` was later than `password_changed_at`, so the "session predates the password change" check passed.
+**Root cause:** Session age was judged by `created_at`, which rotation resets.
+**Changed files:** `models.py` (`CustomerSession.auth_time`), migration `0003_customer_email_security`, `services.py` (`issue_customer_session`, `refresh_customer_session`, `session_predates_password_change`), `authentication.py`
+**Fix summary:** `auth_time` is set at login and copied through rotation; the authenticator and refresh compare it (or `created_at` on older rows) with `password_changed_at`.
+**Contract impact:** None to shapes; a refresh after a password change answers `CUSTOMERS_REFRESH_INVALID`.
+**Tests added/updated:** `test_email_security.SessionAgeTests`; `PasswordResetTests.test_old_access_token_and_refresh_die`.
+**Notes for future AI:** Keep the customer and staff session designs in step; this bug existed in both because the customer surface mirrored the staff one.
+

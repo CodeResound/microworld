@@ -1,0 +1,3 @@
+{% extends "notifications/email/layout.html" %}{% block content %}<p>Confirm this email address for your {{ store_name }} account by opening this link within 24 hours:</p>
+<p><a href="{{ link }}" style="display:inline-block;padding:10px 16px;background:#1a1a1a;color:#ffffff;text-decoration:none;border-radius:6px;">Confirm email</a></p>
+<p>If you did not create an account or ask for this, ignore this email.</p>{% endblock %}

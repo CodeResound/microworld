@@ -1,7 +1,7 @@
 # Integration — Customers
 
 **Owner app:** `customers`
-**Version:** 1.1.0
+**Version:** 2.0.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -14,6 +14,7 @@
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial integration contract — 28 endpoints: public account/session surface, customer self-service (profile, consents, addresses, wishlist, reviews, activity), public product reviews, staff admin oversight and review moderation |
 | 1.0.1 | 2026-08-18 | AI (Claude Fable 5) | §19.5 consumer-review fixes: session lifetimes and the 5-device ceiling stated; lockout semantics (per-account, no `Retry-After`) stated; password validator set listed; `meta.rating.count` declared authoritative for the aggregate; refresh single-flight guidance; three residuals added to §9 |
 | 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | Moderation queue: `?customer=` and `?status=all`; ReviewModeration gains `edited_at` (admin-portal requests 4.7, 4.9). Additive |
+| 2.0.0 | 2026-09-26 | AI (Claude Opus 5.5) | **Contract changes** (ROADMAP.md §17 Phase 3): `register` always answers 202 with empty `data` (was 201 Profile / 400 `CUSTOMERS_EMAIL_TAKEN`); `login` from an untrusted device answers 401 `CUSTOMERS_OTP_REQUIRED` and is finished by the new `login/verify/`; staging/production carry the refresh token and the trusted-device secret in cookies, not the body; `refresh`/`logout` check `Origin` there. New: email verification, password reset, email change with "this wasn't me", trusted devices, the always-ask setting, account deletion, the staff wishlist read. Profile gains `email_verified`, `pending_email`, `always_require_otp`. 401s carry `error.details.reason` |
 | 1.0.2 | 2026-09-26 | AI (Claude Opus 5.5) | §2 inbound note brought up to date: orders is live and also reads the store-wide `product_viewed` count for its trading report. No endpoint change |
 
 ---
@@ -22,7 +23,7 @@
 
 - **Name:** Customers — everything the store knows about a shopper: self-service accounts (register/login/session), profile and consent preferences, the address book, wishlist, product reviews with a moderation lifecycle, and the append-only activity log ("recently viewed" for the shopper, a full behavioural timeline for administrators). Customer identity is entirely separate from staff identity — a staff token never works here and a customer token never works on staff endpoints.
 - **Base path:** `/api/v1/customers/`
-- **Auth:** Three surfaces. Endpoints marked **PUBLIC** need no auth (register, login, refresh, public product reviews). The `/me/…` self-service endpoints and logout need a Bearer **customer** access token (obtained from login/refresh) — every record is ownership-scoped to the caller. The `/admin/…` endpoints need a Bearer **staff** access token with administrator authority (`is_staff`), issued by the authenticate module.
+- **Auth:** Three surfaces. Endpoints marked **PUBLIC** need no auth (register, login, `login/verify/`, `login/resend/`, refresh, `verify-email/`, `password/reset/`, `password/reset/confirm/`, `email/revert/`, public product reviews). The `/me/…` self-service endpoints and logout need a Bearer **customer** access token (obtained from login/refresh) — every record is ownership-scoped to the caller. The `/admin/…` endpoints need a Bearer **staff** access token with administrator authority (`is_staff`), issued by the authenticate module.
 - **Status:** active
 
 ## 2. Requires
@@ -32,9 +33,10 @@
 | `core` | framework | Response envelope, pagination, global exception handler, throttle scopes (`customer_register` 10/hour/IP, `customer_login_ip` 20/min/IP, `customer_refresh` 60/min/IP, `customer_activity` 120/min, and inventory's `storefront_read` 120/min reused on public reviews), Unicode normalization of user-entered text | Responses lose the `{ success, message, data, meta }` shape; pagination meta and the 401/403/404/429 codes disappear; the account endpoints lose their anti-abuse rate limits |
 | `authenticate` | framework | Supplies the staff request user for the admin-oversight gate (`is_authenticated` + `is_staff`); FK target for `Review.moderated_by` (which staff account moderated a review) | Every `/admin/…` endpoint returns 401/403 for everyone; moderation verdicts lose their author attribution |
 | `inventory` | FK | Wishlist items (CASCADE), reviews (PROTECT — review history outlives catalogue edits), and activity events (SET_NULL) all reference inventory products; wishlist and recently-viewed responses embed inventory's public **ProductCard** shape; wishlist add and review submit require the product to be `published` | Wishlist, reviews, and product-scoped activity cannot exist at all; the storefront product cards inside wishlist/recently-viewed responses have no source |
-| `audit` | service call | Staff actions — block, restore, review moderation — emit one central audit event through the audit module's `record_event` service | Those admin mutations fail (the emit is synchronous inside the write path); oversight actions lose their accountability trail |
+| `notifications` | service call | Every email this module causes — verification links, login and confirmation codes, reset links, the "this wasn't me" notice, security notices — is queued in the notifications outbox and sent by its worker; this module registers the renderers that create each link or code at send time | No email is ever sent: nobody can verify an address, finish a login from a new device, reset a password, change email or delete an account. Trusted-device logins and everything else keep working |
+| `audit` | service call | Staff actions — block, restore, review moderation — and a customer's own account deletion or email-change revert emit one central audit event through the audit module's `record_event` service | Those admin mutations fail (the emit is synchronous inside the write path); oversight actions lose their accountability trail |
 
-**Consumed by (inbound):** the `orders` module references `Customer` on orders (nullable only for a walk-in counter sale). It snapshots `Address` rows at placement, never holding live references, and logs `order_placed` activity events. Its trading report reads the store-wide `product_viewed` count through the customers selector `count_activity_events`. All of this is service-level coupling; no customers endpoint is involved.
+**Consumed by (inbound):** the `orders` module refuses checkout to a customer whose email is not verified, and registers a guard at start-up that names a customer's open orders so account deletion can be refused while they exist. It references `Customer` on orders (nullable only for a walk-in counter sale). It snapshots `Address` rows at placement, never holding live references, and logs `order_placed` activity events. Its trading report reads the store-wide `product_viewed` count through the customers selector `count_activity_events`. All of this is service-level coupling; no customers endpoint is involved.
 
 ## 3. Conventions
 
@@ -42,36 +44,51 @@
 - **Error:** `{ success: false, error: { code, message, details }, meta }` — `details` carries per-field messages on validation failures.
 
 ```json
-{ "success": true, "message": "Logged in.", "data": { "access": "eyJhbGciOi…", "refresh": "3q2xw…48-byte-opaque…", "customer": { "…Profile…": "" } }, "meta": {} }
+{ "success": true, "message": "Logged in.", "data": { "access": "eyJhbGciOi…", "refresh": "3q2xw…48-byte-opaque (development only)…", "customer": { "…Profile…": "" } }, "meta": {} }
+```
+
+```json
+{ "success": false, "error": { "code": "CUSTOMERS_OTP_REQUIRED", "message": "A sign-in code was sent to your email.", "details": { "challenge_id": "5d0c9e7a-2b41-4f5e-9a3c-8e1f6d2b7c40", "expires_at": "2026-09-26T10:10:00+00:00" } }, "meta": {} }
 ```
 
 ```json
 { "success": false, "error": { "code": "CUSTOMERS_REVIEW_DUPLICATE", "message": "You have already reviewed this product — edit your review instead.", "details": {} }, "meta": {} }
 ```
 
-- **Auth failures:** `AUTHENTICATION_REQUIRED` (401) — no token; `AUTHENTICATION_FAILED` (401) — bad/expired token, revoked or expired session, wrong token kind (staff token on a customer endpoint), blocked account, or a session predating a password change; `PERMISSION_DENIED` (403) — authenticated but not an administrator, on `/admin/…` only. PUBLIC endpoints never return these.
-- **Domain error statuses:** `CUSTOMERS_ACCOUNT_LOCKED` returns **429**; `CUSTOMERS_CREDENTIALS_INVALID`, `CUSTOMERS_ACCOUNT_BLOCKED`, `CUSTOMERS_REFRESH_INVALID`, `CUSTOMERS_REFRESH_REUSED` return **401**; every other `CUSTOMERS_*` code returns **400**. Missing records return the generic `NOT_FOUND` (404).
+- **Auth failures:** `AUTHENTICATION_REQUIRED` (401) — no token; `AUTHENTICATION_FAILED` (401) — bad/expired token, revoked or expired session, wrong token kind (staff token on a customer endpoint), blocked account, or a session predating a password change; `PERMISSION_DENIED` (403) — authenticated but not an administrator, on `/admin/…` only. PUBLIC endpoints ignore any `Authorization` header and never return these. An `AUTHENTICATION_FAILED` carries `error.details.reason` naming why: `token_not_valid` (the access JWT is expired or malformed — the only reason a refresh can fix), `session_revoked` (signed out: logout, a password change or reset, a block, a revert, a deletion, device eviction — a password change revokes the session first, so this is what a client sees then), `session_expired` (the session's own 7-day/12-hour limit), `session_stale` (a backstop: the session predates a password change without having been revoked), `account_blocked`, `wrong_token_kind` (a staff token), `session_mismatch`, `bad_header`. Only `token_not_valid` should trigger a refresh; every other reason means "sign in again".
+- **Domain error statuses:** `CUSTOMERS_ACCOUNT_LOCKED` and `CUSTOMERS_OTP_RATE_LIMITED` return **429** (no `Retry-After`); `CUSTOMERS_CREDENTIALS_INVALID`, `CUSTOMERS_ACCOUNT_BLOCKED`, `CUSTOMERS_OTP_REQUIRED`, `CUSTOMERS_REFRESH_INVALID`, `CUSTOMERS_REFRESH_REUSED` return **401**; `CUSTOMERS_EMAIL_TAKEN`, `CUSTOMERS_DELETION_BLOCKED`, `CUSTOMERS_CUSTOMER_DELETED` return **409**; `CUSTOMERS_ORIGIN_NOT_ALLOWED` returns **403**; every other `CUSTOMERS_*` code returns **400**. Missing records return the generic `NOT_FOUND` (404).
+- **`details`:** `{}` except (note `CUSTOMERS_PASSWORD_WEAK` puts the validator messages, joined, in `error.message` and leaves `details` empty): validation failures (per field); `CUSTOMERS_OTP_REQUIRED` → `{ challenge_id, expires_at }`; `CUSTOMERS_DELETION_BLOCKED` → `{ order_numbers: [...] }`; `CUSTOMERS_PASSWORD_INCORRECT` → `{ current_password: [...] }`; 401 `AUTHENTICATION_FAILED` → `{ reason }`.
 - **Ownership scoping:** on the `/me/…` surface, every id-addressed record (address, wishlist item, review) is looked up **within the calling customer's records only** — another customer's record returns `NOT_FOUND` (404), never 403. Do not treat a 404 as proof of non-existence.
+- **Token transport:**
+  - **Development:** `login`/`login/verify` return `refresh` in `data`, and `login/verify` with `trust_device: true` returns `trust_token`; send them back in the body (`refresh` to `refresh/`, `trust_token` to `login/`).
+  - **Staging and production:** neither is ever in a body. Both are cookies — `microworld_customer_refresh` and `microworld_customer_device` (the latter for 90 days) — with `Secure; HttpOnly; SameSite=Lax; Path=/api/v1/customers/`, host-only. Call `login`, `login/verify`, `refresh` and `logout` with credentials included (`fetch(..., { credentials: "include" })`); the server reads the cookies itself. `refresh` and `logout` also require the request's `Origin` header to be one of the deployment's allowed origins — the same list the operator configures for cross-origin requests (CORS), which must contain the storefront's origin exactly (scheme, host, port) — else `CUSTOMERS_ORIGIN_NOT_ALLOWED` (403). Browsers set `Origin` themselves on these POSTs. The storefront and the API must be the same site (share a registrable domain) or the browser will not send the cookies.
 - **Two token surfaces:** customer access tokens are short-lived (15 min) JWTs carrying `token_kind: "customer"`; the refresh credential is an opaque string (not a JWT), single-use, rotated on every refresh. Reusing an already-rotated refresh token revokes every session in its family — the client must then log in again. Staff tokens (from the authenticate module) are rejected on customer endpoints and vice versa.
-- **Throttling:** scoped throttles **replace** the project defaults on their endpoints (they do not stack): register 10/hour/IP, login 20/minute/IP, refresh 60/minute/IP, activity tracking 120/minute per customer, public reviews 120/minute/IP (`storefront_read`, shared with the inventory storefront). A trip returns `RATE_LIMIT_EXCEEDED` (429) with a `Retry-After` header (seconds). Everything else uses the project defaults (100/hour anonymous, 1000/hour authenticated).
-- **Write statuses:** creates (register, address, wishlist add, review submit, activity track) return **201**; login/refresh/updates/actions return **200**; deletes return **200** with a confirmation `message` (never 204).
+- **Emailed links and codes:** links open the storefront at `/verify-email#token=…`, `/reset-password#token=…` and `/revert-email#token=…` (the host is the deployment's configured storefront URL). The token is in the **fragment**: the page must read it, clear it from the address bar (`history.replaceState`), load no third-party scripts, send no referrer (`Referrer-Policy: no-referrer`), and POST it. Opening a link changes nothing. Those three must be real path routes (a hash-router app needs them outside its router). Codes are 6 digits, expire in 10 minutes, allow 5 tries each; 10 wrong codes in an hour across all codes lock the account for 15 minutes (`CUSTOMERS_ACCOUNT_LOCKED`); at most 5 codes may be requested per hour (`CUSTOMERS_OTP_RATE_LIMITED`). A resend replaces the code and keeps the try count. Links last 24 hours (verify), 30 minutes (reset) and 7 days (revert), work once, and a newer verify or reset link replaces the older one.
+- **Throttling:** scoped throttles **replace** the project defaults on their endpoints (they do not stack): register 10/hour/IP, login 20/minute/IP, refresh 60/minute/IP, `login/verify`, `login/resend` and the `/confirm/` code endpoints 20/minute/IP, `verify-email`, `password/reset/confirm` and `email/revert` 20/minute/IP, `password/reset` 20/hour/IP and 5/hour per submitted email (counted whether or not an account has it), `me/verify-email/resend` 5/hour per customer, activity tracking 120/minute per customer, public reviews 120/minute/IP (`storefront_read`, shared with the inventory storefront). A trip returns `RATE_LIMIT_EXCEEDED` (429) with a `Retry-After` header (seconds). Everything else — including `me/email`, `me/security/otp` and `me/delete` — uses the project defaults (100/hour anonymous, 1000/hour authenticated); the two code-sending ones are also bound by the 5-codes-an-hour cap.
+- **Write statuses:** creates (address, wishlist add, review submit, activity track) return **201**; `register`, `login/resend`, `password/reset`, `me/verify-email/resend`, `me/email`, and the first step of `me/security/otp` and `me/delete` return **202**; login/refresh/updates/actions return **200**; deletes return **200** with a confirmation `message` (never 204). Empty `data` is always `{}`.
 - **Pagination:** exactly four endpoints paginate — public product reviews, admin customer list, admin activity timeline, and the moderation queue: `?page=` / `?page_size=` (default 20, max 100); paginated `data` is a **bare array** with `meta` carrying `count`, `page`, `page_size`, `next`, `previous`. **Every other list endpoint returns an unpaginated bare array in `data`** (addresses, wishlist, own reviews, recently viewed).
 - **Rating aggregate:** the public reviews response carries `meta.rating = { average, count }` alongside the pagination keys — `average` is derived from **published** reviews only, rounded to 1 decimal, `null` when there are none; it is never stored on the product.
 - **IDs:** UUID strings. `device_id` is a client-chosen stable string identifying the device/browser (pick once, persist locally, reuse on every login from that device).
 - **Times:** ISO 8601 UTC. `date_of_birth` is a plain `YYYY-MM-DD` date.
 - **List/search/filter/order params:**
   - Public reviews: `?product=<uuid>` (**required**), `?page=`/`?page_size=`. No sort/filter params — newest first, fixed.
-  - Admin customer list: `?q=` (substring over name/email/phone, typo-tolerant on name), `?status=active` | `?status=blocked` (omitted/other = all), `?page=`/`?page_size=`.
+  - Admin customer list: `?q=` (substring over name/email/phone, typo-tolerant on name), `?status=active` | `?status=blocked` (omitted = all; any other value is a `VALIDATION_ERROR`), `?page=`/`?page_size=`.
   - Moderation queue: `?status=` (`pending` default | `published` | `rejected` | `all`), `?customer=<uuid>` (one customer's reviews), `?page=`/`?page_size=`. Anything else is a `VALIDATION_ERROR`. Oldest first (queue order).
   - Admin activity timeline: `?page=`/`?page_size=` only. Newest first.
 
 ## 4. Models
 
-**Profile** — `{ id, email, name, phone, gender:[enum], date_of_birth?, newsletter_opt_in, marketing_opt_in, preferred_channel:[enum], created_at }`
-- `email` is read-only after registration (no change flow yet). The password never appears in any shape.
+**Profile** — `{ id, email, email_verified, pending_email, always_require_otp, name, phone, gender:[enum], date_of_birth?, newsletter_opt_in, marketing_opt_in, preferred_channel:[enum], created_at }`
+- `email`, `email_verified`, `pending_email` and `always_require_otp` are read-only here: email changes through `me/email/`, the setting through `me/security/otp/`. `email_verified` must be `true` before checkout `(orders module)`. `pending_email` is a requested new address awaiting its link, the empty string `""` when none (never `null`). The password never appears in any shape.
 
-**LoginResult** — `{ access, refresh, customer:Profile }`
-- `access` is the customer JWT (put it in `Authorization: Bearer …`); `refresh` is the opaque rotating refresh credential. Refresh returns `{ access, refresh }` only.
+**LoginResult** — `{ access, refresh?, trust_token?, customer:Profile }`
+- `access` is the customer JWT (put it in `Authorization: Bearer …`). `refresh` and `trust_token` appear in development only (cookies in staging/production); `trust_token` only after `login/verify` with `trust_device: true`. Refresh returns `{ access, refresh? }` only.
+
+**CodeChallenge** — `{ challenge_id, expires_at }`
+- Returned in `error.details` of `CUSTOMERS_OTP_REQUIRED` at login, and in `data` (202) by `me/security/otp/` and `me/delete/`. Send `challenge_id` back with the emailed code.
+
+**TrustedDevice** — `{ id, device_id, device_name, last_seen_at, trusted_until, created_at }`
+- A device that may skip the login code until `trusted_until` (90 days from trusting). `id` is the record's UUID used to forget it; `device_id` is the client's own label.
 
 **Address** — `{ id, label, recipient_name, phone, street, city, district, landmark, is_default_shipping, is_default_billing, created_at, updated_at }`
 - At most one default shipping and one default billing per customer; the first address created becomes both automatically.
@@ -97,11 +114,33 @@
 **ActivityEventAdmin** — `{ id, event_type:[enum], product?, product_name?, search_query, metadata:json, created_at }`
 - `metadata` holds event-specific detail, e.g. consent changes as `{ "<field>": { "from": …, "to": … } }`.
 
-**CustomerAdminList** — `{ id, email, name, phone, is_active, last_login_at?, created_at }`
+**CustomerAdminList** — `{ id, email, email_verified, name, phone, is_active, deleted_at?, last_login_at?, created_at }`
+- A deleted account keeps its row, anonymized: `email` is `deleted-<hex>@invalid`, `name` is `Former customer`, `deleted_at` is set and it can be neither blocked nor restored.
 
 **CustomerAdminDetail** — CustomerAdminList plus `{ gender:[enum], date_of_birth?, newsletter_opt_in, marketing_opt_in, preferred_channel:[enum], blocked_reason, addresses:[Address] }`
 
 ### Worked examples
+
+`GET /api/v1/customers/me/` → 200, **Profile** (as `data`):
+
+```json
+{
+  "id": "2f6c1b9e-8d4a-4c3e-9b7f-1a2d3c4e5f60",
+  "email": "sita@example.com",
+  "email_verified": true,
+  "pending_email": "",
+  "always_require_otp": false,
+  "name": "Sita Sharma",
+  "phone": "9800000000",
+  "gender": "female",
+  "date_of_birth": "1998-04-14",
+  "newsletter_opt_in": true,
+  "marketing_opt_in": false,
+  "preferred_channel": "email",
+  "created_at": "2026-08-18T09:00:00Z"
+}
+```
+
 
 `POST /api/v1/customers/me/reviews/` → 201, **ReviewOwn** (as `data`):
 
@@ -157,51 +196,108 @@
 - `Profile.gender`: `male` | `female` | `other` | `unspecified`
 - `Profile.preferred_channel`: `email` | `sms` | `phone`
 - `Review.status`: `pending` | `published` | `rejected`
-- `ActivityEvent.event_type`: `product_viewed` | `product_searched` | `wishlist_added` | `wishlist_removed` | `review_submitted` | `consent_changed` | `login` | `order_placed` — only `product_viewed` and `product_searched` may be **sent** by the client; `order_placed` is reserved for the future orders module
+- `ActivityEvent.event_type`: `product_viewed` | `product_searched` | `wishlist_added` | `wishlist_removed` | `review_submitted` | `consent_changed` | `login` | `order_placed` — only `product_viewed` and `product_searched` may be **sent** by the client; `order_placed` is written by the orders module. A `consent_changed` event's `metadata` also holds `ip_address` and `wording_version` (the consent text version shown).
 - `ProductCard.availability` (from inventory, read-only): `in_stock` | `low_stock` | `out_of_stock`
 
 ## 6. Dependency order
 
 - A `Customer` account needs nothing — registration is the entry point
-- A customer session (login) needs a registered, unblocked `Customer`; every `/me/…` call needs a live session's access token
+- A customer session (login) needs a registered, unblocked `Customer` and — on a device not trusted, or when the customer asked to always be asked — the emailed code (`login/verify/`); every `/me/…` call needs a live session's access token
+- Checkout `(orders module)` needs a verified email — refused with `ORDERS_CHECKOUT_EMAIL_UNVERIFIED` (403) otherwise; a login code, a verification link, or a password reset verifies it
+- Account deletion needs no open order and no money owed either way `(orders module)`
 - `Address`, `WishlistItem`, `ReviewOwn`, activity tracking need a logged-in customer
 - `WishlistItem` and a review need a **published** inventory product `(inventory module)`
 - Recently-viewed needs prior `product_viewed` tracking calls
 - Public reviews need a moderator to have **approved** at least one review (everything starts `pending`)
 - Admin oversight needs a staff token from the authenticate module `(other app)` — nothing customer-side
 
-**Start here:** as a shopper, `POST /api/v1/customers/register/` then `POST /api/v1/customers/login/`. As a storefront rendering a product page, `GET /api/v1/customers/public/reviews/?product=<id>` (no auth). As an administrator, `GET /api/v1/customers/admin/`.
+**Start here:** as a shopper, `POST /api/v1/customers/register/` then `POST /api/v1/customers/login/` and `POST /api/v1/customers/login/verify/` with the emailed code. As a storefront rendering a product page, `GET /api/v1/customers/public/reviews/?product=<id>` (no auth). As an administrator, `GET /api/v1/customers/admin/`.
 
 ## 7. Endpoints
 
 ### Account — `/api/v1/customers/register/`, `…/login/`, `…/refresh/`, `…/logout/` — **PUBLIC** (except logout)
 
-**Use it when:** the storefront's register/login screens and the token-refresh loop that keeps a shopper signed in.
+**Use it when:** the storefront's register and login screens and the token-refresh loop that keeps a shopper signed in.
 **Methods:**
 - `POST /api/v1/customers/register/` — create an account; no auth; throttle 10/hour/IP (permission: `customers.customer.register`, risk: medium)
-- `POST /api/v1/customers/login/` — exchange credentials + `device_id` for tokens; no auth; throttle 20/min/IP (permission: `customers.session.login`, risk: high)
+- `POST /api/v1/customers/login/` — exchange credentials + `device_id` for tokens, or for a code challenge; no auth; throttle 20/min/IP (permission: `customers.session.login`, risk: high)
 - `POST /api/v1/customers/refresh/` — rotate the refresh token for a fresh pair; no auth; throttle 60/min/IP (permission: `customers.session.refresh`, risk: high)
 - `POST /api/v1/customers/logout/` — revoke the calling session server-side; customer token (permission: `customers.session.logout`, risk: low)
 **Send (create/update):**
 - register: `email`, `password`, `name` (required); `phone`, `gender`, `date_of_birth`, `newsletter_opt_in`, `marketing_opt_in`, `preferred_channel` (optional)
-- login: `email`, `password`, `device_id` (required); `device_name` (optional)
-- refresh: `refresh`
+- login: `email`, `password`, `device_id` (required); `device_name` (optional); `trust_token` (development only — the value `login/verify` returned; staging/production send the device cookie instead)
+- refresh: `refresh` (development only; staging/production send the cookie and an empty body)
 - logout: none
-**Returns:** register → 201 Profile (no tokens — log in next); login → LoginResult; refresh → `{ access, refresh }`; logout → message-only envelope.
-**Requires state:** register: none. Login: a registered, unblocked account outside its lockout window. Refresh: an unexpired, unrevoked session whose current refresh token this is. Logout: a valid customer access token.
-**Side effects:** register: account is live immediately (no email verification) and a `consent_changed` activity event records the initial consent flags. Login: failure increments the lockout counter (5 failures → 15-minute lock); success resets it, stamps `last_login_at`, logs a `login` activity event, replaces any prior session on the same `device_id`, and evicts the least-recently-used session when a 6th device signs in. Refresh: the old session is revoked and replaced (same family); presenting an already-rotated token revokes **every session in the family**. Logout: the calling session and its refresh token die; other devices are untouched.
+**Returns:** register → **202**, empty `data`, the same body whether or not the address already had an account; login → LoginResult, or 401 `CUSTOMERS_OTP_REQUIRED` with a CodeChallenge in `error.details`; refresh → `{ access, refresh? }`; logout → message-only envelope.
+**Requires state:** register: none. Login: a registered, unblocked account outside its lockout window; tokens come back directly only on a **trusted device** (its secret presented) of an account not set to always ask. Refresh: an unexpired, unrevoked session whose current refresh token this is, whose login happened after the last password change; in staging/production an allowed `Origin`. Logout: a valid customer access token.
+**Side effects:**
+- register: a **new** address gets an account (unverified) plus a verification link, and a `consent_changed` activity event records the initial consents; an address that **already has an account** gets a "you already have an account" email and nothing else changes `(notifications module)`.
+- login: a wrong password increments the lockout counter (5 failures → 15-minute lock). A right password on an untrusted device creates a code challenge and emails the code; the counter is **not** reset until the code is entered. On success: the counter resets, `last_login_at` is stamped, a `login` activity event is logged, any prior session on the same `device_id` is replaced, and the least-recently-used session is evicted when a 6th device signs in.
+- refresh: the old session is revoked and replaced (same family); presenting an already-rotated token revokes **every session in the family**; a rejected refresh clears the cookie.
+- logout: the calling session and its refresh token die; the refresh cookie is cleared; other devices are untouched.
 **Notes:**
-- All credential failures return one generic code — unknown email and wrong password are indistinguishable by design (and by timing).
-- The refresh token arrives in the response body; store it in the most protected storage the platform offers (see §9 on cookie transport).
+- All credential failures return one generic code — unknown email and wrong password are indistinguishable by design (and by timing). A blocked account is refused before any code is sent.
+- Registration never reveals whether the address has an account: always show "check your email".
 **Errors:**
-- `CUSTOMERS_EMAIL_TAKEN` (400) — register with an email that has an account.
-- `CUSTOMERS_PASSWORD_WEAK` (400) — password fails the strength validators (min length 12).
+- `CUSTOMERS_PASSWORD_WEAK` (400) — register with a password that fails the strength validators (min length 12); messages joined in `error.message`.
+- `VALIDATION_ERROR` (400) — a missing or malformed field (register, login, refresh).
 - `CUSTOMERS_CREDENTIALS_INVALID` (401) — unknown email or wrong password.
+- `CUSTOMERS_OTP_REQUIRED` (401) — the password was right; enter the emailed code at `login/verify/`.
+- `CUSTOMERS_OTP_RATE_LIMITED` (429) — more than 5 codes requested in an hour.
 - `CUSTOMERS_ACCOUNT_LOCKED` (429) — login during the lockout window; back off, do not retry-loop.
 - `CUSTOMERS_ACCOUNT_BLOCKED` (401) — login or refresh on a blocked account; show a support path, not a retry.
-- `CUSTOMERS_REFRESH_INVALID` (401) — unknown refresh token or expired session; log in again.
+- `CUSTOMERS_REFRESH_INVALID` (401) — no, unknown or expired refresh token, or a session from before a password change; log in again.
 - `CUSTOMERS_REFRESH_REUSED` (401) — rotation reuse detected; the family is revoked, log in again.
+- `CUSTOMERS_ORIGIN_NOT_ALLOWED` (403) — refresh or logout from an origin the deployment does not allow (staging/production).
 - `RATE_LIMIT_EXCEEDED` (429) — throttle tripped; honor `Retry-After`.
+
+### Login code — `/api/v1/customers/login/verify/`, `…/login/resend/` — **PUBLIC**
+
+**Use it when:** the storefront's "enter the code we emailed you" step, with a "trust this device" checkbox and a "send a new code" link.
+**Methods:**
+- `POST /api/v1/customers/login/verify/` — finish the login with the code (permission: `customers.session.verify_code`, risk: high)
+- `POST /api/v1/customers/login/resend/` — email a fresh code for the same challenge (permission: `customers.session.resend_code`, risk: low)
+**Send (create/update):**
+- verify: `challenge_id`, `code` (6 digits), `device_id` (the same one sent to `login`) (required); `trust_device` (optional boolean)
+- resend: `challenge_id`, `device_id`
+**Returns:** verify → LoginResult (with `trust_token` in development when trusting); resend → 202 message-only envelope.
+**Requires state:** a live challenge from `login` (10 minutes, fewer than 5 wrong tries, not used) for this `device_id`; the account unblocked and outside its lockout.
+**Side effects:** verify: the challenge is used up; the email the code went to becomes **verified**; then everything a successful login does (see Account). With `trust_device: true` the device may skip the code for 90 days (the device cookie in staging/production). A wrong code counts toward the per-code and per-hour limits. Resend: the old code stops working; the try count is kept.
+**Errors:**
+- `CUSTOMERS_OTP_INVALID` (400) — verify: wrong code; try again.
+- `CUSTOMERS_CHALLENGE_INVALID` (400) — verify or resend: expired, used up, 5 wrong tries, another device's, or the account was blocked meanwhile; start again at `login`.
+- `CUSTOMERS_ACCOUNT_LOCKED` (429) — verify: too many wrong codes this hour.
+- `VALIDATION_ERROR` (400) — missing field or `challenge_id` not a UUID.
+- `RATE_LIMIT_EXCEEDED` (429) — 20/minute per IP.
+**Notes:**
+- Resend has no other limit a client can see; beyond 5 security emails an hour to one account the extra emails are silently dropped.
+- The trust granted by `trust_device` is bound to this `device_id` and the secret together; refresh needs neither.
+
+### Email links and recovery — `/api/v1/customers/verify-email/`, `…/password/reset/`, `…/password/reset/confirm/`, `…/email/revert/` — **PUBLIC**
+
+**Use it when:** the "Forgot password?" page and the three pages the emailed links open: verify email, reset password, "this wasn't me".
+**Methods:**
+- `POST /api/v1/customers/verify-email/` — confirm an address from its link (permission: `customers.customer.verify_email`, risk: medium)
+- `POST /api/v1/customers/password/reset/` — ask for a reset link (permission: `customers.customer.reset_password_request`, risk: medium)
+- `POST /api/v1/customers/password/reset/confirm/` — set a new password from the link (permission: `customers.customer.reset_password_confirm`, risk: high)
+- `POST /api/v1/customers/email/revert/` — undo an email change from the previous address (permission: `customers.customer.revert_email`, risk: high)
+**Send (create/update):**
+- verify, revert: `token` (from the link fragment)
+- reset request: `email`
+- reset confirm: `token`, `new_password`
+**Returns:** reset request → **202** empty `data`, always the same body; the others → 200 message-only envelope. None returns the Profile; re-fetch `GET /me/` if signed in.
+**Requires state:** reset request: none; a link is emailed only to an **active** account with that current email (never to a `pending_email`). Reset confirm: a live link (30 minutes); it dies after use, when a newer one is sent, and when the password or email changes. Verify: a live link (24 hours) for the account's pending or unverified address. Revert: a live link (7 days) from a change notice; it survives a password change.
+**Side effects:**
+- verify: a pending address becomes the account's `email`, verified, and the new address is told; an unverified `email` becomes verified.
+- reset confirm: sets the password, **signs out every device**, forgets every trusted device, clears the lockout, **verifies the email**, cancels a pending email change, kills every other link and code, and emails a "password changed" notice. If the email was unverified until then, the account's addresses and consents are cleared (whoever registered the address may not have been its owner).
+- revert: puts the previous address back (verified), clears the pending change, **signs out every device**, forgets trusted devices, kills every link and code, and makes the password unusable — the owner then uses "Forgot password" at the restored address. Nobody else is involved.
+**Notes:**
+- After a reset request always show the same confirmation; say nothing about whether the account exists.
+**Errors:**
+- `CUSTOMERS_TOKEN_INVALID` (400) — the link is unknown, used, expired or no longer matches the account; offer to send a new one.
+- `CUSTOMERS_PASSWORD_WEAK` (400) — reset confirm; the same link can be retried.
+- `CUSTOMERS_EMAIL_TAKEN` (409) — verify: another account took the address meanwhile; the link is not spent.
+- `RATE_LIMIT_EXCEEDED` (429).
 
 ### Profile & consents — `/api/v1/customers/me/`
 
@@ -213,7 +309,7 @@
 - update: any of `name`, `phone`, `gender`, `date_of_birth`, `newsletter_opt_in`, `marketing_opt_in`, `preferred_channel` — `email` is read-only
 **Returns:** Profile.
 **Requires state:** a valid customer access token.
-**Side effects:** any actual change to `newsletter_opt_in`, `marketing_opt_in`, or `preferred_channel` appends a `consent_changed` activity event capturing from/to values (the provable-opt-in trail). Other field edits log nothing.
+**Side effects:** any actual change to `newsletter_opt_in`, `marketing_opt_in`, or `preferred_channel` appends a `consent_changed` activity event capturing from/to values, the request IP and the consent wording version (the provable-opt-in trail). Other field edits log nothing.
 **Errors:** none beyond the global auth failures and `VALIDATION_ERROR` (400).
 
 ### Password change — `/api/v1/customers/me/password/`
@@ -225,11 +321,42 @@
 - `current_password`, `new_password`
 **Returns:** message-only envelope ("Password changed. Please log in again.").
 **Requires state:** a valid customer access token; knowledge of the current password.
-**Side effects:** **every session on every device is revoked**, including the calling one — all refresh tokens die and the client must log in again everywhere. Sessions created before the change are rejected even if a stale access token is presented.
+**Side effects:** **every session on every device is revoked**, including the calling one — all refresh tokens die and the client must log in again everywhere. Sessions created before the change are rejected even if a stale access token is presented. Trusted devices are forgotten (the next login asks for a code), outstanding links and codes die, and a "password changed" notice is emailed to a verified address.
 **Errors:**
-- `CUSTOMERS_PASSWORD_INCORRECT` (400) — current password wrong.
-- `CUSTOMERS_PASSWORD_WEAK` (400) — new password fails the validators.
+- `CUSTOMERS_PASSWORD_INCORRECT` (400) — current password wrong; `error.details.current_password`.
+- `CUSTOMERS_PASSWORD_WEAK` (400) — new password fails the validators; the validator messages are joined in `error.message` (`details` is `{}`).
 
+### Email, verification and sign-in security — `/api/v1/customers/me/…`
+
+**Use it when:** the account screen's email section ("Resend verification", "Change email"), its security section (trusted devices, "always ask for a code"), and "Delete my account".
+**Methods:**
+- `POST /api/v1/customers/me/verify-email/resend/` — another verification link (permission: `customers.customer.resend_verification`, risk: low)
+- `POST /api/v1/customers/me/email/` — move the account to a new address (permission: `customers.customer.change_email`, risk: high)
+- `GET /api/v1/customers/me/devices/` — trusted devices (permission: `customers.trusted_device.list`, risk: low)
+- `DELETE /api/v1/customers/me/devices/<id>/` — stop trusting one (permission: `customers.trusted_device.delete`, risk: low)
+- `POST /api/v1/customers/me/security/otp/` — start switching "always ask for a code" (permission: `customers.customer.request_otp_setting`, risk: medium)
+- `POST /api/v1/customers/me/security/otp/confirm/` — apply it with the emailed code (permission: `customers.customer.confirm_otp_setting`, risk: medium)
+- `POST /api/v1/customers/me/delete/` — start deleting the account (permission: `customers.customer.request_deletion`, risk: critical)
+- `POST /api/v1/customers/me/delete/confirm/` — delete it with the emailed code (permission: `customers.customer.confirm_deletion`, risk: critical)
+**Send (create/update):**
+- resend: none
+- email: `new_email`, `current_password`
+- otp setting: `enabled` (boolean)
+- delete: `password`
+- the two confirms: `challenge_id`, `code`
+**Returns:** resend → 202 `{ email }` (where the link went); email → 202 Profile (with `pending_email`); devices → list[TrustedDevice] (unpaginated) | message-only envelope; otp setting → 202 CodeChallenge, or 200 Profile with message "Nothing to change." when the value is already set; otp confirm → Profile; delete → 202 CodeChallenge; delete confirm → message-only envelope.
+**Requires state:** a valid customer access token. Resend: a pending or unverified address. Email: the current password. Device delete: the device belongs to the caller (else 404). Confirms: a live challenge of that kind belonging to the caller. Delete: the password, and **no open order and no money owed either way** `(orders module)` — checked again at confirm.
+**Side effects:**
+- email: the address becomes `pending_email` and is emailed a verification link — or, if another account already uses it, a plain notice with no link (the response is the same either way). A verified current address gets a notice with a 7-day "this wasn't me" link. Sending the current address cancels a pending change. `email` changes only when the link is opened; then trusted devices are forgotten and old links and codes die, but signed-in sessions stay signed in.
+- otp confirm: the setting changes, the code proves the inbox (email verified), and a notice is emailed.
+- delete confirm: the account is **anonymized** — name becomes "Former customer", email a random `deleted-<hex>@invalid`, phone, birth date and consents cleared; addresses, wishlist, activity, trusted devices, links and codes deleted; every session revoked; queued email cancelled; a central audit event `(audit module)`. Orders keep their shipping snapshot for the store's books and reviews stay, shown as "Former customer". It cannot be undone and the old email and password no longer sign in.
+**Errors:**
+- `CUSTOMERS_EMAIL_NOTHING_TO_VERIFY` (400) — resend with nothing unverified.
+- `CUSTOMERS_PASSWORD_INCORRECT` (400) — email or delete with a wrong password; `error.details.current_password`.
+- `CUSTOMERS_OTP_INVALID` (400), `CUSTOMERS_CHALLENGE_INVALID` (400) — as at login.
+- `CUSTOMERS_OTP_RATE_LIMITED` (429) — more than 5 codes in an hour.
+- `CUSTOMERS_DELETION_BLOCKED` (409) — an order is open or money is owed; `error.details.order_numbers` lists them as order-number strings (`MW-2026-000123`). Returned by `me/delete/` and again by `me/delete/confirm/` if an order opened in between (the code is then spent; start over).
+- `NOT_FOUND` (404) — device id not the caller's.
 ### Addresses — `/api/v1/customers/me/addresses/`
 
 **Use it when:** the account screen's address book with default-shipping/billing toggles; checkout's address picker reads the same list.
@@ -295,7 +422,7 @@
 - track: `event_type`; plus `product` (UUID) for `product_viewed`, or `search_query` (≤ 200) for `product_searched`
 **Returns:** track → 201 message-only envelope; recently-viewed → list[RecentlyViewed] (unpaginated).
 **Requires state:** a valid customer access token; a tracked `product` must exist. Recently-viewed is empty until `product_viewed` events have been tracked.
-**Side effects:** track appends one immutable activity event (also visible to administrators in the customer's timeline). Recently-viewed: none.
+**Side effects:** track appends one immutable activity event (also visible to administrators in the customer's timeline). Recently-viewed: none; products no longer published are left out.
 **Notes:**
 - Only the two event types above may be sent — everything else (`wishlist_added`, `login`, `consent_changed`, …) is written server-side by the action itself and rejected here.
 - Events are pruned after 12 months (retention policy); recently-viewed only ever reflects the retained window.
@@ -314,7 +441,7 @@
 **Requires state:** none — an unknown product id yields an empty page with `rating: { average: null, count: 0 }`, not a 404.
 **Side effects:** none.
 **Notes:**
-- Only `published` reviews appear; the reviewer is a display name only.
+- Only `published` reviews of a product that is itself still published appear; the reviewer is a display name only ("Former customer" once its author deleted the account).
 - Take the product's UUID from inventory's public product detail (`id` field) — this endpoint is UUID-addressed while inventory's detail is slug-addressed.
 **Errors:**
 - `VALIDATION_ERROR` (400) — `product` missing or not a UUID.
@@ -332,11 +459,13 @@
 - block: `reason` (required, ≤ 255)
 - restore: `reason` (optional)
 **Returns:** paginated list[CustomerAdminList] | CustomerAdminDetail (read, block, restore).
-**Requires state:** an administrator (`is_staff`) token. Block requires the customer to be active; restore requires them to be blocked.
-**Side effects:** block revokes **every** live session (the shopper is signed out everywhere within seconds) and stores the reason; restore clears the block reason **and** any login-lockout state, but does not resurrect sessions. Both emit a central audit event `(audit module)`.
+**Requires state:** an administrator (`is_staff`) token. Block requires the customer to be active; restore requires them to be blocked; neither works on a deleted account.
+**Side effects:** block revokes **every** live session (the shopper is signed out everywhere within seconds), forgets trusted devices, kills outstanding links and codes, and stores the reason; restore clears the block reason **and** any login-lockout state, but does not resurrect sessions. Both emit a central audit event `(audit module)`.
 **Errors:**
 - `CUSTOMERS_CUSTOMER_ALREADY_BLOCKED` (400) — block an already-blocked customer.
 - `CUSTOMERS_CUSTOMER_NOT_BLOCKED` (400) — restore an active customer.
+- `CUSTOMERS_CUSTOMER_DELETED` (409) — the customer deleted the account.
+- `VALIDATION_ERROR` (400) — `?status=` other than `active`/`blocked`.
 - `NOT_FOUND` (404) — unknown customer id.
 
 ### Admin activity timeline — `/api/v1/customers/admin/<id>/activity/`
@@ -346,6 +475,18 @@
 - `GET /api/v1/customers/admin/<id>/activity/` — the customer's full behavioural timeline, paginated, newest first (permission: `customers.activity_event.list`, risk: medium)
 **Send (create/update):** none.
 **Returns:** paginated list[ActivityEventAdmin].
+**Requires state:** an administrator token; the customer must exist.
+**Side effects:** none.
+**Errors:**
+- `NOT_FOUND` (404) — unknown customer id.
+
+### Admin customer wishlist — `/api/v1/customers/admin/<id>/wishlist/`
+
+**Use it when:** the wishlist panel on the admin customer profile screen.
+**Methods:**
+- `GET /api/v1/customers/admin/<id>/wishlist/` — the customer's wishlist, newest first, unpaginated (permission: `customers.wishlist_item.list_admin`, risk: low)
+**Send (create/update):** none.
+**Returns:** list[WishlistItem].
 **Requires state:** an administrator token; the customer must exist.
 **Side effects:** none.
 **Errors:**
@@ -369,16 +510,37 @@
 
 ## 8. Flows
 
-**Register & sign in (shopper)**
-1. `POST /api/v1/customers/register/` `{ email, password, name, … }` → 201 Profile.
-   - Failure `CUSTOMERS_EMAIL_TAKEN` → offer the login screen instead.
+**Register, verify and sign in (shopper)**
+1. `POST /api/v1/customers/register/` `{ email, password, name, … }` → 202. Always show "check your email".
    - Failure `CUSTOMERS_PASSWORD_WEAK` → show the validator messages inline.
-2. `POST /api/v1/customers/login/` `{ email, password, device_id }` → LoginResult; store `access` + `refresh`.
+2. The email opens `/verify-email#token=<t>` → `POST /api/v1/customers/verify-email/` `{ token }` → 200. (Optional: step 4's code also verifies the address.)
+3. `POST /api/v1/customers/login/` `{ email, password, device_id }` → on a trusted device, LoginResult; otherwise 401 `CUSTOMERS_OTP_REQUIRED` with `error.details.challenge_id`.
    - Failure `CUSTOMERS_ACCOUNT_LOCKED` (429) → show a "try again later" state.
    - Failure `CUSTOMERS_ACCOUNT_BLOCKED` (401) → show a support path.
-3. When a request returns 401 with `AUTHENTICATION_FAILED`: `POST /api/v1/customers/refresh/` `{ refresh }` → new pair; retry.
+4. Show the code screen → `POST /api/v1/customers/login/verify/` `{ challenge_id, code, device_id, trust_device }` → LoginResult.
+   - Failure `CUSTOMERS_OTP_INVALID` → let them retype; "send a new code" → `POST /api/v1/customers/login/resend/` `{ challenge_id, device_id }`.
+   - Failure `CUSTOMERS_CHALLENGE_INVALID` → back to step 3.
+5. When an authenticated request returns 401 `AUTHENTICATION_FAILED` with `details.reason: "token_not_valid"`: `POST /api/v1/customers/refresh/` → new access; retry once. Any other reason → sign in again. (Never route the `login` endpoints through this refresh interceptor: `CUSTOMERS_OTP_REQUIRED` is also a 401.)
    - Failure `CUSTOMERS_REFRESH_INVALID` / `CUSTOMERS_REFRESH_REUSED` → clear tokens, return to login.
-4. `POST /api/v1/customers/logout/` on sign-out.
+6. `POST /api/v1/customers/logout/` on sign-out.
+
+**Forgot password (shopper)**
+1. `POST /api/v1/customers/password/reset/` `{ email }` → 202; always "If an account uses that email, a link is on its way".
+2. `/reset-password#token=<t>` → `POST /api/v1/customers/password/reset/confirm/` `{ token, new_password }` → 200; every device is signed out.
+   - Failure `CUSTOMERS_PASSWORD_WEAK` → inline; the same link can be retried.
+   - Failure `CUSTOMERS_TOKEN_INVALID` → offer step 1 again.
+   - If the account's email was never verified before, its saved addresses and marketing consents are cleared by this step; the reset page can say "if you had saved addresses, check them after signing in".
+3. Log in (a code is asked, since trusted devices were forgotten).
+
+**Change email (shopper)**
+1. `POST /api/v1/customers/me/email/` `{ new_email, current_password }` → 202 Profile with `pending_email`.
+2. The new address's link → `POST /api/v1/customers/verify-email/` → `email` switches.
+3. If the change was not the owner's: the old address's notice → `/revert-email#token=<t>` → `POST /api/v1/customers/email/revert/` → address restored, everyone signed out → Forgot password.
+
+**Delete my account (shopper)**
+1. `POST /api/v1/customers/me/delete/` `{ password }` → 202 `{ challenge_id }`.
+   - Failure `CUSTOMERS_DELETION_BLOCKED` → list `error.details.order_numbers`; the customer waits for them to finish or be settled.
+2. `POST /api/v1/customers/me/delete/confirm/` `{ challenge_id, code }` → 200; drop all local tokens.
 
 **Review a product (shopper + moderator + storefront)**
 1. Shopper on a product page (product UUID from the inventory detail): `POST /api/v1/customers/me/reviews/` `{ product, rating, body }` → 201 ReviewOwn, `status: "pending"`.
@@ -401,25 +563,24 @@
 **Oversee a customer (administrator)**
 1. `GET /api/v1/customers/admin/?q=sita` → rows → pick `id`.
 2. `GET /api/v1/customers/admin/<id>/` → profile + consents + addresses; `GET /api/v1/customers/admin/<id>/activity/` → timeline.
-3. `POST /api/v1/customers/admin/<id>/block/` `{ reason }` → all sessions revoked, audit event `(audit module)`.
+3. `GET /api/v1/customers/admin/<id>/wishlist/` → saved products; `POST /api/v1/customers/admin/<id>/block/` `{ reason }` → all sessions revoked, audit event `(audit module)`.
 4. Later: `POST /api/v1/customers/admin/<id>/restore/` → the customer may log in again.
 
 **Session numbers (stated here because the §19.5 review could not find them):** customer sessions share the staff lifetimes — 7-day absolute, 12-hour idle (pushed forward on refresh); access tokens live 15 minutes (24 hours in development); at most **5** active devices per customer, the least-recently-used evicted on the 6th. The login lockout is **per account** (5 consecutive failures → 15 minutes), independent of the per-IP throttle, and its 429 carries **no** `Retry-After`. Password rules: minimum 12 characters, not entirely numeric, not a common password, not similar to the account's attributes. `device_id` is a client-chosen stable string (≤ 100 chars); re-login with the same id replaces that device's session. **Serialize refresh calls (single-flight)** — there is no grace window for concurrent rotation, and a race trips reuse detection, revoking the whole family. In `meta`, `rating.count` is the aggregate's own count of published reviews; `meta.count` is the paginator's row count — they coincide on page requests but only `rating.count` is the aggregate.
 
 ## 9. Gaps
 
-- **No email verification and no password reset.** There is no outbound email channel yet — accounts are live immediately after registration, and a forgotten password has no self-service recovery (a staff-side path also does not exist). The forgot-password screen cannot be built against this version.
+- **Email is delivered by a separate worker process** (`notifications` module). If the operator has not configured SMTP or is not running the worker, codes and links never arrive; the API still answers normally, and a customer on an untrusted device cannot finish logging in.
 - **No guest/anonymous activity tracking.** Only logged-in shoppers are tracked; there is no cookie/fingerprint identity for pre-login browsing, and nothing to merge at login.
-- **No OAuth/social login and no OTP flows** — email + password is the only credential.
-- **The public review list has no sort or filter params** — newest first, fixed; no rating filter, no "verified purchase" flag (no orders module yet).
-- **Production refresh-token transport is not configured.** The refresh token is returned in the JSON body (development transport); the HttpOnly-cookie transport used by the staff surface has not been wired for the customer surface. Where the client stores the refresh token is currently the client's problem.
-- **The `staff` authority tier is locked out of oversight.** The `/admin/…` gate is the Django `is_staff` flag, which only the `superadmin`/`admin` tiers carry — a `staff`-tier account (the concept drafts read-only customer lookup for them) gets 403 on everything here. Permission keys are descriptive for the registry, not enforced per-key.
-- **`email` cannot be changed** — read-only on the profile; an email-change flow needs the verification channel above.
-- **No admin view of a customer's wishlist or review list** — oversight covers profile, addresses, activity, and the moderation queue; a per-customer review/wishlist listing does not exist.
-- **Customer-facing auth failure detail is generic.** Revoked session, expired session, wrong token kind, and post-password-change staleness all surface as `AUTHENTICATION_FAILED` (401); a client cannot distinguish them — treat any 401 as "refresh, then re-login".
-- **`?status=` on the admin customer list is not validated** — values other than `active`/`blocked` silently mean "all", not an error.
-- **`meta.rating.count` vs `meta.count`:** both count published reviews for the product; they diverge only in that `count` reflects the paginator (they should always match — no filter params exist).
-- **Recently-viewed product cards may include products no longer published** — the tracker accepts any existing product id, and the recall path does not re-check status; render defensively (a card whose detail 404s).
-- **No account-deletion / data-erasure endpoint** — a privacy path is not designed yet (concept-level open question; customers are never hard-deleted today because orders/reviews reference them).
-- **Published reviews of an archived product remain in the public list** — harmless (the storefront no longer links the product page), but the rows are reachable by product id.
+- **No OAuth/social login and no SMS codes** — email + password, with emailed codes, is the only credential.
+- **The public review list has no sort or filter params** — newest first, fixed; no rating filter, no "verified purchase" flag.
+- **Cross-site storefronts are not supported in staging or production.** The refresh and device cookies are `SameSite=Lax` and host-only, so the storefront and the API must share a registrable domain.
+- **Non-browser production clients** (native apps) have no refresh or trusted-device transport: staging and production use cookies only.
+- **The admin gate is `is_staff`, not per-key permissions.** Every administrator reaches every `/admin/…` endpoint; permission keys are descriptive for the registry, not enforced per key.
+- **No admin view of one customer's reviews list apart from the moderation queue's `?customer=` filter.**
+- **The storefront URL the emailed links open is server configuration** (the deployment's storefront base URL); the three link routes must exist on exactly that origin.
+- **Trusted devices** carry no "this device" flag (compare `device_id` with the one this browser stores) and have no count limit.
+- **Deletion is anonymization, not erasure.** Orders keep their shipping snapshot (recipient, phone, address) for the store's books, and reviews stay under "Former customer".
+- **Accounts registered before 2026-09-26 start unverified**, so their owners must verify (a link, a login code or a reset) before their next checkout.
+- **`meta.rating.count` vs `meta.count`:** both count published reviews for the product; they coincide on page requests but only `rating.count` is the aggregate.
 - **Moderation `note` on approval** is stored but only surfaces to the customer on rejection; nothing exposes approval notes.

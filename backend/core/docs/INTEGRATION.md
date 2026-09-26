@@ -1,7 +1,7 @@
 # Integration — Microworld Backend
 
 **Owner app:** `core`
-**Version:** 1.9.0
+**Version:** 1.10.0
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** The entry point for anyone — human or AI — integrating a client against this backend from outside the repository. Read this file first, then the per-app `INTEGRATION.md` for each app you consume.
@@ -14,6 +14,7 @@
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial project-level integration entry point for the Microworld remake: platform infrastructure ported (core + policy engine) with `authenticate` and `audit`; inventory reset to those three apps. The commerce apps (`inventory`, `customers`, `orders`, `company`) are rebuilt in subsequent sessions and join this inventory as they ship |
 | 1.1.0 | 2026-08-18 | AI (Claude Fable 5) | Added `inventory` (`/api/v1/inventory/`) to the app inventory and dependency graph — the first commerce app, and **the first app with a public (unauthenticated) surface**: the storefront endpoints under `/api/v1/inventory/public/` plus two media-streaming routes. §10's "no public API surface" gap is corrected accordingly |
+| 1.10.0 | 2026-09-26 | AI (Claude Opus 5.5) | Customer email security (ROADMAP.md §17 Phase 3): §3 `AUTHENTICATION_FAILED` carries `details.reason`; the customer sign-in in the Read-first box includes the emailed code; §5 `CUSTOMERS_OTP_RATE_LIMITED` is another 429 without `Retry-After`; §7 edges `customers` → `notifications` and `orders` → `customers` (checkout gate, deletion guard); §10 lists the customers public endpoints |
 | 1.9.0 | 2026-09-26 | AI (Claude Opus 5.5) | §7: the `authenticate` → `notifications` edge. §19.5 review fixes: §4 lists all self-service auth endpoints, §5 names `AUTH_MFA_LOCKED` as a second 429 without `Retry-After`, §10 lists authenticate's public endpoints |
 | 1.8.0 | 2026-09-26 | AI (Claude Opus 5.5) | Added `notifications` (`/api/v1/notifications/`) to the inventory and dependency graph — the outbound email channel and its staff delivery log |
 | 1.7.0 | 2026-09-26 | AI (Claude Opus 5.5) | §3 Media URLs: relative, and versioned with `?v=`, so the day-long cache never serves a replaced image |
@@ -33,7 +34,8 @@
 > - **Staff** — the `authenticate` app: `POST /api/v1/auth/login/` (username + password +
 >   `device_id`). Contract: `authenticate/docs/INTEGRATION.md`.
 > - **Customers** — the `customers` app: self-service `POST /api/v1/customers/register/` then
->   `POST /api/v1/customers/login/`. Contract: `customers/docs/INTEGRATION.md`.
+>   `POST /api/v1/customers/login/`, which on a new device emails a code finished at
+>   `POST /api/v1/customers/login/verify/`. Contract: `customers/docs/INTEGRATION.md`.
 >
 > Two things still require out-of-band setup, and neither is resolvable from the client side:
 > 1. **Base URL** — no host is published in this doc; obtain it from whoever runs the backend.
@@ -90,7 +92,7 @@ Every app follows these unless its own `INTEGRATION.md` §3 explicitly states a 
 }
 ```
 
-**Error codes.** `APP_RESOURCE_REASON` in upper snake case (e.g. `AUTH_CREDENTIALS_INVALID`). Codes are stable — treat them as part of the contract. Global codes: `AUTHENTICATION_REQUIRED` (401 — no/malformed credentials), `AUTHENTICATION_FAILED` (401 — credentials presented but rejected: expired/revoked/stale session; the one global code that predates the `APP_RESOURCE_REASON` convention), `PERMISSION_DENIED` (403), `NOT_FOUND` (404), `VALIDATION_ERROR` (400), `METHOD_NOT_ALLOWED` (405), `RATE_LIMIT_EXCEEDED` (429), `INTERNAL_SERVER_ERROR` (500). `message` strings are informative, never contractual — branch on `error.code` only.
+**Error codes.** `APP_RESOURCE_REASON` in upper snake case (e.g. `AUTH_CREDENTIALS_INVALID`). Codes are stable — treat them as part of the contract. Global codes: `AUTHENTICATION_REQUIRED` (401 — no/malformed credentials), `AUTHENTICATION_FAILED` (401 — credentials presented but rejected: expired/revoked/stale session; the one global code that predates the `APP_RESOURCE_REASON` convention; `error.details.reason` names why — each app's contract lists its values (e.g. `token_not_valid`, `session_revoked`, `session_expired`, `session_stale`, `account_blocked`, `wrong_token_kind`); only `token_not_valid` (an expired access token) is fixed by a refresh — an addition, the code itself is unchanged), `PERMISSION_DENIED` (403), `NOT_FOUND` (404), `VALIDATION_ERROR` (400), `METHOD_NOT_ALLOWED` (405), `RATE_LIMIT_EXCEEDED` (429), `INTERNAL_SERVER_ERROR` (500). `message` strings are informative, never contractual — branch on `error.code` only.
 
 > **An app may replace a global code with its own — do not write a single global handler and assume it fires.** Check each app's `INTEGRATION.md` §3 for the codes it actually emits, and branch on `error.code` per app rather than globally.
 
@@ -163,6 +165,9 @@ change revoke access immediately regardless of token lifetime.
   cookie on `/api/v1/auth/`, so a browser frontend must be same-site with the API (e.g. `admin.` and
   `api.` of one domain) and send requests with credentials included. In development it is returned in the
   login/refresh response body. See `authenticate/docs/INTEGRATION.md` §3.
+- Customer tokens follow the same rules under their own names: the `microworld_customer_refresh` and
+  `microworld_customer_device` (trusted device, 90 days) cookies on `/api/v1/customers/`, plus an
+  allowed `Origin` on customer refresh and logout. See `customers/docs/INTEGRATION.md` §3.
 
 **Getting a token today.** Create the initial superadmin with
 `python backend/manage.py bootstrap_superadmin --username <name>`, then `POST /api/v1/auth/login/`.
@@ -197,7 +202,7 @@ Every endpoint denies by default. Any public endpoint is explicitly marked as su
 
 ## 5. Rate limiting
 
-Project defaults: 100 requests/hour for anonymous callers, 1000/hour for authenticated ones. **An endpoint that declares its own throttle scope replaces these defaults entirely** — the inventory storefront endpoints (including the two media routes) are governed solely by `storefront_read` (120/minute/IP) and `storefront_search` (60/minute/IP); the 100/hour anonymous default does not stack on top of them. Exceeding a limit returns 429 **with a `Retry-After` header (seconds)**; remaining-quota state is not otherwise exposed. One caveat: the **non-throttle 429s** — the customers login lockout (`CUSTOMERS_ACCOUNT_LOCKED`) and the staff second-factor lock (`AUTH_MFA_LOCKED`) — carry no `Retry-After`; only true throttle trips (`RATE_LIMIT_EXCEEDED`) do.
+Project defaults: 100 requests/hour for anonymous callers, 1000/hour for authenticated ones. **An endpoint that declares its own throttle scope replaces these defaults entirely** — the inventory storefront endpoints (including the two media routes) are governed solely by `storefront_read` (120/minute/IP) and `storefront_search` (60/minute/IP); the 100/hour anonymous default does not stack on top of them. Exceeding a limit returns 429 **with a `Retry-After` header (seconds)**; remaining-quota state is not otherwise exposed. One caveat: the **non-throttle 429s** — the customers login lockout (`CUSTOMERS_ACCOUNT_LOCKED`), the customers code cap (`CUSTOMERS_OTP_RATE_LIMITED`) and the staff second-factor lock (`AUTH_MFA_LOCKED`) — carry no `Retry-After`; only true throttle trips (`RATE_LIMIT_EXCEEDED`) do.
 
 ## 6. App inventory
 
@@ -228,9 +233,9 @@ Assembled from each app's `INTEGRATION.md` §2 `Requires`. Use it to determine i
 - `audit` → `core` (framework), `authenticate` (framework — supplies the request user for the `is_staff` read gate)
 - `core.policy_engine` → `core` (framework), `authenticate.User` (FK — the platform user model, since `AUTH_USER_MODEL = authenticate.User`), `rest_framework_simplejwt` (framework)
 - `company` → `core` (framework), `authenticate` (framework — the `is_staff` gate on writes), `inventory` (utility import — the shared `validate_image_upload` content validator; no model coupling), `audit` (service call — profile and hours updates emit events)
-- `customers` → `core` (framework), `authenticate` (framework — the `is_staff` gate on admin oversight; FK — `Review.moderated_by` SET_NULL; **not** the customer's own identity, which this app owns), `inventory` (FK — `WishlistItem.product` CASCADE, `Review.product` PROTECT, `ActivityEvent.product` SET_NULL; serializer reuse — wishlist/recently-viewed embed inventory's ProductCard shape), `audit` (service call — staff block/restore/moderation emit events)
+- `customers` → `core` (framework), `authenticate` (framework — the `is_staff` gate on admin oversight; FK — `Review.moderated_by` SET_NULL; **not** the customer's own identity, which this app owns), `inventory` (FK — `WishlistItem.product` CASCADE, `Review.product` PROTECT, `ActivityEvent.product` SET_NULL; serializer reuse — wishlist/recently-viewed embed inventory's ProductCard shape), `audit` (service call — staff block/restore/moderation, a customer's account deletion and an email-change revert emit events), `notifications` (service call — verification links, login and confirmation codes, reset links and security notices are queued in its outbox; this app registers the renderers that create each link or code at send time)
 - `notifications` → `core` (framework), `authenticate` (framework — the `is_staff` gate and the superadmin's address for the test email), `audit` (service call — retry and test-email actions emit events), `company` (selector call — the store name in every email layout), SMTP relay (external — the worker's transport). Inbound: `authenticate`, `customers` and `orders` queue mail through its services and register security renderers and recovery resolvers (dependency inversion — `notifications` imports none of them)
-- `orders` → `core` (framework), `customers` (framework — the customer token surface; FK — `Order.customer` PROTECT, `Cart.customer` OneToOne; service call — `order_placed` activity events; selector call — checkout resolves the caller's address book), `inventory` (**service call — the only path by which any app moves stock**: `consume_stock_for_sale` at placement, `restore_stock` on cancel/return, each writing the stock ledger with the order number as reference; FK — `OrderItem.variant` PROTECT, `CartItem.variant` CASCADE), `authenticate` (framework — the `is_staff` gate on fulfilment; FK — `placed_by`, `recorded_by`, SET_NULL), `audit` (service call — staff placements, transitions, fee changes, and payment facts emit events)
+- `orders` → `core` (framework), `customers` (framework — the customer token surface; FK — `Order.customer` PROTECT, `Cart.customer` OneToOne; service call — `order_placed` activity events; selector call — checkout resolves the caller's address book; checkout refuses an unverified email; a deletion guard registered with `customers.services.register_deletion_guard` names a customer's open orders so account deletion is refused while they exist), `inventory` (**service call — the only path by which any app moves stock**: `consume_stock_for_sale` at placement, `restore_stock` on cancel/return, each writing the stock ledger with the order number as reference; FK — `OrderItem.variant` PROTECT, `CartItem.variant` CASCADE), `authenticate` (framework — the `is_staff` gate on fulfilment; FK — `placed_by`, `recorded_by`, SET_NULL), `audit` (service call — staff placements, transitions, fee changes, and payment facts emit events)
 - `inventory` → `core` (framework), `authenticate` (framework — access token + the interim `is_staff` gate on admin surfaces; FK — `Product.created_by`, `StockMovement.created_by`, both `SET_NULL`), `audit` (service call — every staff mutation appends one event), `Pillow` (framework — image content validation and ImageFields). The `orders` app consumes stock exclusively through `inventory.services.consume_stock_for_sale` / `restore_stock` (service call — see the `orders` edge above)
 
 Each edge appears in **both** apps' §2 sections — the depended-on app records what would break, the depending app records why it needs it.
@@ -257,7 +262,7 @@ Generated from the endpoint registry, committed, and CI-checked for drift — th
 
 - Request/response body schemas are not machine-readable (see §8).
 - Permission-key-based authorization is not yet enforced in the request path (see §4); every endpoint has a registered permission key ready for that wiring, but no view consults one yet.
-- **Three token surfaces exist — do not mix them.** Staff JWTs (`authenticate`), customer JWTs (`customers` — disjoint claims; each surface rejects the other's tokens), and the unauthenticated public surface: authenticate's `login`/`refresh` and its four emailed-link endpoints (`password/reset/`, `password/reset/confirm/`, `email/verify/`, `email/revert/`), inventory's storefront endpoints, the media routes, customers' `register`/`login`/`refresh`, and the public product-reviews list.
+- **Three token surfaces exist — do not mix them.** Staff JWTs (`authenticate`), customer JWTs (`customers` — disjoint claims; each surface rejects the other's tokens), and the unauthenticated public surface: authenticate's `login`/`refresh` and its four emailed-link endpoints (`password/reset/`, `password/reset/confirm/`, `email/verify/`, `email/revert/`), inventory's storefront endpoints, the media routes, customers' `register`, `login`, `login/verify`, `login/resend`, `refresh`, `verify-email`, `password/reset`, `password/reset/confirm` and `email/revert`, and the public product-reviews list.
 - **The `staff` authority tier currently has no access to any inventory admin endpoint** — the interim §9 gate is `is_staff`, which only superadmin/admin carry. Widening catalogue/stock access to the `staff` tier is an authorization change (§28 item 5) pending the owner's per-app authority design.
 - **`superadmin` is not a superset of `admin`.** A superadmin administers accounts and sessions, and reaches `core.policy_engine` and `audit` (which gate on `is_staff`). Business apps will define their own tier rules as they ship — do not build navigation that assumes tier inheritance.
 - No host is published here. Every path in this documentation set is relative to a base URL you must obtain from the deploying team (locally, `http://localhost:8000`). There is no public sandbox environment.

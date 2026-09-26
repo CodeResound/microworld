@@ -1,0 +1,7 @@
+{% extends "notifications/email/layout.txt" %}{% block content %}A change of email address to {{ new_email }} was requested for your {{ store_name }} account.
+
+If this was you, there is nothing to do.
+
+If it was not you, open this link within 7 days. It puts this address back and signs every device out; then use "Forgot password" to choose a new password:
+
+{{ link }}{% endblock %}
