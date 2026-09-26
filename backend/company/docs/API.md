@@ -1,7 +1,7 @@
 # API Documentation — Company
 
 **Owner app:** `company`
-**Version:** 1.0.0
+**Version:** 1.1.0
 **Status:** Active
 **Created:** 2026-08-18
 **Base prefix:** `/api/v1/company/`
@@ -16,6 +16,7 @@
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial API docs for the company rebuild — 5 endpoints: public profile with hours + `is_open_now`, admin profile read/update with image uploads, bulk hours set, public media streaming |
+| 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | §1.2/§1.3: the admin profile response includes `hours`. Media paths carry `?v=<version>` so replaced images are never served stale from the day-long cache (admin-portal requests 5.2, 5.3) |
 
 ---
 
@@ -50,7 +51,7 @@ Nothing here paginates — every JSON response is a single object or a small fix
 **Policy key(s):** `company.profile.read_public` (risk: low)
 **Access:** public (documented per §9 — no auth). Throttle: `storefront_read` (120/minute per IP).
 **Response:** `data` = the public profile: every `DATA_CONTRACT.md §1` field **except** `id`, `pan_number`, `created_at`/`updated_at`, and the raw image fields — plus three assembled extras:
-- `media` — `{ "logo_light": <path|null>, "logo_dark": <path|null>, "hero_image": <path|null> }`, each a **relative** streaming path (`/api/v1/company/media/<field>/`) when set, `null` when unset.
+- `media` — `{ "logo_light": <path|null>, "logo_dark": <path|null>, "hero_image": <path|null> }`, each a **relative** streaming path (`/api/v1/company/media/<field>/?v=<version>`) when set, `null` when unset. `v` is the company row's `updated_at` in microseconds (`core.media.versioned_media_url`), so a replaced image gets a new URL and the day-long cache is never stale. The stream ignores the query string.
 - `hours` — the 7 `BusinessHour` rows (`DATA_CONTRACT.md §2` shape), ordered by `weekday` (0=Monday); an **empty array** until hours are first set.
 - `is_open_now` — `true`/`false` derived at request time, **`null`** when today's hours row is unset.
 **Error codes:** none beyond `RATE_LIMIT_EXCEEDED` (429).
@@ -61,7 +62,7 @@ Nothing here paginates — every JSON response is a single object or a small fix
 
 **Policy key(s):** `company.profile.read` (risk: low)
 **Access:** staff.
-**Response:** `data` = the admin profile: `id` (UUID), every public text/contact/location/social field, **`pan_number`** (admin surface only — never public), `media` (same path map as §1.1), `updated_at`. The raw image fields are `write_only` and never appear in any response. No `hours` and no `is_open_now` here — hours have their own endpoint (§2.1) and the public profile (§1.1) is the assembled view.
+**Response:** `data` = the admin profile: `id` (UUID), every public text/contact/location/social field, **`pan_number`** (admin surface only — never public), `media` (same versioned path map as §1.1), `updated_at`, and **`hours`**: the 7 `BusinessHour` rows, or an empty array until they are first set, so the settings screen needs no read of the IP-throttled public profile. The raw image fields are `write_only` and never appear in any response. There is no `is_open_now` here. Hours are written through §2.1.
 **Error codes:** none beyond the auth codes.
 
 ### 1.3 Admin update — `PATCH /api/v1/company/admin/profile/`

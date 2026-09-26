@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from core.media import versioned_media_url
 from core.nepal.text import normalize_unicode
 from rest_framework import serializers
 
@@ -44,6 +45,13 @@ def _normalize(value: str | None) -> str | None:
 def image_file_url(image_id: Any) -> str:
     """Public path of the image-streaming endpoint (inventory.productimage.file)."""
     return f"/api/v1/inventory/images/{image_id}/file/"
+
+
+def brand_logo_url(brand: Brand) -> str | None:
+    """Public logo path (inventory.brand.logo), versioned so a replaced logo gets a new URL."""
+    if not brand.logo:
+        return None
+    return versioned_media_url(f"/api/v1/inventory/brands/{brand.id}/logo/", brand.updated_at)
 
 
 def variant_availability(variant: ProductVariant) -> str:
@@ -108,10 +116,15 @@ class CategorySerializer(NormalizedTextMixin, serializers.ModelSerializer):
 
 
 class BrandSerializer(NormalizedTextMixin, serializers.ModelSerializer):
-    """``product_count`` comes from ``selectors.get_brands_admin``."""
+    """``product_count`` comes from ``selectors.get_brands_admin``.
+
+    ``logo`` is the write field (the stored path on read). ``logo_url`` is the
+    versioned streaming URL a client should render.
+    """
 
     normalized_fields = ("name", "description")
     product_count = serializers.IntegerField(read_only=True)
+    logo_url = serializers.SerializerMethodField()
 
     class Meta:
         model = Brand
@@ -120,13 +133,17 @@ class BrandSerializer(NormalizedTextMixin, serializers.ModelSerializer):
             "name",
             "slug",
             "logo",
+            "logo_url",
             "description",
             "is_active",
             "product_count",
             "created_at",
             "updated_at",
         ]
-        read_only_fields = ["id", "product_count", "created_at", "updated_at"]
+        read_only_fields = ["id", "logo_url", "product_count", "created_at", "updated_at"]
+
+    def get_logo_url(self, obj: Brand) -> str | None:
+        return brand_logo_url(obj)
 
     def validate_logo(self, value: Any) -> Any:
         if value is not None:
@@ -550,7 +567,7 @@ class BrandPublicSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
     def get_logo_url(self, obj: Brand) -> str | None:
-        return f"/api/v1/inventory/brands/{obj.id}/logo/" if obj.logo else None
+        return brand_logo_url(obj)
 
 
 class VariantPublicSerializer(serializers.ModelSerializer):

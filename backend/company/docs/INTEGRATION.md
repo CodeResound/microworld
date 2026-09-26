@@ -1,7 +1,7 @@
 # Integration — Company
 
 **Owner app:** `company`
-**Version:** 1.0.0
+**Version:** 1.1.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -12,6 +12,7 @@
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial integration contract — 5 endpoints: public profile with hours + open-now, admin profile read/update with image uploads, bulk hours set, public media streaming |
+| 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | CompanyAdmin includes `hours`; MediaMap paths are versioned (`?v=`); §7 re-save note clarified (admin-portal requests 5.1–5.3). Additive |
 
 ---
 
@@ -57,13 +58,13 @@
 - `weekday` 0 (Monday) – 6 (Sunday), one row each; times are null exactly when `is_closed` is true.
 
 **MediaMap** — `{ logo_light?, logo_dark?, hero_image? }`
-- Each value is a relative streaming path (`/api/v1/company/media/<field>/`) or `null` when that image is unset. `logo_light` is for dark backgrounds, `logo_dark` for light ones.
+- Each value is a relative streaming path with a version, e.g. `/api/v1/company/media/logo_light/?v=1787045400000000`, or `null` when that image is unset. The version changes whenever the profile is saved, so a replaced image never comes back stale from the one-day cache. Use the path exactly as given, without stripping `?v=`. `logo_light` is for dark backgrounds, `logo_dark` for light ones.
 
 **CompanyPublic** — `{ name, tagline, description, contact_email, support_email, phone_primary, phone_secondary, address, latitude?, longitude?, facebook_url, instagram_url, tiktok_url, traffic_note, media:json, hours:[BusinessHour], is_open_now? }`
 - No `id`, no PAN. `media` is a MediaMap. `hours` is an empty array until staff first set them; `is_open_now` is `null` when today's row is unset, else `true`/`false` derived in Nepal time.
 
-**CompanyAdmin** — `{ id, name, tagline, description, pan_number, contact_email, support_email, phone_primary, phone_secondary, address, latitude?, longitude?, facebook_url, instagram_url, tiktok_url, traffic_note, media:json, updated_at }`
-- The staff view: adds `id`, `pan_number` (never public), `updated_at`. The three image fields are **write-only** — uploads never echo back; read them via the `media` map. No `hours` here (own endpoint).
+**CompanyAdmin** — `{ id, name, tagline, description, pan_number, contact_email, support_email, phone_primary, phone_secondary, address, latitude?, longitude?, facebook_url, instagram_url, tiktok_url, traffic_note, media:json, updated_at, hours:[BusinessHour] }`
+- The staff view: adds `id`, `pan_number` (never public), `updated_at`. The three image fields are **write-only** — uploads never echo back; read them via the `media` map. `hours` is the same weekly list as the public profile, or empty until first set. It is written through the hours endpoint.
 
 **HoursRequest (input only)** — send a **bare JSON array** of exactly 7 BusinessHour rows (`weekday` 0–6 once each; `is_closed` rows may omit/null the times — they are nulled server-side; open rows need both times, close after open).
 
@@ -87,7 +88,7 @@
   "instagram_url": "",
   "tiktok_url": "",
   "traffic_note": "Parking behind the building",
-  "media": { "logo_light": "/api/v1/company/media/logo_light/", "logo_dark": "/api/v1/company/media/logo_dark/", "hero_image": null },
+  "media": { "logo_light": "/api/v1/company/media/logo_light/?v=1787045400000000", "logo_dark": "/api/v1/company/media/logo_dark/?v=1787045400000000", "hero_image": null },
   "hours": [
     { "weekday": 0, "opens_at": "10:00:00", "closes_at": "19:00:00", "is_closed": false },
     { "weekday": 6, "opens_at": null, "closes_at": null, "is_closed": true }
@@ -116,8 +117,12 @@
   "instagram_url": "",
   "tiktok_url": "",
   "traffic_note": "Parking behind the building",
-  "media": { "logo_light": "/api/v1/company/media/logo_light/", "logo_dark": "/api/v1/company/media/logo_dark/", "hero_image": null },
-  "updated_at": "2026-08-18T09:30:00Z"
+  "media": { "logo_light": "/api/v1/company/media/logo_light/?v=1787045400000000", "logo_dark": "/api/v1/company/media/logo_dark/?v=1787045400000000", "hero_image": null },
+  "updated_at": "2026-08-18T09:30:00Z",
+  "hours": [
+    { "weekday": 0, "opens_at": "10:00:00", "closes_at": "19:00:00", "is_closed": false },
+    { "weekday": 6, "opens_at": null, "closes_at": null, "is_closed": true }
+  ]
 }
 ```
 
@@ -173,7 +178,7 @@
 - `PATCH /api/v1/company/admin/profile/` — partial update incl. image uploads (permission: `company.profile.update`, risk: medium)
 **Send (create/update):**
 - update: any subset of `name`, `tagline`, `description`, `pan_number`, `contact_email`, `support_email`, `phone_primary`, `phone_secondary`, `address`, `latitude`, `longitude`, `facebook_url`, `instagram_url`, `tiktok_url`, `traffic_note` (JSON), and/or `logo_light`, `logo_dark`, `hero_image` as `multipart/form-data` file parts — JPEG/PNG/WEBP, content-validated by decoding; logos ≤ 2 MB, hero ≤ 5 MB
-**Returns:** CompanyAdmin (both; the PATCH response carries the refreshed `media` paths for anything uploaded).
+**Returns:** CompanyAdmin (both; the PATCH response carries the refreshed, re-versioned `media` paths, and `hours`).
 **Requires state:** an administrator (`is_staff`) token.
 **Side effects:** PATCH emits one central audit event `(audit module)`. Changes are live on the public profile immediately. GET: none.
 **Notes:**

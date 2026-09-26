@@ -355,3 +355,27 @@ class BrandLogoRemovalTests(_AdminBase):
             self.client.patch(self.url, {"description": "Taiwanese"}, format="json")
         self.assertTrue(self.storage.exists(self.old_name))
         self.brand.logo.delete(save=False)
+
+
+class VersionedLogoUrlTests(_AdminBase):
+    """`logo_url` changes when the logo does, so a 24h-cached image is never stale (item 5.3)."""
+
+    def test_admin_and_public_logo_url_change_on_replacement(self) -> None:
+        brand = self.taxonomy["brand"]
+        detail_url = reverse("v1:inventory:brand-detail", args=[brand.id])
+        with self.captureOnCommitCallbacks(execute=True):
+            first = self.client.patch(detail_url, {"logo": uploaded_png("a.png")}, format="multipart")
+        first_url = first.data["data"]["logo_url"]
+        self.assertRegex(first_url, rf"^/api/v1/inventory/brands/{brand.id}/logo/\?v=\d+$")
+        public = self.client_class().get(reverse("v1:inventory:public-brand-list"))
+        self.assertEqual(public.data["data"][0]["logo_url"], first_url)
+        self.assertEqual(self.client.get(first_url).status_code, status.HTTP_200_OK)
+        with self.captureOnCommitCallbacks(execute=True):
+            second = self.client.patch(detail_url, {"logo": uploaded_png("a.png")}, format="multipart")
+        self.assertNotEqual(second.data["data"]["logo_url"], first_url)
+        brand.refresh_from_db()
+        brand.logo.delete(save=False)
+
+    def test_no_logo_means_null_url(self) -> None:
+        response = self.client.get(reverse("v1:inventory:brand-detail", args=[self.taxonomy["brand"].id]))
+        self.assertIsNone(response.data["data"]["logo_url"])

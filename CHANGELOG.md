@@ -57,6 +57,9 @@ tag (§41.2).
   Nepal-time placement day.
 - Review moderation queue: `?customer=` and `?status=all`, and `edited_at` on
   each review. Migration `customers.0002`.
+- The company admin profile includes the weekly `hours`. Company and brand
+  image URLs carry `?v=<version>`, so a replaced image is never served stale
+  from the one-day cache. The admin brand row gains `logo_url`.
 - A full demo dataset for local testing: `python manage.py seed_demo_data`
   (development only) seeds 3 admins, the store profile with a generated logo
   and hero image, a 16-product catalogue with generated product imagery and a
