@@ -22,6 +22,10 @@ class ReviewStatus(models.TextChoices):
     REJECTED = "rejected", "Rejected"
 
 
+# The moderation queue's `?status=all`: every status (the customer record's review list).
+REVIEW_STATUS_ALL = "all"
+
+
 class ActivityEventType(models.TextChoices):
     PRODUCT_VIEWED = "product_viewed", "Product Viewed"
     PRODUCT_SEARCHED = "product_searched", "Product Searched"

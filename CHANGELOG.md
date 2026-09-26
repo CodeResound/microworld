@@ -55,6 +55,8 @@ tag (§41.2).
 
   Revenue is the sum of line totals of orders not cancelled or returned, by
   Nepal-time placement day.
+- Review moderation queue: `?customer=` and `?status=all`, and `edited_at` on
+  each review. Migration `customers.0002`.
 - A full demo dataset for local testing: `python manage.py seed_demo_data`
   (development only) seeds 3 admins, the store profile with a generated logo
   and hero image, a 16-product catalogue with generated product imagery and a

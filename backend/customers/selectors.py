@@ -115,9 +115,20 @@ def get_review_by_id(review_id: Any) -> Review | None:
     return Review.objects.select_related("customer", "product").filter(pk=review_id).first()
 
 
-def get_moderation_queue(status: str = ReviewStatus.PENDING) -> QuerySet[Review]:
-    """Moderation queue, oldest first (idx_review_status_time)."""
-    return Review.objects.filter(status=status).select_related("customer", "product").order_by("created_at")
+def get_moderation_queue(
+    status: str | None = ReviewStatus.PENDING, *, customer_id: Any | None = None
+) -> QuerySet[Review]:
+    """Moderation queue, oldest first (idx_review_status_time).
+
+    ``status=None`` means every status, as the customer record's review list
+    needs. ``customer_id`` narrows to one customer's reviews.
+    """
+    queryset = Review.objects.select_related("customer", "product")
+    if status is not None:
+        queryset = queryset.filter(status=status)
+    if customer_id is not None:
+        queryset = queryset.filter(customer_id=customer_id)
+    return queryset.order_by("created_at")
 
 
 def get_recently_viewed(customer: Customer) -> list[ActivityEvent]:
