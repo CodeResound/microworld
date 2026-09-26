@@ -79,3 +79,19 @@ class RefreshTokenReuseError(Exception):
 
     Signals that the whole session family should be revoked.
     """
+
+
+class TokenInvalidError(Exception):
+    """Raised when an emailed link is unknown, used, expired, or no longer matches the account."""
+
+
+class EmailTakenError(Exception):
+    """Raised when an email address already belongs to another staff account."""
+
+
+class NothingToVerifyError(Exception):
+    """Raised when a verification resend is asked for with no unverified address on the account."""
+
+
+class MfaLockedError(Exception):
+    """Raised while the second-factor step is locked after too many wrong codes."""

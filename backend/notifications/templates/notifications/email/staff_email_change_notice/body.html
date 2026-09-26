@@ -1,0 +1,4 @@
+{% extends "notifications/email/layout.html" %}{% block content %}<p>{% if new_email %}A change of email address to <strong>{{ new_email }}</strong> was requested for the admin account <strong>{{ username }}</strong>.{% else %}The email address was removed from the admin account <strong>{{ username }}</strong>.{% endif %}</p>
+<p>If this was you, there is nothing to do.</p>
+<p>If it was not you, open this link within 7 days. It puts this address back and blocks the account until the store owner reviews it:</p>
+<p><a href="{{ link }}" style="display:inline-block;padding:10px 16px;background:#b3261e;color:#ffffff;text-decoration:none;border-radius:6px;">This wasn't me</a></p>{% endblock %}

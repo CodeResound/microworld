@@ -41,5 +41,9 @@ REST_FRAMEWORK = {
         "auth_login_ip": None,
         "auth_login_user": None,
         "auth_refresh": None,
+        "auth_password_reset_ip": None,
+        "auth_password_reset_identifier": None,
+        "auth_token_confirm": None,
+        "auth_email_resend": None,
     },
 }

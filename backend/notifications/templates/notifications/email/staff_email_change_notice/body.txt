@@ -1,0 +1,7 @@
+{% extends "notifications/email/layout.txt" %}{% block content %}{% if new_email %}A change of email address to {{ new_email }} was requested for the admin account "{{ username }}".{% else %}The email address was removed from the admin account "{{ username }}".{% endif %}
+
+If this was you, there is nothing to do.
+
+If it was not you, open this link within 7 days. It puts this address back and blocks the account until the store owner reviews it:
+
+{{ link }}{% endblock %}

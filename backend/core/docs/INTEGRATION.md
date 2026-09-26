@@ -1,7 +1,7 @@
 # Integration — Microworld Backend
 
 **Owner app:** `core`
-**Version:** 1.8.0
+**Version:** 1.9.0
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** The entry point for anyone — human or AI — integrating a client against this backend from outside the repository. Read this file first, then the per-app `INTEGRATION.md` for each app you consume.
@@ -14,6 +14,7 @@
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial project-level integration entry point for the Microworld remake: platform infrastructure ported (core + policy engine) with `authenticate` and `audit`; inventory reset to those three apps. The commerce apps (`inventory`, `customers`, `orders`, `company`) are rebuilt in subsequent sessions and join this inventory as they ship |
 | 1.1.0 | 2026-08-18 | AI (Claude Fable 5) | Added `inventory` (`/api/v1/inventory/`) to the app inventory and dependency graph — the first commerce app, and **the first app with a public (unauthenticated) surface**: the storefront endpoints under `/api/v1/inventory/public/` plus two media-streaming routes. §10's "no public API surface" gap is corrected accordingly |
+| 1.9.0 | 2026-09-26 | AI (Claude Opus 5.5) | §7: the `authenticate` → `notifications` edge. §19.5 review fixes: §4 lists all self-service auth endpoints, §5 names `AUTH_MFA_LOCKED` as a second 429 without `Retry-After`, §10 lists authenticate's public endpoints |
 | 1.8.0 | 2026-09-26 | AI (Claude Opus 5.5) | Added `notifications` (`/api/v1/notifications/`) to the inventory and dependency graph — the outbound email channel and its staff delivery log |
 | 1.7.0 | 2026-09-26 | AI (Claude Opus 5.5) | §3 Media URLs: relative, and versioned with `?v=`, so the day-long cache never serves a replaced image |
 | 1.6.2 | 2026-09-26 | AI (Claude Opus 5.5) | Superadmin-only actions: the `users/*` declaration now matches enforcement (uniform 403), and the flag is also served over HTTP by the policy engine's endpoint and permission-tree reads |
@@ -183,7 +184,7 @@ rather than hardcode the list. An admin calling any of these endpoints gets `403
 before any lookup. This is not a permission engine:
 there are no roles or grants, only one authority comparison.
 
-**Authorization today.** `authenticate`'s own protected endpoints (`logout`, `me`, `password/change`)
+**Authorization today.** `authenticate`'s own protected self-service endpoints (`logout`, `me`, `password/change`, `mfa/*`, `me/email/verify/resend/`, own `sessions/*`)
 are authenticated self-service (any signed-in user, acting on their own account). `core.policy_engine`
 and `audit` use the interim check: authenticated **and** `is_staff` — which since the tier removal
 is true for every account, so it is effectively "any signed-in staff-surface user". There is no role-
@@ -196,7 +197,7 @@ Every endpoint denies by default. Any public endpoint is explicitly marked as su
 
 ## 5. Rate limiting
 
-Project defaults: 100 requests/hour for anonymous callers, 1000/hour for authenticated ones. **An endpoint that declares its own throttle scope replaces these defaults entirely** — the inventory storefront endpoints (including the two media routes) are governed solely by `storefront_read` (120/minute/IP) and `storefront_search` (60/minute/IP); the 100/hour anonymous default does not stack on top of them. Exceeding a limit returns 429 **with a `Retry-After` header (seconds)**; remaining-quota state is not otherwise exposed. One caveat: a **non-throttle 429** — the customers login lockout (`CUSTOMERS_ACCOUNT_LOCKED`) — carries no `Retry-After`; only true throttle trips do.
+Project defaults: 100 requests/hour for anonymous callers, 1000/hour for authenticated ones. **An endpoint that declares its own throttle scope replaces these defaults entirely** — the inventory storefront endpoints (including the two media routes) are governed solely by `storefront_read` (120/minute/IP) and `storefront_search` (60/minute/IP); the 100/hour anonymous default does not stack on top of them. Exceeding a limit returns 429 **with a `Retry-After` header (seconds)**; remaining-quota state is not otherwise exposed. One caveat: the **non-throttle 429s** — the customers login lockout (`CUSTOMERS_ACCOUNT_LOCKED`) and the staff second-factor lock (`AUTH_MFA_LOCKED`) — carry no `Retry-After`; only true throttle trips (`RATE_LIMIT_EXCEEDED`) do.
 
 ## 6. App inventory
 
@@ -223,7 +224,7 @@ Project defaults: 100 requests/hour for anonymous callers, 1000/hour for authent
 
 Assembled from each app's `INTEGRATION.md` §2 `Requires`. Use it to determine integration order: an app's dependencies must be usable before it is.
 
-- `authenticate` → `core` (framework), `django-axes` (framework), `rest_framework_simplejwt` (framework), `argon2-cffi` (framework), `django-otp` (framework — TOTP MFA), `audit` (service call — emits auth events to the central audit log, best-effort)
+- `authenticate` → `core` (framework), `django-axes` (framework), `rest_framework_simplejwt` (framework), `argon2-cffi` (framework), `django-otp` (framework — TOTP MFA), `audit` (service call — emits auth events to the central audit log, best-effort), `notifications` (service call — reset and verification links and security notices are queued in its outbox; this app registers the renderers that mint each link at send time)
 - `audit` → `core` (framework), `authenticate` (framework — supplies the request user for the `is_staff` read gate)
 - `core.policy_engine` → `core` (framework), `authenticate.User` (FK — the platform user model, since `AUTH_USER_MODEL = authenticate.User`), `rest_framework_simplejwt` (framework)
 - `company` → `core` (framework), `authenticate` (framework — the `is_staff` gate on writes), `inventory` (utility import — the shared `validate_image_upload` content validator; no model coupling), `audit` (service call — profile and hours updates emit events)
@@ -256,7 +257,7 @@ Generated from the endpoint registry, committed, and CI-checked for drift — th
 
 - Request/response body schemas are not machine-readable (see §8).
 - Permission-key-based authorization is not yet enforced in the request path (see §4); every endpoint has a registered permission key ready for that wiring, but no view consults one yet.
-- **Three token surfaces exist — do not mix them.** Staff JWTs (`authenticate`), customer JWTs (`customers` — disjoint claims; each surface rejects the other's tokens), and the unauthenticated public surface: inventory's storefront endpoints, the two media routes, customers' `register`/`login`/`refresh`, and the public product-reviews list.
+- **Three token surfaces exist — do not mix them.** Staff JWTs (`authenticate`), customer JWTs (`customers` — disjoint claims; each surface rejects the other's tokens), and the unauthenticated public surface: authenticate's `login`/`refresh` and its four emailed-link endpoints (`password/reset/`, `password/reset/confirm/`, `email/verify/`, `email/revert/`), inventory's storefront endpoints, the media routes, customers' `register`/`login`/`refresh`, and the public product-reviews list.
 - **The `staff` authority tier currently has no access to any inventory admin endpoint** — the interim §9 gate is `is_staff`, which only superadmin/admin carry. Widening catalogue/stock access to the `staff` tier is an authorization change (§28 item 5) pending the owner's per-app authority design.
 - **`superadmin` is not a superset of `admin`.** A superadmin administers accounts and sessions, and reaches `core.policy_engine` and `audit` (which gate on `is_staff`). Business apps will define their own tier rules as they ship — do not build navigation that assumes tier inheritance.
 - No host is published here. Every path in this documentation set is relative to a base URL you must obtain from the deploying team (locally, `http://localhost:8000`). There is no public sandbox environment.

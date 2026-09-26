@@ -25,18 +25,22 @@ from authenticate import services
 from authenticate.constants import ErrorCode
 from authenticate.exceptions import (
     DeviceLimitError,
+    EmailTakenError,
     InvalidAuthorityError,
     InvalidCredentialsError,
     InvalidRefreshTokenError,
     MfaAlreadyEnrolledError,
     MfaInvalidError,
+    MfaLockedError,
     MfaMandatoryError,
     MfaNotEnrolledError,
     MfaRequiredError,
+    NothingToVerifyError,
     NotManageableError,
     PasswordIncorrectError,
     RefreshTokenReuseError,
     SessionNotFoundError,
+    TokenInvalidError,
     UsernameTakenError,
 )
 from authenticate.selectors import (
@@ -50,6 +54,7 @@ from authenticate.serializers import (
     AccountUpdateSerializer,
     AdminResetPasswordSerializer,
     AuthEventSerializer,
+    BackupCodesRegenerateSerializer,
     BlockAccountSerializer,
     CurrentUserSerializer,
     LoginSerializer,
@@ -57,12 +62,23 @@ from authenticate.serializers import (
     MfaVerifySerializer,
     OwnProfileUpdateSerializer,
     PasswordChangeSerializer,
+    PasswordResetConfirmSerializer,
+    PasswordResetRequestSerializer,
     RefreshSerializer,
     RevokeOwnSessionsSerializer,
     RevokeTargetSessionsSerializer,
     SessionSerializer,
+    TokenSerializer,
 )
-from authenticate.throttling import LoginIPThrottle, LoginUsernameThrottle, RefreshThrottle
+from authenticate.throttling import (
+    EmailResendThrottle,
+    LoginIPThrottle,
+    LoginUsernameThrottle,
+    PasswordResetIdentifierThrottle,
+    PasswordResetIPThrottle,
+    RefreshThrottle,
+    TokenConfirmThrottle,
+)
 
 
 def _client_ip(request: Request) -> str | None:
@@ -98,6 +114,32 @@ def _clear_refresh_cookie(response: Response) -> None:
         )
 
 
+def _mfa_locked() -> Response:
+    # A lock, not a rate limit, so no Retry-After (like the customer login lockout).
+    return error_response(
+        ErrorCode.MFA_LOCKED,
+        "Too many wrong codes. Try again in 15 minutes.",
+        http_status=status.HTTP_429_TOO_MANY_REQUESTS,
+    )
+
+
+def _token_invalid() -> Response:
+    return error_response(
+        ErrorCode.TOKEN_INVALID,
+        "This link is invalid or has expired. Ask for a new one.",
+        http_status=status.HTTP_400_BAD_REQUEST,
+    )
+
+
+def _email_taken() -> Response:
+    return error_response(
+        ErrorCode.EMAIL_TAKEN,
+        "That email address is already used by another account.",
+        details={"email": ["Already in use."]},
+        http_status=status.HTTP_409_CONFLICT,
+    )
+
+
 def _resolve_refresh_token(request: Request, validated: dict[str, Any]) -> str:
     """Prefer the HttpOnly cookie (prod); fall back to the request body (dev)."""
     if settings.AUTH_REFRESH_COOKIE_ENABLED:
@@ -125,6 +167,7 @@ class LoginView(APIView):
                 device_id=data["device_id"],
                 device_name=data.get("device_name", ""),
                 otp_code=data.get("otp_code", ""),
+                backup_code=data.get("backup_code", ""),
                 ip_address=_client_ip(request),
                 user_agent=_user_agent(request),
             )
@@ -143,9 +186,11 @@ class LoginView(APIView):
         except MfaInvalidError:
             return error_response(
                 ErrorCode.MFA_INVALID,
-                "The authenticator code is invalid or expired.",
+                "The authenticator code or backup code is invalid or expired.",
                 http_status=status.HTTP_401_UNAUTHORIZED,
             )
+        except MfaLockedError:
+            return _mfa_locked()
         except DeviceLimitError:
             return error_response(
                 ErrorCode.DEVICE_LIMIT_REACHED,
@@ -268,6 +313,8 @@ class CurrentUserView(APIView):
                 details={"current_password": ["Missing or incorrect."]},
                 http_status=status.HTTP_400_BAD_REQUEST,
             )
+        except EmailTakenError:
+            return _email_taken()
         return success_response(data=CurrentUserSerializer(updated).data, message="Profile updated.")
 
 
@@ -346,7 +393,7 @@ class MfaVerifyView(APIView):
         serializer = MfaVerifySerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
-            services.confirm_mfa_enrollment(
+            backup_codes = services.confirm_mfa_enrollment(
                 request.user,
                 serializer.validated_data["code"],
                 ip_address=_client_ip(request),
@@ -370,7 +417,8 @@ class MfaVerifyView(APIView):
                 "The authenticator code is invalid or expired.",
                 http_status=status.HTTP_400_BAD_REQUEST,
             )
-        return success_response(message="MFA enabled.")
+        # The backup codes are shown this once; only their keyed hashes are kept.
+        return success_response(data={"backup_codes": backup_codes}, message="MFA enabled.")
 
 
 class MfaDisableView(APIView):
@@ -417,9 +465,187 @@ class MfaDisableView(APIView):
                 "The authenticator code is invalid or expired.",
                 http_status=status.HTTP_400_BAD_REQUEST,
             )
+        except MfaLockedError:
+            return _mfa_locked()
         response = success_response(message="MFA disabled. Please log in again.")
         _clear_refresh_cookie(response)
         return response
+
+
+class BackupCodesView(APIView):
+    """GET/POST /api/v1/auth/mfa/backup-codes/ — how many are left; replace the set."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request: Request) -> Response:
+        return success_response(
+            data={"remaining": services.backup_codes_remaining(request.user)},
+            message="Backup codes.",
+        )
+
+    def post(self, request: Request) -> Response:
+        serializer = BackupCodesRegenerateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        try:
+            codes = services.regenerate_backup_codes(
+                request.user,
+                current_password=data["current_password"],
+                otp_code=data["code"],
+                ip_address=_client_ip(request),
+                user_agent=_user_agent(request),
+            )
+        except MfaNotEnrolledError:
+            return error_response(
+                ErrorCode.MFA_NOT_ENROLLED,
+                "MFA is not enabled for this account.",
+                http_status=status.HTTP_400_BAD_REQUEST,
+            )
+        except PasswordIncorrectError:
+            return error_response(
+                ErrorCode.PASSWORD_INCORRECT,
+                "Current password is incorrect.",
+                http_status=status.HTTP_400_BAD_REQUEST,
+            )
+        except MfaInvalidError:
+            return error_response(
+                ErrorCode.MFA_INVALID,
+                "The authenticator code is invalid or expired.",
+                http_status=status.HTTP_400_BAD_REQUEST,
+            )
+        except MfaLockedError:
+            return _mfa_locked()
+        return success_response(data={"backup_codes": codes}, message="New backup codes created.")
+
+
+# ---------------------------------------------------------------------------
+# Password reset and email verification by emailed link (ROADMAP.md §17)
+# ---------------------------------------------------------------------------
+#
+# The link pages are public: the person may not be signed in, or may open the
+# link on another device. The token travels in the POST body, taken by the
+# frontend from the URL fragment, so opening the link consumes nothing.
+
+
+class PasswordResetRequestView(APIView):
+    """POST /api/v1/auth/password/reset/ — public. Always 202, whatever the identifier."""
+
+    authentication_classes: list = []
+    permission_classes = [AllowAny]
+    throttle_classes = [PasswordResetIPThrottle, PasswordResetIdentifierThrottle]
+
+    def post(self, request: Request) -> Response:
+        serializer = PasswordResetRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        services.request_password_reset(
+            identifier=serializer.validated_data["identifier"],
+            ip_address=_client_ip(request),
+            user_agent=_user_agent(request),
+        )
+        return success_response(
+            message="If that account can be recovered by email, a reset link is on its way.",
+            http_status=status.HTTP_202_ACCEPTED,
+        )
+
+
+class PasswordResetConfirmView(APIView):
+    """POST /api/v1/auth/password/reset/confirm/ — public. Set a new password from the link."""
+
+    authentication_classes: list = []
+    permission_classes = [AllowAny]
+    throttle_classes = [TokenConfirmThrottle]
+
+    def post(self, request: Request) -> Response:
+        serializer = PasswordResetConfirmSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        try:
+            services.confirm_password_reset(
+                raw_token=data["token"],
+                new_password=data["new_password"],
+                ip_address=_client_ip(request),
+                user_agent=_user_agent(request),
+            )
+        except TokenInvalidError:
+            return _token_invalid()
+        except DjangoValidationError as exc:
+            return error_response(
+                ErrorCode.PASSWORD_WEAK,
+                "New password does not meet strength requirements.",
+                details={"new_password": list(exc.messages)},
+                http_status=status.HTTP_400_BAD_REQUEST,
+            )
+        response = success_response(message="Password changed. Sign in with the new password.")
+        _clear_refresh_cookie(response)
+        return response
+
+
+class EmailVerifyView(APIView):
+    """POST /api/v1/auth/email/verify/ — public. Confirm an address from its link."""
+
+    authentication_classes: list = []
+    permission_classes = [AllowAny]
+    throttle_classes = [TokenConfirmThrottle]
+
+    def post(self, request: Request) -> Response:
+        serializer = TokenSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            services.confirm_email_verification(
+                raw_token=serializer.validated_data["token"],
+                ip_address=_client_ip(request),
+                user_agent=_user_agent(request),
+            )
+        except TokenInvalidError:
+            return _token_invalid()
+        except EmailTakenError:
+            return _email_taken()
+        return success_response(message="Email address confirmed.")
+
+
+class EmailRevertView(APIView):
+    """POST /api/v1/auth/email/revert/ — public. "This wasn't me": undo an email change and block."""
+
+    authentication_classes: list = []
+    permission_classes = [AllowAny]
+    throttle_classes = [TokenConfirmThrottle]
+
+    def post(self, request: Request) -> Response:
+        serializer = TokenSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            services.revert_email_change(
+                raw_token=serializer.validated_data["token"],
+                ip_address=_client_ip(request),
+                user_agent=_user_agent(request),
+            )
+        except TokenInvalidError:
+            return _token_invalid()
+        return success_response(
+            message="The previous email address is back and the account is blocked until the store owner reviews it."
+        )
+
+
+class EmailVerifyResendView(APIView):
+    """POST /api/v1/auth/me/email/verify/resend/ — send another verification link."""
+
+    permission_classes = [IsAuthenticated]
+    throttle_classes = [EmailResendThrottle]
+
+    def post(self, request: Request) -> Response:
+        try:
+            address = services.resend_email_verification(request.user)
+        except NothingToVerifyError:
+            return error_response(
+                ErrorCode.EMAIL_NOTHING_TO_VERIFY,
+                "There is no unverified email address on this account.",
+                http_status=status.HTTP_400_BAD_REQUEST,
+            )
+        return success_response(
+            data={"email": address},
+            message="A verification link is on its way.",
+            http_status=status.HTTP_202_ACCEPTED,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -498,6 +724,8 @@ class AccountListCreateView(APIView):
                 "That username is already in use.",
                 http_status=status.HTTP_409_CONFLICT,
             )
+        except EmailTakenError:
+            return _email_taken()
         payload = {"user": AccountAdminSerializer(user).data}
         if temp_password is not None:
             payload["temporary_password"] = temp_password
@@ -523,13 +751,16 @@ class AccountDetailView(APIView):
             return err
         serializer = AccountUpdateSerializer(data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
-        updated = services.update_managed_account(
-            actor=request.user,
-            target=target,
-            fields=serializer.validated_data,
-            ip_address=_client_ip(request),
-            user_agent=_user_agent(request),
-        )
+        try:
+            updated = services.update_managed_account(
+                actor=request.user,
+                target=target,
+                fields=serializer.validated_data,
+                ip_address=_client_ip(request),
+                user_agent=_user_agent(request),
+            )
+        except EmailTakenError:
+            return _email_taken()
         return success_response(data=AccountAdminSerializer(updated).data, message="Account updated.")
 
 

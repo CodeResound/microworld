@@ -24,9 +24,9 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 
 1. **Admin / Mail settings** — "Send a test email to me" →
    `POST /api/v1/notifications/admin/test-email/` (`notifications.outbound_email.send_test`)
-   - **Requires state:** a superadmin token; the superadmin's account has an email address.
+   - **Requires state:** a superadmin token; the superadmin's account has a verified email address.
    - **Side effects:** one message queued to the caller's own address; one audit event **(cross-app: audit)**. Answers 202 at once — sending happens in the worker.
-   - *Failure — `NOTIFICATIONS_RECIPIENT_MISSING`:* link to the account screen to add an email **(cross-app: authenticate)**.
+   - *Failure — `NOTIFICATIONS_RECIPIENT_MISSING`:* link to My details to add and verify an email **(cross-app: authenticate)**.
    - *Failure — `PERMISSION_DENIED`:* an admin opened a superadmin screen — hide the button for admins.
 2. **Admin / Mail settings** — poll the new message every few seconds until it leaves `queued` →
    `GET /api/v1/notifications/admin/emails/<id>/` (`notifications.outbound_email.read`)

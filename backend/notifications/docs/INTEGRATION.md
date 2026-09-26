@@ -1,7 +1,7 @@
 # Integration — Notifications
 
 **Owner app:** `notifications`
-**Version:** 1.0.0
+**Version:** 1.1.0
 **Status:** Active
 **Created:** 2026-09-26
 
@@ -11,6 +11,7 @@
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
+| 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | The test email needs a verified superadmin address |
 | 1.0.0 | 2026-09-26 | AI (Claude Opus 5.5) | Initial integration contract — 4 staff endpoints: the delivery log (list, detail), retry of a failed message, and the superadmin test email |
 
 ---
@@ -27,7 +28,7 @@
 | Depends on | Kind | Why | What breaks without it |
 |------------|------|-----|------------------------|
 | `core` | framework | Response envelope, pagination, the date-window and fiscal-year filter parsing, the superadmin check | Responses lose their shape; the log's date filters and the test email's tier check stop working |
-| `authenticate` | framework | Supplies the staff request user for the `is_staff` gate, and the superadmin's own email address as the test recipient | Every endpoint returns 401/403; the test email has no recipient |
+| `authenticate` | framework | Supplies the staff request user for the `is_staff` gate, and the superadmin's own verified email address as the test recipient | Every endpoint returns 401/403; the test email has no recipient |
 | `audit` | service call | Retry and test-email actions each emit one central audit event through the audit module's `record_event` service, inside the write transaction | Those two actions fail outright |
 | `company` | selector call | Every email's layout carries the store name from the company profile | Rendering falls back to "Microworld" only when no profile exists; a failing company read fails the queueing call |
 | SMTP relay | external | The worker delivers through the relay configured by the operator (`EMAIL_HOST` and credentials) | Messages stay `queued`, then retry and end `failed`; nothing reaches an inbox |
@@ -112,7 +113,7 @@ Status meanings: `queued` — waiting for the worker (or for its next retry time
 
 - A delivery-log row needs another module (or the test email) to have queued a message
 - A retry needs a row in `failed` status that is not `security`
-- The test email needs a superadmin account with an email address `(authenticate module)`
+- The test email needs a superadmin account with a verified email address `(authenticate module)`
 - Actual sending needs the operator to run the worker and configure SMTP (outside the API)
 
 **Start here:** `POST /api/v1/notifications/admin/test-email/` as the superadmin, then read the new row in `GET /api/v1/notifications/admin/emails/`.
@@ -156,21 +157,21 @@ Status meanings: `queued` — waiting for the worker (or for its next retry time
 **Use it when:** the superadmin's "Mail settings" screen — proving the SMTP configuration after credentials are set or changed.
 **Methods:**
 - `POST /api/v1/notifications/admin/test-email/` (permission: `notifications.outbound_email.send_test`, risk: medium, superadmin only)
-**Send (create/update):** none — no body. The recipient is always the caller's own account email.
+**Send (create/update):** none — no body. The recipient is always the caller's own verified account email.
 **Returns:** EmailRow of the queued message, with HTTP **202**.
-**Requires state:** a superadmin token; that account has an email address.
+**Requires state:** a superadmin token; that account has a verified email address (authenticate module: verify it first).
 **Side effects:** one message queued (it is sent by the worker within seconds if it is running); one central audit event `(audit module)`.
 **Notes:**
 - Poll the row's detail to see the relay's answer in `delivery_attempts`.
 **Errors:**
-- `NOTIFICATIONS_RECIPIENT_MISSING` (400) — the superadmin account has no email address.
+- `NOTIFICATIONS_RECIPIENT_MISSING` (400) — the superadmin account has no verified email address.
 - `PERMISSION_DENIED` (403) — an admin, not a superadmin.
 
 ## 8. Flows
 
 **Prove the mail configuration (superadmin)**
 1. `POST /api/v1/notifications/admin/test-email/` → 202 EmailRow `{ id, status: "queued" }`.
-   - Failure `NOTIFICATIONS_RECIPIENT_MISSING` → ask the superadmin to set their email first (authenticate module).
+   - Failure `NOTIFICATIONS_RECIPIENT_MISSING` → the superadmin sets and verifies their email first (authenticate module).
 2. After a few seconds, `GET /api/v1/notifications/admin/emails/<id>/` → EmailDetail.
    - `status: "sent"` → configuration works.
    - `status: "queued"` with no attempts → the worker is not running; tell the operator.

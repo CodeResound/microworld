@@ -21,6 +21,8 @@ class LoginSerializer(serializers.Serializer):
     device_id = serializers.CharField(max_length=255)
     device_name = serializers.CharField(max_length=255, required=False, allow_blank=True, default="")
     otp_code = serializers.CharField(max_length=10, required=False, allow_blank=True, default="")
+    # In place of otp_code when the authenticator is unavailable: "xxxxx-xxxxx".
+    backup_code = serializers.CharField(max_length=20, required=False, allow_blank=True, default="")
 
 
 class MfaVerifySerializer(serializers.Serializer):
@@ -30,6 +32,25 @@ class MfaVerifySerializer(serializers.Serializer):
 class MfaDisableSerializer(serializers.Serializer):
     current_password = serializers.CharField(write_only=True, trim_whitespace=False)
     code = serializers.CharField(max_length=10)
+
+
+class BackupCodesRegenerateSerializer(serializers.Serializer):
+    current_password = serializers.CharField(write_only=True, trim_whitespace=False)
+    code = serializers.CharField(max_length=10)
+
+
+class PasswordResetRequestSerializer(serializers.Serializer):
+    # A username or a staff email. Never echoed back and never logged in plain text.
+    identifier = serializers.CharField(max_length=254)
+
+
+class TokenSerializer(serializers.Serializer):
+    # The token from the link's URL fragment (#token=...).
+    token = serializers.CharField(max_length=128)
+
+
+class PasswordResetConfirmSerializer(TokenSerializer):
+    new_password = serializers.CharField(write_only=True, trim_whitespace=False)
 
 
 class RefreshSerializer(serializers.Serializer):
@@ -51,6 +72,7 @@ class CurrentUserSerializer(serializers.ModelSerializer):
     must_change_password = serializers.SerializerMethodField()
     mfa_enabled = serializers.SerializerMethodField()
     mfa_enrollment_required = serializers.SerializerMethodField()
+    email_verified = serializers.SerializerMethodField()
 
     class Meta:
         model = User
@@ -61,6 +83,8 @@ class CurrentUserSerializer(serializers.ModelSerializer):
             "display_name",
             "full_name",
             "email",
+            "email_verified",
+            "pending_email",
             "phone",
             "is_active",
             "must_change_password",
@@ -70,6 +94,9 @@ class CurrentUserSerializer(serializers.ModelSerializer):
             "created_at",
         ]
         read_only_fields = fields
+
+    def get_email_verified(self, obj: User) -> bool:
+        return obj.has_verified_email
 
     def get_must_change_password(self, obj: User) -> bool:
         state = getattr(obj, "security_state", None)

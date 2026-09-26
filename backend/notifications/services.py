@@ -15,6 +15,7 @@ import hashlib
 import hmac
 import logging
 import uuid
+from collections.abc import Iterable
 from datetime import timedelta
 from typing import Any
 
@@ -201,8 +202,18 @@ def record_recovery_request(*, kind: str, identifier: str, ip_address: str | Non
     )
 
 
-def cancel_queued_for_account(*, account_type: str, account_id: str, category: str | None = None) -> int:
-    """Cancel an account's unsent mail, for credential events and account deletion."""
+def cancel_queued_for_account(
+    *,
+    account_type: str,
+    account_id: str,
+    category: str | None = None,
+    purposes: Iterable[str] | None = None,
+) -> int:
+    """Cancel an account's unsent mail, for credential events and account deletion.
+
+    ``purposes`` narrows it to security mail of those purposes, for example the
+    link-bearing ones a password change must kill while a notice still goes out.
+    """
     queryset = OutboundEmail.objects.filter(
         account_type=account_type,
         account_id=str(account_id),
@@ -210,6 +221,8 @@ def cancel_queued_for_account(*, account_type: str, account_id: str, category: s
     )
     if category is not None:
         queryset = queryset.filter(category=category)
+    if purposes is not None:
+        queryset = queryset.filter(purpose__in=list(purposes))
     return queryset.update(status=EmailStatus.CANCELLED, last_error="cancelled by an account event")
 
 
@@ -255,11 +268,11 @@ def retry_email(*, actor: Any, email: OutboundEmail) -> OutboundEmail:
 
 @transaction.atomic
 def send_test_email(*, actor: Any) -> OutboundEmail:
-    """Queue a test message to the requesting superadmin's own address."""
+    """Queue a test message to the requesting superadmin's own verified address."""
     to_email = (getattr(actor, "email", "") or "").strip()
-    if not to_email:
+    if not to_email or not getattr(actor, "has_verified_email", False):
         raise NotificationsError(
-            "Your account has no email address to send the test to.",
+            "Your account has no verified email address to send the test to.",
             code=ErrorCode.RECIPIENT_MISSING,
         )
     email = queue_email(

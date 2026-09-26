@@ -89,3 +89,16 @@
 **Contract impact:** None. No source behaviour changed; the full 554-test suite passes unmodified on PostgreSQL.
 **Tests added/updated:** `test_transaction_safety.CentralAuditEmitSavepointTests` (6) and `ConcurrentRefreshRotationTests` (1), plus a control case asserting the PostgreSQL abort semantics the first class depends on. Non-vacuity was verified, not assumed: with the savepoint and the `select_for_update(of=("self",))` both reverted, 7 of the 8 fail — the exception being the control, which asserts the database's behaviour rather than the app's.
 **Notes for future AI:** When a fix's own entry says no test can prove it, that sentence is a work item, not a disclaimer — and it will not resurface on its own, because everything downstream of it stays green. The general rule: a regression test for engine-specific behaviour must skip on the wrong engine, never pass on it, or the skip silently becomes a pass the first time someone reads the summary line instead of the count.
+
+---
+
+## 2026-09-26 — A refresh racing a password change could mint a session that outlived it
+
+**Endpoint/module:** `authenticate.services.refresh_session` / `_rotate_locked_session`, `authenticate.authentication.SessionBoundJWTAuthentication`
+**Problem:** Found by the adversarial review of the email-recovery plan (ROADMAP.md §17), not reported in production. A password change, administrative reset, or (new) email reset revokes every session it can see and stamps `password_changed_at`. A refresh that already held its row lock could commit its rotated session just after that revoke pass: the new row was not in the set the reset revoked, and its `created_at` was later than `password_changed_at`, so the authenticator's "session began before the password change" test passed. An attacker holding a stolen refresh token could keep the account open through the very reset meant to lock them out.
+**Root cause:** Session age was judged by `AuthSession.created_at`, which rotation resets to the rotation time. The question the test asks is when the credentials were last proven, and a rotated row does not know that.
+**Changed files:** `models.py` (`AuthSession.auth_time`), migration `0007_staff_email_recovery_backup_codes`, `services.py` (`issue_session` sets it; rotation copies it; `session_predates_password_change`; refresh refuses a pre-change session), `authentication.py`
+**Fix summary:** `auth_time` is set at login and carried unchanged through every rotation. Both the per-request authenticator and refresh compare `auth_time` (falling back to `created_at` for rows from before the migration) with `password_changed_at`. A session rotated in the race is therefore dead on arrival, whatever the timing.
+**Contract impact:** None to request or response shapes. A refresh after a password change now answers `AUTH_REFRESH_INVALID` rather than rotating.
+**Tests added/updated:** `test_recovery.SessionAgeTests` — rotation carries `auth_time`; a refresh after a password change is refused; a session created after the change from an older login is rejected with 401.
+**Notes for future AI:** When a check asks "did this happen before X", make sure the timestamp you compare records the event you mean. `created_at` on a row that is re-created by rotation records the rotation, not the login.

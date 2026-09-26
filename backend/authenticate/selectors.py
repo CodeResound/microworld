@@ -8,7 +8,7 @@ from django_otp.plugins.otp_totp.models import TOTPDevice
 
 from authenticate.constants import AuthorityType
 from authenticate.managers import UserManager
-from authenticate.models import AuthEvent, AuthSession, User
+from authenticate.models import AuthEvent, AuthSession, MfaBackupCode, User
 
 # Which authority tier each actor tier may manage (concept hierarchy):
 # superadmin manages admins; an admin manages no one.
@@ -36,6 +36,35 @@ def get_user_by_username(username: str) -> User | None:
     """Return the active-or-blocked user for a normalized username, or None."""
     normalized = UserManager.normalize_username(username)
     return User.objects.filter(username=normalized).select_related("security_state").first()
+
+
+def get_user_by_login_identifier(identifier: str) -> User | None:
+    """The account a password-reset request names: a username, or a staff email.
+
+    Emails are stored lowercased and are unique when set, so either form matches
+    at most one account.
+    """
+    normalized = UserManager.normalize_username(identifier)
+    if not normalized:
+        return None
+    return (
+        User.objects.filter(models.Q(username=normalized) | models.Q(email=normalized))
+        .select_related("security_state")
+        .first()
+    )
+
+
+def email_in_use(email: str, *, exclude_user_id: object = None) -> bool:
+    """True when another staff account already holds ``email`` (case-insensitive)."""
+    queryset = User.objects.filter(email=email.strip().lower())
+    if exclude_user_id is not None:
+        queryset = queryset.exclude(pk=exclude_user_id)
+    return queryset.exists()
+
+
+def count_unused_backup_codes(user: User, key_id: str) -> int:
+    """Unused backup codes under the current key. Codes under a retired key no longer work."""
+    return MfaBackupCode.objects.filter(user=user, key_id=key_id, used_at__isnull=True).count()
 
 
 def get_active_user_by_id(user_id: str) -> User | None:

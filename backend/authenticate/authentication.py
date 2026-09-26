@@ -22,6 +22,7 @@ from authenticate.constants import (
 )
 from authenticate.models import AuthSession, User
 from authenticate.selectors import get_session_by_id
+from authenticate.services import session_predates_password_change
 
 
 class SessionBoundJWTAuthentication(JWTAuthentication):
@@ -56,9 +57,8 @@ class SessionBoundJWTAuthentication(JWTAuthentication):
         # are the same account: ``session.user_id == user.id`` is checked above,
         # and a mismatch has already been rejected by then.
         security_state = getattr(session.user, "security_state", None)
-        if security_state is not None and security_state.password_changed_at is not None:
-            if session.created_at < security_state.password_changed_at:
-                raise AuthenticationFailed("Password was changed after this session began.", code="password_changed")
+        if session_predates_password_change(session, security_state):
+            raise AuthenticationFailed("Password was changed after this session began.", code="password_changed")
 
         _touch_last_used(session, now)
 

@@ -1,7 +1,7 @@
 # API Documentation — Notifications
 
 **Owner app:** `notifications`
-**Version:** 1.0.0
+**Version:** 1.1.0
 **Status:** Active
 **Created:** 2026-09-26
 **Base prefix:** `/api/v1/notifications/`
@@ -15,6 +15,7 @@
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
+| 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | §2.2: the test email needs a verified address (staff email verification shipped, ROADMAP.md §17 Phase 2) |
 | 1.0.0 | 2026-09-26 | AI (Claude Opus 5.5) | Initial API: the delivery log (list, detail), retry of a failed message, and the superadmin test email (ROADMAP.md §17, Phase 1) |
 
 ---
@@ -85,10 +86,10 @@ The delivery-log list is paginated with the standard `meta` (`count`, `page`, `p
 
 **Policy key(s):** `notifications.outbound_email.send_test` (risk: medium, `requires_superadmin`)
 **Access:** superadmin only.
-**Request:** no body. The recipient is always the caller's own account email — never request input.
+**Request:** no body. The recipient is always the caller's own **verified** account email — never request input.
 **Response:** 202, `message: "Test email queued."`, `data` = the §1.1 row of the queued message.
 **Error codes:**
-- `NOTIFICATIONS_RECIPIENT_MISSING` (400) — the caller's account has no email address
+- `NOTIFICATIONS_RECIPIENT_MISSING` (400) — the caller's account has no verified email address
 - `PERMISSION_DENIED` (403) — not a superadmin; auth codes
 **Business rules:** queued as a `transactional` message with template `system_test` and a fresh idempotency key; audit event `test_email_queued`. Use it on staging after SMTP credentials are configured, then read the row's attempts to see the relay's answer.
 

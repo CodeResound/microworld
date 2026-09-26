@@ -193,7 +193,7 @@
 | Field | Value |
 |-------|-------|
 | **Name** | django-otp |
-| **Purpose** | TOTP-based multi-factor authentication (`otp_totp.TOTPDevice`) for the `authenticate` app's MFA endpoints. Recovery/backup codes are intentionally NOT used (the concept file locks "recovery codes are not planned"; MFA loss is resolved via the reset hierarchy), so `otp_static` is not installed |
+| **Purpose** | TOTP-based multi-factor authentication (`otp_totp.TOTPDevice`) for the `authenticate` app's MFA endpoints. `otp_static` is **not** installed. Backup codes (revision 2026-09-26) live in the app's own `MfaBackupCode` model as HMAC-SHA256 under a dedicated `MFA_BACKUP_CODE_KEY`, because `otp_static` stores codes in plain text and its device would satisfy the OTP-gated Django admin (`authenticate/docs/SECURITY.md` §9). No new package |
 | **Package** | `django-otp==1.7.0` |
 | **Docs** | https://django-otp-official.readthedocs.io/ |
 | **Files used** | `core/settings/base.py` (`INSTALLED_APPS`); `authenticate/services.py` and `authenticate/selectors.py` (`TOTPDevice` calls) |

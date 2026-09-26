@@ -6,6 +6,7 @@ from audit.models import AuditEvent
 from authenticate.constants import AuthorityType
 from django.core import mail
 from django.urls import reverse
+from django.utils import timezone
 from inventory.tests.factories import make_user, token_for
 from rest_framework import status
 from rest_framework.test import APITestCase
@@ -100,7 +101,8 @@ class TestEmailTests(APITestCase):
     def setUp(self) -> None:
         self.root = make_user("root-mail", AuthorityType.SUPERADMIN)
         self.root.email = "owner@example.com"
-        self.root.save(update_fields=["email"])
+        self.root.email_verified_at = timezone.now()
+        self.root.save(update_fields=["email", "email_verified_at"])
         self.url = reverse("v1:notifications:test-email")
 
     def test_superadmin_queues_a_test_to_their_own_address(self) -> None:
@@ -115,9 +117,11 @@ class TestEmailTests(APITestCase):
         admin = make_user("adm-test", AuthorityType.ADMIN)
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token_for(admin)}")
         self.assertEqual(self.client.post(self.url).status_code, status.HTTP_403_FORBIDDEN)
-        self.root.email = ""
-        self.root.save(update_fields=["email"])
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token_for(self.root)}")
-        response = self.client.post(self.url)
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertEqual(response.data["error"]["code"], "NOTIFICATIONS_RECIPIENT_MISSING")
+        for verified_at, email in ((None, "owner@example.com"), (timezone.now(), "")):
+            with self.subTest(email=email, verified=verified_at is not None):
+                self.root.email, self.root.email_verified_at = email, verified_at
+                self.root.save(update_fields=["email", "email_verified_at"])
+                response = self.client.post(self.url)
+                self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+                self.assertEqual(response.data["error"]["code"], "NOTIFICATIONS_RECIPIENT_MISSING")
