@@ -1,7 +1,7 @@
 # Integration — Microworld Backend
 
 **Owner app:** `core`
-**Version:** 1.6.2
+**Version:** 1.7.0
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** The entry point for anyone — human or AI — integrating a client against this backend from outside the repository. Read this file first, then the per-app `INTEGRATION.md` for each app you consume.
@@ -14,6 +14,7 @@
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial project-level integration entry point for the Microworld remake: platform infrastructure ported (core + policy engine) with `authenticate` and `audit`; inventory reset to those three apps. The commerce apps (`inventory`, `customers`, `orders`, `company`) are rebuilt in subsequent sessions and join this inventory as they ship |
 | 1.1.0 | 2026-08-18 | AI (Claude Fable 5) | Added `inventory` (`/api/v1/inventory/`) to the app inventory and dependency graph — the first commerce app, and **the first app with a public (unauthenticated) surface**: the storefront endpoints under `/api/v1/inventory/public/` plus two media-streaming routes. §10's "no public API surface" gap is corrected accordingly |
+| 1.7.0 | 2026-09-26 | AI (Claude Opus 5.5) | §3 Media URLs: relative, and versioned with `?v=`, so the day-long cache never serves a replaced image |
 | 1.6.2 | 2026-09-26 | AI (Claude Opus 5.5) | Superadmin-only actions: the `users/*` declaration now matches enforcement (uniform 403), and the flag is also served over HTTP by the policy engine's endpoint and permission-tree reads |
 | 1.6.1 | 2026-09-26 | AI (Claude Opus 5.5) | Refresh credential: stated the real cookie attributes and the same-site requirement for browser frontends; details in `authenticate/docs/INTEGRATION.md` §3 |
 | 1.6.0 | 2026-08-18 | AI (Claude Fable 5) | Added `company` (`/api/v1/company/`) — the last commerce app; the remake's app inventory is complete. The "Planned" block is retired |
@@ -141,6 +142,8 @@ An unpaginated list endpoint returns the same bare array in `data` with `meta: {
 **Times.** ISO 8601, UTC. Timestamps are timezone-aware.
 
 **Money.** Decimal, serialized as a string to avoid float precision loss. Never parse as a native float.
+
+**Media URLs.** Every image URL in a JSON response (company logos and hero, brand logos) is a **relative** path to a streaming endpoint, e.g. `/api/v1/inventory/brands/<id>/logo/?v=1787045400000000`. Prefix your API origin. Keep the query string as given: the bytes are served with `Cache-Control: public, max-age=86400`, and `v` changes whenever the owning record is saved, so a replaced image always arrives under a new URL. Product image URLs need no version, because every upload gets a new id.
 
 ## 4. Authentication
 

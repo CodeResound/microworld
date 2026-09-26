@@ -1,7 +1,7 @@
 # Roadmap — Microworld V2
 
 **Owner app:** `core`
-**Version:** 1.6.6
+**Version:** 1.7.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -11,6 +11,8 @@
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
+| 1.7.0 | 2026-09-26 | AI (Claude Opus 5.5) | §16 complete: all nine phases shipped (PRs #6–#16); only the §16.3 deferrals remain |
+| 1.6.7 | 2026-09-26 | AI (Claude Opus 5.5) | §16.2: Phase 7 done (PR #15); Phase 8 in progress |
 | 1.6.6 | 2026-09-26 | AI (Claude Opus 5.5) | §16.2: Phase 6 done (PR #14), Phase 7 in progress |
 | 1.6.5 | 2026-09-26 | AI (Claude Opus 5.5) | §16.2: Phase 5 done (PR #13), Phase 6 in progress |
 | 1.6.4 | 2026-09-26 | AI (Claude Opus 5.5) | §16.2: Phase 4 done (PR #11), Phase 5 in progress |
@@ -638,8 +640,10 @@ item was checked against the code on 2026-09-26. Item numbers below are theirs.
 | 4 — stock ledger balance | 3.7 (migration) | **DONE 2026-09-26** (PR #11) |
 | 5 — order admin console | 2.7, 4.1–4.3, 4.6, 4.8, 4.10–4.12 (migrations) | **DONE 2026-09-26** (PR #13) |
 | 6 — order reports | 2.1–2.3, 2.4 (units), 2.5, 2.6, 4.5 | **DONE 2026-09-26** (PR #14) |
-| 7 — review moderation | 4.7, 4.9 (migration) | in progress |
-| 8 — company admin and media | 5.2, 5.3 | planned |
+| 7 — review moderation | 4.7, 4.9 (migration) | **DONE 2026-09-26** (PR #15) |
+| 8 — company admin and media | 5.2, 5.3 | **DONE 2026-09-26** (PR #16) |
+
+**Track status: complete (2026-09-26).** Every non-deferred item is shipped. The frontend should retire the matching `*.pending.ts` stubs and re-sync its contracts.
 
 ### 16.3 Deferred
 

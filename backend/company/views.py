@@ -3,6 +3,8 @@ public media streaming. Singleton — no create/list/delete endpoints exist."""
 
 from __future__ import annotations
 
+from typing import Any
+
 from core.responses import error_response, success_response
 from django.http import FileResponse
 from rest_framework import status
@@ -16,6 +18,7 @@ from rest_framework.views import APIView
 from company import selectors, services
 from company.constants import MEDIA_FIELDS
 from company.exceptions import CompanyError
+from company.models import Company
 from company.serializers import (
     BusinessHourSerializer,
     BusinessHourWriteSerializer,
@@ -50,19 +53,26 @@ class CompanyPublicView(APIView):
         return success_response(data)
 
 
+def _admin_payload(company: Company) -> dict[str, Any]:
+    """The admin profile plus the weekly hours, so settings need no public (IP-throttled) read."""
+    data = dict(CompanyAdminSerializer(company).data)
+    data["hours"] = BusinessHourSerializer(selectors.get_business_hours(), many=True).data
+    return data
+
+
 class CompanyAdminView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request: Request) -> Response:
         _require_staff(request)
-        return success_response(CompanyAdminSerializer(services.get_or_create_company()).data)
+        return success_response(_admin_payload(services.get_or_create_company()))
 
     def patch(self, request: Request) -> Response:
         _require_staff(request)
         serializer = CompanyAdminSerializer(services.get_or_create_company(), data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         company = services.update_company(actor=request.user, **serializer.validated_data)
-        return success_response(CompanyAdminSerializer(company).data)
+        return success_response(_admin_payload(company))
 
 
 class BusinessHoursAdminView(APIView):

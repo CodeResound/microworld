@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from core.media import versioned_media_url
 from core.nepal.text import normalize_unicode
 from inventory.constants import IMAGE_MAX_BYTES, LOGO_MAX_BYTES
 from inventory.validators import validate_image_upload
@@ -19,7 +20,15 @@ def _normalize(value: str | None) -> str | None:
 
 
 def _media_urls(company: Company) -> dict[str, str | None]:
-    return {field: (f"/api/v1/company/media/{field}/" if getattr(company, field) else None) for field in MEDIA_FIELDS}
+    """Streaming paths, versioned so a replaced image gets a new URL (``core.media``)."""
+    return {
+        field: (
+            versioned_media_url(f"/api/v1/company/media/{field}/", company.updated_at)
+            if getattr(company, field)
+            else None
+        )
+        for field in MEDIA_FIELDS
+    }
 
 
 class BusinessHourSerializer(serializers.ModelSerializer):

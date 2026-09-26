@@ -1,7 +1,7 @@
 # Integration — Inventory
 
 **Owner app:** `inventory`
-**Version:** 1.4.1
+**Version:** 1.5.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -14,6 +14,7 @@
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial integration contract — 51 endpoints: admin taxonomy/product/variant/image/stock surface + public storefront |
 | 1.0.1 | 2026-08-18 | AI (Claude Fable 5) | §19.5 consumer-review fixes: throttle-replacement semantics and `Retry-After` stated; `is_staff`-vs-`staff`-tier terminology disambiguated; write statuses (201/200) and slug rules stated; `in_stock` semantics defined; staff draft-image preview and public `meta_title`/`meta_description` documented (code changed in the same commit); eight residual unknowns added to §9 |
 | 1.2.0 | 2026-08-18 | AI (Claude Opus 5) | The eight structural deletes are superadmin-only: an admin gets 403 `PERMISSION_DENIED`. An admin portal should not render a delete control for taxonomy, products, or variants on an admin session — the endpoint's `requires_superadmin` flag in the exported registry and `x-requires-superadmin` in the OpenAPI doc say which |
+| 1.5.0 | 2026-09-26 | AI (Claude Opus 5.5) | Brand logo URLs are versioned (`?v=`), and Brand (admin) gains `logo_url` (admin-portal request 5.3). Additive |
 | 1.4.1 | 2026-09-26 | AI (Claude Opus 5.5) | §2 inbound note: orders is live and reads catalogue selectors for its sales reports. §9 now points sales figures at the orders report endpoints. No endpoint change |
 | 1.4.0 | 2026-09-26 | AI (Claude Opus 5.5) | StockMovement gains `balance_after`, the stock on hand right after the row, so a ledger page can show a balance column without a full walk (admin-portal request 3.7). Additive |
 | 1.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | Admin-portal reads (ROADMAP.md §16, items 2.4 and 3.1–3.11), all additive: catalogue-wide variant list `GET variants/` and `GET variants/<id>/`; single-record GET on all six taxonomy resources; `product_count`(`_total`) on Category, `product_count` on Brand, `usage_count` on AttributeValue; `product_id`/`product_name` on VariantAdmin; `primary_image_url`/`price_min`/`price_max`/`stock_total` on ProductAdminRow; `?ordering=` on the admin product list; `?reason=`/`?date_from=`/`?date_to=` on stock movements; `logo: null` documented as removing a brand logo (the file is now purged) |
@@ -85,8 +86,8 @@
 - `product_count` counts products placed directly in this category. `product_count_total` also counts every descendant's products, and equals the `meta.count` of `GET products/?category=<id>`. Both count every product status. Read-only.
 - `parent` null on roots; `product_type` null on structural parents — only categories with a `product_type` ("leaves") can hold products.
 
-**Brand (admin)** — `{ id, name, slug, logo?, description, is_active, product_count, created_at, updated_at }`
-- `logo` is a storage path; clients use the public logo endpoint instead. Sending `logo: null` on update removes it.
+**Brand (admin)** — `{ id, name, slug, logo?, logo_url?, description, is_active, product_count, created_at, updated_at }`
+- `logo` is the upload field, and a bare storage path on read. Render `logo_url` instead: the versioned streaming path, or null when there is no logo. Sending `logo: null` on update removes it.
 - `product_count`: products of this brand in any status. Read-only.
 
 **ProductType** — `{ id, name, description, created_at, updated_at }`
@@ -125,6 +126,7 @@
 - `categories` is the department's **flat** active-category list `{ id, name, slug, parent?, display_order }`; rebuild the tree from `parent`.
 
 **BrandPublic** — `{ id, name, slug, logo_url? }`
+- `logo_url` is `/api/v1/inventory/brands/<id>/logo/?v=<version>`. The version changes whenever the brand is saved, so a replaced logo never comes back stale from the one-day cache. Keep `?v=` when requesting it.
 
 **ProductCard (public)** — `{ id, name, slug, brand_name, category_slug, short_description, is_featured, price?, compare_at_price?, availability:[enum], primary_image?:json }`
 - `price`/`compare_at_price` come from the default variant (null when no active variant); `availability` is the best across active variants; `primary_image` is `{ url, alt_text }` or null.
