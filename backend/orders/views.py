@@ -85,6 +85,8 @@ def _domain_error(exc: OrdersError) -> Response:
         http = status.HTTP_409_CONFLICT
     if exc.code == ErrorCode.CHECKOUT_PRICE_CHANGED:
         http = status.HTTP_409_CONFLICT
+    if exc.code == ErrorCode.CHECKOUT_EMAIL_UNVERIFIED:
+        http = status.HTTP_403_FORBIDDEN
     return error_response(exc.code, exc.message, details=exc.details or None, http_status=http)
 
 

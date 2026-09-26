@@ -18,10 +18,12 @@ from django.db import models
 
 from customers.constants import (
     ActivityEventType,
+    ChallengePurpose,
     Gender,
     PreferredChannel,
     ReviewStatus,
     SessionRevocationReason,
+    TokenPurpose,
 )
 
 
@@ -45,6 +47,17 @@ class Customer(BaseModel):
     lockout_until = models.DateTimeField(null=True, blank=True)
     password_changed_at = models.DateTimeField(null=True, blank=True)
     last_login_at = models.DateTimeField(null=True, blank=True)
+    # Email security (ROADMAP.md §17, Phase 3). Checkout needs a verified email.
+    email_verified_at = models.DateTimeField(null=True, blank=True)
+    # A requested new address, until its owner opens the verification link.
+    pending_email = models.EmailField(max_length=254, blank=True)
+    # Ask for an emailed code at every login, not only on untrusted devices.
+    always_require_otp = models.BooleanField(default=False)
+    # Wrong emailed codes across all challenges, feeding the account lockout.
+    otp_failures = models.PositiveSmallIntegerField(default=0)
+    otp_failures_since = models.DateTimeField(null=True, blank=True)
+    # Set when the customer deleted the account; the row is anonymized, not removed.
+    deleted_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ["-created_at"]
@@ -66,6 +79,14 @@ class Customer(BaseModel):
         """A customer is never staff — keeps admin-surface checks fail-closed."""
         return False
 
+    @property
+    def is_email_verified(self) -> bool:
+        return self.email_verified_at is not None
+
+    @property
+    def is_deleted(self) -> bool:
+        return self.deleted_at is not None
+
 
 class CustomerSession(BaseModel):
     """Server-side revocable refresh session (mirror of authenticate.AuthSession's design)."""
@@ -79,6 +100,10 @@ class CustomerSession(BaseModel):
     expires_at = models.DateTimeField()
     idle_expires_at = models.DateTimeField()
     last_used_at = models.DateTimeField()
+    # When the credentials behind the session were proven. Copied unchanged
+    # through rotation, so a session rotated after a password change from an
+    # older login is refused. Null on rows before 2026-09-26 (created_at stands in).
+    auth_time = models.DateTimeField(null=True, blank=True)
     ip_address = models.GenericIPAddressField(null=True, blank=True)
     user_agent = models.CharField(max_length=255, blank=True)
     revoked_at = models.DateTimeField(null=True, blank=True)
@@ -99,6 +124,81 @@ class CustomerSession(BaseModel):
 
     def __str__(self) -> str:
         return f"{self.customer.email} @ {self.device_id} ({'active' if self.is_active else 'revoked'})"
+
+
+class CustomerToken(BaseModel):
+    """A one-time emailed link (verify, reset, revert). Only its hash is stored.
+
+    Minted by the notifications worker at send time. Verify and reset tokens are
+    bound to ``target_email`` and to the password epoch, so a change of either
+    kills them; consumed by a conditional update, so each works once.
+    """
+
+    customer = models.ForeignKey(Customer, on_delete=models.CASCADE, related_name="tokens")
+    purpose = models.CharField(max_length=20, choices=TokenPurpose.choices)
+    token_hash = models.CharField(max_length=64, unique=True)
+    target_email = models.EmailField(max_length=254)
+    credential_epoch = models.DateTimeField(null=True, blank=True)
+    expires_at = models.DateTimeField()
+    used_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["customer", "purpose"], name="idx_ctoken_customer_purpose")]
+
+    def __str__(self) -> str:
+        return f"{self.purpose}<{self.customer_id}>"
+
+
+class EmailChallenge(BaseModel):
+    """An emailed 6-digit code that confirms one action (login, a setting, deletion).
+
+    The code is created by the notifications worker when the email is sent; only
+    its keyed HMAC is kept. A login challenge is bound to the device that asked.
+    ``id`` is the ``challenge_id`` the client sends back with the code.
+    """
+
+    customer = models.ForeignKey(Customer, on_delete=models.CASCADE, related_name="challenges")
+    purpose = models.CharField(max_length=20, choices=ChallengePurpose.choices)
+    device_id = models.CharField(max_length=100, blank=True)
+    device_name = models.CharField(max_length=150, blank=True)
+    # What the confirmed action will do, e.g. {"enabled": true}. Never a secret.
+    payload = models.JSONField(default=dict, blank=True)
+    code_hmac = models.CharField(max_length=64, blank=True)
+    # The address the current code went to (a login code also verifies it).
+    sent_to = models.EmailField(max_length=254, blank=True)
+    attempts = models.PositiveSmallIntegerField(default=0)
+    expires_at = models.DateTimeField()
+    consumed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["customer", "created_at"], name="idx_challenge_customer_time")]
+
+    def __str__(self) -> str:
+        return f"{self.purpose}<{self.customer_id}>"
+
+
+class TrustedDevice(BaseModel):
+    """A device that may skip the login code for 90 days.
+
+    Trust needs the secret held in the device's HttpOnly cookie: ``device_id``
+    is only an identifier the client makes up, so on its own it proves nothing.
+    """
+
+    customer = models.ForeignKey(Customer, on_delete=models.CASCADE, related_name="trusted_devices")
+    device_id = models.CharField(max_length=100)
+    device_name = models.CharField(max_length=150, blank=True)
+    secret_hash = models.CharField(max_length=64, unique=True)
+    last_seen_at = models.DateTimeField()
+    trusted_until = models.DateTimeField()
+
+    class Meta:
+        ordering = ["-last_seen_at"]
+        constraints = [
+            models.UniqueConstraint(fields=["customer", "device_id"], name="uniq_trusted_device_per_customer")
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.customer_id} @ {self.device_id}"
 
 
 class Address(BaseModel):

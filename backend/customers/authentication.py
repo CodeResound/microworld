@@ -25,6 +25,7 @@ from customers.constants import (
 )
 from customers.models import Customer
 from customers.selectors import get_session_by_id
+from customers.services import session_predates_password_change
 
 
 class CustomerJWTAuthentication(BaseAuthentication):
@@ -57,7 +58,7 @@ class CustomerJWTAuthentication(BaseAuthentication):
             raise AuthenticationFailed("Session does not match token subject.", code="session_mismatch")
         if not customer.is_active:
             raise AuthenticationFailed("Account is blocked.", code="account_blocked")
-        if customer.password_changed_at is not None and session.created_at < customer.password_changed_at:
+        if session_predates_password_change(session, customer):
             raise AuthenticationFailed("Session predates a password change.", code="session_stale")
 
         return customer, token

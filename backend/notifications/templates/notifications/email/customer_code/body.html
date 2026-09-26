@@ -1,0 +1,4 @@
+{% extends "notifications/email/layout.html" %}{% block content %}<p>{{ headline }}:</p>
+<p style="font-size:28px;font-weight:bold;letter-spacing:6px;">{{ code }}</p>
+<p>It works once and expires in {{ minutes }} minutes. Never share it; {{ store_name }} will never ask you for it.</p>
+<p>If you did not ask for a code, someone may know your password. Change it from your account.</p>{% endblock %}

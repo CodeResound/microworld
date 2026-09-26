@@ -1,0 +1,6 @@
+{% extends "notifications/email/layout.txt" %}{% block content %}Someone tried to create a {{ store_name }} account with this email address. You already have one, so nothing changed.
+
+Sign in: {{ login_url }}
+Forgot your password? {{ reset_url }}
+
+If this was not you, you can ignore this email.{% endblock %}

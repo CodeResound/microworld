@@ -101,7 +101,7 @@
       "display_name": "Public Storefront"
     }
   ],
-  "endpoint_count": 159,
+  "endpoint_count": 174,
   "endpoints": [
     {
       "permission_key": "audit.event.facets",
@@ -1000,7 +1000,7 @@
       "route_pattern": "/api/v1/customers/me/recently-viewed/",
       "operation_type": "list",
       "risk_level": "low",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "customer_shopping",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -1150,7 +1150,7 @@
       "route_pattern": "/api/v1/customers/admin/<pk>/block/",
       "operation_type": "custom",
       "risk_level": "high",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "customer_oversight",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -1165,14 +1165,14 @@
       ]
     },
     {
-      "permission_key": "customers.customer.change_password",
+      "permission_key": "customers.customer.change_email",
       "app_key": "customers",
       "model_key": "customer",
-      "endpoint_key": "password-change",
-      "display_name": "Change My Password",
-      "description": "Requires the current password; revokes every session on success.",
+      "endpoint_key": "email-change",
+      "display_name": "Change My Email",
+      "description": "Propose a new address (current password required); it applies once verified.",
       "http_method": "POST",
-      "route_pattern": "/api/v1/customers/me/password/",
+      "route_pattern": "/api/v1/customers/me/email/",
       "operation_type": "custom",
       "risk_level": "high",
       "version": "1.0.0",
@@ -1190,6 +1190,81 @@
       ]
     },
     {
+      "permission_key": "customers.customer.change_password",
+      "app_key": "customers",
+      "model_key": "customer",
+      "endpoint_key": "password-change",
+      "display_name": "Change My Password",
+      "description": "Requires the current password; revokes every session on success.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/customers/me/password/",
+      "operation_type": "custom",
+      "risk_level": "high",
+      "version": "1.1.0",
+      "category_key": "customer_account",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "customers.customer.me",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use customers.customer.me."
+        }
+      ]
+    },
+    {
+      "permission_key": "customers.customer.confirm_deletion",
+      "app_key": "customers",
+      "model_key": "customer",
+      "endpoint_key": "delete-account-confirm",
+      "display_name": "Confirm Account Deletion",
+      "description": "Anonymize the account with its emailed code; orders and reviews stay, anonymized.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/customers/me/delete/confirm/",
+      "operation_type": "custom",
+      "risk_level": "critical",
+      "version": "1.0.0",
+      "category_key": "customer_account",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "customers.customer.request_deletion",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use customers.customer.request_deletion."
+        }
+      ]
+    },
+    {
+      "permission_key": "customers.customer.confirm_otp_setting",
+      "app_key": "customers",
+      "model_key": "customer",
+      "endpoint_key": "otp-setting-confirm",
+      "display_name": "Confirm Sign-in Code Setting",
+      "description": "Apply the setting change with its emailed code.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/customers/me/security/otp/confirm/",
+      "operation_type": "custom",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "customer_account",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "customers.customer.request_otp_setting",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use customers.customer.request_otp_setting."
+        }
+      ]
+    },
+    {
       "permission_key": "customers.customer.list",
       "app_key": "customers",
       "model_key": "customer",
@@ -1200,7 +1275,7 @@
       "route_pattern": "/api/v1/customers/admin/",
       "operation_type": "list",
       "risk_level": "medium",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "customer_oversight",
       "is_dependency_root": true,
       "requires_superadmin": false,
@@ -1217,7 +1292,7 @@
       "route_pattern": "/api/v1/customers/me/",
       "operation_type": "read",
       "risk_level": "low",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "customer_account",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -1242,7 +1317,7 @@
       "route_pattern": "/api/v1/customers/admin/<pk>/",
       "operation_type": "read",
       "risk_level": "medium",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "customer_oversight",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -1267,6 +1342,123 @@
       "route_pattern": "/api/v1/customers/register/",
       "operation_type": "create",
       "risk_level": "medium",
+      "version": "1.1.0",
+      "category_key": "customer_account",
+      "is_dependency_root": true,
+      "requires_superadmin": false,
+      "dependencies": []
+    },
+    {
+      "permission_key": "customers.customer.request_deletion",
+      "app_key": "customers",
+      "model_key": "customer",
+      "endpoint_key": "delete-account",
+      "display_name": "Delete My Account",
+      "description": "Start deleting the account (password); refused while an order is open or money is owed.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/customers/me/delete/",
+      "operation_type": "custom",
+      "risk_level": "critical",
+      "version": "1.0.0",
+      "category_key": "customer_account",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "customers.customer.me",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use customers.customer.me."
+        }
+      ]
+    },
+    {
+      "permission_key": "customers.customer.request_otp_setting",
+      "app_key": "customers",
+      "model_key": "customer",
+      "endpoint_key": "otp-setting",
+      "display_name": "Change Sign-in Code Setting",
+      "description": "Start switching 'always ask for a code'; emails a code to confirm.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/customers/me/security/otp/",
+      "operation_type": "custom",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "customer_account",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "customers.customer.me",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use customers.customer.me."
+        }
+      ]
+    },
+    {
+      "permission_key": "customers.customer.resend_verification",
+      "app_key": "customers",
+      "model_key": "customer",
+      "endpoint_key": "verify-email-resend",
+      "display_name": "Resend Verification Email",
+      "description": "Send another verification link to the pending or unverified address.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/customers/me/verify-email/resend/",
+      "operation_type": "custom",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "customer_account",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "customers.customer.me",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use customers.customer.me."
+        }
+      ]
+    },
+    {
+      "permission_key": "customers.customer.reset_password_confirm",
+      "app_key": "customers",
+      "model_key": "customer",
+      "endpoint_key": "password-reset-confirm",
+      "display_name": "Confirm Password Reset",
+      "description": "PUBLIC. Set a new password from the link; signs out every device and verifies the email.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/customers/password/reset/confirm/",
+      "operation_type": "custom",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "customer_account",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "customers.customer.reset_password_request",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use customers.customer.reset_password_request."
+        }
+      ]
+    },
+    {
+      "permission_key": "customers.customer.reset_password_request",
+      "app_key": "customers",
+      "model_key": "customer",
+      "endpoint_key": "password-reset",
+      "display_name": "Request Password Reset",
+      "description": "PUBLIC. Always 202; an active account with that email is sent a 30-minute link.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/customers/password/reset/",
+      "operation_type": "custom",
+      "risk_level": "medium",
       "version": "1.0.0",
       "category_key": "customer_account",
       "is_dependency_root": true,
@@ -1284,7 +1476,7 @@
       "route_pattern": "/api/v1/customers/admin/<pk>/restore/",
       "operation_type": "custom",
       "risk_level": "high",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "customer_oversight",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -1299,6 +1491,23 @@
       ]
     },
     {
+      "permission_key": "customers.customer.revert_email",
+      "app_key": "customers",
+      "model_key": "customer",
+      "endpoint_key": "email-revert",
+      "display_name": "Revert Email Change",
+      "description": "PUBLIC. 'This wasn't me' from the previous address: restores it, signs out every device and voids the password so the owner resets it.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/customers/email/revert/",
+      "operation_type": "custom",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "customer_account",
+      "is_dependency_root": true,
+      "requires_superadmin": false,
+      "dependencies": []
+    },
+    {
       "permission_key": "customers.customer.update_me",
       "app_key": "customers",
       "model_key": "customer",
@@ -1309,7 +1518,7 @@
       "route_pattern": "/api/v1/customers/me/",
       "operation_type": "update",
       "risk_level": "medium",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "customer_account",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -1322,6 +1531,23 @@
           "reason": "Meaningful only for a caller who can already use customers.customer.me."
         }
       ]
+    },
+    {
+      "permission_key": "customers.customer.verify_email",
+      "app_key": "customers",
+      "model_key": "customer",
+      "endpoint_key": "verify-email",
+      "display_name": "Verify Email",
+      "description": "PUBLIC. Confirm an address from its emailed link; a pending address becomes current.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/customers/verify-email/",
+      "operation_type": "custom",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "customer_account",
+      "is_dependency_root": true,
+      "requires_superadmin": false,
+      "dependencies": []
     },
     {
       "permission_key": "customers.review.create",
@@ -1409,7 +1635,7 @@
       "route_pattern": "/api/v1/customers/public/reviews/",
       "operation_type": "list",
       "risk_level": "low",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "storefront",
       "is_dependency_root": true,
       "requires_superadmin": false,
@@ -1493,7 +1719,7 @@
       "route_pattern": "/api/v1/customers/login/",
       "operation_type": "create",
       "risk_level": "high",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "customer_account",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -1518,7 +1744,7 @@
       "route_pattern": "/api/v1/customers/logout/",
       "operation_type": "custom",
       "risk_level": "low",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "customer_account",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -1543,6 +1769,106 @@
       "route_pattern": "/api/v1/customers/refresh/",
       "operation_type": "custom",
       "risk_level": "high",
+      "version": "1.1.0",
+      "category_key": "customer_account",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "customers.session.login",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use customers.session.login."
+        }
+      ]
+    },
+    {
+      "permission_key": "customers.session.resend_code",
+      "app_key": "customers",
+      "model_key": "session",
+      "endpoint_key": "login-resend",
+      "display_name": "Resend Login Code",
+      "description": "PUBLIC. Email a fresh code for a live login challenge; the attempt count is kept.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/customers/login/resend/",
+      "operation_type": "custom",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "customer_account",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "customers.session.login",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use customers.session.login."
+        }
+      ]
+    },
+    {
+      "permission_key": "customers.session.verify_code",
+      "app_key": "customers",
+      "model_key": "session",
+      "endpoint_key": "login-verify",
+      "display_name": "Confirm Login Code",
+      "description": "PUBLIC. Finish a login with its emailed 6-digit code; optionally trust the device for 90 days.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/customers/login/verify/",
+      "operation_type": "custom",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "customer_account",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "customers.session.login",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use customers.session.login."
+        }
+      ]
+    },
+    {
+      "permission_key": "customers.trusted_device.delete",
+      "app_key": "customers",
+      "model_key": "trusted_device",
+      "endpoint_key": "device-forget",
+      "display_name": "Forget Trusted Device",
+      "description": "Stop trusting one device; its next login asks for a code.",
+      "http_method": "DELETE",
+      "route_pattern": "/api/v1/customers/me/devices/<pk>/",
+      "operation_type": "delete",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "customer_account",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "customers.trusted_device.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use customers.trusted_device.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "customers.trusted_device.list",
+      "app_key": "customers",
+      "model_key": "trusted_device",
+      "endpoint_key": "device-list",
+      "display_name": "My Trusted Devices",
+      "description": "Devices that may skip the login code, with when they were last seen.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/customers/me/devices/",
+      "operation_type": "list",
+      "risk_level": "low",
       "version": "1.0.0",
       "category_key": "customer_account",
       "is_dependency_root": false,
@@ -1629,6 +1955,31 @@
           "dependency_type": "requires",
           "enforcement_mode": "strict",
           "reason": "Meaningful only for a caller who can already use customers.session.login."
+        }
+      ]
+    },
+    {
+      "permission_key": "customers.wishlist_item.list_admin",
+      "app_key": "customers",
+      "model_key": "wishlist_item",
+      "endpoint_key": "admin-wishlist",
+      "display_name": "Customer Wishlist (staff)",
+      "description": "One customer's wishlist, for staff.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/customers/admin/<pk>/wishlist/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "customer_oversight",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "customers.customer.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use customers.customer.read."
         }
       ]
     },
@@ -3199,7 +3550,7 @@
       "route_pattern": "/api/v1/orders/checkout/",
       "operation_type": "create",
       "risk_level": "high",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "customer_shopping",
       "is_dependency_root": false,
       "requires_superadmin": false,

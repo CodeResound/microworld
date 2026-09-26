@@ -109,7 +109,48 @@ tag (§41.2).
   New environment variables `MFA_BACKUP_CODE_KEY` (required in staging and
   production) and `MFA_BACKUP_CODE_KEY_ID`. Migration `authenticate.0007`.
 
+- Customer email security (ROADMAP §17, Phase 3):
+  - email verification (`POST /api/v1/customers/verify-email/`,
+    `…/me/verify-email/resend/`); checkout needs a verified email;
+  - a 6-digit emailed code at login on a device the customer has not trusted
+    (`…/login/verify/`, `…/login/resend/`), with "trust this device for 90
+    days", a trusted-device list (`…/me/devices/`) and an "always ask for a
+    code" setting (`…/me/security/otp/`);
+  - password reset (`…/password/reset/`, `…/password/reset/confirm/`);
+  - email change confirmed by link (`…/me/email/`), with a 7-day "this
+    wasn't me" link to the old address (`…/email/revert/`);
+  - account deletion by password and emailed code (`…/me/delete/`,
+    `…/me/delete/confirm/`); refused while an order is open or money is owed,
+    and anonymizes rather than removes (orders and reviews stay);
+  - a staff read of a customer's wishlist (`…/admin/<id>/wishlist/`).
+
+  New command `purge_expired_tokens` (daily): dead links, codes and trusted
+  devices, and customer accounts never verified or signed in to after 7 days.
+  Migration `customers.0003`. No new environment variable.
+
 ### Changed
+
+- **Breaking for storefront clients (customers):**
+  - `POST /api/v1/customers/register/` always answers **202** with empty
+    `data`, whether or not the address already has an account (it used to
+    answer 201 with the profile, or 400 `CUSTOMERS_EMAIL_TAKEN`).
+  - `POST /api/v1/customers/login/` from a device the customer has not trusted
+    answers 401 `CUSTOMERS_OTP_REQUIRED` with `error.details.challenge_id`; the
+    login finishes at `…/login/verify/`.
+  - In staging and production the customer refresh token and the
+    trusted-device secret travel in HttpOnly cookies, never in a response
+    body, and `refresh`/`logout` require an allowed `Origin`.
+  - `POST /api/v1/orders/checkout/` refuses an unverified customer:
+    `ORDERS_CHECKOUT_EMAIL_UNVERIFIED` (403).
+
+  Approved by the owner on 2026-09-26 (§28 item 4); taken in place on
+  `/api/v1/` because nothing is released. Existing customers start unverified.
+- Every `AUTHENTICATION_FAILED` (401) response carries `error.details.reason`
+  naming why (`session_revoked`, `session_stale`, `account_blocked`, …), and
+  its message is the sentence rather than a dict. The code is unchanged.
+- Customer consent changes record the IP and the consent wording version.
+- Recently-viewed and the public review list leave out products that are no
+  longer published.
 
 - **Staff email changes are confirmed before they apply.** An email set
   through `PATCH /api/v1/auth/me/`, `POST /api/v1/auth/users/` or
@@ -138,6 +179,10 @@ tag (§41.2).
 
 ### Fixed
 
+- Customer sessions: a refresh that raced a password change could produce a
+  session that survived it; sessions now carry `auth_time` through rotation,
+  as the staff sessions do since Phase 2. See
+  `backend/customers/docs/DEBUG_HISTORY.md` (2026-09-26).
 - A refresh that raced a password change could produce a session that
   survived it. Sessions now carry the time of the login behind them
   (`auth_time`) through every refresh. See

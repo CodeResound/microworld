@@ -1,0 +1,4 @@
+{% extends "notifications/email/layout.html" %}{% block content %}<p>Someone asked to reset the password for your {{ store_name }} account.</p>
+<p>Open this link within {{ minutes }} minutes to choose a new password:</p>
+<p><a href="{{ link }}" style="display:inline-block;padding:10px 16px;background:#1a1a1a;color:#ffffff;text-decoration:none;border-radius:6px;">Reset password</a></p>
+<p>If you did not ask for this, ignore this email. Your password has not changed.</p>{% endblock %}

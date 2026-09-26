@@ -1753,3 +1753,10 @@ def revert_email_change(*, raw_token: str, ip_address: str | None = None, user_a
             user_agent=user_agent,
         )
     return user
+
+
+def purge_expired_tokens(*, now: datetime | None = None) -> int:
+    """Delete staff email-link tokens past their expiry (used ones are inert, but kept no longer)."""
+    now = now or timezone.now()
+    deleted, _ = UserToken.objects.filter(expires_at__lt=now).delete()
+    return deleted

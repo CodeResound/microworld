@@ -1,0 +1,2 @@
+{% extends "notifications/email/layout.html" %}{% block content %}<p>Someone asked to move another {{ store_name }} account to this email address, but this address already has an account, so nothing changed.</p>
+<p>If this was you, sign in to your existing account instead: <a href="{{ storefront_url }}">{{ storefront_url }}</a></p>{% endblock %}

@@ -108,3 +108,58 @@ class ConcurrentLockoutCounterTests(TransactionTestCase):
         self.customer.refresh_from_db()
         self.assertIsNotNone(self.customer.lockout_until)
         self.assertEqual(self.customer.failed_login_count, 0)
+
+
+@requires_postgres
+class ConcurrentOneTimeSecretTests(TransactionTestCase):
+    """A login code or a reset link presented twice at once works exactly once (ROADMAP.md §17).
+
+    Both are read under ``SELECT ... FOR UPDATE`` and consumed conditionally; on
+    SQLite neither is observable.
+    """
+
+    def _race(self, action) -> list[str]:
+        outcomes: list[str] = []
+        barrier = threading.Barrier(2)
+
+        def run() -> None:
+            try:
+                barrier.wait(timeout=10)
+                action()
+                outcomes.append("ok")
+            except Exception as exc:  # noqa: BLE001 — the losing side's error is the point
+                outcomes.append(getattr(exc, "code", type(exc).__name__))
+            finally:
+                connections.close_all()
+
+        threads = [threading.Thread(target=run) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=20)
+        return sorted(outcomes)
+
+    def test_a_login_code_confirmed_twice_at_once_opens_one_session(self) -> None:
+        from customers.constants import ChallengePurpose
+        from customers.models import CustomerSession
+
+        customer = make_customer(email="racer2@example.com")
+        challenge = services.open_challenge(customer=customer, purpose=ChallengePurpose.LOGIN, device_id="phone")
+        code = services.mint_challenge_code(challenge)
+        outcomes = self._race(
+            lambda: services.verify_login_code(challenge_id=challenge.pk, code=code, device_id="phone")
+        )
+        self.assertEqual(outcomes, ["CUSTOMERS_CHALLENGE_INVALID", "ok"])
+        self.assertEqual(CustomerSession.objects.filter(customer=customer, is_active=True).count(), 1)
+
+    def test_a_reset_link_confirmed_twice_at_once_succeeds_once(self) -> None:
+        from customers.constants import PASSWORD_RESET_TTL, TokenPurpose
+
+        customer = make_customer(email="racer3@example.com")
+        raw = services.mint_email_token(
+            customer=customer, purpose=TokenPurpose.PASSWORD_RESET, target_email=customer.email, ttl=PASSWORD_RESET_TTL
+        )
+        outcomes = self._race(
+            lambda: services.confirm_password_reset(raw_token=raw, new_password="Race-Winner-Phrase-58")
+        )
+        self.assertEqual(outcomes, ["CUSTOMERS_TOKEN_INVALID", "ok"])

@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import hashlib
 from datetime import date
 from typing import Any
 
 from core.querying import narrow_to_window
 from django.db.models import Avg, Count, Prefetch, Q, QuerySet
+from django.utils import timezone
+from inventory.constants import ProductStatus
 from inventory.models import ProductVariant
 
 from customers.constants import RECENTLY_VIEWED_LIMIT, ActivityEventType, ReviewStatus
-from customers.models import ActivityEvent, Address, Customer, CustomerSession, Review, WishlistItem
+from customers.models import ActivityEvent, Address, Customer, CustomerSession, Review, TrustedDevice, WishlistItem
 
 
 def get_customer_by_email(email: str) -> Customer | None:
@@ -19,6 +22,38 @@ def get_customer_by_email(email: str) -> Customer | None:
 
 def get_customer_by_id(customer_id: Any) -> Customer | None:
     return Customer.objects.filter(pk=customer_id).first()
+
+
+def customer_email_in_use(email: str, *, exclude_pk: Any = None) -> bool:
+    """True when another account's current email is ``email`` (pending addresses do not count)."""
+    queryset = Customer.objects.filter(email=email.strip().lower())
+    if exclude_pk is not None:
+        queryset = queryset.exclude(pk=exclude_pk)
+    return queryset.exists()
+
+
+def get_trusted_device_by_secret(customer: Customer, device_id: str, secret: str) -> TrustedDevice | None:
+    """The unexpired trusted device matching both the id and its secret, or None.
+
+    Both are required: the id is only a label the client chose.
+    """
+    if not secret or not device_id:
+        return None
+    return TrustedDevice.objects.filter(
+        customer=customer,
+        device_id=device_id,
+        secret_hash=hashlib.sha256(secret.encode()).hexdigest(),
+        trusted_until__gt=timezone.now(),
+    ).first()
+
+
+def get_trusted_devices(customer: Customer) -> QuerySet[TrustedDevice]:
+    return customer.trusted_devices.filter(trusted_until__gt=timezone.now()).order_by("-last_seen_at")
+
+
+def get_trusted_device(customer: Customer, device_pk: Any) -> TrustedDevice | None:
+    """Ownership-scoped: another customer's device is indistinguishable from absent."""
+    return customer.trusted_devices.filter(pk=device_pk).first()
 
 
 def get_session_by_id(session_id: str) -> CustomerSession | None:
@@ -92,17 +127,19 @@ def get_own_review(customer: Customer, review_id: Any) -> Review | None:
 def get_published_reviews_for_product(product_id: Any) -> QuerySet[Review]:
     """Storefront review list (published only), newest first (idx_review_product_status)."""
     return (
-        Review.objects.filter(product_id=product_id, status=ReviewStatus.PUBLISHED)
+        Review.objects.filter(
+            product_id=product_id, status=ReviewStatus.PUBLISHED, product__status=ProductStatus.PUBLISHED
+        )
         .select_related("customer")
         .order_by("-created_at")
     )
 
 
 def get_rating_aggregate(product_id: Any) -> dict[str, Any]:
-    """Average + count over published reviews — derived at read, never stored."""
-    aggregate = Review.objects.filter(product_id=product_id, status=ReviewStatus.PUBLISHED).aggregate(
-        average=Avg("rating"), count=Count("id")
-    )
+    """Average + count over published reviews of a published product — derived at read, never stored."""
+    aggregate = Review.objects.filter(
+        product_id=product_id, status=ReviewStatus.PUBLISHED, product__status=ProductStatus.PUBLISHED
+    ).aggregate(average=Avg("rating"), count=Count("id"))
     average = aggregate["average"]
     return {
         "average": round(float(average), 1) if average is not None else None,
@@ -134,7 +171,9 @@ def get_moderation_queue(
 def get_recently_viewed(customer: Customer) -> list[ActivityEvent]:
     """The customer's own recently-viewed products (deduplicated, newest first)."""
     events = (
-        customer.activity_events.filter(event_type=ActivityEventType.PRODUCT_VIEWED, product__isnull=False)
+        customer.activity_events.filter(
+            event_type=ActivityEventType.PRODUCT_VIEWED, product__status=ProductStatus.PUBLISHED
+        )
         .select_related("product", "product__brand", "product__category")
         .prefetch_related("product__images", _CARD_VARIANTS)
         .order_by("-created_at")[: RECENTLY_VIEWED_LIMIT * 3]

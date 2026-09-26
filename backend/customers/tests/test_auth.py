@@ -17,7 +17,7 @@ from customers.services import (
     login_customer,
     refresh_customer_session,
 )
-from customers.tests.factories import STRONG_PW, customer_client, make_customer
+from customers.tests.factories import STRONG_PW, customer_client, make_customer, trust_device
 
 
 def _staff_admin():
@@ -32,24 +32,32 @@ def _staff_admin():
 
 
 class RegistrationTests(APITestCase):
+    """Registration never reveals whether an address already has an account (ROADMAP.md §17)."""
+
     def test_register_success_and_envelope(self) -> None:
         response = self.client.post(
             reverse("v1:customers:register"),
             {"email": "Ram@Example.com", "password": STRONG_PW, "name": "Ram Thapa"},
         )
-        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.status_code, status.HTTP_202_ACCEPTED)
         self.assertTrue(response.data["success"])
-        self.assertEqual(response.data["data"]["email"], "ram@example.com")
-        self.assertNotIn("password", response.data["data"])
+        self.assertEqual(response.data["data"], {})
+        customer = Customer.objects.get(email="ram@example.com")
+        self.assertIsNone(customer.email_verified_at)
 
-    def test_register_duplicate_email(self) -> None:
+    def test_register_duplicate_email_answers_the_same(self) -> None:
         make_customer()
-        response = self.client.post(
+        new = self.client.post(
+            reverse("v1:customers:register"), {"email": "new@example.com", "password": STRONG_PW, "name": "New"}
+        )
+        taken = self.client.post(
             reverse("v1:customers:register"),
             {"email": "SITA@example.com", "password": STRONG_PW, "name": "Other"},
         )
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertEqual(response.data["error"]["code"], ErrorCode.EMAIL_TAKEN)
+        self.assertEqual(taken.status_code, new.status_code)
+        self.assertEqual(taken.data, new.data)
+        self.assertEqual(Customer.objects.filter(email="sita@example.com").count(), 1)
+        self.assertEqual(Customer.objects.get(email="sita@example.com").name, "Sita Sharma")
 
     def test_register_weak_password(self) -> None:
         response = self.client.post(
@@ -62,13 +70,16 @@ class RegistrationTests(APITestCase):
 
 
 class LoginTests(APITestCase):
+    """Password checks on a trusted device; the code step is in test_email_security."""
+
     def setUp(self) -> None:
         self.customer = make_customer()
+        self.trust = trust_device(self.customer, "web")
 
     def _login(self, password: str = STRONG_PW):
         return self.client.post(
             reverse("v1:customers:login"),
-            {"email": "sita@example.com", "password": password, "device_id": "web"},
+            {"email": "sita@example.com", "password": password, "device_id": "web", "trust_token": self.trust},
         )
 
     def test_login_success_returns_tokens(self) -> None:
@@ -114,7 +125,9 @@ class LoginTests(APITestCase):
 class RefreshRotationTests(APITestCase):
     def setUp(self) -> None:
         self.customer = make_customer()
-        _, _, self.access, self.refresh = login_customer(email="sita@example.com", password=STRONG_PW, device_id="web")
+        _, _, self.access, self.refresh = login_customer(
+            email="sita@example.com", password=STRONG_PW, device_id="web", trust_secret=trust_device(self.customer)
+        )
 
     def test_refresh_rotates(self) -> None:
         response = self.client.post(reverse("v1:customers:refresh"), {"refresh": self.refresh})

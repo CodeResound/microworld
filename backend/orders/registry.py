@@ -31,6 +31,7 @@ def _entry(
     risk_level: str,
     category: dict[str, str],
     requires: str | None = None,
+    version: str = "1.0.0",
     change_summary: str = "Initial registration (orders rebuild).",
     change_reason: str = (
         "First registration of the rebuilt orders app per concepts/orders.txt; "
@@ -51,7 +52,7 @@ def _entry(
         "route_pattern": route_pattern,
         "view_import_path": f"orders.views.{view}",
         "risk_level": risk_level,
-        "version": "1.0.0",
+        "version": version,
         "is_internal": False,
         "change_summary": change_summary,
         "change_reason": change_reason,
@@ -151,6 +152,15 @@ POLICY_ENDPOINTS: list[dict[str, Any]] = [
         risk_level="high",
         category=_SHOPPING,
         requires="orders.cart.read",
+        version="1.1.0",
+        change_summary=(
+            "Refuses a customer whose email is not verified: ORDERS_CHECKOUT_EMAIL_UNVERIFIED (403), "
+            "checked before the cart is read."
+        ),
+        change_reason=(
+            "Email and recovery track Phase 3 (ROADMAP.md §17; concepts/orders.txt, revision 2026-09-26): "
+            "order mail must reach the customer, so checkout needs a verified email. Owner decision."
+        ),
     ),
     # ------------------------------------------------------------ customer orders
     _entry(
