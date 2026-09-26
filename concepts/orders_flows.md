@@ -189,6 +189,61 @@ Authored and updated by the backend author in the same commit as any endpoint ch
    - *Failure — `ORDERS_CHECKOUT_STOCK_INSUFFICIENT` (409):* `details.sku` short — adjust with the customer on the phone; nothing was placed.
 3. Continue in the "Fulfil an order to delivery" and "Record payments" flows (an advance often lands immediately at step 1 of the latter).
 
+## Flow: Read the Today board
+
+- **Actor:** Staff
+- **Goal:** See how trading is going: today against yesterday, the last two weeks, what sells, and what is owed.
+- **Entry point:** Admin / Today
+
+**Steps:**
+
+1. **Admin / Today (tiles)** — status counts, payment counts, money owed →
+   `GET /api/v1/orders/admin/reports/summary/` (`orders.report.summary`)
+   - **Requires state:** an administrator token.
+   - **Side effects:** none.
+2. **Admin / Today (trading chart and comparison)** →
+   `GET /api/v1/orders/admin/reports/trading/?days=14` (`orders.report.trading`)
+   - **Requires state:** an administrator token.
+   - **Side effects:** none. The stock-at-risk figure is read from the catalogue **(cross-app: inventory)**, and product views from customer activity **(cross-app: customers)**.
+   - *Failure — `VALIDATION_ERROR`:* `days` outside 1–90.
+3. **Admin / Today (top sellers)** →
+   `GET /api/v1/orders/admin/reports/top-sellers/?days=14&limit=5` (`orders.report.top_sellers`); link each row to its product by `product`.
+   - **Requires state:** an administrator token.
+   - **Side effects:** none.
+4. **Admin / Today (money owed list)** — drill into the owed orders →
+   `GET /api/v1/orders/admin/?payment_status=unpaid` and `?payment_status=partial` (`orders.order.list`); each row carries `balance_due` and `delivered_at` for ageing.
+   - **Requires state:** an administrator token.
+   - **Side effects:** none.
+
+## Flow: See catalogue and customer sales
+
+- **Actor:** Staff
+- **Goal:** Put sales next to catalogue rows and records: products, brands, one product's hero stats, and one customer's spend.
+- **Entry point:** Admin / Catalogue, Admin / Customers
+
+**Steps:**
+
+1. **Admin / Catalogue → Products list** — after loading a page of products **(cross-app: inventory)**, fetch their sales in one call →
+   `GET /api/v1/orders/admin/reports/products/?days=14&product=<id>,<id>,…` (`orders.report.product_sales`); join the rows by `product`.
+   - **Requires state:** an administrator token; 1–100 ids.
+   - **Side effects:** none.
+   - *Failure — `VALIDATION_ERROR`:* no ids, a malformed id, or more than 100.
+2. **Admin / Catalogue → Brands** →
+   `GET /api/v1/orders/admin/reports/brands/?days=14` (`orders.report.brand_sales`); brands without sales are absent, so show them as zero.
+   - **Requires state:** an administrator token.
+   - **Side effects:** none.
+3. **Admin / Product profile (hero stats and recent orders)** →
+   `GET /api/v1/orders/admin/reports/products/<product_id>/` (`orders.report.product_stats`), then
+   `GET /api/v1/orders/admin/?product=<product_id>` (`orders.order.list`) for the recent orders.
+   - **Requires state:** an administrator token; the product exists **(cross-app: inventory)**.
+   - **Side effects:** none.
+   - *Failure — `NOT_FOUND` (404):* unknown product.
+4. **Admin / Customers → record** →
+   `GET /api/v1/orders/admin/reports/customers/<customer_id>/` (`orders.report.customer_stats`)
+   - **Requires state:** an administrator token; the customer exists **(cross-app: customers)**.
+   - **Side effects:** none.
+   - *Failure — `NOT_FOUND` (404):* unknown customer.
+
 ---
 
 ## Endpoint coverage
@@ -204,7 +259,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 | `orders.order.read_own` | `GET /api/v1/orders/mine/<id>/` | Track my order | Timeline + net payments only |
 | `orders.order.cancel` | `POST /api/v1/orders/mine/<id>/cancel/` | Cancel an order | `pending`/`confirmed` only; restores stock |
 | `orders.order.request_return` | `POST /api/v1/orders/mine/<id>/return/` | Return a delivered order | `delivered` only; moves nothing yet |
-| `orders.order.list` | `GET /api/v1/orders/admin/` | Fulfil an order to delivery; Return a delivered order | Status tabs, payment badge, search; date/fiscal-year and product/variant filters; `amount_paid`/`balance_due` |
+| `orders.order.list` | `GET /api/v1/orders/admin/` | Fulfil an order to delivery; Return a delivered order; Read the Today board; See catalogue and customer sales | Status tabs, payment badge, search; date/fiscal-year and product/variant filters; `amount_paid`/`balance_due` |
 | `orders.order.place` | `POST /api/v1/orders/admin/` | Place an order for a customer | `phone`/`walk_in`; inline address; `customer` optional for `walk_in` |
 | `orders.order.read` | `GET /api/v1/orders/admin/<id>/` | Fulfil an order to delivery | Full staff view incl. payments and `customer_phone` |
 | `orders.order.read_by_number` | `GET /api/v1/orders/admin/by-number/<order_number>/` | Fulfil an order to delivery | Same detail, addressed by `MW-…` number |
@@ -212,6 +267,13 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 | `orders.order.set_fee` | `PATCH /api/v1/orders/admin/<id>/` | Fulfil an order to delivery | `pending`/`confirmed` only; recomputes total |
 | `orders.order.transition` | `POST /api/v1/orders/admin/<id>/transition/` | Fulfil an order to delivery; Cancel an order; Return a delivered order | Whitelist-enforced; `cancelled`/`returned` restore stock |
 | `orders.payment_record.create` | `POST /api/v1/orders/admin/<id>/payments/` | Record payments; Cancel an order; Return a delivered order | Append-only; negative = refund; `reverses` links a refund to its payment |
+| `orders.report.summary` | `GET /api/v1/orders/admin/reports/summary/` | Read the Today board | Status/payment counts, `owed_total` |
+| `orders.report.trading` | `GET /api/v1/orders/admin/reports/trading/` | Read the Today board | Daily series, today vs yesterday, by channel |
+| `orders.report.top_sellers` | `GET /api/v1/orders/admin/reports/top-sellers/` | Read the Today board | By units, then revenue |
+| `orders.report.product_sales` | `GET /api/v1/orders/admin/reports/products/` | See catalogue and customer sales | 1–100 product ids; zero-filled |
+| `orders.report.product_stats` | `GET /api/v1/orders/admin/reports/products/<id>/` | See catalogue and customer sales | 14/30-day figures, last sold |
+| `orders.report.brand_sales` | `GET /api/v1/orders/admin/reports/brands/` | See catalogue and customer sales | Brands with sales only |
+| `orders.report.customer_stats` | `GET /api/v1/orders/admin/reports/customers/<id>/` | See catalogue and customer sales | Order count, spend, last order |
 
 ## Cross-app dependencies
 

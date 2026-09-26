@@ -1,7 +1,7 @@
 # Integration — Orders
 
 **Owner app:** `orders`
-**Version:** 1.2.0
+**Version:** 1.3.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -14,6 +14,7 @@
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial integration contract — 15 endpoints: customer cart/checkout/tracking with cancel and return, staff fulfilment queue, status-machine transitions, delivery fee, staff placement, payment facts |
 | 1.0.1 | 2026-08-18 | AI (Claude Fable 5) | §19.5 review fixes: `closed_at`/`closed_at_bs` added to the detail shapes (was written but unreadable); the return-rejection edge `return_requested → delivered` (staff) added to the machine; `amount_paid` example corrected to two places; `details` payloads declared field→list-of-strings throughout; staff `actor_label` = username; `payments` oldest-first; `actor_type: system` reserved (no producer yet) |
 | 1.1.0 | 2026-08-18 | AI (Claude Opus 5) | Checkout §7: duplicate submissions can no longer create two orders (cart row lock) — the loser returns `ORDERS_CART_EMPTY`, which clients must treat as "probably succeeded"; checkout rate limited at 20/minute |
+| 1.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | Seven staff sales reports under `admin/reports/` (admin-portal requests 2.1–2.6 and 4.5): trading, top sellers, summary, product sales, product stats, brand sales, customer stats. Revenue is the owner's rule: line totals of orders not cancelled or returned, by NPT placement day. §2 records the new selector reads from inventory and customers |
 | 1.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | Admin order console (admin-portal requests 2.7, 4.1–4.3, 4.6, 4.8, 4.10–4.12), all additive:
 - `GET admin/by-number/<order_number>/`
 - `PATCH admin/<id>/staff-note/`
@@ -22,7 +23,7 @@
 - walk-in placement without a customer (the `customer*` fields become nullable)
 - linked payment reversals (`reverses`, `note`)
 
-§2 records the `inventory.selectors.get_variant_by_id` coupling |
+§2 records the inventory selector `get_variant_by_id` coupling |
 | 1.1.1 | 2026-09-26 | AI (Claude Opus 5.5) | `closed_at`/`closed_at_bs` actually listed in the §4 OrderDetail shape, §3 Times and the worked example — 1.0.1 recorded the change but the field list never received it (served since 1.0.0) |
 
 ---
@@ -39,8 +40,8 @@
 | Depends on | Kind | Why | What breaks without it |
 |------------|------|-----|------------------------|
 | `core` | framework | Response envelope, pagination (the two paginated lists), global exception handler, project default throttles, Unicode normalization of user-entered text, BS calendar rendering for the `_bs` date twins | Responses lose the `{ success, message, data, meta }` shape; pagination meta and the 401/403/404/429 codes disappear; BS date twins cannot be derived |
-| `customers` | framework + service call + FK + selector reuse | `CustomerJWTAuthentication` authenticates the whole customer surface and supplies the customer identity; `Order.customer` (PROTECT; null only for a walk-in sale with no customer record) and `Cart.customer` (OneToOne, CASCADE) anchor every cart and order to a customer; checkout resolves the shipping address through the customers module's ownership-scoped address selector (the address book is the checkout picker); every placement logs an `order_placed` activity event into the customer's timeline through the customers activity service | No customer can authenticate, so the cart/checkout/tracking surface is unreachable; orders have no owner; checkout has no address source; placements vanish from the customer's behavioural timeline |
-| `inventory` | service call + FK + selector reuse | Stock moves **only** through the inventory module's `consume_stock_for_sale` / `restore_stock` services. Staff placement resolves each line's variant through `inventory.selectors.get_variant_by_id` — the orders module never writes stock itself; one inventory ledger row per order line, referenced by the order number. `OrderItem.variant` (PROTECT — order history outlives the catalogue) and `CartItem.variant` (CASCADE — cart rows are disposable) reference inventory variants; cart rows serialize live inventory price/availability | Placement cannot reserve stock and cancellations/returns cannot restore it (placement fails outright — the calls are synchronous inside the transaction); carts and order lines have nothing to reference |
+| `customers` | framework + service call + FK + selector reuse | `CustomerJWTAuthentication` authenticates the whole customer surface and supplies the customer identity; `Order.customer` (PROTECT; null only for a walk-in sale with no customer record) and `Cart.customer` (OneToOne, CASCADE) anchor every cart and order to a customer; checkout resolves the shipping address through the customers module's ownership-scoped address selector (the address book is the checkout picker); every placement logs an `order_placed` activity event into the customer's timeline through the customers activity service; the trading report counts store-wide `product_viewed` events through the customers selector `count_activity_events`, and the customer stats report resolves its customer through `get_customer_by_id` | No customer can authenticate, so the cart/checkout/tracking surface is unreachable; orders have no owner; checkout has no address source; placements vanish from the customer's behavioural timeline |
+| `inventory` | service call + FK + selector reuse | Stock moves **only** through the inventory module's `consume_stock_for_sale` / `restore_stock` services. The orders module never writes stock itself: one inventory ledger row per order line, referenced by the order number. Inventory selectors are read too: `get_variant_by_id` (staff placement), `get_product_by_id` (product stats report) and `list_low_stock_variants` (the trading report's stock at risk). `OrderItem.variant` (PROTECT — order history outlives the catalogue) and `CartItem.variant` (CASCADE — cart rows are disposable) reference inventory variants; cart rows serialize live inventory price/availability | Placement cannot reserve stock and cancellations/returns cannot restore it (placement fails outright — the calls are synchronous inside the transaction); carts and order lines have nothing to reference |
 | `authenticate` | framework + FK | Supplies the staff request user for the fulfilment gate (`is_authenticated` + `is_staff`); FK targets `Order.placed_by` and `PaymentRecord.recorded_by` (SET_NULL) attribute staff placements and payment facts | Every `admin/…` endpoint returns 401/403 for everyone; staff placements and payment facts lose their author attribution |
 | `audit` | service call | Staff-side mutations — placement for a customer, every transition, fee changes, payment facts — emit one central audit event through the audit module's `record_event` service | Those staff mutations fail (the emit is synchronous inside the write path); fulfilment actions lose their accountability trail |
 
@@ -127,6 +128,41 @@
 - `reverses` links a refund to the payment it undoes. See Payment facts in §7 for the rules.
 
 **StaffNoteRequest (input only, staff)** — send `{ staff_note }` (≤ 500; empty string clears it)
+
+**Report conventions (every `admin/reports/…` shape):**
+- **Revenue** is the sum of order-line totals (VAT-inclusive, **excluding delivery fees**) over orders that are **not** `cancelled` or `returned`. **Units** are the sum of line quantities under the same rule.
+- Both are bucketed by the **Nepal-time day the order was placed**. A later cancellation removes an order's figures from every day it counted in.
+- A window is the last `days` Nepal-time days, today included. Money is a decimal string. BS twins follow the §3 shape.
+
+**ReportWindow** — `{ date_from, date_to, date_from_bs:json, date_to_bs:json, days }`
+- `date_from`/`date_to` are `YYYY-MM-DD` Nepal-time days, both inclusive.
+
+**TradingReport** — ReportWindow plus `{ series:[{ date, date_bs:json, revenue, orders, units }], today:DayFigures, yesterday:DayFigures, by_channel:[{ channel:[enum], orders, revenue }] }`
+- `series` has exactly `days` entries, oldest first, with zeros on days without sales.
+- `by_channel` always lists all three channels.
+- **DayFigures** — `{ revenue, orders, units, average_order?, stock_at_risk?, product_views }`
+  - `average_order` = revenue ÷ orders, null when there were no orders.
+  - `stock_at_risk` is the **current** count of active variants of published products at or below their low-stock threshold. It is `null` on `yesterday`, because there is no history.
+  - `product_views` counts product views by **signed-in customers** only. Anonymous visitors are not recorded.
+
+**TopSellersReport** — ReportWindow plus `{ rows:[{ variant, sku, product, product_name, units, revenue }] }`
+- Ordered by units, then revenue. `sku`/`product_name` are the **current** catalogue values.
+
+**OrdersSummary** — `{ orders_by_status:json, orders_by_payment_status:json, owed_total, owed_orders }`
+- Both maps carry every enum value, with zero when there are no orders.
+- `owed_total` = Σ(`grand_total` − net payments) over orders that are `unpaid` or `partial` and not `cancelled`/`returned`. `owed_orders` counts them.
+
+**ProductSalesReport** — ReportWindow plus `{ rows:[{ product, units, revenue }] }`
+- One row per requested product, in request order, with zeros when it did not sell.
+
+**ProductStats** — `{ product, windows:[{ days, units, revenue }], last_sold_at?, last_sold_at_bs?:json }`
+- `windows` holds the 14- and 30-day figures. `last_sold_at` is the placement time of its newest kept (not cancelled or returned) order, or null.
+
+**BrandSalesReport** — ReportWindow plus `{ rows:[{ brand, brand_name, units, revenue }] }`
+- Only brands with sales in the window, highest revenue first.
+
+**CustomerStats** — `{ customer, order_count, total_spent, last_order_at?, last_order_at_bs?:json }`
+- `order_count`/`total_spent` follow the revenue rule, so cancelled and returned orders are excluded. `last_order_at` is the customer's newest order of **any** status. Walk-in sales without a customer belong to no one.
 
 ### Worked examples
 
@@ -400,6 +436,31 @@ Entering `cancelled` or `returned` restores every line's stock (inventory module
 - `VALIDATION_ERROR` (400) — bad method or malformed amount.
 - `NOT_FOUND` (404) — unknown order id.
 
+### Sales reports — `/api/v1/orders/admin/reports/`
+
+**Use it when:** the admin Today board (trading chart, tiles, top sellers), the product and brand lists' sales columns, a product's hero stats, and a customer record's order count and spend.
+**Methods:**
+- `GET /api/v1/orders/admin/reports/trading/?days=` → TradingReport (permission: `orders.report.trading`, risk: low)
+- `GET /api/v1/orders/admin/reports/top-sellers/?days=&limit=` → TopSellersReport (permission: `orders.report.top_sellers`, risk: low)
+- `GET /api/v1/orders/admin/reports/summary/` → OrdersSummary (permission: `orders.report.summary`, risk: low)
+- `GET /api/v1/orders/admin/reports/products/?days=&product=<id>[,<id>…]` → ProductSalesReport (permission: `orders.report.product_sales`, risk: low)
+- `GET /api/v1/orders/admin/reports/products/<product_id>/` → ProductStats (permission: `orders.report.product_stats`, risk: low)
+- `GET /api/v1/orders/admin/reports/brands/?days=` → BrandSalesReport (permission: `orders.report.brand_sales`, risk: low)
+- `GET /api/v1/orders/admin/reports/customers/<customer_id>/` → CustomerStats (permission: `orders.report.customer_stats`, risk: medium)
+**Send (create/update):** none. Query params:
+- `days`: 1–90, default 14.
+- `limit`: 1–50, default 10.
+- `product`: 1–100 product ids, repeated or comma-separated; duplicates are ignored. It is **required** on the product sales report.
+**Returns:** the model named on each method line. None are paginated.
+**Requires state:** an administrator (`is_staff`) token. Product stats need an existing product `(inventory module)`, and customer stats an existing customer `(customers module)`.
+**Side effects:** none.
+**Notes:**
+- The report conventions in §4 apply to every figure: revenue, units, days, and what is excluded.
+- For a product list page, send the page's product ids to the product sales report and join the result to the rows client-side by `product`.
+**Errors:**
+- `VALIDATION_ERROR` (400) — `days`/`limit` outside their range or not a number, or `product` missing, malformed or more than 100 ids (per-field `details`).
+- `NOT_FOUND` (404) — unknown product (product stats) or customer (customer stats).
+
 ## 8. Flows
 
 **Cart to confirmation (shopper)**
@@ -434,8 +495,15 @@ Entering `cancelled` or `returned` restores every line's stock (inventory module
 3. An advance arrives: `POST /api/v1/orders/admin/<id>/payments/` `{ amount: "100000.00", method: "bank_transfer", reference }` → `payment_status: "partial"`.
 4. Fulfil per the flow above; on COD settlement record the balance → `payment_status: "paid"`.
 
+**Today board (staff)**
+1. `GET /api/v1/orders/admin/reports/summary/` → the tiles: counts per status and payment status, and `owed_total`.
+2. `GET /api/v1/orders/admin/reports/trading/?days=14` → the chart (`series`), today against yesterday, and orders by channel.
+3. `GET /api/v1/orders/admin/reports/top-sellers/?days=14&limit=5` → the top-sellers list; link rows by `product`.
+   - Failure `VALIDATION_ERROR` → a `days`/`limit` value out of range; fix it from `details`.
+
 ## 9. Gaps
 
+- **Report history is not snapshotted.** `stock_at_risk` exists for today only, and product views cover signed-in customers only. Revenue is recomputed on every read: cancelling an old order changes the historic days it counted in.
 - **No payment gateway.** Nothing here moves money — payment facts are staff-entered records after the fact. There is no online-payment step in checkout, no card/wallet integration, no webhook surface, and the shopper cannot pay (or see individual payment records) through the API — only `payment_status` and the net `amount_paid`.
 - **No guest checkout.** The cart and checkout require a signed-in customer; there is no anonymous cart to merge at login (deferred per the concept, owner to confirm).
 - **No delivery-fee zones or fee table.** The fee is a flat staff-entered amount per order while `pending`/`confirmed`; online shoppers see `delivery_fee: "0.00"` at placement and the total can rise afterwards — the client should message that delivery is confirmed by staff.

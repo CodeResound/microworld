@@ -345,3 +345,126 @@ class AdminPlaceSerializer(serializers.Serializer):
         if attrs.get("customer") is None and attrs.get("channel") != OrderChannel.WALK_IN:
             raise serializers.ValidationError({"customer": ["Required unless the channel is walk_in."]})
         return attrs
+
+
+# ---------------------------------------------------------------------------
+# Sales reports (output only; shapes built by selectors.*_report)
+# ---------------------------------------------------------------------------
+
+
+def _money() -> serializers.DecimalField:
+    return serializers.DecimalField(max_digits=14, decimal_places=2, read_only=True)
+
+
+class _ReportWindowSerializer(serializers.Serializer):
+    date_from = serializers.DateField(read_only=True)
+    date_to = serializers.DateField(read_only=True)
+    days = serializers.IntegerField(read_only=True)
+    date_from_bs = serializers.SerializerMethodField()
+    date_to_bs = serializers.SerializerMethodField()
+
+    def get_date_from_bs(self, obj: dict[str, Any]) -> dict[str, Any] | None:
+        return _bs(obj["date_from"])
+
+    def get_date_to_bs(self, obj: dict[str, Any]) -> dict[str, Any] | None:
+        return _bs(obj["date_to"])
+
+
+class _SeriesPointSerializer(serializers.Serializer):
+    date = serializers.DateField(read_only=True)
+    date_bs = serializers.SerializerMethodField()
+    revenue = _money()
+    orders = serializers.IntegerField(read_only=True)
+    units = serializers.IntegerField(read_only=True)
+
+    def get_date_bs(self, obj: dict[str, Any]) -> dict[str, Any] | None:
+        return _bs(obj["date"])
+
+
+class _DayFiguresSerializer(serializers.Serializer):
+    revenue = _money()
+    orders = serializers.IntegerField(read_only=True)
+    units = serializers.IntegerField(read_only=True)
+    average_order = serializers.DecimalField(max_digits=14, decimal_places=2, read_only=True, allow_null=True)
+    stock_at_risk = serializers.IntegerField(read_only=True, allow_null=True)
+    product_views = serializers.IntegerField(read_only=True)
+
+
+class _ChannelFiguresSerializer(serializers.Serializer):
+    channel = serializers.CharField(read_only=True)
+    orders = serializers.IntegerField(read_only=True)
+    revenue = _money()
+
+
+class TradingReportSerializer(_ReportWindowSerializer):
+    series = _SeriesPointSerializer(many=True, read_only=True)
+    today = _DayFiguresSerializer(read_only=True)
+    yesterday = _DayFiguresSerializer(read_only=True)
+    by_channel = _ChannelFiguresSerializer(many=True, read_only=True)
+
+
+class _TopSellerSerializer(serializers.Serializer):
+    variant = serializers.UUIDField(read_only=True)
+    sku = serializers.CharField(read_only=True)
+    product = serializers.UUIDField(read_only=True)
+    product_name = serializers.CharField(read_only=True)
+    units = serializers.IntegerField(read_only=True)
+    revenue = _money()
+
+
+class TopSellersReportSerializer(_ReportWindowSerializer):
+    rows = _TopSellerSerializer(many=True, read_only=True)
+
+
+class OrdersSummarySerializer(serializers.Serializer):
+    orders_by_status = serializers.DictField(child=serializers.IntegerField(), read_only=True)
+    orders_by_payment_status = serializers.DictField(child=serializers.IntegerField(), read_only=True)
+    owed_total = _money()
+    owed_orders = serializers.IntegerField(read_only=True)
+
+
+class _SalesFiguresSerializer(serializers.Serializer):
+    units = serializers.IntegerField(read_only=True)
+    revenue = _money()
+
+
+class _ProductSalesRowSerializer(_SalesFiguresSerializer):
+    product = serializers.UUIDField(read_only=True)
+
+
+class ProductSalesReportSerializer(_ReportWindowSerializer):
+    rows = _ProductSalesRowSerializer(many=True, read_only=True)
+
+
+class _WindowFiguresSerializer(_SalesFiguresSerializer):
+    days = serializers.IntegerField(read_only=True)
+
+
+class ProductStatsReportSerializer(serializers.Serializer):
+    product = serializers.UUIDField(read_only=True)
+    windows = _WindowFiguresSerializer(many=True, read_only=True)
+    last_sold_at = serializers.DateTimeField(read_only=True, allow_null=True)
+    last_sold_at_bs = serializers.SerializerMethodField()
+
+    def get_last_sold_at_bs(self, obj: dict[str, Any]) -> dict[str, Any] | None:
+        return _bs(obj["last_sold_at"])
+
+
+class _BrandSalesRowSerializer(_SalesFiguresSerializer):
+    brand = serializers.UUIDField(read_only=True)
+    brand_name = serializers.CharField(read_only=True)
+
+
+class BrandSalesReportSerializer(_ReportWindowSerializer):
+    rows = _BrandSalesRowSerializer(many=True, read_only=True)
+
+
+class CustomerStatsReportSerializer(serializers.Serializer):
+    customer = serializers.UUIDField(read_only=True)
+    order_count = serializers.IntegerField(read_only=True)
+    total_spent = _money()
+    last_order_at = serializers.DateTimeField(read_only=True, allow_null=True)
+    last_order_at_bs = serializers.SerializerMethodField()
+
+    def get_last_order_at_bs(self, obj: dict[str, Any]) -> dict[str, Any] | None:
+        return _bs(obj["last_order_at"])

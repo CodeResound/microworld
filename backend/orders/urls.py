@@ -28,4 +28,12 @@ urlpatterns = [
     path("admin/<uuid:pk>/staff-note/", views.OrderStaffNoteView.as_view(), name="admin-staff-note"),
     path("admin/<uuid:pk>/transition/", views.OrderTransitionView.as_view(), name="admin-transition"),
     path("admin/<uuid:pk>/payments/", views.OrderPaymentsView.as_view(), name="admin-payments"),
+    # Staff — sales reports
+    path("admin/reports/trading/", views.TradingReportView.as_view(), name="report-trading"),
+    path("admin/reports/top-sellers/", views.TopSellersReportView.as_view(), name="report-top-sellers"),
+    path("admin/reports/summary/", views.OrdersSummaryReportView.as_view(), name="report-summary"),
+    path("admin/reports/products/", views.ProductSalesReportView.as_view(), name="report-products"),
+    path("admin/reports/products/<uuid:pk>/", views.ProductStatsReportView.as_view(), name="report-product-stats"),
+    path("admin/reports/brands/", views.BrandSalesReportView.as_view(), name="report-brands"),
+    path("admin/reports/customers/<uuid:pk>/", views.CustomerStatsReportView.as_view(), name="report-customer-stats"),
 ]
