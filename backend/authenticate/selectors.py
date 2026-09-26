@@ -75,7 +75,8 @@ def get_first_active_staff_account() -> User | None:
     """Any active staff account, preferring an Admin over a Superadmin.
 
     For management commands that must attribute imported or seeded rows to a
-    real account (`core.seed_demo_data`). Prefers Admin because that is the
+    real account (the per-app `seed_demo_*` commands, as a fallback when the
+    demo admins are absent). Prefers Admin because that is the
     operational tier; falls back to Superadmin so a freshly bootstrapped
     environment — which has only a Superadmin — is not stranded.
     """

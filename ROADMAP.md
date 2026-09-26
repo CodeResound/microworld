@@ -467,6 +467,12 @@ to inventory's card shape silently changes the wishlist and recently-viewed payl
 `inventory/management/commands/` and `customers/management/commands/` already exist; the orchestrator
 can stay in `core/` as a thin command that calls per-app ones.
 
+**Resolved 2026-09-26** (`chore/expand_demo_seed_20260926_1243`): each app now seeds its own rows from
+its own `seed_demo_*` command (`authenticate`, `company`, `inventory`, `customers`, `orders`), and
+`core`'s `seed_demo_data` only fixes their order. What remains in `core/` is `core/demo_seed.py` — the
+development guard, the demo-identity markers, and the Pillow image renderer — a shared utility used by
+five apps, which §2 allows.
+
 ### 11.5 Tests
 
 551 methods, but the distribution is inverted against risk:
