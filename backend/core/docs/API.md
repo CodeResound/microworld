@@ -1,7 +1,7 @@
 # API Documentation — Core
 
 **App:** `core`
-**Version:** 1.1.0
+**Version:** 1.2.0
 **Base prefix:** N/A — registered directly in `core/urls.py`, not under `/api/v1/` (per CLAUDE.md §23)
 **Auth:** Public — both endpoints, no auth required (§23)
 **Throttle:** None — excluded from rate limiting (§23)
@@ -13,6 +13,7 @@
 |---------|------|--------|---------|
 | 1.0.0 | 2026-06-18 | Claude Code | Initial scaffold — health check endpoints and standard response envelope |
 | 1.1.0 | 2026-06-29 | AI (Claude) | Reformats to the project-wide documentation format standard: adds metadata header, converts Change History to the standard `Version\|Date\|Author\|Summary` shape, numbers endpoints hierarchically — no content/contract changes |
+| 1.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | §1.1 `/health/` also returns the running `version` (additive); §1 both probes answer over plain HTTP in staging and production (`SECURE_REDIRECT_EXEMPT`), so a load balancer's HTTP probe is not redirected (deploy.md §15 (Health endpoints)) |
 
 ## Generic envelopes (referenced throughout)
 
@@ -72,6 +73,8 @@ All API endpoints (under `/api/v1/`) use these shapes. The two endpoints in this
 
 ## 1. Health Checks
 
+Both probes are exempt from the HTTPS redirect in staging and production (`SECURE_REDIRECT_EXEMPT`), so they answer over plain HTTP as well; every other path still redirects.
+
 ### 1.1 Liveness — `GET /health/`
 
 **Auth required:** No (public)
@@ -80,10 +83,10 @@ All API endpoints (under `/api/v1/`) use these shapes. The two endpoints in this
 
 **Response (200 OK):**
 ```json
-{ "status": "ok" }
+{ "status": "ok", "version": "0.1.0" }
 ```
 
-**Business rules:** Always returns 200 while the process is alive. No DB check performed.
+**Business rules:** Always returns 200 while the process is alive. No DB check performed. `version` is the application version (`core.__version__`, read from the repository's `VERSION` file), so a deployer can confirm which release is live.
 
 ### 1.2 Readiness — `GET /ready/`
 

@@ -1,0 +1,12 @@
+# delete expired links, codes, trusted devices and never-verified accounts, daily (deploy.md §13 (Scheduled jobs)).
+[Unit]
+Description=Microworld: delete expired links, codes, trusted devices and never-verified accounts, daily
+
+[Timer]
+OnCalendar=*-*-* 03:15:00 Asia/Kathmandu
+Persistent=true
+RandomizedDelaySec=120
+Unit=microworld-job@purge_expired_tokens.service
+
+[Install]
+WantedBy=timers.target

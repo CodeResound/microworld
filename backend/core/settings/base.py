@@ -2,13 +2,36 @@ from datetime import timedelta
 from pathlib import Path
 
 from decouple import Csv, config
+from django.core.exceptions import ImproperlyConfigured
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
+
+
+def require_non_empty(**values: object) -> None:
+    """Refuse to start when a required deployment value is present but empty.
+
+    decouple rejects a missing variable, but an example env file copied with a
+    line left blank yields ``""`` (or ``[]`` for a list), which would otherwise
+    boot and fail later, on the first email or the first request. Staging and
+    production call this for every value deploy.md §7 (Environment contract)
+    marks required.
+    """
+    empty = sorted(name for name, value in values.items() if not value)
+    if empty:
+        raise ImproperlyConfigured(
+            f"Required setting(s) empty: {', '.join(empty)}. See deploy.md §7 (Environment contract)."
+        )
+
 
 LOG_DIR = BASE_DIR.parent / "logs"
 LOG_DIR.mkdir(exist_ok=True)
 
 SECRET_KEY = config("SECRET_KEY")
+# Previous keys, newest first, still accepted when *verifying* signed values
+# (unsubscribe links in mail already sent) during a SECRET_KEY rotation. They
+# never sign anything new. JWTs are signed with SECRET_KEY alone, so a rotation
+# still signs everyone out (deploy.md §19 (Operations runbook)).
+SECRET_KEY_FALLBACKS = config("SECRET_KEY_FALLBACKS", default="", cast=Csv())
 ALLOWED_HOSTS = config("ALLOWED_HOSTS", default="localhost,127.0.0.1", cast=Csv())
 
 INSTALLED_APPS = [
@@ -138,6 +161,10 @@ CACHES = {
             default="django.core.cache.backends.locmem.LocMemCache",
         ),
         "LOCATION": config("CACHE_LOCATION", default="microworld-default"),
+        # Django's default of 300 entries is far too few for rate-limit
+        # counters: past it, a third of the keys are culled at random and the
+        # limits they held reset early. One key per client IP per scope.
+        "OPTIONS": {"MAX_ENTRIES": config("CACHE_MAX_ENTRIES", default=10000, cast=int)},
     }
 }
 

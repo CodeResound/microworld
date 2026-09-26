@@ -1,7 +1,7 @@
 # Integration — Microworld Backend
 
 **Owner app:** `core`
-**Version:** 1.14.0
+**Version:** 1.15.0
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** The entry point for anyone — human or AI — integrating a client against this backend from outside the repository. Read this file first, then the per-app `INTEGRATION.md` for each app you consume.
@@ -14,6 +14,7 @@
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial project-level integration entry point for the Microworld remake: platform infrastructure ported (core + policy engine) with `authenticate` and `audit`; inventory reset to those three apps. The commerce apps (`inventory`, `customers`, `orders`, `company`) are rebuilt in subsequent sessions and join this inventory as they ship |
 | 1.1.0 | 2026-08-18 | AI (Claude Fable 5) | Added `inventory` (`/api/v1/inventory/`) to the app inventory and dependency graph — the first commerce app, and **the first app with a public (unauthenticated) surface**: the storefront endpoints under `/api/v1/inventory/public/` plus two media-streaming routes. §10's "no public API surface" gap is corrected accordingly |
+| 1.15.0 | 2026-09-26 | AI (Claude Opus 5.5) | §6 `/health/` returns the running `version`; both probes answer over plain HTTP without redirect. Additive |
 | 1.14.0 | 2026-09-26 | AI (Claude Opus 5.5) | Documented gaps closed (ROADMAP.md §17 Phase 7): §3 public JSON caching (`Cache-Control: public, max-age=60` on successful storefront reads); §10 the public-surface list names company's public profile and media, and each remaining gap says why it stays |
 | 1.13.0 | 2026-09-26 | AI (Claude Opus 5.5) | Report history (ROADMAP.md §17 Phase 6): §5 the storefront view beacon's `storefront_view` scope (30/minute/IP); §7 `orders` → `inventory` gains the trading report's selector reads, and the `orders` → `customers` product-view read is gone |
 | 1.12.0 | 2026-09-26 | AI (Claude Opus 5.5) | Product announcements and unsubscribe (ROADMAP.md §17 Phase 5): §4 the test email is superadmin-only too; §6 the notifications row; §7 `notifications` → `customers`, `inventory`; §10 `unsubscribe/<token>/` is public; §10's stale `staff`-tier note rewritten |
@@ -227,8 +228,8 @@ Project defaults: 100 requests/hour for anonymous callers, 1000/hour for authent
 
 | Route | Auth | For consumers |
 |-------|------|---------------|
-| `GET /health/` | none | Liveness probe. Returns 200 while the process is up. Safe to poll; excluded from rate limiting. |
-| `GET /ready/` | none | Readiness probe, includes DB connectivity. Returns 200 only when able to serve. Safe to poll; excluded from rate limiting. |
+| `GET /health/` | none | Liveness probe. Returns 200 `{ "status": "ok", "version": "<N.M.P>" }` while the process is up; `version` is the deployed release. Safe to poll; excluded from rate limiting; answers over plain HTTP too. |
+| `GET /ready/` | none | Readiness probe, includes DB connectivity. Returns 200 only when able to serve. Safe to poll; excluded from rate limiting; answers over plain HTTP too. |
 | `/admin/` | session login | Django's built-in admin UI for internal staff. **Not an API** — no JSON contract, no stable surface. Never integrate against it. |
 
 ## 7. Cross-app dependency graph

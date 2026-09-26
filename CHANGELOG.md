@@ -172,8 +172,44 @@ tag (§41.2).
   `{"hero_image": null}` (or either logo). Clearing already worked, but the
   contract said `null` was rejected, and the file stayed on disk.
 
+- The deployer contract (ROADMAP §17, Phase 8): repo-root `deploy.md` (22
+  sections, from the new `DEPLOYMENT_TEMPLATE.md`) and `deploy/`:
+  - `env.production.example` and `worker.env.example`: every environment
+    variable, with the SMTP password kept to the email worker's own file;
+  - systemd units for gunicorn and the email worker, a job template, and timers
+    for `purge_expired_tokens`, `prune_email_log`, `prune_activity_events`,
+    `snapshot_stock_at_risk` and a nightly backup;
+  - an nginx sample, `gunicorn.conf.py`, `manage.sh`, `backup.sh`, and
+    `install-units.sh` / `install-nginx.sh`, which deploys, upgrades and
+    rollbacks share.
+
+  It names the go-live prerequisite: rotate the legacy SMTP password (and the
+  rest of the leaked legacy credentials) before any SMTP credential goes in,
+  plus the SPF, DKIM and DMARC records for the sending domain.
+
+  The email worker runs as its own user, `microworld-mail`, so the API process
+  cannot read the SMTP password. Upgrades stop the services, record the
+  rollback target and backup in a state file, and re-apply units, timers and
+  nginx. Restores feed the dump on stdin and bring the schema up to the code.
+  The contract was reviewed twice by a reader without source access. The nginx
+  sample was validated on nginx 1.24 and run end to end in front of the
+  production gunicorn, and the deploy, backup and restore
+  sequences were rehearsed against PostgreSQL 16 with a non-superuser owner.
+- Staging and production refuse to start when a required value is present but
+  blank (`Required setting(s) empty: …`), not only when it is missing, so an
+  example line left unfilled cannot boot.
+- `GET /health/` also returns the running `version`.
+- `SECRET_KEY_FALLBACKS` (previous keys, comma-separated) keeps emailed
+  unsubscribe links working through a `SECRET_KEY` rotation, and
+  `CACHE_MAX_ENTRIES` (default 10000) sizes the rate-limit cache; Django's
+  default of 300 let counters be culled early.
+
 ### Changed
 
+- **Staging and production log to stdout only** (the systemd journal), not to
+  `logs/app.log`: a rotating file shared by several gunicorn workers and the
+  email worker loses lines. `/health/` and `/ready/` are exempt from the HTTPS
+  redirect there, so a load balancer's plain-HTTP probe gets 200, not 301.
 - Successful public storefront reads carry `Cache-Control: public, max-age=60`:
   inventory's navigation, brands, listing, detail and autocomplete, company's
   public profile and customers' public review list. Errors, 429s and
@@ -298,11 +334,11 @@ deferred, and the suggested bump type. A later release either ships the item,
 leaves it, or retires it with a reason. Silent deletion is forbidden.
 -->
 
-- Repo-root `deploy.md` and the `deploy/` configs do not exist yet, and neither
-  does the `backend/core/docs/templates/DEPLOYMENT_TEMPLATE.md` they are
-  instantiated from (§41.7). The first `/release` must author both. Until then
-  `staging.yml` and `production.yml` upload their release bundles without those
-  paths. (MINOR)
+- ~~Repo-root `deploy.md` and the `deploy/` configs do not exist yet~~ —
+  **retired 2026-09-26:** authored ahead of the first release (ROADMAP §17,
+  Phase 8), with `backend/core/docs/templates/DEPLOYMENT_TEMPLATE.md`. The first
+  `/release` refreshes them (title version and date, §7, §16) rather than
+  creating them.
 - ~~`dev` does not contain `main`~~ — **retired 2026-09-26:** the merge-back
   landed in pull request #5 on 2026-09-14 (merge commit `c148d44`), and
   `git rev-list --count dev..main` is now `0`.

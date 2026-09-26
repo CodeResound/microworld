@@ -1,0 +1,12 @@
+# delete email log rows older than 365 days, daily (deploy.md §13 (Scheduled jobs)).
+[Unit]
+Description=Microworld: delete email log rows older than 365 days, daily
+
+[Timer]
+OnCalendar=*-*-* 03:30:00 Asia/Kathmandu
+Persistent=true
+RandomizedDelaySec=120
+Unit=microworld-job@prune_email_log.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,13 @@
+# Record the day's closing stock-at-risk count for the trading report (deploy.md §13 (Scheduled jobs)).
+# It must run before midnight Nepal time: a run after midnight is stored
+# against the next day.
+[Unit]
+Description=Microworld: stock-at-risk snapshot, daily before midnight Nepal time
+
+[Timer]
+OnCalendar=*-*-* 23:55:00 Asia/Kathmandu
+Persistent=false
+Unit=microworld-job@snapshot_stock_at_risk.service
+
+[Install]
+WantedBy=timers.target
