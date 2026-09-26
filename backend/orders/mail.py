@@ -37,6 +37,7 @@ CANCELLED = "cancelled"
 RETURN_REQUESTED = "return_requested"
 RETURN_APPROVED = "return_approved"
 RETURN_REJECTED = "return_rejected"
+DELIVERY_FEE_SET = "delivery_fee_set"
 PAYMENT_RECEIVED = "payment_received"
 REFUND_ISSUED = "refund_issued"
 
@@ -50,6 +51,7 @@ _COPY: dict[str, tuple[str, str]] = {
     RETURN_REQUESTED: ("We received your return request", "We will email you when it has been reviewed."),
     RETURN_APPROVED: ("Your return was approved", "Any refund due will follow in a separate email."),
     RETURN_REJECTED: ("Your return request was declined", "The order stays delivered."),
+    DELIVERY_FEE_SET: ("Your delivery fee was updated", "Your order total below now includes it."),
     PAYMENT_RECEIVED: ("Payment received", "Thank you. Here is your receipt."),
     REFUND_ISSUED: ("Refund issued", "A refund was recorded for your order."),
 }
@@ -164,6 +166,11 @@ def order_transitioned(order: Order, *, from_status: str, to_status: str, log_id
     event = event_for_transition(from_status, to_status)
     if event is not None:
         _queue(order, event, f"order:{order.id}:{event}:{log_id}", note=note)
+
+
+def delivery_fee_set(order: Order, *, log_id: Any, note: str = "") -> None:
+    """The staff changed the delivery fee, so ``grand_total`` changed too."""
+    _queue(order, DELIVERY_FEE_SET, f"order:{order.id}:{DELIVERY_FEE_SET}:{log_id}", note=note)
 
 
 def payment_recorded(order: Order, payment: PaymentRecord) -> None:

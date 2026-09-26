@@ -33,6 +33,8 @@ from orders.constants import (
     STATUS_MACHINE,
     STOCK_RESTORING_STATUSES,
     VAT_RATE,
+    CartAddMode,
+    CartLineUnavailableReason,
     ErrorCode,
     LogActorType,
     OrderChannel,
@@ -96,14 +98,24 @@ def _validate_quantity(quantity: int) -> None:
 
 
 @transaction.atomic
-def add_cart_item(*, customer: Customer, variant: ProductVariant, quantity: int) -> CartItem:
-    """Add a variant (or raise the existing row's quantity to the given value)."""
+def add_cart_item(
+    *, customer: Customer, variant: ProductVariant, quantity: int, mode: str = CartAddMode.SET
+) -> CartItem:
+    """Add a variant. An already-carted variant's quantity is replaced
+    (``set``, the default) or raised by ``quantity`` (``increment``).
+
+    The existing row is locked before it is read, so two tabs incrementing at
+    once both count. The resulting quantity must stay within 1–20.
+    """
     _validate_quantity(quantity)
     _require_orderable(variant)
     cart = get_or_create_cart(customer)
     item, created = CartItem.objects.get_or_create(cart=cart, variant=variant, defaults={"quantity": quantity})
     if not created:
-        item.quantity = quantity
+        item = CartItem.objects.select_for_update().get(pk=item.pk)
+        new_quantity = item.quantity + quantity if mode == CartAddMode.INCREMENT else quantity
+        _validate_quantity(new_quantity)
+        item.quantity = new_quantity
         item.save(update_fields=["quantity", "updated_at"])
     return item
 
@@ -117,6 +129,43 @@ def update_cart_item(*, item: CartItem, quantity: int) -> CartItem:
 
 def remove_cart_item(*, item: CartItem) -> None:
     item.delete()
+
+
+def clear_cart(*, customer: Customer) -> int:
+    """Remove every line of the customer's cart; returns how many there were."""
+    deleted, _ = CartItem.objects.filter(cart__customer=customer).delete()
+    return deleted
+
+
+@transaction.atomic
+def reorder(*, customer: Customer, order: Order) -> list[dict[str, Any]]:
+    """Put an earlier order's lines back in the customer's cart.
+
+    Each line whose variant can still be ordered (active, on a published
+    product) is added to the cart with the ordered quantity on top of any
+    quantity already carted, capped at ``CART_ITEM_MAX_QUANTITY``. Stock is not
+    reserved or checked here: an out-of-stock line is carted and shows
+    ``insufficient_stock``, as checkout would. Returns the lines that were
+    left out, each ``{variant, product_name, reason}``.
+    """
+    cart = get_or_create_cart(customer)
+    skipped: list[dict[str, Any]] = []
+    for line in order.items.select_related("variant__product").order_by("variant_id"):
+        variant = line.variant
+        if not variant.is_active or variant.product.status != ProductStatus.PUBLISHED:
+            reason = (
+                CartLineUnavailableReason.INACTIVE if not variant.is_active else CartLineUnavailableReason.UNPUBLISHED
+            )
+            skipped.append({"variant": str(variant.id), "product_name": line.product_name, "reason": reason})
+            continue
+        item, created = CartItem.objects.get_or_create(
+            cart=cart, variant=variant, defaults={"quantity": min(line.quantity, CART_ITEM_MAX_QUANTITY)}
+        )
+        if not created:
+            item = CartItem.objects.select_for_update().get(pk=item.pk)
+            item.quantity = min(item.quantity + line.quantity, CART_ITEM_MAX_QUANTITY)
+            item.save(update_fields=["quantity", "updated_at"])
+    return skipped
 
 
 # ---------------------------------------------------------------------------
@@ -416,11 +465,12 @@ def set_delivery_fee(*, actor: Any, order: Order, delivery_fee: Decimal, note: s
     order = Order.objects.select_for_update().get(pk=order.pk)
     if order.status not in (OrderStatus.PENDING, OrderStatus.CONFIRMED):
         raise TransitionError("The delivery fee is locked once processing starts.", code=ErrorCode.ORDER_FEE_LOCKED)
+    previous_fee = order.delivery_fee
     order.delivery_fee = delivery_fee.quantize(_TWO_PLACES)
     order.grand_total = (order.subtotal + order.delivery_fee).quantize(_TWO_PLACES)
     order.save(update_fields=["delivery_fee", "grand_total", "updated_at"])
     _derive_payment_status(order)
-    _log(
+    log = _log(
         order,
         from_status=order.status,
         to_status=order.status,
@@ -429,6 +479,8 @@ def set_delivery_fee(*, actor: Any, order: Order, delivery_fee: Decimal, note: s
         note=note or f"Delivery fee set to {order.delivery_fee}.",
     )
     _staff_audit(actor, "order_fee_set", order, f"{order.order_number}: delivery fee {order.delivery_fee}.")
+    if order.delivery_fee != previous_fee:
+        order_mail.delivery_fee_set(order, log_id=log.id, note=log.note)
     return order
 
 

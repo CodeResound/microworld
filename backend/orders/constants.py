@@ -36,6 +36,21 @@ class PaymentMethod(models.TextChoices):
     OTHER = "other", "Other"
 
 
+class CartLineUnavailableReason(models.TextChoices):
+    """Why a cart line cannot be ordered right now (checkout would refuse it)."""
+
+    INACTIVE = "inactive", "Variant withdrawn"
+    UNPUBLISHED = "unpublished", "Product not on sale"
+    INSUFFICIENT_STOCK = "insufficient_stock", "Not enough stock"
+
+
+class CartAddMode(models.TextChoices):
+    """``set`` replaces an already-carted variant's quantity; ``increment`` adds to it."""
+
+    SET = "set", "Set"
+    INCREMENT = "increment", "Increment"
+
+
 class LogActorType(models.TextChoices):
     CUSTOMER = "customer", "Customer"
     STAFF = "staff", "Staff"

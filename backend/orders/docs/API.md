@@ -1,7 +1,7 @@
 # API Documentation — Orders
 
 **Owner app:** `orders`
-**Version:** 1.7.0
+**Version:** 1.8.0
 **Status:** Active
 **Created:** 2026-08-18
 **Base prefix:** `/api/v1/orders/`
@@ -24,6 +24,7 @@
 | 1.3.1 | 2026-09-26 | AI (Claude Opus 5.5) | Order-number year is taken in Nepal time; the report and queue date windows are index-backed (`idx_order_created`) |
 | 1.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | Admin order console (admin-portal requests):
 | 1.7.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 1 (storefront 0.6, 5.8): an empty cart's `total` is `"0.00"`; the customer's order timeline shows `"Store"` as the `actor_label` of staff rows instead of the staff username (`CustomerStatusLogSerializer`); the staff detail is unchanged |
+| 1.8.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 4: §1.1 cart lines gain `category_slug`, `primary_image`, `unavailable_reason`, `available_quantity` (only when short), and the cart gains `orderable_total`; §1.2 `mode: increment`; new §1.5 clear cart; §3.1 `?status=`; order items gain `product_slug` and `primary_image` (live); new §3.5 reorder; §4.4 and "Order email": a changed delivery fee emails the customer |
 - §4.1 queue filters (`variant`, `product`, `date_from`/`date_to`, `fiscal_year`) and row money/delivery fields
 - §4.2 walk-in placement without a customer (migration `0002`)
 - §4.3 `customer_phone`, and `product` on items
@@ -114,6 +115,7 @@ Placement and delivery times are user-facing, so they carry Bikram Sambat twins:
 | → `return_requested` | `return_requested` | `order:<id>:return_requested:<log id>` |
 | → `returned` | `return_approved` | `order:<id>:return_approved:<log id>` |
 | `return_requested` → `delivered` | `return_rejected` | `order:<id>:return_rejected:<log id>` |
+| `set_delivery_fee` that changes the amount | `delivery_fee_set` | `order:<id>:delivery_fee_set:<log id>` |
 | `record_payment`, amount > 0 / < 0 | `payment_received` / `refund_issued` | `order:<id>:<event>:<payment id>` |
 
 `→ processing` sends nothing. Mail goes only to a customer with `email_verified_at` set and `deleted_at` null; walk-in sales without a customer send nothing. The customer's name (cut to 40 characters, autoescaped) and the timeline note (cut to 300) are the only user-entered text; subjects are fixed per event. `order_mail.suppressed()` turns queueing off inside a block — used only by the development demo seed.
@@ -123,19 +125,19 @@ Placement and delivery times are user-facing, so they carry Bikram Sambat twins:
 ### 1.1 View cart — `GET /api/v1/orders/cart/`
 
 **Policy key(s):** `orders.cart.read` (risk: low)
-**Response:** `data` = `{ "items": [ …CartItem… ], "total": "250000.00" }`. Each CartItem: `id`, `variant`, `product_name`, `product_slug`, `sku`, `variant_suffix`, `unit_price`, `quantity`, `line_total`, `is_available` — prices are **live** (nothing is locked in a cart; they lock at placement, `DATA_CONTRACT.md §2`). `is_available` is true only when the variant is active, its product `published`, and cached stock covers the quantity.
+**Response:** `data` = `{ "items": [ …CartItem… ], "total": "250000.00", "orderable_total": "250000.00" }`. Each CartItem: `id`, `variant`, `product_name`, `product_slug`, `category_slug`, `primary_image` (`{ url, alt_text }` or null — inventory's `selectors.primary_image_ref`), `sku`, `variant_suffix`, `unit_price`, `quantity`, `line_total`, `is_available`, `unavailable_reason`, `available_quantity` — prices are **live** (nothing is locked in a cart; they lock at placement, `DATA_CONTRACT.md §2`). `is_available` is true only when the variant is active, its product `published`, and cached stock covers the quantity; otherwise `unavailable_reason` says which, checked in that order: `inactive` (the variant was withdrawn), `unpublished` (the product left the storefront), `insufficient_stock`. `available_quantity` is the stock on hand **only** when the reason is `insufficient_stock` (so the shopper can reduce the line), else null — stock counts stay hidden otherwise (owner decision 2026-09-27).
 **Error codes:** none beyond the global auth failures. A customer who has never carted (or has an empty cart) gets `{ "items": [], "total": "0.00" }` — two places like every money field (it was `"0"` before 2026-09-26) — the cart row itself is created lazily on first add.
-**Business rules:** `total` is the live sum of `unit_price × quantity` over **all** lines, including ones currently flagged `is_available: false` — the client should surface unavailable lines before checkout, which will refuse them.
-**Query access pattern:** `selectors.get_cart_with_items` — `prefetch_related` through variant → product → brand so the whole cart serializes without N+1.
+**Business rules:** `total` is the live sum of `unit_price × quantity` over **all** lines, including ones currently flagged `is_available: false` — the client should surface unavailable lines before checkout, which will refuse them. `orderable_total` is the same sum over the available lines only: what checkout would charge once the others are fixed or removed (before any delivery fee). Both are computed by `serializers.cart_payload`.
+**Query access pattern:** `selectors.get_cart_with_items` — `prefetch_related` through variant → product → brand, category and images so the whole cart serializes without N+1.
 
 ### 1.2 Add item — `POST /api/v1/orders/cart/items/`
 
 **Policy key(s):** `orders.cart_item.create` (risk: low)
-**Request:** `{ "variant": "<variant uuid>", "quantity": 2 }`
+**Request:** `{ "variant": "<variant uuid>", "quantity": 2, "mode": "set" }` — `mode` optional: `set` (default) or `increment`.
 **Response:** 201, the CartItem row (§1.1 shape).
 **Validation rules:** quantity 1–20 (`CART_ITEM_MAX_QUANTITY`); the variant must be active on a `published` product.
 **Error codes:** `ORDERS_CART_ITEM_UNAVAILABLE` (400 — variant inactive or product not published); `ORDERS_CART_QUANTITY_INVALID` (400 — outside 1–20); `VALIDATION_ERROR` (400); `NOT_FOUND` (404 — no such variant); global auth failures.
-**Business rules:** unique `(cart, variant)` — POSTing a variant already in the cart **sets** its quantity to the sent value (idempotent set, not an increment). Creates the customer's cart row if this is their first add. Returns 201 in both the created and the quantity-set case.
+**Business rules:** unique `(cart, variant)` — POSTing a variant already in the cart **sets** its quantity to the sent value with `mode: "set"` (idempotent, the default), or **adds** the sent quantity with `mode: "increment"`. The existing line is locked (`SELECT … FOR UPDATE`) before its quantity is read, so two tabs incrementing at once both count (PostgreSQL race test `tests/test_transaction_safety.py`). The resulting quantity must stay within 1–20; an increment past 20 is refused with `ORDERS_CART_QUANTITY_INVALID` and changes nothing. Creates the customer's cart row if this is their first add. Returns 201 in every case.
 
 ### 1.3 Update quantity — `PATCH /api/v1/orders/cart/items/<pk>/`
 
@@ -151,6 +153,13 @@ Placement and delivery times are user-facing, so they carry Bikram Sambat twins:
 **Response:** `{ "success": true, "message": "Removed." }`
 **Error codes:** `NOT_FOUND` (404); global auth failures.
 **Business rules:** hard delete — cart lines are disposable staging rows (`DATA_CONTRACT.md §2`).
+
+### 1.5 Clear cart — `DELETE /api/v1/orders/cart/items/`
+
+**Policy key(s):** `orders.cart.clear` (risk: low; requires `orders.cart.read`)
+**Response:** 200, message `"Cart cleared."`, `data` = the now-empty cart (§1.1 shape: `{ "items": [], "total": "0.00", "orderable_total": "0.00" }`).
+**Error codes:** global auth failures only. An empty or never-created cart clears successfully.
+**Business rules:** hard-deletes every line of the caller's cart (`services.clear_cart`); the cart row itself stays. Nothing is audited: cart lines are staging rows.
 
 ---
 
@@ -181,16 +190,24 @@ Placement and delivery times are user-facing, so they carry Bikram Sambat twins:
 **Policy key(s):** `orders.order.list_own` (risk: low)
 **Access:** customer. **Paginated.**
 **Response:** paginated `data` = OrderRow rows, newest first: `id`, `order_number`, `status`, `payment_status`, `grand_total`, `item_count`, `placed_at`, `placed_at_bs`.
-**Request:** optional `?date_from=`, `?date_to=` (`YYYY-MM-DD`, Nepal-time days of placement, `date_to` inclusive) and `?fiscal_year=` (`2082/83`), parsed by `core.querying.parse_date_window`.
-**Error codes:** `VALIDATION_ERROR` (400 — a malformed date or fiscal year, or `date_to` before `date_from`); global auth failures.
-**Query access pattern:** `selectors.get_own_orders` — the caller's rows off `idx_order_customer_time`, narrowed on `created_at` by `core.querying.narrow_to_window`, items prefetched for `item_count`.
+**Request:** optional `?date_from=`, `?date_to=` (`YYYY-MM-DD`, Nepal-time days of placement, `date_to` inclusive) and `?fiscal_year=` (`2082/83`), parsed by `core.querying.parse_date_window`, and `?status=` (one order status, e.g. `delivered`).
+**Error codes:** `VALIDATION_ERROR` (400 — a malformed date or fiscal year, `date_to` before `date_from`, or an unknown `status`); global auth failures.
+**Query access pattern:** `selectors.get_own_orders` — the caller's rows off `idx_order_customer_time`, narrowed on `created_at` by `core.querying.narrow_to_window` and on `status`, items prefetched for `item_count`.
 
 ### 3.2 Detail — `GET /api/v1/orders/mine/<pk>/`
 
 **Policy key(s):** `orders.order.read_own` (risk: low)
-**Response:** `data` = OrderDetail: every §3.1 field plus `channel`, `shipping_address` (the placement snapshot), `billing_address` (null = same as shipping), `subtotal`, `vat_amount`, `delivery_fee`, `customer_note`, `delivered_at`, `delivered_at_bs`, `closed_at`, `closed_at_bs`, `items` (frozen OrderItem snapshots — `DATA_CONTRACT.md §4`), `timeline` (the status log, oldest first: `from_status`, `to_status`, `actor_type`, `actor_label`, `note`, `created_at`, `created_at_bs`; on this customer shape a `staff` row's `actor_label` is always `"Store"` (`STAFF_ACTOR_PUBLIC_LABEL`) — the stored username appears only on the staff detail §4.2), and `amount_paid` (the net sum of payment facts, as a decimal string). **Never** `staff_note`, individual payment records, or `placed_by` — those are staff-only internals.
+**Response:** `data` = OrderDetail: every §3.1 field plus `channel`, `shipping_address` (the placement snapshot), `billing_address` (null = same as shipping), `subtotal`, `vat_amount`, `delivery_fee`, `customer_note`, `delivered_at`, `delivered_at_bs`, `closed_at`, `closed_at_bs`, `items` (frozen OrderItem snapshots — `DATA_CONTRACT.md §4` — each also carrying `product` (id), `product_slug` and `primary_image` (`{ url, alt_text }` or null), read **live** through the line's variant so a line can link to its product page; name, price and quantity stay the snapshot), `timeline` (the status log, oldest first: `from_status`, `to_status`, `actor_type`, `actor_label`, `note`, `created_at`, `created_at_bs`; on this customer shape a `staff` row's `actor_label` is always `"Store"` (`STAFF_ACTOR_PUBLIC_LABEL`) — the stored username appears only on the staff detail §4.2), and `amount_paid` (the net sum of payment facts, as a decimal string). **Never** `staff_note`, individual payment records, or `placed_by` — those are staff-only internals.
 **Error codes:** `NOT_FOUND` (404 — unknown id or another customer's order); global auth failures.
-**Query access pattern:** `selectors.get_own_order` — `_order_base`: customer `select_related`; items, status logs, and payments prefetched.
+**Query access pattern:** `selectors.get_own_order` — `_order_base`: customer `select_related`; items with their variant, product and images, status logs, and payments prefetched (no query per line).
+
+### 3.5 Reorder — `POST /api/v1/orders/mine/<pk>/reorder/`
+
+**Policy key(s):** `orders.order.reorder` (risk: low; requires `orders.order.read_own`)
+**Request:** no body.
+**Response:** 200, message `"Added to your cart."`, `data` = the cart (§1.1 shape) plus `"skipped": [ { "variant", "product_name", "reason" } ]` — the order's lines that were not added.
+**Error codes:** `NOT_FOUND` (404 — unknown id or another customer's order); global auth failures.
+**Business rules:** any of the caller's orders, whatever its status. Each line whose variant is still active on a published product is added to the cart with the ordered quantity **on top of** any quantity already carted, capped at 20 (`CART_ITEM_MAX_QUANTITY`); lines are locked like §1.2's increment. A withdrawn or unpublished line is reported in `skipped` with `reason` `inactive` / `unpublished`. Stock is not checked or reserved: an out-of-stock line is carted and shows `insufficient_stock`, exactly as checkout would judge it. Prices are the live ones, not the old order's. One transaction (`services.reorder`).
 
 ### 3.3 Cancel — `POST /api/v1/orders/mine/<pk>/cancel/`
 
@@ -272,7 +289,7 @@ All §4 endpoints require a **staff** Bearer token (`is_staff` — interim §9 g
 **Request:** `{ "delivery_fee": "300.00", "note": "Outside ring road" }` — fee ≥ 0 required; `note` (≤ 255, normalized) optional.
 **Response:** the updated OrderAdminDetail (§4.3) with the recomputed `grand_total`.
 **Error codes:** `ORDERS_ORDER_FEE_LOCKED` (400 — the order has left `pending`/`confirmed`); `VALIDATION_ERROR` (400 — negative or malformed fee); `NOT_FOUND` (404); auth codes.
-**Business rules:** settable (and re-settable) only while `pending`/`confirmed` — the fee locks once processing starts. Recomputes `grand_total = subtotal + delivery_fee` and **re-derives `payment_status`** (a fee change can flip `paid` ↔ `partial`). Writes a customer-visible timeline row (same from/to status, note defaults to `"Delivery fee set to <amount>."`) and emits an `order_fee_set` audit event. There is no delivery-fee zone table — the amount is staff judgment (V1, `concepts/orders.txt`).
+**Business rules:** settable (and re-settable) only while `pending`/`confirmed` — the fee locks once processing starts. Recomputes `grand_total = subtotal + delivery_fee` and **re-derives `payment_status`** (a fee change can flip `paid` ↔ `partial`). Writes a customer-visible timeline row (same from/to status, note defaults to `"Delivery fee set to <amount>."`) and emits an `order_fee_set` audit event. When the amount actually changes it also queues the `delivery_fee_set` email with the new totals (§ "Order email"); re-saving the same amount sends nothing. There is no delivery-fee zone table — the amount is staff judgment (V1, `concepts/orders.txt`).
 
 ### 4.5 Transition — `POST /api/v1/orders/admin/<pk>/transition/`
 

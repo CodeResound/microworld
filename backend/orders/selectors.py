@@ -25,6 +25,8 @@ def get_cart_with_items(customer: Customer) -> Cart | None:
         .prefetch_related(
             "items__variant__product",
             "items__variant__product__brand",
+            "items__variant__product__category",
+            "items__variant__product__images",
         )
         .first()
     )
@@ -40,9 +42,10 @@ def get_cart_item(customer: Customer, item_id: Any) -> CartItem | None:
 
 
 def _order_base() -> QuerySet[Order]:
-    # items__variant gives each line its product id without a query per line.
+    # items__variant__product gives each line its product id, slug and image
+    # without a query per line.
     return Order.objects.select_related("customer").prefetch_related(
-        "items__variant", "status_logs", "payments__recorded_by"
+        "items__variant__product__images", "status_logs", "payments__recorded_by"
     )
 
 
@@ -90,10 +93,14 @@ def get_own_orders(
     date_from: date | None = None,
     date_to: date | None = None,
     fiscal_year: str | None = None,
+    status: str | None = None,
 ) -> QuerySet[Order]:
     """ "My orders", newest first (idx_order_customer_time), optionally narrowed by
-    placement date — Nepal-time days, ``date_to`` inclusive — or Nepali fiscal year."""
+    placement date — Nepal-time days, ``date_to`` inclusive — or Nepali fiscal
+    year, and by status."""
     queryset = Order.objects.filter(customer=customer).prefetch_related("items")
+    if status:
+        queryset = queryset.filter(status=status)
     queryset = narrow_to_window(
         queryset, field="created_at", date_from=date_from, date_to=date_to, fiscal_year=fiscal_year
     )

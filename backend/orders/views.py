@@ -9,7 +9,7 @@ and staff fulfilment (interim §9 `is_staff` gate). Business logic lives in
 from __future__ import annotations
 
 import uuid
-from decimal import Decimal
+from typing import Any
 
 from core.pagination import StandardPagination
 from core.querying import parse_date_window
@@ -63,6 +63,7 @@ from orders.serializers import (
     TopSellersReportSerializer,
     TradingReportSerializer,
     TransitionSerializer,
+    cart_payload,
 )
 
 
@@ -96,17 +97,18 @@ def _domain_error(exc: OrdersError) -> Response:
 # ---------------------------------------------------------------------------
 
 
+def _cart_data(customer: Any) -> dict[str, Any]:
+    cart = selectors.get_cart_with_items(customer)
+    return cart_payload(list(cart.items.all()) if cart else [])
+
+
 class CartView(APIView):
     authentication_classes = [CustomerJWTAuthentication]
     permission_classes = [AllowAny]
 
     def get(self, request: Request) -> Response:
         customer = _require_customer(request)
-        cart = selectors.get_cart_with_items(customer)
-        items = list(cart.items.all()) if cart else []
-        data = CartItemSerializer(items, many=True).data
-        total = sum((item.variant.price * item.quantity for item in items), Decimal("0.00"))
-        return success_response({"items": data, "total": str(total)})
+        return success_response(_cart_data(customer))
 
 
 class CartItemsView(APIView):
@@ -122,11 +124,20 @@ class CartItemsView(APIView):
             raise NotFound
         try:
             item = services.add_cart_item(
-                customer=customer, variant=variant, quantity=serializer.validated_data["quantity"]
+                customer=customer,
+                variant=variant,
+                quantity=serializer.validated_data["quantity"],
+                mode=serializer.validated_data["mode"],
             )
         except OrdersError as exc:
             return _domain_error(exc)
         return success_response(CartItemSerializer(item).data, http_status=status.HTTP_201_CREATED)
+
+    def delete(self, request: Request) -> Response:
+        """Empty the cart; returns the (now empty) cart."""
+        customer = _require_customer(request)
+        services.clear_cart(customer=customer)
+        return success_response(_cart_data(customer), message="Cart cleared.")
 
 
 class CartItemDetailView(APIView):
@@ -206,10 +217,13 @@ class MyOrdersView(APIView):
     def get(self, request: Request) -> Response:
         customer = _require_customer(request)
         window, errors = parse_date_window(request.query_params)
+        order_status = request.query_params.get("status") or None
+        if order_status is not None and order_status not in OrderStatus.values:
+            errors["status"] = [f"Must be one of: {', '.join(OrderStatus.values)}."]
         if errors:
             return error_response("VALIDATION_ERROR", "Invalid input.", details=errors)
         paginator = StandardPagination()
-        page = paginator.paginate_queryset(selectors.get_own_orders(customer, **window), request)
+        page = paginator.paginate_queryset(selectors.get_own_orders(customer, status=order_status, **window), request)
         return paginator.get_paginated_response(OrderRowSerializer(page, many=True).data)
 
 
@@ -223,6 +237,23 @@ class MyOrderDetailView(APIView):
         if order is None:
             raise NotFound
         return success_response(OrderDetailSerializer(order).data)
+
+
+class MyOrderReorderView(APIView):
+    """Put an earlier order's still-orderable lines back in the cart."""
+
+    authentication_classes = [CustomerJWTAuthentication]
+    permission_classes = [AllowAny]
+
+    def post(self, request: Request, pk: str) -> Response:
+        customer = _require_customer(request)
+        order = selectors.get_own_order(customer, pk)
+        if order is None:
+            raise NotFound
+        skipped = services.reorder(customer=customer, order=order)
+        data = _cart_data(customer)
+        data["skipped"] = skipped
+        return success_response(data, message="Added to your cart.")
 
 
 class MyOrderCancelView(APIView):

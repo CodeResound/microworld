@@ -26,17 +26,18 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 1. **Store / Cart** — add a variant from the storefront (or bump a stepper) →
    `POST /api/v1/orders/cart/items/` (`orders.cart_item.create`)
    - **Requires state:** signed-in customer; the variant is active on a published product **(cross-app: inventory** — variant ids come from the storefront product detail, or a card's `default_variant` for a one-tap add from a grid, the wishlist or recently viewed**)**.
-   - **Side effects:** first add creates the cart; adding an already-carted variant sets (not increments) its quantity. Nothing is reserved.
+   - **Side effects:** first add creates the cart; adding an already-carted variant sets its quantity, or adds to it with `mode: "increment"` (use that for a product page's "Add to cart"). Nothing is reserved.
    - *Failure — `ORDERS_CART_ITEM_UNAVAILABLE`:* disable the add control — the product left the storefront.
    - *Failure — `ORDERS_CART_QUANTITY_INVALID`:* clamp the stepper to 1–20.
 2. **Store / Cart** — render lines with availability + price warnings and the totals preview →
    `GET /api/v1/orders/cart/` (`orders.cart.read`)
    - **Requires state:** signed-in customer.
-   - **Side effects:** none. Prices are live — keep the returned `total` for step 5's drift guard; flag `is_available: false` lines (checkout will refuse them).
+   - **Side effects:** none. Prices are live — keep the returned `total` for step 5's drift guard; flag `is_available: false` lines by their `unavailable_reason` (checkout will refuse them) and, for `insufficient_stock`, offer `available_quantity`; show `orderable_total` as "you pay". Each line shows its `primary_image`.
 3. **Store / Cart** — adjust or drop a line →
    `PATCH /api/v1/orders/cart/items/<id>/` (`orders.cart_item.update`) /
-   `DELETE /api/v1/orders/cart/items/<id>/` (`orders.cart_item.delete`)
-   - **Requires state:** the line belongs to the caller.
+   `DELETE /api/v1/orders/cart/items/<id>/` (`orders.cart_item.delete`), or empty the cart →
+   `DELETE /api/v1/orders/cart/items/` (`orders.cart.clear`)
+   - **Requires state:** the line belongs to the caller (clear needs only the session).
    - **Side effects:** none beyond the line itself.
    - *Failure — `NOT_FOUND`:* the line vanished (another tab) — refresh the cart.
 4. **Store / Checkout** — address picker reads the customer's saved address book →
@@ -169,6 +170,22 @@ Authored and updated by the backend author in the same commit as any endpoint ch
    - **Side effects:** none. The timeline is the status log (fee changes appear as same-status rows with a note); a staff row's `actor_label` is `"Store"`; payment state is `payment_status` + net `amount_paid` — individual records are staff-only.
    - *Failure — `NOT_FOUND`:* unknown or not the caller's order — back to the list.
 
+## Flow: Buy again
+
+- **Actor:** Customer
+- **Goal:** Put an earlier order's items back in the cart in one tap.
+- **Entry point:** Store / My orders + Order detail
+
+**Steps:**
+
+1. **Store / My orders + Order detail (detail)** — tap "Buy again" →
+   `POST /api/v1/orders/mine/<id>/reorder/` (`orders.order.reorder`)
+   - **Requires state:** signed-in customer; the order belongs to the caller (any status).
+   - **Side effects:** every line still on sale is added to the cart at today's price, its quantity on top of anything already carted (at most 20). Stock is not reserved.
+   - *Failure — `NOT_FOUND`:* not the caller's order — back to the list.
+2. **Store / Cart** — open the cart from the response's Cart; list `skipped` lines ("no longer available") →
+   continue at step 2 of "Build a cart and place the order".
+
 ## Flow: Place an order for a customer
 
 - **Actor:** Staff
@@ -253,7 +270,9 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 | `permission_key` | `METHOD /path` | Used by flow(s) | Notes |
 |------------------|----------------|-----------------|-------|
 | `orders.cart.read` | `GET /api/v1/orders/cart/` | Build a cart and place the order | Live prices; `total` feeds the drift guard |
-| `orders.cart_item.create` | `POST /api/v1/orders/cart/items/` | Build a cart and place the order | Sets quantity on duplicates |
+| `orders.cart_item.create` | `POST /api/v1/orders/cart/items/` | Build a cart and place the order | Sets quantity on duplicates; `mode: increment` adds |
+| `orders.cart.clear` | `DELETE /api/v1/orders/cart/items/` | Build a cart and place the order | Empties the cart; returns the empty cart |
+| `orders.order.reorder` | `POST /api/v1/orders/mine/<id>/reorder/` | Buy again | Skipped lines listed |
 | `orders.cart_item.update` | `PATCH /api/v1/orders/cart/items/<id>/` | Build a cart and place the order | Quantity 1–20 |
 | `orders.cart_item.delete` | `DELETE /api/v1/orders/cart/items/<id>/` | Build a cart and place the order | |
 | `orders.order.checkout` | `POST /api/v1/orders/checkout/` | Build a cart and place the order | Needs a verified email (403); consumes inventory stock; clears the cart |

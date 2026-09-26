@@ -65,6 +65,12 @@ Key user flows
      blocked account refused; email not yet verified (REVISION 2026-09-26:
      online checkout requires a verified email; the screen offers to resend
      the verification link. Staff phone and walk-in placement is not gated).
+   - REVISION 2026-09-26 (storefront requests, ROADMAP.md §18): each cart
+     line says why it cannot be ordered (variant withdrawn, product off the
+     storefront, not enough stock) and, only when stock is short, how many
+     are left; the cart shows what checkout would charge for the orderable
+     lines. "Add to cart" can add to a carted quantity instead of replacing
+     it, and the whole cart can be emptied at once.
 2. Fulfil (staff): order queue filtered by status -> open order -> confirm
    -> processing -> shipped (with optional courier note) -> delivered.
    Each step: one click, optional note, logged.
@@ -78,6 +84,12 @@ Key user flows
    (the legacy Advance/Partial concept, kept as derived math).
 6. Track (customer): my orders -> order detail -> status timeline (the
    status log), items, totals, payment state.
+   - REVISION 2026-09-26: orders filter by status; each line links to its
+     product page with a picture; a change of delivery fee emails the
+     customer the new total.
+7. Buy again (customer, REVISION 2026-09-26): order detail -> "buy again"
+   -> every line still on sale goes back in the cart at today's price, the
+   rest listed as unavailable -> cart.
 
 
 UI screens & wireframe notes
@@ -87,8 +99,8 @@ UI screens & wireframe notes
 - Store / Checkout: address picker (from customers app book), order summary,
   place-order. Serves flow 1.
 - Store / My orders + Order detail: list with status chips; detail with
-  timeline, items, totals, payments summary, cancel button while allowed.
-  Serves flows 3, 6.
+  timeline, items, totals, payments summary, cancel button while allowed,
+  "buy again". Serves flows 3, 6, 7.
 - Admin / Order queue: status-tab board (or filterable table) with age,
   customer, total, payment badge; bulk nothing (each order handled
   individually in V1). Serves flow 2.

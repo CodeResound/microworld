@@ -252,6 +252,22 @@ def get_product_admin(product_id: Any) -> Product | None:
 # ---------------------------------------------------------------------------
 
 
+def image_file_url(image_id: Any) -> str:
+    """Public path of the image-streaming endpoint (inventory.image.file)."""
+    return f"/api/v1/inventory/images/{image_id}/file/"
+
+
+def primary_image_ref(product: Product) -> dict[str, Any] | None:
+    """``{url, alt_text}`` of a product's primary image (else its first by
+    display order), read from prefetched ``images``; None when it has none.
+    Shared by inventory's cards and the orders module's cart and order lines."""
+    images = list(product.images.all())
+    if not images:
+        return None
+    primary = next((image for image in images if image.is_primary), images[0])
+    return {"url": image_file_url(primary.id), "alt_text": primary.alt_text}
+
+
 def publicly_visible_q(prefix: str = "") -> Q:
     """What the storefront may show: a published product under an active brand
     and an active category. ``prefix`` reaches it through a relation, e.g.

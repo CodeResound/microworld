@@ -70,7 +70,7 @@ class CartTests(OrdersBase):
 
     def test_empty_cart_total_has_two_places(self) -> None:
         cart = self.client_c.get(reverse("v1:orders:cart"))
-        self.assertEqual(cart.data["data"], {"items": [], "total": "0.00"})
+        self.assertEqual(cart.data["data"], {"items": [], "total": "0.00", "orderable_total": "0.00"})
 
     def test_quantity_cap(self) -> None:
         response = self._fill_cart(quantity=21)
