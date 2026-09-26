@@ -36,6 +36,15 @@ tag (§41.2).
   - `reason`/date filters on the stock ledger.
 - `balance_after` on every stock-ledger row: the stock on hand right after it.
   Migration `inventory.0002` backfills existing rows.
+- A full demo dataset for local testing: `python manage.py seed_demo_data`
+  (development only) seeds 3 admins, the store profile with a generated logo
+  and hero image, a 16-product catalogue with generated product imagery and a
+  backdated stock ledger, 10 shoppers with addresses, wishlists and reviews, and
+  13 orders covering every status, channel, and payment state. `--remove` deletes
+  exactly that data and nothing hand-made; `--reset` rebuilds it. Each app seeds
+  its own rows through its own `seed_demo_*` command, which resolves ROADMAP
+  §11.4 (commerce seeding living in `core/`). See `requirements/README.md`
+  (Management commands).
 
 ### Changed
 
