@@ -1,7 +1,7 @@
 # Data Contract — Inventory
 
 **Owner app:** `inventory`
-**Version:** 1.4.1
+**Version:** 1.5.0
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** Owns the catalogue and stock: classification (`Department`, `Category`, `Brand`, `ProductType`), the typed attribute system (`Attribute`, `AttributeValue`), sellable items (`Product`, `ProductVariant`, `VariantAttributeValue`, `ProductAttributeValue`), presentation (`ProductSpecification`, `ProductImage`, `RelatedProduct`), and the append-only stock ledger (`StockMovement`). It does NOT own customers, wishlists, or reviews (`customers` app), orders or price-at-sale snapshots (`orders` app — order lines snapshot variant data into their own tables), or the store profile (`company` app).
@@ -16,6 +16,7 @@
 | 1.2.0 | 2026-08-18 | AI (Claude Fable 5) | Recorded the customers app's inbound references to `Product` (WishlistItem CASCADE / Review PROTECT / ActivityEvent SET_NULL) under §7 Cross-App Dependencies |
 | 1.4.0 | 2026-09-26 | AI (Claude Opus 5.5) | §13 `StockMovement.balance_after` (migration `0002_stockmovement_balance_after`, backfilled). Append-only now reads "append-only except this derived column"; rollback note added |
 | 1.4.1 | 2026-09-26 | AI (Claude Opus 5.5) | §3: a deleted brand's logo file is purged after commit |
+| 1.5.0 | 2026-09-26 | AI (Claude Opus 5.5) | §15 `StockRiskSnapshot` and §16 `ProductViewDaily` (migration `0003_stock_risk_and_product_views`, two new tables, additive) for the trading report's history (ROADMAP.md §17 Phase 6) |
 | 1.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | No schema change. Derived-values table lists the new read-time counts and product-row figures; §3 records that a removed or replaced logo file is purged after commit |
 | 1.1.0 | 2026-08-18 | AI (Claude Fable 5) | Added `ProductAttributeValue` (§10): non-variant-axis filterable attributes had no product link, so facets would only have worked for variant axes. Sections 10–13 renumbered to 11–14 |
 
@@ -465,6 +466,67 @@ Deviations from the legacy schema (`LEGACY_ANALYSIS.md` §6), all deliberate:
 ```json
 { "id": "…", "from_product": "…", "to_product": "…", "relation": "accessory" }
 ```
+
+---
+
+## 15. StockRiskSnapshot
+
+**Purpose:** The day's closing count of variants at risk of running out, so the orders trading report can show yesterday's figure next to today's live one.
+**Table:** `inventory_stockrisksnapshot`
+
+| Field | Type | Required | Nullable | Generated | Description |
+|-------|------|----------|----------|-----------|--------------|
+| id | UUID | — | No | Yes | Primary key |
+| day | DateField, unique | Yes | No | Auto | The Nepal-time calendar day the count closes (`core.nepal.calendar.nepal_today()` at write) |
+| count | PositiveIntegerField | Yes | No | Auto | Active variants of published products with `stock_cached <= low_stock_threshold` at the moment of the snapshot (the §11.3 low-stock filter, `selectors.count_stock_at_risk`) |
+| created_at / updated_at | DateTimeField | — | No | Yes | `updated_at` is when the figure was last taken |
+
+**Validation Rules:**
+- Written only by `services.snapshot_stock_at_risk` (the `snapshot_stock_at_risk` command, scheduled once a day around 23:55 NPT) with `update_or_create` on `day`: a re-run the same day overwrites the figure, so the last run of the day wins.
+- A day with no row means no snapshot was taken; the report shows `null`, never an estimate.
+- **Migration & rollback (0003):** a new table. Reversing drops it, losing only the history of a figure that cannot be recomputed for past days (the ledger could replay stock, but not past thresholds or statuses).
+
+**Indexes:** the unique constraint on `day` (the report's one-row lookup).
+
+**Soft Delete:** N/A — one small row per day, kept; no delete path exists.
+
+**Example:**
+```json
+{ "id": "…", "day": "2026-09-25", "count": 4 }
+```
+
+---
+
+## 16. ProductViewDaily
+
+**Purpose:** How many times each product's storefront page was opened on each Nepal-time day. Feeds the orders trading report's `product_views`. Identity-free by owner decision (2026-09-26): only the product, the day and the total are stored.
+**Table:** `inventory_productviewdaily`
+
+| Field | Type | Required | Nullable | Generated | Description |
+|-------|------|----------|----------|-----------|--------------|
+| id | UUID | — | No | Yes | Primary key |
+| product | FK → Product, CASCADE | Yes | No | No | A deleted draft takes its (normally empty) counts with it; published products are archived, never deleted |
+| day | DateField | Yes | No | Auto | Nepal-time calendar day |
+| count | PositiveIntegerField, default 0 | Yes | No | Auto | Page opens that day |
+| created_at / updated_at | DateTimeField | — | No | Yes | |
+
+**Validation Rules:**
+- Written only by `services.record_product_view` (the public beacon, `API.md` §12.6), for published products: `UPDATE … SET count = count + 1`, inserting the day's row on the first view; a lost insert race falls back to the increment.
+- No visitor field of any kind may be added without revisiting the owner decision (a count, not a tracking log).
+- **Migration & rollback (0003):** a new table; reversing drops it and the view history with it.
+
+**Indexes:**
+- `uniq_product_view_day` — unique `(product, day)`: the increment's key.
+- `idx_product_view_day` — `(day)`: the trading report's sum across all products for one day or window (`selectors.count_product_views`).
+
+**Soft Delete:** N/A — counts are kept; there is no retention job yet (one row per product per day with any views).
+
+**Example:**
+```json
+{ "id": "…", "product": "…", "day": "2026-09-26", "count": 37 }
+```
+
+**Cross-App Dependencies:** read (summed) by `orders` through `selectors.count_product_views`; documented in `orders/docs/INTEGRATION.md` §2.
 
 ---
 

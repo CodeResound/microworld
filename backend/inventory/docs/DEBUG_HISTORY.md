@@ -1,5 +1,18 @@
 # Debug History — Inventory
 
+## 2026-09-26 — A migration test left the schema rolled back for the rest of the suite
+
+**Endpoint/module:** `inventory/tests/test_balance_after.py::BackfillMigrationTests::test_migration_reverses_and_reapplies_with_the_same_result` (test code only)
+**Problem:** With migration `0003_stock_risk_and_product_views` added, the PostgreSQL suite failed in a later test (`ConcurrentFirstViewTests`) with `relation "inventory_productviewdaily" does not exist`. The failing test passed on its own. No product code was wrong.
+**Root cause:** The migration test rolls inventory back to `0001` and re-applies it only up to the hardcoded `0002_stockmovement_balance_after`. That was the latest migration when the test was written, so the round trip ended where it started. With 0003 in place, the round trip dropped 0003's tables and left them missing for every later test on the same database.
+**Changed files:** `inventory/tests/test_balance_after.py`
+**Fix summary:** The test registers a cleanup that migrates to the current leaf nodes (`executor.loader.graph.leaf_nodes()`), so the schema is left as found whatever migrations exist later.
+**Contract impact:** None.
+**Tests added/updated:** the test above; the full PostgreSQL stage now passes with it running before `ConcurrentFirstViewTests`.
+**Notes for future AI:** A test that migrates backwards must restore the latest state, never a named migration. A hardcoded target is correct only until the next migration lands, and the failure then appears in an unrelated test.
+
+---
+
 ## 2026-09-26 — Deleting a brand left its logo file on disk
 
 **Endpoint/module:** `DELETE /api/v1/inventory/brands/<pk>/` (`inventory.services.delete_taxonomy_record`)

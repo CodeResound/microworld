@@ -394,3 +394,42 @@ class RelatedProduct(BaseModel):
 
     def __str__(self) -> str:
         return f"{self.from_product.name} → {self.to_product.name} ({self.relation})"
+
+
+class StockRiskSnapshot(BaseModel):
+    """The day's closing count of variants at or below their low-stock threshold.
+
+    Written once a day (``snapshot_stock_at_risk``, late evening Nepal time) so
+    the trading report can compare today's live count with yesterday's.
+    ``day`` is a Nepal-time calendar date.
+    """
+
+    day = models.DateField(unique=True)
+    count = models.PositiveIntegerField()
+
+    class Meta:
+        ordering = ["-day"]
+
+    def __str__(self) -> str:
+        return f"{self.day}: {self.count} at risk"
+
+
+class ProductViewDaily(BaseModel):
+    """How many times one product's page was opened on one Nepal-time day.
+
+    Counted by the public, identity-free view beacon: no visitor, session or
+    device is recorded, only the product, the day and the total.
+    """
+
+    product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name="daily_views")
+    day = models.DateField()
+    count = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ["-day"]
+        constraints = [models.UniqueConstraint(fields=["product", "day"], name="uniq_product_view_day")]
+        # The trading report sums one day (or a window) across every product.
+        indexes = [models.Index(fields=["day"], name="idx_product_view_day")]
+
+    def __str__(self) -> str:
+        return f"{self.product_id} on {self.day}: {self.count}"

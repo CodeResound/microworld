@@ -1,12 +1,12 @@
 # API Documentation — Inventory
 
 **Owner app:** `inventory`
-**Version:** 1.5.1
+**Version:** 1.6.0
 **Status:** Active
 **Created:** 2026-08-18
 **Base prefix:** `/api/v1/inventory/`
 **Auth:** Admin endpoints: Bearer access token AND `is_staff` — interim access pattern (`CLAUDE.md` §9). **The eight structural deletes are superadmin-only** (`department`, `category`, `brand`, `product_type`, `attribute`, `attribute_value`, `product`, `variant`): an admin receives `PERMISSION_DENIED` (403). Image delete and related-product unlink stay with admin as routine upkeep. Public storefront endpoints: no auth (`AllowAny`), explicitly documented as public per endpoint below.
-**Throttle:** Admin endpoints: project defaults (`AnonRateThrottle`/`UserRateThrottle`). Public endpoints: `ScopedRateThrottle` — scope `storefront_read` (120/minute/IP) on browse/detail/media, `storefront_search` (60/minute/IP) on autocomplete.
+**Throttle:** Admin endpoints: project defaults (`AnonRateThrottle`/`UserRateThrottle`). Public endpoints: `ScopedRateThrottle` — scope `storefront_read` (120/minute/IP) on browse/detail/media, `storefront_search` (60/minute/IP) on autocomplete, `storefront_view` (30/minute/IP) on the product-view beacon.
 **Access level:** Mixed — staff-only admin surface (with eight superadmin-only deletes) + public read-only storefront surface.
 
 ---
@@ -20,6 +20,7 @@
 | 1.2.0 | 2026-08-18 | AI (Claude Opus 5) | The eight structural deletes are superadmin-only — an admin gets 403. Declared as `requires_superadmin` in `registry.py`, enforced by `core.permissions.require_superadmin`, and held in agreement by `core/policy_engine/tests/test_superadmin_enforcement.py` |
 | 1.5.0 | 2026-09-26 | AI (Claude Opus 5.5) | Brand logo URLs carry `?v=<version>` (`core.media.versioned_media_url`, from `Brand.updated_at` in microseconds); the admin Brand row gains `logo_url` |
 | 1.5.1 | 2026-09-26 | AI (Claude Opus 5.5) | §3: deleting a brand purges its logo file after commit |
+| 1.6.0 | 2026-09-26 | AI (Claude Opus 5.5) | §12.6 the public product-view beacon (ROADMAP.md §17 Phase 6), throttle `storefront_view`; §11.3 notes the daily stock-at-risk snapshot the trading report reads |
 | 1.4.0 | 2026-09-26 | AI (Claude Opus 5.5) | §11: ledger rows carry `balance_after` (migration 0002, backfilled); `rebuild_stock_cache` now repairs it and runs each variant under the row lock |
 | 1.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | Admin-portal reads (additive; ROADMAP.md §16): §1.5 single-record GET for all six taxonomy resources; count fields on categories (§2), brands (§3) and attribute values (§6); §7.1 `?ordering=` and four row figures; §9.0 catalogue-wide variant list and §9.4 variant read; `product_id`/`product_name` on the admin variant shape; §11.1 ledger filters; §11.3 coordinates prefetch (an N+1 fixed); §3 `logo: null` removal, with the previous file purged on removal or replacement |
 | 1.1.0 | 2026-08-18 | AI (Claude Opus 5) | Public listing §5.3: `price_min`/`price_max`/`in_stock` are now enforced against a single variant rather than across variants (they were three independent joins), and the rule is stated explicitly; query access pattern updated to the `Exists()` subquery |
@@ -432,12 +433,13 @@ See the §14 file-upload block above for formats, limits, storage, and filenames
 **Error codes:** auth codes only.
 **Business rules:** covers active variants of **published** products at/below their `low_stock_threshold` — a draft's empty variants are not noise here.
 **Query access pattern:** `selectors.list_low_stock_variants` — `stock_cached <= F(low_stock_threshold)` with `product` `select_related` and coordinates prefetched, ordered by `stock_cached` (backed by `idx_variant_stock`). Before 2026-09-26 the coordinates were not prefetched, which cost three queries per row.
+**History:** the same filter's count is stored once a day as the closing stock-at-risk figure by the `snapshot_stock_at_risk` command (`StockRiskSnapshot`, `DATA_CONTRACT.md`); the orders trading report reads it for yesterday. No endpoint exposes the snapshots directly.
 
 ---
 
 ## 12. Public Storefront
 
-All §12 endpoints are **public** (no auth) and throttled with scope `storefront_read` (120/minute/IP), except autocomplete (§12.5) which uses `storefront_search` (60/minute/IP). They only ever expose published products, active variants/brands/departments/categories, and never `cost_price` or raw stock counts — availability is the three-state signal only. Throttle rejections return `RATE_LIMIT_EXCEEDED` (429) with a `Retry-After` header.
+All §12 endpoints are **public** (no auth) and throttled with scope `storefront_read` (120/minute/IP), except autocomplete (§12.5), which uses `storefront_search` (60/minute/IP), and the view beacon (§12.6), which uses `storefront_view` (30/minute/IP). They only ever expose published products, active variants/brands/departments/categories, and never `cost_price` or raw stock counts — availability is the three-state signal only. Throttle rejections return `RATE_LIMIT_EXCEEDED` (429) with a `Retry-After` header.
 
 ### 12.1 Navigation — `GET /api/v1/inventory/public/navigation/`
 
@@ -492,6 +494,18 @@ All §12 endpoints are **public** (no auth) and throttled with scope `storefront
 **Response:** `data` = up to 10 published product **name strings**, alphabetical — not objects.
 **Error codes:** `RATE_LIMIT_EXCEEDED` (429).
 **Query access pattern:** `selectors.search_autocomplete` — `name icontains` on published products, trigram-index-backed, hard-capped at 10 (`AUTOCOMPLETE_LIMIT`).
+
+### 12.6 Product view beacon — `POST /api/v1/inventory/public/products/<slug>/view/`
+
+**Policy key(s):** `inventory.storefront.record_view` (risk: low; throttle scope `storefront_view`, 30/minute/IP; requires `inventory.storefront.detail`)
+**Request:** no body.
+**Response:** 200, `data: {}`, `message: "View recorded."`.
+**Error codes:** `NOT_FOUND` (404 — no **published** product with that slug; nothing counted); `RATE_LIMIT_EXCEEDED` (429 — not counted).
+**Business rules:**
+- Counts one product-page open toward the product's total for the current Nepal-time day (`ProductViewDaily`). The storefront calls it once per page open, fire and forget.
+- **Identity-free by owner decision (2026-09-26):** no customer, session, IP, device or user agent is read into or stored with the count. A Bearer token, if sent, is ignored. The only per-visitor control is the per-IP throttle, which is held in the cache and never persisted.
+- The orders trading report reads the totals (`product_views`); customer `product_viewed` activity events (recently viewed) are separate and unchanged.
+**Query access pattern:** `selectors.get_published_product_id_by_slug` (one indexed `slug` lookup returning the id only), then `services.record_product_view`: `UPDATE … SET count = count + 1` on the `(product, day)` row; the day's first view inserts it, and an insert that loses a race to the unique constraint `uniq_product_view_day` falls back to the update (PostgreSQL race test in `tests/test_transaction_safety.py`). Two statements at most.
 
 ---
 

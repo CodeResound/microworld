@@ -154,7 +154,21 @@ tag (§41.2).
   New environment variable `PUBLIC_API_BASE_URL` (the API's public origin;
   required and https in staging and production).
 
+- Anonymous product-view counter (ROADMAP §17, Phase 6): the public
+  `POST /api/v1/inventory/public/products/<slug>/view/`
+  (`inventory.storefront.record_view`, throttle `storefront_view`, 30/minute
+  per IP) adds one to the product's count for the Nepal-time day. Nothing about
+  the visitor is stored. The storefront calls it once per product-page open.
+- Daily stock-at-risk snapshot: the new `snapshot_stock_at_risk` command
+  stores the day's closing count of low-stock variants. Schedule it once a day
+  around 23:55 NPT. Migration `inventory.0003` adds both tables.
+
 ### Changed
+
+- The trading report (`orders.report.trading` 1.1.0): `yesterday.stock_at_risk`
+  is the closing snapshot for that day, `null` only when none was taken, and
+  `product_views` counts every product-page open, signed in or not (it counted
+  signed-in customers only). Same fields and types.
 
 - The notifications test email is superadmin-only in the documented set of
   superadmin-only actions (it always was in the code). Retrying a failed
@@ -274,8 +288,9 @@ leaves it, or retires it with a reason. Silent deletion is forbidden.
   shipped (ROADMAP §17, Phase 2), in the app's own model rather than
   `otp_static`, which stores codes in plain text and would open the Django
   admin.
-- The trading report's day-over-day "stock at risk" comparison: yesterday's
-  value needs a daily snapshot or a ledger replay, so only today's count ships.
-  See `ROADMAP.md` §16.3. (MINOR)
+- ~~The trading report's day-over-day "stock at risk" comparison~~ —
+  **retired 2026-09-26:** shipped as a daily snapshot (ROADMAP §17, Phase 6).
+  Product views from anonymous visitors, the related §16.3 item, shipped with
+  it.
 
 [Unreleased]: https://github.com/CodeResound/microworld/compare/main...dev

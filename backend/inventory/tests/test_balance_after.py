@@ -104,9 +104,17 @@ class BackfillMigrationTests(TransactionTestCase):
         self.assertEqual(_balances(self.variant), [10, 6, 13])
 
     def test_migration_reverses_and_reapplies_with_the_same_result(self) -> None:
+        # Leave the schema as found: later migrations' tables are dropped by the
+        # rollback below, and the rest of the suite needs them back.
+        self.addCleanup(self._migrate_to_latest)
         executor = MigrationExecutor(connection)
         executor.migrate([("inventory", "0001_initial")])
         executor = MigrationExecutor(connection)
         executor.loader.build_graph()
         executor.migrate([("inventory", "0002_stockmovement_balance_after")])
         self.assertEqual(_balances(self.variant), [10, 6, 13])
+
+    def _migrate_to_latest(self) -> None:
+        executor = MigrationExecutor(connection)
+        executor.loader.build_graph()
+        executor.migrate(executor.loader.graph.leaf_nodes())

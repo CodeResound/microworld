@@ -661,10 +661,10 @@ item was checked against the code on 2026-09-26. Item numbers below are theirs.
   concept was revised in Phase 0 and the email channel built in Phase 1).
 - ~~**1.5 MFA backup codes.**~~ **DONE 2026-09-26** in §17 Phase 2, in the app's own model rather
   than `otp_static`, which stores codes in plain text and would open the OTP-gated Django admin.
-- **2.1 Yesterday's "stock at risk".** The trading report can give today's low-stock count only.
-  A day-over-day comparison needs a daily snapshot or a replay of the stock ledger.
-- **Product views from anonymous visitors.** Only logged-in customers' `product_viewed` events are
-  recorded, so the trading report's view count covers those customers only.
+- ~~**2.1 Yesterday's "stock at risk".**~~ **DONE 2026-09-26** in §17 Phase 6: a daily snapshot
+  (`snapshot_stock_at_risk`) that the trading report reads for yesterday.
+- ~~**Product views from anonymous visitors.**~~ **DONE 2026-09-26** in §17 Phase 6: an
+  identity-free per-product daily counter fed by a public view beacon.
 
 ---
 
@@ -700,8 +700,8 @@ concept files were revised first: `concepts/authenticate.txt`, `customers.txt`,
 | 2 — staff recovery | Verified unique staff email, email reset, backup codes, second-factor limit | done (PR #24) |
 | 3 — customer email security | Verification and checkout gate, reset, email change, login codes, trusted devices, deletion, refresh cookie, account gaps | done (PR #25) |
 | 4 — order emails | Lifecycle emails, my-orders date filters, billing address | done (PR #26) |
-| 5 — announcements | Announce and unsubscribe | in progress |
-| 6 — report history | Stock-at-risk snapshot, anonymous view counter | planned |
+| 5 — announcements | Announce and unsubscribe | done (PR #27) |
+| 6 — report history | Stock-at-risk snapshot, anonymous view counter | in progress |
 | 7 — gap batch | Company image clearing, storefront cache headers, dead error codes, numeric range filters, audit source, stale notes | planned |
 | 8 — deploy contract | `deploy.md`, `deploy/` units and timers, env example, mail DNS | planned |
 

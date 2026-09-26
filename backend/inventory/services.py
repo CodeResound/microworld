@@ -9,12 +9,15 @@ order reference instead of a staff actor.
 
 from __future__ import annotations
 
+import uuid
+from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from audit.services import record_event
-from django.db import transaction
-from django.db.models import ProtectedError
+from core.nepal.calendar import nepal_today
+from django.db import IntegrityError, transaction
+from django.db.models import F, ProtectedError
 from django.utils import timezone
 
 from inventory.constants import (
@@ -41,10 +44,13 @@ from inventory.models import (
     ProductImage,
     ProductSpecification,
     ProductVariant,
+    ProductViewDaily,
     RelatedProduct,
     StockMovement,
+    StockRiskSnapshot,
     VariantAttributeValue,
 )
+from inventory.selectors import count_stock_at_risk
 
 
 def _audit(actor: Any, action: str, entity_type: str, entity_id: Any, summary: str, **extra: Any) -> None:
@@ -663,3 +669,33 @@ def rebuild_stock_cache(*, variant: ProductVariant | None = None) -> int:
             if stale or cache_drifted:
                 corrected += 1
     return corrected
+
+
+def record_product_view(*, product_id: uuid.UUID) -> None:
+    """Add one to today's (Nepal time) view count for a product.
+
+    Identity-free by design: only the product, the day and the running total
+    are stored. The increment is a single ``UPDATE … SET count = count + 1``;
+    the day's first view inserts the row, and a concurrent first view that
+    loses the insert race falls back to the increment.
+    """
+    day = nepal_today()
+    if ProductViewDaily.objects.filter(product_id=product_id, day=day).update(count=F("count") + 1):
+        return
+    try:
+        with transaction.atomic():
+            ProductViewDaily.objects.create(product_id=product_id, day=day, count=1)
+    except IntegrityError:
+        ProductViewDaily.objects.filter(product_id=product_id, day=day).update(count=F("count") + 1)
+
+
+def snapshot_stock_at_risk(*, day: date | None = None) -> StockRiskSnapshot:
+    """Record the live stock-at-risk count as the closing figure for ``day`` (default: today, Nepal time).
+
+    Run once a day late in the evening (``snapshot_stock_at_risk``). A re-run
+    on the same day overwrites that day's figure, so the last run wins.
+    """
+    snapshot, _ = StockRiskSnapshot.objects.update_or_create(
+        day=day or nepal_today(), defaults={"count": count_stock_at_risk()}
+    )
+    return snapshot

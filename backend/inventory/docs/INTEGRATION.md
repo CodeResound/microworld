@@ -1,7 +1,7 @@
 # Integration — Inventory
 
 **Owner app:** `inventory`
-**Version:** 1.5.2
+**Version:** 1.6.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -18,6 +18,7 @@
 | 1.5.1 | 2026-09-26 | AI (Claude Opus 5.5) | Brands: a successful delete also removes the logo file |
 | 1.4.1 | 2026-09-26 | AI (Claude Opus 5.5) | §2 inbound note: orders is live and reads catalogue selectors for its sales reports. §9 now points sales figures at the orders report endpoints. No endpoint change |
 | 1.5.2 | 2026-09-26 | AI (Claude Opus 5.5) | §2 inbound note: notifications reads published products for announcements. No endpoint change |
+| 1.6.0 | 2026-09-26 | AI (Claude Opus 5.5) | The product-view beacon `POST public/products/<slug>/view/` (`inventory.storefront.record_view`, throttle `storefront_view` 30/min): an identity-free daily count of product-page opens for the trading report. §2 inbound note: orders reads the view count and the daily stock-at-risk snapshot. Additive |
 | 1.4.0 | 2026-09-26 | AI (Claude Opus 5.5) | StockMovement gains `balance_after`, the stock on hand right after the row, so a ledger page can show a balance column without a full walk (admin-portal request 3.7). Additive |
 | 1.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | Admin-portal reads (ROADMAP.md §16, items 2.4 and 3.1–3.11), all additive: catalogue-wide variant list `GET variants/` and `GET variants/<id>/`; single-record GET on all six taxonomy resources; `product_count`(`_total`) on Category, `product_count` on Brand, `usage_count` on AttributeValue; `product_id`/`product_name` on VariantAdmin; `primary_image_url`/`price_min`/`price_max`/`stock_total` on ProductAdminRow; `?ordering=` on the admin product list; `?reason=`/`?date_from=`/`?date_to=` on stock movements; `logo: null` documented as removing a brand logo (the file is now purged) |
 | 1.1.0 | 2026-08-18 | AI (Claude Opus 5) | §3: the single-variant rule for `price_min`/`price_max`/`in_stock` stated, with the caveat that card `price` is the default variant's and may fall outside a filtered range |
@@ -28,19 +29,19 @@
 
 - **Name:** Inventory — Microworld's catalogue and stock backbone: classification (departments, category tree, brands, product types), the typed attribute system, products with SKU-bearing variants, images, structured specifications, cross-sell links, and the append-only stock ledger. Serves both the admin catalogue tooling and the public storefront browse/search/filter surface.
 - **Base path:** `/api/v1/inventory/`
-- **Auth:** Admin endpoints require a Bearer access token AND administrator authority (`is_staff`). The seven storefront endpoints (§7, marked **PUBLIC**) require no auth at all — they are anonymous, throttled per IP.
+- **Auth:** Admin endpoints require a Bearer access token AND administrator authority (`is_staff`). The eight storefront endpoints (§7, marked **PUBLIC**) require no auth at all — they are anonymous, throttled per IP.
 - **Status:** active
 
 ## 2. Requires
 
 | Depends on | Kind | Why | What breaks without it |
 |------------|------|-----|------------------------|
-| `core` | framework | Response envelope, pagination, global exception handler, throttle scopes (`storefront_read` 120/min, `storefront_search` 60/min), Unicode normalization of user-entered text | Responses lose the `{ success, message, data, meta }` shape; pagination meta and the 401/403/404/429 error codes disappear; public endpoints lose their rate limits |
+| `core` | framework | Response envelope, pagination, global exception handler, throttle scopes (`storefront_read` 120/min, `storefront_search` 60/min, `storefront_view` 30/min), Unicode normalization of user-entered text | Responses lose the `{ success, message, data, meta }` shape; pagination meta and the 401/403/404/429 error codes disappear; public endpoints lose their rate limits |
 | `authenticate` | framework | Supplies the request user for the staff gate (`is_authenticated` + `is_staff`); FK target for `Product.created_by` and `StockMovement.created_by` | Every admin endpoint returns 401/403 for everyone; catalogue and ledger writes lose their author attribution |
 | `audit` | service call | Every consequential staff mutation (taxonomy, product, variant, image, stock) emits one central audit event through the audit `record_event` service | Admin mutations fail (the emit is called synchronously inside the write path); the catalogue loses its change history |
 | `Pillow` | framework | Content-validates image/logo uploads by decoding (never by filename extension) | Image and logo uploads cannot be validated or accepted |
 
-**Consumed by (inbound, service call — not a dependency of this app):** the `orders` app consumes and restores stock through inventory's internal stock services (`consume_stock_for_sale` / `restore_stock`), writing `sale` / `cancellation_return` ledger rows with the order as reference. Those reasons are rejected on the HTTP API by design. Orders also reads `selectors.get_variant_by_id` (staff placement), `selectors.get_product_by_id` (the product stats report) and `selectors.list_low_stock_variants` (the trading report's stock-at-risk count). The `notifications` app checks announced products through `selectors.get_published_products_by_ids` and snapshots them with the public ProductCard serializer (product announcements); the snapshot means a later catalogue edit never alters an announcement already made.
+**Consumed by (inbound, service call — not a dependency of this app):** the `orders` app consumes and restores stock through inventory's internal stock services (`consume_stock_for_sale` / `restore_stock`), writing `sale` / `cancellation_return` ledger rows with the order as reference. Those reasons are rejected on the HTTP API by design. Orders also reads `selectors.get_variant_by_id` (staff placement), `selectors.get_product_by_id` (the product stats report) and, for the trading report, `selectors.count_stock_at_risk` (today's stock at risk), `selectors.get_stock_risk_snapshot` (yesterday's, from the daily `snapshot_stock_at_risk` command) and `selectors.count_product_views` (the per-day total the view beacon feeds). The `notifications` app checks announced products through `selectors.get_published_products_by_ids` and snapshots them with the public ProductCard serializer (product announcements); the snapshot means a later catalogue edit never alters an announcement already made.
 
 ## 3. Conventions
 
@@ -56,7 +57,7 @@
 ```
 
 - **Auth failures:** `AUTHENTICATION_REQUIRED` (401) — no/invalid token; `PERMISSION_DENIED` (403) — authenticated but not an administrator. Public endpoints never return these.
-- **Throttling:** the seven public endpoints **and both media routes** are governed by their per-IP scopes alone (`storefront_read` 120/minute; autocomplete `storefront_search` 60/minute) — the scoped throttle **replaces** the project's 100/hour anonymous default, which does not stack. A trip returns `RATE_LIMIT_EXCEEDED` (429) with a `Retry-After` header (seconds). Admin endpoints use the project default (1000/hour authenticated).
+- **Throttling:** the public endpoints **and both media routes** are governed by their per-IP scopes alone (`storefront_read` 120/minute; autocomplete `storefront_search` 60/minute; the view beacon `storefront_view` 30/minute) — the scoped throttle **replaces** the project's 100/hour anonymous default, which does not stack. A trip returns `RATE_LIMIT_EXCEEDED` (429) with a `Retry-After` header (seconds). Admin endpoints use the project default (1000/hour authenticated).
 - **Who can call the admin surface:** every admin endpoint is gated on the Django `is_staff` flag, which only the `superadmin` and `admin` authority tiers carry. **The `staff` authority tier is currently locked out of this entire app** (see the project `INTEGRATION.md` §10); where this contract says "staff" it means "an account with `is_staff`", not the `staff` tier.
 - **Write statuses:** every create returns **201** with the created resource in `data`; updates and the lifecycle/bulk-set actions return **200**; deletes return **200** with an empty `data` and a confirmation `message` (never 204). Slugs are client-supplied (never auto-generated from the name); a duplicate slug or SKU returns `VALIDATION_ERROR` (400) from the uniqueness validator, not a domain code.
 - **Eight deletes are superadmin-only** — taxonomy (`department`, `category`, `brand`, `product_type`, `attribute`, `attribute_value`), `product`, and `variant`. An admin session gets `PERMISSION_DENIED` (403) on those and should not be shown the control at all; check `requires_superadmin` on the endpoint in the exported registry, or `x-requires-superadmin` in the OpenAPI doc, rather than hardcoding the list. Image delete and related-product unlink remain available to an admin.
@@ -549,6 +550,22 @@
 **Errors:**
 - `NOT_FOUND` (404) — no published product with that slug.
 
+### Product view beacon — `/api/v1/inventory/public/products/<slug>/view/` — **PUBLIC**
+
+**Use it when:** the product detail page has opened in a browser — once per page open, after the detail GET succeeded. It feeds the admin trading report's "product views" figure.
+**Methods:**
+- `POST /api/v1/inventory/public/products/<slug>/view/` — no auth; throttle `storefront_view` (permission: `inventory.storefront.record_view`, risk: low)
+**Send (create/update):** no body.
+**Returns:** the standard envelope, 200, `data: {}`, `message: "View recorded."`.
+**Requires state:** a **published** product with that slug.
+**Side effects:** adds one to that product's count for the current Nepal-time day. Nothing about the caller is read or stored — no customer, session, IP or device — and a token, if sent, changes nothing. Consumed by the orders trading report (`orders.report.trading`, `product_views`).
+**Notes:**
+- Fire and forget: do not block rendering on it, do not retry it, and ignore its failures.
+- Do not call it from server-side prefetching, link previews or back/forward cache restores; each call is counted as a view.
+**Errors:**
+- `NOT_FOUND` (404) — no published product with that slug; nothing is counted.
+- `RATE_LIMIT_EXCEEDED` (429) — the caller's IP passed 30 per minute; that view is not counted.
+
 ### Search autocomplete — `/api/v1/inventory/public/search/autocomplete/` — **PUBLIC**
 
 **Use it when:** the search box's suggestion dropdown, per keystroke (debounced — the scope is 60/minute/IP).
@@ -598,6 +615,7 @@
 2. `GET /api/v1/inventory/public/products/?category=<slug>&include_facets=true` → cards + facet panel; refine with `brands`/`price_min`/`price_max`/`in_stock`/`values`/`ordering`.
    - Failure `VALIDATION_ERROR` → fix the offending param from `error.details`.
 3. `GET /api/v1/inventory/public/products/<slug>/` → detail: variant picker from `variants[].coordinates`, gallery from `images`, spec accordion, related strip.
+   - Then, without waiting: `POST /api/v1/inventory/public/products/<slug>/view/` → counts the view; ignore any failure.
 4. Render images via `GET /api/v1/inventory/images/<id>/file/` (and brand logos via the logo endpoint).
 
 **Search (anonymous visitor)**
@@ -621,3 +639,4 @@
 - On the public listing, `ordering=featured` sorts featured first then newest; `ordering=name` is plain alphabetical.
 - **Sales figures are not on inventory rows.** Units sold and revenue for products and brands come from the orders module's report endpoints (`/api/v1/orders/admin/reports/products/`, `…/products/<id>/`, `…/brands/`), not from ProductAdminRow or Brand.
 - **JSON storefront responses carry no cache headers** (only the media routes do).
+- **Product views are page opens, not people.** The beacon keeps no identity, so one visitor opening a page five times counts five, up to the 30-per-minute-per-IP throttle. Shoppers behind one shared IP share that limit.
