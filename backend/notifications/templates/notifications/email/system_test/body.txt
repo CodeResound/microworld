@@ -1,0 +1,1 @@
+{% extends "notifications/email/layout.txt" %}{% block content %}This is a test email requested from the admin portal. If you can read it, outgoing email is working.{% endblock %}

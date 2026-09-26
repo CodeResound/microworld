@@ -37,6 +37,7 @@ INSTALLED_APPS = [
     "customers",
     "orders",
     "company",
+    "notifications",
 ]
 
 # Switch off every app's signal side effects for this process (§11). Set it for
@@ -333,6 +334,40 @@ CUSTOMER_MAX_ACTIVE_DEVICES = config("CUSTOMER_MAX_ACTIVE_DEVICES", default=5, c
 # coarse resolution buys the honesty for roughly one write per session per
 # interval. Set to 0 to write on every request.
 AUTH_SESSION_LAST_USED_RESOLUTION = timedelta(minutes=config("AUTH_SESSION_LAST_USED_MINUTES", default=5, cast=int))
+
+# ---------------------------------------------------------------------------
+# Outbound email (notifications app; ROADMAP.md §17). Every message goes through
+# the notifications outbox and is sent by the `run_email_worker` process, never
+# inline in a request. Development prints to the console. Staging and
+# production require real SMTP settings and refuse to boot without them.
+# Credentials are read only here, and only the worker ever opens a connection.
+# ---------------------------------------------------------------------------
+# Django 6.1 replaces the EMAIL_BACKEND/EMAIL_HOST/... settings with MAILERS
+# (the old names are removed in 7.0), so the connection is configured here. The
+# environment variable names stay EMAIL_* for operators.
+SMTP_MAILER_OPTIONS = {
+    "host": config("EMAIL_HOST", default="localhost"),
+    "port": config("EMAIL_PORT", default=587, cast=int),
+    "username": config("EMAIL_HOST_USER", default=""),
+    "password": config("EMAIL_HOST_PASSWORD", default=""),
+    "use_tls": config("EMAIL_USE_TLS", default=True, cast=bool),
+    "use_ssl": config("EMAIL_USE_SSL", default=False, cast=bool),
+    "timeout": config("EMAIL_TIMEOUT", default=10, cast=int),
+}
+_EMAIL_BACKEND = config("EMAIL_BACKEND", default="django.core.mail.backends.console.EmailBackend")
+MAILERS = {
+    "default": {
+        "BACKEND": _EMAIL_BACKEND,
+        "OPTIONS": SMTP_MAILER_OPTIONS if _EMAIL_BACKEND.endswith("smtp.EmailBackend") else {},
+    }
+}
+DEFAULT_FROM_EMAIL = config("DEFAULT_FROM_EMAIL", default="Microworld <no-reply@localhost>")
+EMAIL_REPLY_TO = config("EMAIL_REPLY_TO", default="")
+# Links in emails are built only from these, never from the request's Host.
+STOREFRONT_BASE_URL = config("STOREFRONT_BASE_URL", default="http://localhost:3000").rstrip("/")
+ADMIN_PORTAL_BASE_URL = config("ADMIN_PORTAL_BASE_URL", default="http://localhost:3001").rstrip("/")
+# Worker-wide ceiling, sized for a typical relay's rate limit.
+EMAIL_SEND_RATE_PER_MINUTE = config("EMAIL_SEND_RATE_PER_MINUTE", default=60, cast=int)
 
 # Refresh-cookie transport. Development returns the refresh token in the response
 # body (cookie disabled); production overrides AUTH_REFRESH_COOKIE_ENABLED=True with

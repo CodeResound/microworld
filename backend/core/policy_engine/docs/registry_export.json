@@ -23,6 +23,10 @@
       "display_name": "Inventory"
     },
     {
+      "app_key": "notifications",
+      "display_name": "Notifications"
+    },
+    {
       "app_key": "orders",
       "display_name": "Orders"
     },
@@ -61,6 +65,10 @@
       "display_name": "Customer Shopping"
     },
     {
+      "category_key": "email_delivery",
+      "display_name": "Email Delivery"
+    },
+    {
       "category_key": "order_fulfilment",
       "display_name": "Order Fulfilment"
     },
@@ -89,7 +97,7 @@
       "display_name": "Public Storefront"
     }
   ],
-  "endpoint_count": 148,
+  "endpoint_count": 152,
   "endpoints": [
     {
       "permission_key": "audit.event.facets",
@@ -2813,6 +2821,98 @@
           "dependency_type": "requires",
           "enforcement_mode": "strict",
           "reason": "Meaningful only for a caller who can already use inventory.product.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "notifications.outbound_email.list",
+      "app_key": "notifications",
+      "model_key": "outbound_email",
+      "endpoint_key": "email-list",
+      "display_name": "Delivery Log",
+      "description": "Outbound emails, newest first, filterable by status, category, template, recipient and date. Metadata only.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/notifications/admin/emails/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "email_delivery",
+      "is_dependency_root": true,
+      "requires_superadmin": false,
+      "dependencies": []
+    },
+    {
+      "permission_key": "notifications.outbound_email.read",
+      "app_key": "notifications",
+      "model_key": "outbound_email",
+      "endpoint_key": "email-read",
+      "display_name": "Delivery Log Entry",
+      "description": "One outbound email with its delivery attempts. Metadata only; never the body.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/notifications/admin/emails/<pk>/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "email_delivery",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "notifications.outbound_email.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use notifications.outbound_email.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "notifications.outbound_email.retry",
+      "app_key": "notifications",
+      "model_key": "outbound_email",
+      "endpoint_key": "email-retry",
+      "display_name": "Retry Email",
+      "description": "Requeue a failed transactional or marketing email. Security email is never resent.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/notifications/admin/emails/<pk>/retry/",
+      "operation_type": "custom",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "email_delivery",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "notifications.outbound_email.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use notifications.outbound_email.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "notifications.outbound_email.send_test",
+      "app_key": "notifications",
+      "model_key": "outbound_email",
+      "endpoint_key": "test-email",
+      "display_name": "Send Test Email",
+      "description": "Queue a test message to the requesting superadmin's own address (SUPERADMIN ONLY).",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/notifications/admin/test-email/",
+      "operation_type": "custom",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "email_delivery",
+      "is_dependency_root": false,
+      "requires_superadmin": true,
+      "dependencies": [
+        {
+          "target_permission_key": "notifications.outbound_email.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use notifications.outbound_email.list."
         }
       ]
     },

@@ -13,6 +13,7 @@
 | **Redundancy check** | None — foundational dependency |
 | **Security concerns** | Keep up-to-date; subscribe to Django security advisories |
 | **Maintenance status** | Active. **Note the support-window trade-off made on 2026-08-18:** the project moved 5.2 LTS → 6.1 (current feature release). 6.1 gets fixes for roughly eight months, whereas 5.2 LTS is patched until April 2028. 6.1 was chosen because the whole test suite (537 tests) and `check --deploy` pass on it with **zero deprecation warnings**, so the codebase is already 6.x-clean. Reverting to LTS is a one-line pin change (`Django==5.2.*`) if a longer window is preferred; the next LTS is 6.2. |
+| **Email transport (2026-09-26)** | The `notifications` app sends mail with Django's built-in SMTP backend (`MAILERS`, new in 6.1) over the standard-library `smtplib`, and queues it in a PostgreSQL outbox drained by a management command. **No new package:** Celery, Redis, django-anymail and provider SDKs were considered and not needed (ROADMAP.md §17, owner decision). |
 | **Final decision** | Approved — explicitly in architecture spec |
 
 ---

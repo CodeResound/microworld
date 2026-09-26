@@ -11,6 +11,10 @@ from .base import *  # noqa: F401, F403, E402
 
 DEBUG = True
 
+# The test runner swaps every MAILERS entry for the locmem backend (mail.outbox).
+STOREFRONT_BASE_URL = "https://shop.example.test"
+ADMIN_PORTAL_BASE_URL = "https://admin.example.test"
+
 # Uploaded files never touch the repository working tree during a test run.
 # Individual upload tests still wrap themselves in override_settings with their
 # own temp directory so they can clean up; this is the backstop that keeps a

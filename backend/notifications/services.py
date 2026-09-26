@@ -1,0 +1,431 @@
+"""Business logic for the notifications app: queueing and delivering email.
+
+Other apps queue mail with ``queue_email`` (a rendered message) or
+``queue_security_email`` (no body; the secret is created at send time), and
+record reset or resend requests with ``record_recovery_request``. Each call
+inserts a row in the caller's transaction, which is the outbox pattern: the
+email exists if and only if the business change committed, and nothing is sent
+inside a request. The ``run_email_worker`` command calls the delivery functions
+at the bottom of this module.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import logging
+import uuid
+from datetime import timedelta
+from typing import Any
+
+from audit.services import record_event
+from django.conf import settings
+from django.core.exceptions import ValidationError
+from django.core.validators import validate_email
+from django.db import IntegrityError, transaction
+from django.template import Context
+from django.template.loader import get_template, render_to_string
+from django.utils import timezone
+
+from notifications import handlers
+from notifications.clients import smtp
+from notifications.constants import (
+    DELETED_ADDRESS_SUFFIX,
+    RETRY_BACKOFF,
+    SECURITY_CAP_PER_HOUR,
+    SECURITY_DEFAULT_TTL,
+    STUCK_AFTER,
+    AttemptOutcome,
+    EmailCategory,
+    EmailStatus,
+    ErrorCode,
+    RecoveryStatus,
+)
+from notifications.exceptions import DeliveryError, NotificationsError
+from notifications.handlers import RenderedEmail
+from notifications.models import DeliveryAttempt, OutboundEmail, RecoveryRequest
+
+logger = logging.getLogger(__name__)
+
+_TEMPLATE_DIR = "notifications/email"
+
+
+# ---------------------------------------------------------------------------
+# Rendering
+# ---------------------------------------------------------------------------
+
+
+def _base_context() -> dict[str, Any]:
+    """Values every template may use. The store name comes from the company profile."""
+    from company.selectors import get_company
+
+    company = get_company()
+    return {
+        "store_name": company.name if company is not None else "Microworld",
+        "storefront_url": settings.STOREFRONT_BASE_URL,
+        "admin_portal_url": settings.ADMIN_PORTAL_BASE_URL,
+    }
+
+
+def render_email(template_key: str, to_email: str, context: dict[str, Any]) -> RenderedEmail:
+    """Render ``<key>/subject.txt``, ``body.txt`` and ``body.html`` into a message.
+
+    The subject is collapsed to one line, so no template output can add a header.
+    The HTML is autoescaped; the text body is not, by design, since it is not HTML.
+    """
+    full = {**_base_context(), **context}
+    subject = " ".join(_render_plain(f"{_TEMPLATE_DIR}/{template_key}/subject.txt", full).split())
+    return RenderedEmail(
+        to_email=to_email,
+        subject=subject[:255],
+        body_text=_render_plain(f"{_TEMPLATE_DIR}/{template_key}/body.txt", full).strip() + "\n",
+        body_html=render_to_string(f"{_TEMPLATE_DIR}/{template_key}/body.html", full),
+    )
+
+
+def _render_plain(name: str, context: dict[str, Any]) -> str:
+    """Render a plain-text template with HTML autoescaping off (it is not HTML)."""
+    return get_template(name).template.render(Context(context, autoescape=False))
+
+
+def _check_address(to_email: str) -> None:
+    try:
+        validate_email(to_email)
+    except ValidationError as exc:
+        raise ValueError(f"Not a deliverable address: {to_email!r}") from exc
+
+
+# ---------------------------------------------------------------------------
+# Queueing (called by other apps, inside their own transaction)
+# ---------------------------------------------------------------------------
+
+
+def _insert_once(**fields: Any) -> OutboundEmail | None:
+    """Insert a row unless its idempotency key already exists (then it is a no-op)."""
+    if OutboundEmail.objects.filter(idempotency_key=fields["idempotency_key"]).exists():
+        return None
+    try:
+        with transaction.atomic():
+            return OutboundEmail.objects.create(**fields)
+    except IntegrityError:
+        # A concurrent caller inserted the same key first; that one stands.
+        return None
+
+
+def queue_email(
+    *,
+    template_key: str,
+    category: str,
+    to_email: str,
+    context: dict[str, Any],
+    idempotency_key: str,
+    account_type: str = "",
+    account_id: str = "",
+    entity_type: str = "",
+    entity_id: str = "",
+) -> OutboundEmail | None:
+    """Queue a rendered transactional or marketing message; ``None`` if already queued.
+
+    ``to_email`` must come from an account record, never from request input.
+    Security mail must use ``queue_security_email``, which stores no body.
+    """
+    if category == EmailCategory.SECURITY:
+        raise ValueError("Security mail stores no body; use queue_security_email.")
+    _check_address(to_email)
+    rendered = render_email(template_key, to_email, context)
+    return _insert_once(
+        category=category,
+        template_key=template_key,
+        to_email=to_email,
+        account_type=account_type,
+        account_id=account_id,
+        subject=rendered.subject,
+        body_text=rendered.body_text,
+        body_html=rendered.body_html,
+        entity_type=entity_type,
+        entity_id=entity_id,
+        idempotency_key=idempotency_key,
+        next_attempt_at=timezone.now(),
+    )
+
+
+def queue_security_email(
+    *,
+    purpose: str,
+    account_type: str,
+    account_id: str,
+    context: dict[str, Any] | None = None,
+    idempotency_key: str | None = None,
+    ttl: timedelta = SECURITY_DEFAULT_TTL,
+) -> OutboundEmail | None:
+    """Queue a security message with no body: the worker creates its secret at send time.
+
+    ``context`` holds only non-secret parameters the renderer needs. A security
+    row that is not sent before ``ttl`` elapses is cancelled, never sent late.
+    """
+    if handlers.get_security_renderer(purpose) is None:
+        raise ValueError(f"No security renderer is registered for {purpose!r}.")
+    now = timezone.now()
+    return _insert_once(
+        category=EmailCategory.SECURITY,
+        template_key=purpose,
+        purpose=purpose,
+        account_type=account_type,
+        account_id=account_id,
+        context=context or {},
+        idempotency_key=idempotency_key or f"security:{purpose}:{uuid.uuid4()}",
+        next_attempt_at=now,
+        expires_at=now + ttl,
+    )
+
+
+def identifier_hmac(identifier: str) -> str:
+    """A keyed hash of a normalized identifier, for audit without keeping the value."""
+    key = settings.SECRET_KEY.encode()
+    return hmac.new(key, identifier.strip().lower().encode(), hashlib.sha256).hexdigest()
+
+
+def record_recovery_request(*, kind: str, identifier: str, ip_address: str | None) -> RecoveryRequest:
+    """Record a reset, resend or registration request, identically for every identifier.
+
+    The caller answers 202 straight after this, so neither the response nor its
+    timing depends on whether the identifier matches an account. The worker
+    resolves it later through the resolver registered for ``kind``.
+    """
+    normalized = identifier.strip().lower()[:254]
+    return RecoveryRequest.objects.create(
+        kind=kind,
+        identifier=normalized,
+        identifier_hmac=identifier_hmac(normalized),
+        ip_address=ip_address,
+    )
+
+
+def cancel_queued_for_account(*, account_type: str, account_id: str, category: str | None = None) -> int:
+    """Cancel an account's unsent mail, for credential events and account deletion."""
+    queryset = OutboundEmail.objects.filter(
+        account_type=account_type,
+        account_id=str(account_id),
+        status__in=[EmailStatus.QUEUED, EmailStatus.SENDING],
+    )
+    if category is not None:
+        queryset = queryset.filter(category=category)
+    return queryset.update(status=EmailStatus.CANCELLED, last_error="cancelled by an account event")
+
+
+# ---------------------------------------------------------------------------
+# Staff actions
+# ---------------------------------------------------------------------------
+
+
+def _audit(actor: Any, action: str, email: OutboundEmail, summary: str) -> None:
+    record_event(
+        app_label="notifications",
+        action=action,
+        entity_type="outbound_email",
+        entity_id=str(email.id),
+        actor_type="admin",
+        actor_id=getattr(actor, "id", None),
+        actor_label=getattr(actor, "username", ""),
+        summary=summary,
+    )
+
+
+@transaction.atomic
+def retry_email(*, actor: Any, email: OutboundEmail) -> OutboundEmail:
+    """Put a failed transactional or marketing message back in the queue.
+
+    Security messages are refused: a stale security message must not be resent,
+    so the person asks again and gets a fresh secret.
+    """
+    email = OutboundEmail.objects.select_for_update().get(pk=email.pk)
+    if email.status != EmailStatus.FAILED or email.category == EmailCategory.SECURITY:
+        raise NotificationsError(
+            "Only a failed transactional or marketing email can be retried.",
+            code=ErrorCode.EMAIL_NOT_RETRYABLE,
+        )
+    email.status = EmailStatus.QUEUED
+    email.attempts = 0
+    email.next_attempt_at = timezone.now()
+    email.last_error = ""
+    email.save(update_fields=["status", "attempts", "next_attempt_at", "last_error", "updated_at"])
+    _audit(actor, "email_retried", email, f"Requeued {email.template_key} to {email.to_email}.")
+    return email
+
+
+@transaction.atomic
+def send_test_email(*, actor: Any) -> OutboundEmail:
+    """Queue a test message to the requesting superadmin's own address."""
+    to_email = (getattr(actor, "email", "") or "").strip()
+    if not to_email:
+        raise NotificationsError(
+            "Your account has no email address to send the test to.",
+            code=ErrorCode.RECIPIENT_MISSING,
+        )
+    email = queue_email(
+        template_key="system_test",
+        category=EmailCategory.TRANSACTIONAL,
+        to_email=to_email,
+        context={},
+        idempotency_key=f"test:{uuid.uuid4()}",
+        account_type="staff",
+        account_id=str(actor.id),
+    )
+    assert email is not None  # a fresh uuid key cannot already exist
+    _audit(actor, "test_email_queued", email, f"Test email queued to {to_email}.")
+    return email
+
+
+# ---------------------------------------------------------------------------
+# Delivery (run_email_worker)
+# ---------------------------------------------------------------------------
+
+
+def requeue_stuck() -> int:
+    """Requeue rows a worker claimed but never finished, for example after a crash."""
+    cutoff = timezone.now() - STUCK_AFTER
+    return OutboundEmail.objects.filter(status=EmailStatus.SENDING, claimed_at__lt=cutoff).update(
+        status=EmailStatus.QUEUED, claimed_at=None
+    )
+
+
+def claim_due(limit: int) -> list[Any]:
+    """Claim up to ``limit`` due rows for this worker and return their ids.
+
+    ``SKIP LOCKED`` lets several workers run side by side: a row locked by one is
+    invisible to the others, so no message is sent twice.
+    """
+    now = timezone.now()
+    with transaction.atomic():
+        ids = list(
+            OutboundEmail.objects.select_for_update(skip_locked=True)
+            .filter(status=EmailStatus.QUEUED, next_attempt_at__lte=now)
+            .order_by("next_attempt_at")
+            .values_list("id", flat=True)[:limit]
+        )
+        if ids:
+            OutboundEmail.objects.filter(id__in=ids).update(status=EmailStatus.SENDING, claimed_at=now)
+    return ids
+
+
+def _finish(email: OutboundEmail, status: str, outcome: str, detail: str = "", **fields: Any) -> None:
+    email.status = status
+    email.last_error = detail[:255]
+    for name, value in fields.items():
+        setattr(email, name, value)
+    email.save()
+    DeliveryAttempt.objects.create(email=email, attempt_number=email.attempts, outcome=outcome, detail=detail[:255])
+
+
+def _security_cap_reached(email: OutboundEmail) -> bool:
+    since = timezone.now() - timedelta(hours=1)
+    sent = OutboundEmail.objects.filter(
+        account_type=email.account_type,
+        account_id=email.account_id,
+        category=EmailCategory.SECURITY,
+        status=EmailStatus.SENT,
+        sent_at__gte=since,
+    ).count()
+    return sent >= SECURITY_CAP_PER_HOUR
+
+
+def _message_for(email: OutboundEmail) -> RenderedEmail | None:
+    """The message to send, or ``None`` to skip. Security messages are minted now."""
+    if email.category != EmailCategory.SECURITY:
+        return RenderedEmail(email.to_email, email.subject, email.body_text, email.body_html)
+    renderer = handlers.get_security_renderer(email.purpose)
+    if renderer is None:
+        return None
+    return renderer(email)
+
+
+def _headers(email: OutboundEmail) -> dict[str, str]:
+    headers = {"X-Microworld-Email": str(email.id)}
+    if email.category in (EmailCategory.SECURITY, EmailCategory.TRANSACTIONAL):
+        headers["Auto-Submitted"] = "auto-generated"
+    return headers
+
+
+def deliver(email_id: Any) -> str:
+    """Send one claimed row and record the attempt; returns the resulting status."""
+    email = OutboundEmail.objects.get(pk=email_id)
+    if email.status != EmailStatus.SENDING:
+        return email.status
+    now = timezone.now()
+    email.attempts += 1
+    if email.expires_at is not None and email.expires_at <= now:
+        _finish(email, EmailStatus.CANCELLED, AttemptOutcome.SKIPPED, "expired before it could be sent")
+        return email.status
+    if email.category == EmailCategory.SECURITY and _security_cap_reached(email):
+        logger.warning("notifications: security cap reached for %s:%s", email.account_type, email.account_id)
+        _finish(email, EmailStatus.CANCELLED, AttemptOutcome.SKIPPED, "recipient security cap reached")
+        return email.status
+    try:
+        message = _message_for(email)
+    except Exception:
+        logger.exception("notifications: renderer failed for email %s", email.id)
+        _finish(email, EmailStatus.FAILED, AttemptOutcome.FAILED, "renderer error")
+        return email.status
+    if message is None:
+        _finish(email, EmailStatus.CANCELLED, AttemptOutcome.SKIPPED, "not applicable at send time")
+        return email.status
+    if message.to_email.endswith(DELETED_ADDRESS_SUFFIX):
+        _finish(email, EmailStatus.CANCELLED, AttemptOutcome.SKIPPED, "recipient account deleted")
+        return email.status
+    try:
+        smtp.send(message, headers=_headers(email))
+    except DeliveryError as exc:
+        final = email.category == EmailCategory.SECURITY or not exc.retryable or email.attempts > len(RETRY_BACKOFF)
+        if final:
+            _finish(email, EmailStatus.FAILED, AttemptOutcome.FAILED, exc.detail, to_email=message.to_email)
+        else:
+            _finish(
+                email,
+                EmailStatus.QUEUED,
+                AttemptOutcome.RETRY,
+                exc.detail,
+                to_email=message.to_email,
+                claimed_at=None,
+                next_attempt_at=now + RETRY_BACKOFF[email.attempts - 1],
+            )
+        return email.status
+    _finish(email, EmailStatus.SENT, AttemptOutcome.SENT, sent_at=timezone.now(), to_email=message.to_email)
+    return email.status
+
+
+def resolve_recovery_requests(limit: int = 50) -> int:
+    """Hand pending recovery requests to their resolvers, then forget the identifier."""
+    resolved = 0
+    for request_id in RecoveryRequest.objects.filter(status=RecoveryStatus.PENDING).values_list("id", flat=True)[
+        :limit
+    ]:
+        with transaction.atomic():
+            request = (
+                RecoveryRequest.objects.select_for_update(skip_locked=True)
+                .filter(pk=request_id, status=RecoveryStatus.PENDING)
+                .first()
+            )
+            if request is None:
+                continue
+            resolver = handlers.get_recovery_resolver(request.kind)
+            if resolver is not None:
+                try:
+                    with transaction.atomic():
+                        resolver(request)
+                except Exception:
+                    logger.exception("notifications: recovery resolver failed for request %s", request.id)
+            request.status = RecoveryStatus.RESOLVED
+            request.resolved_at = timezone.now()
+            request.identifier = ""
+            request.save(update_fields=["status", "resolved_at", "identifier", "updated_at"])
+            resolved += 1
+    return resolved
+
+
+def prune_email_log(*, older_than_days: int) -> int:
+    """Delete finished messages (and their attempts) older than the retention window."""
+    cutoff = timezone.now() - timedelta(days=older_than_days)
+    finished = [EmailStatus.SENT, EmailStatus.FAILED, EmailStatus.CANCELLED]
+    count, _ = OutboundEmail.objects.filter(status__in=finished, created_at__lt=cutoff).delete()
+    RecoveryRequest.objects.filter(status=RecoveryStatus.RESOLVED, created_at__lt=cutoff).delete()
+    return count

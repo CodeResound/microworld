@@ -87,6 +87,32 @@ Staging and production additionally **require** `CORS_ALLOWED_ORIGINS` and `CSRF
 request when unset, so a missing value fails loudly at startup rather than silently breaking every
 browser call.
 
+### Outbound email (the `notifications` app)
+
+Email is sent by a separate long-running process, `python manage.py run_email_worker`, never by the
+web process. Only the worker needs the SMTP credentials. Development defaults to the console
+backend (mail is printed, not sent); the test runner swaps every mailer to Django's in-memory
+backend. Staging and production force Django's SMTP backend and **refuse to start** without
+`EMAIL_HOST`, `DEFAULT_FROM_EMAIL`, `STOREFRONT_BASE_URL` and `ADMIN_PORTAL_BASE_URL`, or when
+either base URL is not `https://`.
+
+**Before any live credential is configured, rotate the SMTP password leaked in the legacy
+repository (`LEGACY_ANALYSIS.md` §1).**
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `EMAIL_BACKEND` | console (development) | Development only; staging and production always use SMTP |
+| `EMAIL_HOST` | `localhost` | SMTP relay host. **Required** in staging/production |
+| `EMAIL_PORT` | `587` | |
+| `EMAIL_HOST_USER` / `EMAIL_HOST_PASSWORD` | empty | Relay credentials — secrets, never committed |
+| `EMAIL_USE_TLS` / `EMAIL_USE_SSL` | `True` / `False` | STARTTLS on 587, or implicit TLS on 465; not both |
+| `EMAIL_TIMEOUT` | `10` | Seconds per SMTP connection |
+| `DEFAULT_FROM_EMAIL` | `Microworld <no-reply@localhost>` | Sender. **Required** in staging/production; its domain needs SPF, DKIM and DMARC |
+| `EMAIL_REPLY_TO` | empty | Optional Reply-To address |
+| `EMAIL_SEND_RATE_PER_MINUTE` | `60` | Worker-wide send cap, to stay inside the relay's quota |
+| `STOREFRONT_BASE_URL` | `http://localhost:3000` | Every customer link in an email is built from this, never from a request's Host. **Required, https** in staging/production |
+| `ADMIN_PORTAL_BASE_URL` | `http://localhost:3001` | The same, for staff links. **Required, https** in staging/production |
+
 ## Adding a new dependency
 
 Before adding any package, you must complete all steps below in order. Skipping any step is a violation of the project rules (CLAUDE.md §24 and §28).
@@ -135,4 +161,6 @@ python manage.py seed_demo_data          # optional, development only: the full 
 | `seed_demo_customers` | `customers` | Development only. Ten shoppers on the reserved `demo.microworld.test` domain (plus `demo.shopper@example.com`) with addresses, wishlists, browsing/search activity, reviews (published / pending / rejected), and one blocked account. `--remove` deletes every demo shopper; run `seed_demo_orders --remove` first. Flags: `--remove`, `--password`. |
 | `seed_demo_orders` | `orders` | Development only. Thirteen orders placed through checkout / staff placement and walked through the status machine, with delivery fees and payment facts, plus three open carts. `--remove` deletes every order owned by a demo shopper — including ones placed by hand while testing — after returning the stock each still holds through `restore_stock`. Flag: `--remove`. |
 | `prune_activity_events` | `customers` | Deletes customer `ActivityEvent` rows older than the retention window (default 365 days; refuses under 30) — the one sanctioned delete path for the otherwise append-only behaviour log (`customers/docs/DATA_CONTRACT.md` §6). Intended to run from cron; idempotent. Not part of fresh-init. Flag: `--days`. |
+| `run_email_worker` | `notifications` | The outbound email worker: resolves pending recovery requests, requeues messages abandoned by a crashed worker, claims due messages with `SKIP LOCKED` and sends them through SMTP, retrying failures at 1 min, 5 min, 30 min, 2 h and 6 h. **Runs as a long-lived service next to gunicorn in every environment that should send mail**; stops cleanly on SIGTERM/SIGINT. Several copies may run at once. Not part of fresh-init. Flags: `--once` (process what is due and exit, for cron or tests), `--batch` (messages per cycle, default 20), `--idle-sleep` (seconds between empty polls, default 5). |
+| `prune_email_log` | `notifications` | Deletes sent, failed and cancelled outbound emails with their attempts, and resolved recovery requests, older than the retention window (default 365 days). Queued mail is never touched. Intended to run daily from a timer; idempotent. Not part of fresh-init. Flag: `--days`. |
 | `rebuild_stock_cache` | `inventory` | Recomputes every variant's `stock_cached` and every ledger row's `balance_after` from the `StockMovement` quantities (the source of truth; see `inventory/docs/DATA_CONTRACT.md` "Derived / cached values"). For disaster recovery and post-import correction; the service layer maintains both in normal operation. Each variant is repaired under its stock row lock, so it is safe to run while the store is trading. Idempotent; only drifted values are written. No flags. |

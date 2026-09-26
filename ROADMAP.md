@@ -1,7 +1,7 @@
 # Roadmap — Microworld V2
 
 **Owner app:** `core`
-**Version:** 1.8.0
+**Version:** 1.8.1
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -11,6 +11,7 @@
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
+| 1.8.1 | 2026-09-26 | AI (Claude Opus 5.5) | §17.2: Phase 0 done (PR #22), Phase 1 in progress |
 | 1.8.0 | 2026-09-26 | AI (Claude Opus 5.5) | §17 added: the email channel, account recovery and backup-codes track, with the owner's decisions and the phase plan. §5 points to it. Concepts revised: authenticate, customers, notifications, orders, project overview |
 | 1.7.0 | 2026-09-26 | AI (Claude Opus 5.5) | §16 complete: all nine phases shipped (PRs #6–#16); only the §16.3 deferrals remain |
 | 1.6.7 | 2026-09-26 | AI (Claude Opus 5.5) | §16.2: Phase 7 done (PR #15); Phase 8 in progress |
@@ -691,8 +692,8 @@ concept files were revised first: `concepts/authenticate.txt`, `customers.txt`,
 
 | Phase | Scope | Status |
 |---|---|---|
-| 0 — concepts | Concept revisions, this section | in progress |
-| 1 — notifications outbox | New app, settings, worker, delivery log | planned |
+| 0 — concepts | Concept revisions, this section | done (PR #22) |
+| 1 — notifications outbox | New app, settings, worker, delivery log | in progress |
 | 2 — staff recovery | Verified unique staff email, email reset, backup codes, second-factor limit | planned |
 | 3 — customer email security | Verification and checkout gate, reset, email change, login codes, trusted devices, deletion, refresh cookie, account gaps | planned |
 | 4 — order emails | Lifecycle emails, my-orders date filters, billing address | planned |
