@@ -8,7 +8,8 @@ from typing import Any
 from core.querying import narrow_to_window
 from django.db.models import Count, QuerySet
 
-from notifications.models import OutboundEmail
+from notifications.constants import EmailStatus
+from notifications.models import Announcement, OutboundEmail
 
 
 def list_emails(
@@ -39,3 +40,45 @@ def list_emails(
 
 def get_email(email_id: Any) -> OutboundEmail | None:
     return OutboundEmail.objects.prefetch_related("delivery_attempts").filter(pk=email_id).first()
+
+
+_COUNT_FIELDS = {
+    EmailStatus.QUEUED: "pending_count",
+    EmailStatus.SENDING: "pending_count",
+    EmailStatus.SENT: "sent_count",
+    EmailStatus.FAILED: "failed_count",
+    EmailStatus.CANCELLED: "cancelled_count",
+}
+
+
+def attach_delivery_counts(announcements: list[Announcement]) -> list[Announcement]:
+    """Set pending/sent/failed/cancelled counts on each announcement, in one grouped query.
+
+    Outbox rows name their announcement by ``entity_id`` (a string, the
+    announcement's UUID), so the tally is a GROUP BY over those rows.
+    """
+    by_id = {str(announcement.pk): announcement for announcement in announcements}
+    for announcement in announcements:
+        for field in set(_COUNT_FIELDS.values()):
+            setattr(announcement, field, 0)
+    rows = (
+        OutboundEmail.objects.filter(entity_type="announcement", entity_id__in=list(by_id))
+        .values("entity_id", "status")
+        .annotate(total=Count("id"))
+    )
+    for row in rows:
+        announcement = by_id[row["entity_id"]]
+        field = _COUNT_FIELDS[row["status"]]
+        setattr(announcement, field, getattr(announcement, field) + row["total"])
+    return announcements
+
+
+def list_announcements() -> QuerySet[Announcement]:
+    """Announcements, newest first. Paginate, then ``attach_delivery_counts`` the page."""
+    return Announcement.objects.select_related("created_by").order_by("-created_at")
+
+
+def get_announcement(announcement_id: Any) -> Announcement | None:
+    """One announcement with its delivery counts attached."""
+    announcement = Announcement.objects.select_related("created_by").filter(pk=announcement_id).first()
+    return attach_delivery_counts([announcement])[0] if announcement is not None else None

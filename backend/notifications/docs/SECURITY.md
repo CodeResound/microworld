@@ -1,7 +1,7 @@
 # Security — Notifications
 
 **Owner app:** `notifications`
-**Version:** 1.0.0
+**Version:** 1.1.0
 **Status:** Active
 **Created:** 2026-09-26
 
@@ -11,6 +11,7 @@ This document is required per project rulebook §19 because `notifications` make
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
+| 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | §8 marketing mail and one-click unsubscribe (ROADMAP.md §17 Phase 5) |
 | 1.0.0 | 2026-09-26 | AI (Claude Opus 5.5) | Initial security decisions for the email outbox (ROADMAP.md §17 Phase 1; adversarial review folded into the plan) |
 
 ---
@@ -59,3 +60,12 @@ The worker sends at most 5 security messages per recipient account per rolling h
 ## §7 Delivery guarantees
 
 Delivery is at-least-once. A worker that crashes after the relay accepted a message but before the status update leaves the row in `sending`; after 10 minutes it is requeued and may be sent again. Rows are claimed with `SELECT … FOR UPDATE SKIP LOCKED`, so parallel workers never send the same row concurrently (`tests/test_transaction_safety.py`, PostgreSQL-only).
+
+## §8 Marketing mail and one-click unsubscribe
+
+- **Consent is checked when the email is created and again when it matters.** The audience is active, undeleted, email-verified, newsletter-opted-in customers at the moment the worker reaches them; opting out (link or profile) cancels that customer's queued marketing mail, and account deletion cancels all of it.
+- **Staff text is data.** Subject and intro are normalized, the subject collapsed to one line (no header injection), and both are autoescaped in the HTML; nothing is marked safe.
+- **The unsubscribe token** is `django.core.signing` over the customer's id with a purpose salt — never the email, because the payload is readable. It is unforgeable, does not expire (a replayed unsubscribe is harmless), and verifies against `SECRET_KEY_FALLBACKS` so a key rotation does not break sent links.
+- **GET changes nothing.** Mail scanners and link previewers fetch URLs; only a POST (the storefront's confirm button, or the mail provider's RFC 8058 one-click POST) unsubscribes. The answer is the same for a live, unsubscribed or deleted customer, so the endpoint reveals nothing about accounts; only a forged token is refused. Throttled per IP.
+- **RFC 8058 headers** (`List-Unsubscribe`, `List-Unsubscribe-Post`) point at the API's own public origin (`PUBLIC_API_BASE_URL`, https in staging and production), which is where providers POST.
+

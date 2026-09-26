@@ -233,7 +233,7 @@ Deviations from the legacy `customers` models (`LEGACY_ANALYSIS.md` §6), all de
 | event_type | CharField(20), choices | Yes | No | No | **Choices above.** |
 | product | FK → inventory.Product, SET_NULL | No | Yes | No | For product-scoped events |
 | search_query | CharField(200), blank | No | No | No | For `product_searched` |
-| metadata | JSONField, default dict | No | No | No | e.g. consent `{field: {from, to}, ip_address, wording_version}` |
+| metadata | JSONField, default dict | No | No | No | e.g. consent `{field: {from, to}, ip_address, wording_version, via?}` — `via: "unsubscribe_link"` when a notifications one-click unsubscribe made the change |
 | created_at / updated_at | DateTimeField | — | No | Yes | `created_at` is the event time |
 
 **Validation Rules:** append-only — no update/delete endpoint; rows older than 12 months are pruned by `python manage.py prune_activity_events` (the documented retention policy), and a customer's own account deletion deletes their rows. `consent_changed` rows record the request IP and `wording_version` (`CONSENT_WORDING_VERSION`).

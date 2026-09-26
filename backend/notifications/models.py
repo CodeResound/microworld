@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from core.models import BaseModel
+from django.conf import settings
 from django.db import models
 
 from notifications.constants import (
     AccountType,
+    AnnouncementStatus,
     AttemptOutcome,
     EmailCategory,
     EmailStatus,
@@ -98,3 +100,33 @@ class RecoveryRequest(BaseModel):
 
     def __str__(self) -> str:
         return f"{self.kind} ({self.status})"
+
+
+class Announcement(BaseModel):
+    """A staff request to email a set of published products to newsletter subscribers.
+
+    The products are snapshotted as storefront cards when it is created, so the
+    email shows what staff approved even if a product changes later. The worker
+    expands the audience in chunks into marketing outbox rows (``entity_type``
+    ``announcement``); ``cursor`` is the last customer primary key reached.
+    """
+
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="announcements"
+    )
+    subject = models.CharField(max_length=120)
+    intro = models.TextField(blank=True)
+    products = models.JSONField(default=list)
+    status = models.CharField(max_length=10, choices=AnnouncementStatus.choices, default=AnnouncementStatus.QUEUED)
+    audience_size = models.PositiveIntegerField(default=0)
+    queued_count = models.PositiveIntegerField(default=0)
+    cursor = models.CharField(max_length=64, blank=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+    cancelled_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [models.Index(fields=["status", "created_at"], name="idx_announcement_status")]
+
+    def __str__(self) -> str:
+        return f"{self.subject} ({self.status})"

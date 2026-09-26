@@ -1,7 +1,7 @@
 # Data Contract — Notifications
 
 **Owner app:** `notifications`
-**Version:** 1.0.0
+**Version:** 1.1.0
 **Status:** Active
 **Created:** 2026-09-26
 **Purpose:** The one outbound email channel. Owns the outbox (`OutboundEmail`), its append-only delivery log (`DeliveryAttempt`), and the non-revealing recovery-request queue (`RecoveryRequest`). Other apps queue mail through its services; none of them talk to a mail server or own a template.
@@ -12,6 +12,7 @@
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
+| 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | `Announcement` (§4, migration `0002_announcements`); `OutboundEmail.context` also holds a marketing row's `list_unsubscribe` URL |
 | 1.0.0 | 2026-09-26 | AI (Claude Opus 5.5) | Initial contract (concepts/notifications.txt, ROADMAP.md §17 Phase 1). Migration `notifications.0001_initial` |
 
 ---
@@ -39,7 +40,7 @@
 | account_id | CharField(64), blank | No | No | No | The account's id as a string |
 | subject | CharField(255), blank | No | No | No | One line; blank on security rows |
 | body_text / body_html | TextField, blank | No | No | No | Rendered at queue time; blank on security rows. Never served over the API |
-| context | JSONField | No | No | No | Non-secret renderer parameters (security rows only). Never a token |
+| context | JSONField | No | No | No | Non-secret parameters used at send time: a security row's renderer input, or a marketing row's `list_unsubscribe` URL (the same signed unsubscribe link its body carries). Never a login, reset or verification secret |
 | entity_type / entity_id | CharField(40/64), blank | No | No | No | What the message is about, e.g. `order` + id |
 | idempotency_key | CharField(200) | Yes | No | No | **Unique.** A repeat insert is a no-op |
 | status | CharField(10) | — | No | No | `EmailStatus`, default `queued` |
@@ -129,6 +130,39 @@
 ```
 
 ---
+
+## 4. Announcement
+
+**Purpose:** A staff request to email a set of published products to newsletter subscribers — the only marketing mail. The worker expands the audience into `OutboundEmail` rows (`entity_type="announcement"`, `entity_id=<id>`).
+**Table:** `notifications_announcement`
+**`status` choices:** `queued`, `sending`, `completed`, `cancelled`
+
+| Field | Type | Required | Nullable | Generated | Description |
+|-------|------|----------|----------|-----------|-------------|
+| id | UUID | — | No | Yes | Primary key |
+| created_by | FK → `AUTH_USER_MODEL` (SET_NULL) | No | Yes | No | The staff account that announced |
+| subject | CharField(120) | Yes | No | No | One line; defaults to "New at <store name>" |
+| intro | TextField, blank | No | No | No | Plain text, ≤ 1000, normalized; escaped in the email |
+| products | JSONField (list) | Yes | No | Yes | Snapshot of inventory ProductCards at creation |
+| status | CharField(10) | — | No | No | Choices above; default `queued` |
+| audience_size | PositiveInteger | — | No | Yes | Qualifying customers at creation |
+| queued_count | PositiveInteger | — | No | Yes | Outbox rows created so far |
+| cursor | CharField(64), blank | No | No | Yes | Last customer primary key reached by the fan-out |
+| completed_at / cancelled_at | DateTimeField | No | Yes | Yes | |
+| created_at / updated_at | DateTimeField | — | No | Yes | |
+
+**Validation Rules:** 1–12 products, each published at creation; a cancelled announcement is never expanded further; `cursor` only moves forward.
+
+**Indexes:** `idx_announcement_status` (`status`, `created_at`) — the worker's live-announcement scan.
+
+**Soft Delete:** N/A — announcements are kept as the record of what was sent; their outbox rows follow the 12-month delivery-log retention.
+
+**Example:**
+```json
+{ "subject": "New laptops", "status": "sending", "audience_size": 540, "queued_count": 400, "products": [ { "name": "Zephyrus G14", "slug": "zephyrus-g14", "price": "250000.00" } ] }
+```
+
+**Cross-App Dependencies:** FK to the user model (`authenticate.User`, SET_NULL); reads `customers.selectors` (audience) and `inventory.selectors`/`inventory.serializers` (products); unsubscribe writes through `customers.services.unsubscribe_newsletter`.
 
 ## Retention
 

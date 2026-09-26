@@ -139,7 +139,27 @@ tag (§41.2).
   book; the order stores a snapshot of it (null still means "same as
   shipping").
 
+- Product announcements (ROADMAP §17, Phase 5): staff pick 1–12 published
+  products and `POST /api/v1/notifications/admin/announcements/`; the email
+  worker sends them, 200 recipients per cycle, to every verified customer
+  opted in to the newsletter. List, detail with delivery counts, and cancel.
+  Migration `notifications.0002`.
+- One-click newsletter unsubscribe: every announcement carries a signed link
+  (`/unsubscribe#token=…` on the storefront) and RFC 8058
+  `List-Unsubscribe`/`List-Unsubscribe-Post` headers pointing at the public
+  `GET|POST /api/v1/notifications/unsubscribe/<token>/`. GET changes nothing;
+  POST turns the newsletter off with the consent recorded. Turning the
+  newsletter off in the profile also cancels queued announcement mail.
+
+  New environment variable `PUBLIC_API_BASE_URL` (the API's public origin;
+  required and https in staging and production).
+
 ### Changed
+
+- The notifications test email is superadmin-only in the documented set of
+  superadmin-only actions (it always was in the code). Retrying a failed
+  announcement email is refused once the customer unsubscribed or the
+  announcement was cancelled.
 
 - **Breaking for storefront clients (customers):**
   - `POST /api/v1/customers/register/` always answers **202** with empty

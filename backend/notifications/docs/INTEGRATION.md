@@ -1,7 +1,7 @@
 # Integration — Notifications
 
 **Owner app:** `notifications`
-**Version:** 1.1.0
+**Version:** 1.2.0
 **Status:** Active
 **Created:** 2026-09-26
 
@@ -12,15 +12,16 @@
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
 | 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | The test email needs a verified superadmin address |
+| 1.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | Product announcements (`admin/announcements/…`, 4 endpoints) and the public one-click unsubscribe (`unsubscribe/<token>/`, GET and POST) — ROADMAP.md §17 Phase 5. Additive |
 | 1.0.0 | 2026-09-26 | AI (Claude Opus 5.5) | Initial integration contract — 4 staff endpoints: the delivery log (list, detail), retry of a failed message, and the superadmin test email |
 
 ---
 
 ## 1. Module
 
-- **Name:** Notifications — the store's one outbound email channel. Other modules queue messages (account security, order updates, product announcements) into a database outbox; a separate worker process sends them through SMTP and records every attempt. Over HTTP this module exposes only the **staff delivery log** ("did we actually send it?") and a superadmin test email for proving the mail configuration. Customer-facing mail flows (verify, reset, login codes, order emails, unsubscribe) are triggered through the customers, authenticate and orders modules' own endpoints.
+- **Name:** Notifications — the store's one outbound email channel. Other modules queue messages (account security, order updates, product announcements) into a database outbox; a separate worker process sends them through SMTP and records every attempt. Over HTTP it exposes the **staff delivery log** ("did we actually send it?"), a superadmin test email for proving the mail configuration, staff **product announcements** (the only marketing mail), and the **public one-click unsubscribe** those announcements link to. Other customer-facing mail (verify, reset, login codes, order emails) is triggered through the customers, authenticate and orders modules' own endpoints.
 - **Base path:** `/api/v1/notifications/`
-- **Auth:** every endpoint needs a Bearer **staff** access token with administrator authority (`is_staff`), issued by the authenticate module. `admin/test-email/` additionally needs the superadmin tier.
+- **Auth:** every `admin/…` endpoint needs a Bearer **staff** access token with administrator authority (`is_staff`), issued by the authenticate module; `admin/test-email/` additionally needs the superadmin tier. `unsubscribe/<token>/` is **PUBLIC**: the signed token in the path is the credential.
 - **Status:** active
 
 ## 2. Requires
@@ -31,13 +32,15 @@
 | `authenticate` | framework | Supplies the staff request user for the `is_staff` gate, and the superadmin's own verified email address as the test recipient | Every endpoint returns 401/403; the test email has no recipient |
 | `audit` | service call | Retry and test-email actions each emit one central audit event through the audit module's `record_event` service, inside the write transaction | Those two actions fail outright |
 | `company` | selector call | Every email's layout carries the store name from the company profile | Rendering falls back to "Microworld" only when no profile exists; a failing company read fails the queueing call |
+| `customers` | selector + service call | Announcements read the audience (active, not deleted, email verified, newsletter opted in) through the customers selectors; unsubscribe turns the newsletter off through a customers service, which records the consent change | Announcements reach nobody; unsubscribe links fail |
+| `inventory` | selector + serializer reuse | An announcement's products are checked as published and snapshotted in inventory's public ProductCard shape | Nothing can be announced |
 | SMTP relay | external | The worker delivers through the relay configured by the operator (`EMAIL_HOST` and credentials) | Messages stay `queued`, then retry and end `failed`; nothing reaches an inbox |
 
 **Consumed by (inbound):** authenticate and customers queue security mail and register the per-purpose renderers that create its links and codes; orders queues transactional order and payment emails (template `order_update`). No other module calls this one over HTTP.
 
 ## 3. Conventions
 
-- **Response:** project envelope — `{ success: true, message, data, meta }`. `message` is `"Requeued."` on retry, `"Test email queued."` on the test email, and an empty string on reads.
+- **Response:** project envelope — `{ success: true, message, data, meta }`. `message` is `"Requeued."` on retry, `"Test email queued."` on the test email, `"Announcement queued."` on create, `"Cancelled."` on cancel, a confirmation sentence on the two unsubscribe calls, and an empty string on the other reads. Messages are informative, not contractual.
 - **Error:** `{ success: false, error: { code, message, details }, meta }`; `details` carries one key per invalid query parameter on a validation failure.
 
 ```json
@@ -45,13 +48,15 @@
 ```
 
 - **Auth failures:** `AUTHENTICATION_REQUIRED` (401) — no token; `AUTHENTICATION_FAILED` (401) — bad or expired token, revoked session, or a customer token; `PERMISSION_DENIED` (403) — not an administrator, or not a superadmin on the test email.
-- **Pagination:** the delivery log only. `?page=` and `?page_size=` (default 20, max 100); `data` is a bare array and `meta` is `{ count, page, page_size, next, previous }` with absolute `next`/`previous` URLs or `null`.
+- **Pagination:** the delivery log and the announcement list. `?page=` and `?page_size=` (default 20, max 100); `data` is a bare array and `meta` is `{ count, page, page_size, next, previous }` with absolute `next`/`previous` URLs or `null`.
 
 ```json
 { "success": true, "message": "", "data": [ { "id": "0b8f2c4e-6a1d-4f3b-9e27-5c8d1a2b3c4d", "category": "transactional", "template_key": "system_test", "to_email": "owner@example.com", "subject": "Test email from Microworld", "status": "queued", "attempts": 0, "entity_type": "", "entity_id": "", "last_error": "", "next_attempt_at": "2026-09-26T10:00:00Z", "sent_at": null, "created_at": "2026-09-26T10:00:00Z" } ], "meta": { "count": 1, "page": 1, "page_size": 20, "next": null, "previous": null } }
 ```
 
-- **Throttling:** the project default for authenticated callers (1000/hour). A trip returns `RATE_LIMIT_EXCEEDED` (429) with `Retry-After`.
+- **Throttling:** the project default for authenticated callers (1000/hour); `unsubscribe/<token>/` 30/minute per IP (scope `notifications_unsubscribe`, which replaces the anonymous default).
+- **Superadmin-only:** `admin/test-email/` declares `requires_superadmin` in the registry (see the project contract §4); read the flag rather than hardcoding it.
+- **Unsubscribe tokens:** made of URL-safe characters (`A–Z a–z 0–9 - _`) and `:`. Use the token exactly as it appears after `#token=` in the email link, as one path segment; percent-encoding it is also accepted. The fragment carries nothing else. The public POST needs no CSRF token and accepts a JSON, form or empty body. A trip returns `RATE_LIMIT_EXCEEDED` (429) with `Retry-After`.
 - **IDs:** UUID strings.
 - **Times:** ISO 8601 UTC. No BS calendar fields (this is a staff operational log).
 - **List/search/filter/order params:** the delivery log takes `status`, `category`, `template`, `recipient` (case-insensitive substring of the address), `date_from`/`date_to` (`YYYY-MM-DD`, inclusive, Nepal-time days on `created_at`) and `fiscal_year` (`2082/83` form). Ordering is fixed: newest first.
@@ -71,7 +76,43 @@
 **DeliveryAttempt** — `{ attempt_number, outcome:[enum], detail, created_at }`
 - Oldest first. One per try; append-only.
 
+**Announcement** — `{ id, subject, intro, products:[ProductCard], status:[enum], audience_size, queued_count, pending_count, sent_count, failed_count, cancelled_count, created_by_username?, created_at, completed_at?, cancelled_at? }`
+- `products` is a list of the inventory module's public **ProductCard** shape — `{ id, name, slug, brand_name, category_slug, short_description, is_featured, price?, compare_at_price?, availability, primary_image?:{ url, alt_text } }` — snapshotted when the announcement was created (a later price change or archive does not alter the email).
+- `audience_size` is how many customers qualified at creation (0 is accepted: the announcement completes on the worker's next cycle with no email). `queued_count` is how many emails the worker has created so far; the other four count those emails by delivery status now (`pending` = queued or sending) and add up to `queued_count`. An email stopped because its customer unsubscribed mid-send, or by a cancel, counts as `cancelled`.
+- `completed_at` is when every recipient had an email created, not when they were delivered; delivery continues after it (watch `pending_count`).
+- `created_by_username` is null only if the announcing account was removed.
+- Each announcement email appears in the delivery log with `category` `marketing`, `template_key` `announcement`, `entity_type` `announcement` and `entity_id` = the announcement id (filter the log by `?template=announcement`).
+- `intro` is plain text; it is shown escaped, never as markup.
+
+**UnsubscribeResult** — `{ list: "newsletter" }`
+- The same body for every valid link, whatever state the account is in — GET and POST alike — so the page cannot, and does not need to, say "you were already unsubscribed".
+
 ### Worked examples
+
+`GET /api/v1/notifications/admin/announcements/<id>/` → 200, **Announcement** (as `data`) mid-send:
+
+```json
+{
+  "id": "7c1e2d3f-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+  "subject": "New laptops this week",
+  "intro": "Two new gaming laptops just arrived.",
+  "products": [
+    { "id": "3f8e2a10-6c1d-4b7a-9e52-8d4f0a1b2c3d", "name": "Zephyrus G14", "slug": "zephyrus-g14", "brand_name": "ASUS", "category_slug": "laptops", "short_description": "14-inch, RTX 4060", "is_featured": true, "price": "250000.00", "compare_at_price": null, "availability": "in_stock", "primary_image": { "url": "/api/v1/inventory/images/a1b2c3d4-e5f6-4a70-8b1c-2d3e4f5a6b7c/file/", "alt_text": "Zephyrus G14 front" } }
+  ],
+  "status": "sending",
+  "audience_size": 412,
+  "queued_count": 200,
+  "pending_count": 150,
+  "sent_count": 48,
+  "failed_count": 1,
+  "cancelled_count": 1,
+  "created_by_username": "demo.manager",
+  "created_at": "2026-09-26T10:00:00Z",
+  "completed_at": null,
+  "cancelled_at": null
+}
+```
+
 
 `GET /api/v1/notifications/admin/emails/<id>/` → 200, **EmailDetail** (as `data`) for a message that failed once, then went out:
 
@@ -106,6 +147,7 @@
 - `EmailRow.status: queued | sending | sent | failed | cancelled`
 - `EmailDetail.account_type: staff | customer` (or empty)
 - `DeliveryAttempt.outcome: sent | retry | failed | skipped`
+- `Announcement.status: queued | sending | completed | cancelled` — `queued` until the worker's first cycle, `sending` while the audience is being turned into emails (200 per cycle), `completed` once every recipient has an email (delivery continues; watch the counts), `cancelled` when staff stopped it
 
 Status meanings: `queued` — waiting for the worker (or for its next retry time); `sending` — claimed by the worker now; `sent` — the relay accepted it (not proof of inbox delivery); `failed` — the relay refused it permanently, or six tries failed, or a security send failed once; `cancelled` — not sent on purpose (expired, recipient cap reached, account changed or deleted).
 
@@ -115,6 +157,8 @@ Status meanings: `queued` — waiting for the worker (or for its next retry time
 - A retry needs a row in `failed` status that is not `security`
 - The test email needs a superadmin account with a verified email address `(authenticate module)`
 - Actual sending needs the operator to run the worker and configure SMTP (outside the API)
+- An announcement needs 1–12 **published** products `(inventory module)`; it reaches customers who verified their email and opted in to the newsletter `(customers module)`
+- An unsubscribe link comes only from an announcement email
 
 **Start here:** `POST /api/v1/notifications/admin/test-email/` as the superadmin, then read the new row in `GET /api/v1/notifications/admin/emails/`.
 
@@ -149,7 +193,7 @@ Status meanings: `queued` — waiting for the worker (or for its next retry time
 **Notes:**
 - Security messages (verification, reset, login codes) cannot be retried: tell the person to request a new one.
 **Errors:**
-- `NOTIFICATIONS_EMAIL_NOT_RETRYABLE` (409) — not `failed`, or a security message.
+- `NOTIFICATIONS_EMAIL_NOT_RETRYABLE` (409) — not `failed`, a security message, or an announcement email whose customer has since unsubscribed (or is no longer eligible) or whose announcement was cancelled.
 - `NOT_FOUND` (404) — unknown id.
 
 ### Send a test email — `/api/v1/notifications/admin/test-email/`
@@ -167,6 +211,53 @@ Status meanings: `queued` — waiting for the worker (or for its next retry time
 - `NOTIFICATIONS_RECIPIENT_MISSING` (400) — the superadmin account has no verified email address.
 - `PERMISSION_DENIED` (403) — an admin, not a superadmin.
 
+### Announcements — `/api/v1/notifications/admin/announcements/`
+
+**Use it when:** the admin "Announce" action on selected products, and the announcements list with progress. The list has no filters; it is newest first.
+**Methods:**
+- `GET /api/v1/notifications/admin/announcements/` — newest first, paginated, with counts (permission: `notifications.announcement.list`, risk: low)
+- `POST /api/v1/notifications/admin/announcements/` — announce products (permission: `notifications.announcement.create`, risk: high)
+- `GET /api/v1/notifications/admin/announcements/<id>/` — one, with progress (permission: `notifications.announcement.read`, risk: low)
+**Send (create/update):**
+- create: `product_ids` (1–12 product UUIDs, required; repeats are ignored); `subject` (optional string, ≤ 120 — line breaks and repeated spaces become single spaces; blank becomes "New at <store name>"; `null` is a `VALIDATION_ERROR`); `intro` (optional plain text, ≤ 1000, line breaks kept)
+**Returns:** paginated list[Announcement] | Announcement (201 on create).
+**Requires state:** an administrator token; every product published `(inventory module)`.
+**Side effects:** create records the announcement and one central audit event `(audit module)`; within seconds the worker turns the audience into marketing emails, 200 recipients per cycle, and sends them. Each email lists the products (linked to the storefront's `/products/<slug>`, with the primary image), carries the store's footer, an unsubscribe link to the storefront's `/unsubscribe#token=…` page, and one-click `List-Unsubscribe` headers.
+**Notes:**
+- Announcing is never automatic on publish; each announcement is a deliberate staff action. Nothing limits how often staff announce: agree a cadence.
+- Poll the detail for progress: `status`, then the counts.
+**Errors:**
+- `NOTIFICATIONS_ANNOUNCEMENT_PRODUCTS_INVALID` (400) — a product is unknown or not published; `details.product_ids` is the list of those product UUIDs (strings).
+- `VALIDATION_ERROR` (400) — no products, more than 12, a bad UUID, or an over-long subject or intro.
+- `NOT_FOUND` (404) — unknown id (detail).
+
+### Cancel an announcement — `/api/v1/notifications/admin/announcements/<id>/cancel/`
+
+**Use it when:** "Stop sending" on an announcement still in progress.
+**Methods:**
+- `POST /api/v1/notifications/admin/announcements/<id>/cancel/` (permission: `notifications.announcement.cancel`, risk: medium)
+**Send (create/update):** none.
+**Returns:** Announcement with `status: "cancelled"`.
+**Requires state:** an administrator token; the announcement is `queued` or `sending`, or `completed` with at least one email still waiting (`pending_count` > 0).
+**Side effects:** no further recipients are added; its emails still waiting are cancelled (those already sent or being sent are not recalled); one central audit event `(audit module)`.
+**Errors:**
+- `NOTIFICATIONS_ANNOUNCEMENT_NOT_CANCELLABLE` (409) — already cancelled, or completed with no email left waiting (sent and failed emails are both finished).
+- `NOT_FOUND` (404) — unknown id.
+
+### Unsubscribe — `/api/v1/notifications/unsubscribe/<token>/` — **PUBLIC**
+
+**Use it when:** the storefront's `/unsubscribe` page (reads the token from its URL fragment, shows a confirm button that POSTs), and mail providers' built-in "Unsubscribe" button, which POSTs to this URL directly (RFC 8058).
+**Methods:**
+- `GET /api/v1/notifications/unsubscribe/<token>/` — check the link and describe it; changes nothing (permission: `notifications.newsletter.unsubscribe_read`, risk: low)
+- `POST /api/v1/notifications/unsubscribe/<token>/` — unsubscribe (permission: `notifications.newsletter.unsubscribe`, risk: medium)
+**Send (create/update):** none needed. A JSON body, an empty body, or the one-click form body `List-Unsubscribe=One-Click` are all accepted.
+**Returns:** UnsubscribeResult (200) with a confirmation `message`.
+**Requires state:** a token from an announcement email. It does not expire and keeps working after the server's signing key is rotated.
+**Side effects:** POST turns `newsletter_opt_in` off for that customer, records it in their consent history (with the IP, the consent wording version, and that it came from the link) `(customers module)`, and cancels any announcement email still queued for them. Order and account emails are unaffected. Nothing happens, with the same 200 answer, if the customer already unsubscribed or deleted the account. GET never changes anything, so link scanners cannot unsubscribe anyone.
+**Errors:**
+- `NOTIFICATIONS_UNSUBSCRIBE_INVALID` (400) — the token was not issued by this server (damaged or forged).
+- `RATE_LIMIT_EXCEEDED` (429) — 30/minute per IP.
+
 ## 8. Flows
 
 **Prove the mail configuration (superadmin)**
@@ -183,11 +274,26 @@ Status meanings: `queued` — waiting for the worker (or for its next retry time
 3. If `failed` and not `security`: `POST /api/v1/notifications/admin/emails/<id>/retry/` → EmailDetail `queued`.
    - Failure `NOTIFICATIONS_EMAIL_NOT_RETRYABLE` → for security mail, have the person request a new link or code; otherwise the row is not failed.
 
+**Announce new products (admin)**
+1. Pick published products in the product list → `POST /api/v1/notifications/admin/announcements/` `{ product_ids, subject?, intro? }` → 201 Announcement with `audience_size` (show "will reach N subscribers").
+   - Failure `NOTIFICATIONS_ANNOUNCEMENT_PRODUCTS_INVALID` → deselect `details.product_ids` (not published).
+2. Poll `GET /api/v1/notifications/admin/announcements/<id>/` → `status` moves `queued` → `sending` → `completed`; then watch `sent_count`/`failed_count`.
+3. To stop: `POST /api/v1/notifications/admin/announcements/<id>/cancel/`.
+   - Failure `NOTIFICATIONS_ANNOUNCEMENT_NOT_CANCELLABLE` → it already went out.
+
+**Unsubscribe (customer)**
+1. The email's link opens `/unsubscribe#token=<t>`; the page reads and clears the fragment and calls `GET /api/v1/notifications/unsubscribe/<t>/` to check it.
+   - Failure `NOTIFICATIONS_UNSUBSCRIBE_INVALID` → "this link is broken; you can change newsletter settings in your account".
+2. The confirm button → `POST /api/v1/notifications/unsubscribe/<t>/` → "you will no longer receive product announcements".
+
 ## 9. Gaps
 
 - **Bounces are not tracked.** `sent` means the relay accepted the message; a later bounce or spam-folder placement is invisible here.
 - **No body preview.** Staff cannot see what a message said. This is deliberate for security mail and a simplicity choice for the rest.
 - **Retry resends stored content.** A message rendered before a template fix is resent as it was.
 - **No per-recipient suppression list.** Addresses that hard-bounce are not suppressed automatically.
-- **Staff vs. Admin is not distinguishable.** Any `is_staff` account reads the whole log, including customer addresses. Resolves when views enforce permission keys.
-- **Announcements and unsubscribe are not built yet.** The `marketing` category exists; the announcement and one-click unsubscribe endpoints ship in a later phase (ROADMAP.md §17).
+- **Every administrator reads the whole log**, including customer addresses, and can announce. The gate is `is_staff` (superadmin and admin alike); finer roles arrive only with per-key permission enforcement.
+- **The storefront and API origins in the emails are deployment configuration.** Links open `<storefront origin>/unsubscribe#token=…` and `<storefront origin>/products/<slug>`; `List-Unsubscribe` holds `<API origin>/api/v1/notifications/unsubscribe/<token>/`. There is no `mailto:` unsubscribe.
+- **No announcement scheduling, segments or preview.** An announcement goes to every subscriber as soon as it is created; there is no test send to staff, no audience filter, and no send-later.
+- **No per-announcement frequency cap.** Nothing stops staff announcing daily.
+- **Unsubscribe covers the newsletter only.** There is no separate `marketing_opt_in` channel yet; no email uses that consent.

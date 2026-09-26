@@ -306,6 +306,9 @@ REST_FRAMEWORK = {
         "customer_token_confirm": "20/minute",
         "customer_code": "20/minute",
         "customer_email_resend": "5/hour",
+        # One-click unsubscribe (notifications, public): mail providers and the
+        # storefront landing page, per IP.
+        "notifications_unsubscribe": "30/minute",
         # orders app: checkout consumes stock, so it gets its own per-customer
         # ceiling rather than falling back to the global user 1000/hour.
         "orders_checkout": "20/minute",
@@ -382,6 +385,10 @@ EMAIL_REPLY_TO = config("EMAIL_REPLY_TO", default="")
 # Links in emails are built only from these, never from the request's Host.
 STOREFRONT_BASE_URL = config("STOREFRONT_BASE_URL", default="http://localhost:3000").rstrip("/")
 ADMIN_PORTAL_BASE_URL = config("ADMIN_PORTAL_BASE_URL", default="http://localhost:3001").rstrip("/")
+# This API's own public origin. Marketing mail carries a one-click unsubscribe
+# URL (RFC 8058) that mail providers POST to directly, so it must point here,
+# not at a frontend; product images in announcements are served from it too.
+PUBLIC_API_BASE_URL = config("PUBLIC_API_BASE_URL", default="http://localhost:8000").rstrip("/")
 # Worker-wide ceiling, sized for a typical relay's rate limit.
 EMAIL_SEND_RATE_PER_MINUTE = config("EMAIL_SEND_RATE_PER_MINUTE", default=60, cast=int)
 

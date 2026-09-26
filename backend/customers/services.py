@@ -502,6 +502,9 @@ def update_profile(*, customer: Customer, ip_address: str | None = None, **data:
             event_type=ActivityEventType.CONSENT_CHANGED,
             metadata={**consent_changes, **_consent_provenance(ip_address)},
         )
+    if "newsletter_opt_in" in consent_changes and not customer.newsletter_opt_in:
+        # Opting out stops announcement mail already queued, not only future ones.
+        mail.cancel_queued_for_account(account_type=_ACCOUNT_TYPE, account_id=str(customer.id), category="marketing")
     return customer
 
 
@@ -1088,6 +1091,32 @@ def confirm_password_reset(*, raw_token: str, new_password: str) -> Customer:
 
 
 # --- the "always ask for a code" setting --------------------------------------
+
+
+def unsubscribe_newsletter(*, customer_id: Any, ip_address: str | None = None) -> bool:
+    """Turn the newsletter off from a one-click unsubscribe link; True when it changed.
+
+    Records the change like any consent change (IP, wording version, and that it
+    came from the link), and cancels any announcement mail still queued for the
+    customer. Unknown or deleted customers change nothing.
+    """
+    with transaction.atomic():
+        customer = Customer.objects.select_for_update().filter(pk=customer_id, deleted_at__isnull=True).first()
+        if customer is None or not customer.newsletter_opt_in:
+            return False
+        customer.newsletter_opt_in = False
+        customer.save(update_fields=["newsletter_opt_in", "updated_at"])
+        log_activity(
+            customer=customer,
+            event_type=ActivityEventType.CONSENT_CHANGED,
+            metadata={
+                "newsletter_opt_in": {"from": True, "to": False},
+                "via": "unsubscribe_link",
+                **_consent_provenance(ip_address),
+            },
+        )
+        mail.cancel_queued_for_account(account_type=_ACCOUNT_TYPE, account_id=str(customer.id), category="marketing")
+    return True
 
 
 def request_otp_setting(*, customer: Customer, enabled: bool) -> EmailChallenge | None:

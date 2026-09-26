@@ -14,6 +14,7 @@ DEBUG = True
 # The test runner swaps every MAILERS entry for the locmem backend (mail.outbox).
 STOREFRONT_BASE_URL = "https://shop.example.test"
 ADMIN_PORTAL_BASE_URL = "https://admin.example.test"
+PUBLIC_API_BASE_URL = "https://api.example.test"
 
 # Uploaded files never touch the repository working tree during a test run.
 # Individual upload tests still wrap themselves in override_settings with their
@@ -52,5 +53,6 @@ REST_FRAMEWORK = {
         "customer_token_confirm": None,
         "customer_code": None,
         "customer_email_resend": None,
+        "notifications_unsubscribe": None,
     },
 }

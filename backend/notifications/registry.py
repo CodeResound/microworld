@@ -26,14 +26,18 @@ def _entry(
     risk_level: str,
     requires: str | None = None,
     requires_superadmin: bool = False,
+    model_key: str = "outbound_email",
+    model_display_name: str = "Outbound Email",
+    category: dict[str, str] | None = None,
+    reason: str = _REASON,
 ) -> dict[str, Any]:
     entry: dict[str, Any] = {
         "app_key": "notifications",
         "app_display_name": "Notifications",
-        "model_key": "outbound_email",
-        "model_display_name": "Outbound Email",
+        "model_key": model_key,
+        "model_display_name": model_display_name,
         "endpoint_key": endpoint_key,
-        "permission_key": f"notifications.outbound_email.{action}",
+        "permission_key": f"notifications.{model_key}.{action}",
         "operation_type": operation_type,
         "display_name": display_name,
         "description": description,
@@ -45,8 +49,8 @@ def _entry(
         "is_internal": False,
         "requires_superadmin": requires_superadmin,
         "change_summary": f"Initial registration of {display_name.lower()}.",
-        "change_reason": _REASON,
-        **_CATEGORY,
+        "change_reason": reason,
+        **(category or _CATEGORY),
     }
     if requires:
         entry["dependencies"] = [
@@ -112,5 +116,105 @@ POLICY_ENDPOINTS: list[dict[str, Any]] = [
         risk_level="medium",
         requires="notifications.outbound_email.list",
         requires_superadmin=True,
+    ),
+]
+
+
+# --- Product announcements and one-click unsubscribe (ROADMAP.md §17, Phase 5) ---
+_P5_REASON = (
+    "Email and recovery track Phase 5 (ROADMAP.md §17; concepts/notifications.txt, decided 2026-09-26): "
+    "staff-triggered announcements of published products to verified, newsletter-opted-in customers, "
+    "with RFC 8058 one-click unsubscribe. New endpoints; no prior consumers."
+)
+_MARKETING = {"category_key": "marketing_email", "category_display_name": "Marketing Email"}
+_ANNOUNCEMENT = {
+    "model_key": "announcement",
+    "model_display_name": "Announcement",
+    "category": _MARKETING,
+    "reason": _P5_REASON,
+}
+_NEWSLETTER = {
+    "model_key": "newsletter",
+    "model_display_name": "Newsletter Subscription",
+    "category": _MARKETING,
+    "reason": _P5_REASON,
+}
+
+POLICY_ENDPOINTS += [
+    _entry(
+        endpoint_key="announcement-list",
+        action="list",
+        operation_type="list",
+        display_name="Announcements",
+        description="Product announcements, newest first, with delivery counts.",
+        http_method="GET",
+        route_pattern="/api/v1/notifications/admin/announcements/",
+        view="AnnouncementListCreateView",
+        risk_level="low",
+        **_ANNOUNCEMENT,
+    ),
+    _entry(
+        endpoint_key="announcement-create",
+        action="create",
+        operation_type="create",
+        display_name="Announce Products",
+        description="Email 1–12 published products to every verified, newsletter-opted-in customer.",
+        http_method="POST",
+        route_pattern="/api/v1/notifications/admin/announcements/",
+        view="AnnouncementListCreateView",
+        risk_level="high",
+        requires="notifications.announcement.list",
+        **_ANNOUNCEMENT,
+    ),
+    _entry(
+        endpoint_key="announcement-read",
+        action="read",
+        operation_type="read",
+        display_name="Announcement",
+        description="One announcement: its products, status and delivery progress.",
+        http_method="GET",
+        route_pattern="/api/v1/notifications/admin/announcements/<pk>/",
+        view="AnnouncementDetailView",
+        risk_level="low",
+        requires="notifications.announcement.list",
+        **_ANNOUNCEMENT,
+    ),
+    _entry(
+        endpoint_key="announcement-cancel",
+        action="cancel",
+        operation_type="custom",
+        display_name="Cancel Announcement",
+        description="Stop an announcement: no further recipients, and its unsent emails are cancelled.",
+        http_method="POST",
+        route_pattern="/api/v1/notifications/admin/announcements/<pk>/cancel/",
+        view="AnnouncementCancelView",
+        risk_level="medium",
+        requires="notifications.announcement.read",
+        **_ANNOUNCEMENT,
+    ),
+    _entry(
+        endpoint_key="unsubscribe-read",
+        action="unsubscribe_read",
+        operation_type="read",
+        display_name="Unsubscribe Link (describe)",
+        description="PUBLIC. Checks an unsubscribe link and describes it; changes nothing.",
+        http_method="GET",
+        route_pattern="/api/v1/notifications/unsubscribe/<token>/",
+        view="UnsubscribeView",
+        risk_level="low",
+        **_NEWSLETTER,
+    ),
+    _entry(
+        endpoint_key="unsubscribe",
+        action="unsubscribe",
+        operation_type="custom",
+        display_name="Unsubscribe (one-click)",
+        description="PUBLIC. Turns the newsletter off for the customer a signed link names (RFC 8058).",
+        http_method="POST",
+        route_pattern="/api/v1/notifications/unsubscribe/<token>/",
+        view="UnsubscribeView",
+        risk_level="medium",
+        requires="notifications.newsletter.unsubscribe_read",
+        **_NEWSLETTER,
     ),
 ]

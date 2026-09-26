@@ -1,13 +1,13 @@
 # API Documentation — Notifications
 
 **Owner app:** `notifications`
-**Version:** 1.1.0
+**Version:** 1.2.0
 **Status:** Active
 **Created:** 2026-09-26
 **Base prefix:** `/api/v1/notifications/`
-**Auth:** Bearer staff access token AND `is_staff` on every endpoint (interim access pattern, `CLAUDE.md` §9.3). The test email additionally requires the superadmin tier (`core.permissions.require_superadmin`).
-**Throttle:** project default (`UserRateThrottle` 1000/hour). No endpoint here is public.
-**Access level:** Staff only; `admin/test-email/` superadmin only.
+**Auth:** Bearer staff access token AND `is_staff` on every `admin/…` endpoint (interim access pattern, `CLAUDE.md` §9.3). The test email additionally requires the superadmin tier (`core.permissions.require_superadmin`). `unsubscribe/<token>/` is **public** (documented per §9.1): the signed token is the credential.
+**Throttle:** project default (`UserRateThrottle` 1000/hour) on `admin/…`; `unsubscribe/<token>/` uses the scoped `notifications_unsubscribe` throttle, 30/minute per IP (it replaces the anonymous default).
+**Access level:** Staff (`admin/…`); superadmin (`admin/test-email/`); public (`unsubscribe/<token>/`).
 
 ---
 
@@ -15,6 +15,7 @@
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
+| 1.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | §3 announcements and §4 one-click unsubscribe (ROADMAP.md §17 Phase 5); marketing mail carries `List-Unsubscribe` + `List-Unsubscribe-Post`; migration `0002_announcements` |
 | 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | §2.2: the test email needs a verified address (staff email verification shipped, ROADMAP.md §17 Phase 2) |
 | 1.0.0 | 2026-09-26 | AI (Claude Opus 5.5) | Initial API: the delivery log (list, detail), retry of a failed message, and the superadmin test email (ROADMAP.md §17, Phase 1) |
 
@@ -80,7 +81,7 @@ The delivery-log list is paginated with the standard `meta` (`count`, `page`, `p
 **Error codes:**
 - `NOTIFICATIONS_EMAIL_NOT_RETRYABLE` (409) — the message is not `failed`, or it is a security message
 - `NOT_FOUND` (404); auth codes
-**Business rules:** the row is locked (`select_for_update`), reset to `queued` with `next_attempt_at = now`, and an audit event `email_retried` is written. Security mail is never resent, because its secret would be stale: the person asks again and gets a fresh one. The stored rendering is resent unchanged — a retry does not re-render from current templates.
+**Business rules:** the row is locked (`select_for_update`), reset to `queued` with `next_attempt_at = now`, and an audit event `email_retried` is written. A marketing (announcement) email is refused unless its announcement is not cancelled and `customers.selectors.is_newsletter_recipient` still holds — consent is checked again. Security mail is never resent, because its secret would be stale: the person asks again and gets a fresh one. The stored rendering is resent unchanged — a retry does not re-render from current templates.
 
 ### 2.2 Test email — `POST /api/v1/notifications/admin/test-email/`
 
@@ -95,9 +96,49 @@ The delivery-log list is paginated with the standard `meta` (`count`, `page`, `p
 
 ---
 
+## 3. Announcements
+
+### 3.1 List / create — `GET|POST /api/v1/notifications/admin/announcements/`
+
+**Policy key(s):** `notifications.announcement.list` (low), `notifications.announcement.create` (high)
+**Access:** staff. List is paginated, newest first.
+**Request (create):** `{ "product_ids": ["<uuid>", …], "subject": "New laptops", "intro": "…" }` — `product_ids` 1–12 required; `subject` ≤ 120 and `intro` ≤ 1000 optional (Unicode-normalized; the subject is collapsed to one line; blank subject → `New at <store name>`).
+**Response:** 201 / list of `{ id, subject, intro, products, status, audience_size, queued_count, pending_count, sent_count, failed_count, cancelled_count, created_by_username, created_at, completed_at, cancelled_at }`.
+**Error codes:** `NOTIFICATIONS_ANNOUNCEMENT_PRODUCTS_INVALID` (400, `details.product_ids` = the unknown or unpublished ids); `VALIDATION_ERROR` (400); auth codes.
+**Business rules:** `services.create_announcement` checks every product with `inventory.selectors.get_published_products_by_ids` and snapshots them through `inventory.serializers.ProductCardSerializer` into `Announcement.products`; `audience_size` = `customers.selectors.count_newsletter_recipients()` now (active, not deleted, verified, opted in). Writes an `announcement_created` audit event. Nothing is sent in the request.
+**Query access pattern:** `selectors.list_announcements` (one query with `created_by`), then `attach_delivery_counts` on the page — one `GROUP BY (entity_id, status)` over the outbox rows whose `entity_type` is `announcement`.
+
+### 3.2 Detail — `GET /api/v1/notifications/admin/announcements/<id>/`
+
+**Policy key(s):** `notifications.announcement.read` (low). **Response:** as §3.1. **Error codes:** `NOT_FOUND` (404).
+
+### 3.3 Cancel — `POST /api/v1/notifications/admin/announcements/<id>/cancel/`
+
+**Policy key(s):** `notifications.announcement.cancel` (medium).
+**Response:** the announcement with `status: "cancelled"`.
+**Error codes:** `NOTIFICATIONS_ANNOUNCEMENT_NOT_CANCELLABLE` (409 — already cancelled, or completed with no queued email left); `NOT_FOUND` (404).
+**Business rules:** under a row lock: status `cancelled`, `cancelled_at`, and every `queued` outbox row of the announcement set `cancelled` (rows already `sending` finish). The worker's fan-out skips cancelled announcements. Audit event `announcement_cancelled`.
+
+**Fan-out (worker):** `services.expand_announcements` runs each worker cycle before claiming mail. For each `queued`/`sending` announcement (row-locked, `skip_locked`), it reads the next 200 recipients after `cursor` (`customers.selectors.get_newsletter_recipients`, primary-key order) and queues one marketing email each (`template_key` `announcement`, idempotency `announce:<announcement id>:<customer id>`, `entity_type` `announcement`, `account_type` `customer`), storing the one-click URL in the row's `context.list_unsubscribe`. Fewer than 200 → `completed`. The cursor and idempotency keys make a crashed or repeated cycle harmless.
+
+## 4. Unsubscribe (public)
+
+### 4.1 Describe / unsubscribe — `GET|POST /api/v1/notifications/unsubscribe/<token>/`
+
+**Policy key(s):** `notifications.newsletter.unsubscribe_read` (GET, low), `notifications.newsletter.unsubscribe` (POST, medium)
+**Access:** public; throttle `notifications_unsubscribe` 30/minute/IP. Parsers accept JSON, form (the RFC 8058 body `List-Unsubscribe=One-Click`) and multipart; the body is ignored.
+**Response:** 200 `{ "list": "newsletter" }` with a message; GET changes nothing.
+**Error codes:** `NOTIFICATIONS_UNSUBSCRIBE_INVALID` (400 — `signing.BadSignature`); `RATE_LIMIT_EXCEEDED` (429).
+**Business rules:** the token is `django.core.signing.dumps({"c": <customer id>}, salt=UNSUBSCRIBE_SALT)` — no expiry; verified against `SECRET_KEY` and `SECRET_KEY_FALLBACKS`. POST calls `customers.services.unsubscribe_newsletter`, which (under a row lock) turns `newsletter_opt_in` off, logs `consent_changed` with `via: "unsubscribe_link"`, the IP and the wording version, and cancels the customer's queued marketing mail. Unknown, deleted or already-unsubscribed customers get the same 200.
+
+**Marketing headers:** `_headers` adds `List-Unsubscribe: <PUBLIC_API_BASE_URL/api/v1/notifications/unsubscribe/<token>/>` and `List-Unsubscribe-Post: List-Unsubscribe=One-Click` to every marketing message, and no `Auto-Submitted`. The body links the storefront page `STOREFRONT_BASE_URL/unsubscribe#token=<token>` instead.
+
 ## Error code reference
 
 | Code | HTTP | Where |
 |------|------|-------|
 | `NOTIFICATIONS_EMAIL_NOT_RETRYABLE` | 409 | §2.1 |
 | `NOTIFICATIONS_RECIPIENT_MISSING` | 400 | §2.2 |
+| `NOTIFICATIONS_ANNOUNCEMENT_PRODUCTS_INVALID` | 400 | §3.1 |
+| `NOTIFICATIONS_ANNOUNCEMENT_NOT_CANCELLABLE` | 409 | §3.3 |
+| `NOTIFICATIONS_UNSUBSCRIBE_INVALID` | 400 | §4.1 |

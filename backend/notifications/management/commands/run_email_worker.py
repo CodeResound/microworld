@@ -7,8 +7,9 @@ backoff. Several copies may run at once: rows are claimed with SKIP LOCKED.
 
 Background-task spec (§15):
 - Name: run_email_worker (a management command, not a queue consumer library).
-- Input: OutboundEmail rows with status=queued and next_attempt_at due, plus
-  pending RecoveryRequest rows.
+- Input: OutboundEmail rows with status=queued and next_attempt_at due, pending
+  RecoveryRequest rows, and live announcements (one recipient chunk each per
+  cycle, turned into marketing outbox rows).
 - Output / side effects: an SMTP send, one DeliveryAttempt per try, the status
   moving to sent / failed / cancelled or back to queued with a later
   next_attempt_at.
@@ -60,6 +61,7 @@ class Command(BaseCommand):
                 close_old_connections()
             try:
                 services.resolve_recovery_requests()
+                services.expand_announcements()
                 services.requeue_stuck()
                 now = time.monotonic()
                 sent_times = [t for t in sent_times if now - t < 60]

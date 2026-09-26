@@ -2,7 +2,7 @@
 
 from django.contrib import admin
 
-from notifications.models import DeliveryAttempt, OutboundEmail, RecoveryRequest
+from notifications.models import Announcement, DeliveryAttempt, OutboundEmail, RecoveryRequest
 
 
 class DeliveryAttemptInline(admin.TabularInline):
@@ -35,6 +35,18 @@ class RecoveryRequestAdmin(admin.ModelAdmin):
     # The plain identifier is never shown; only its keyed hash.
     exclude = ("identifier",)
     readonly_fields = ["kind", "identifier_hmac", "ip_address", "status", "resolved_at", "created_at"]
+
+    def has_add_permission(self, request) -> bool:
+        return False
+
+
+@admin.register(Announcement)
+class AnnouncementAdmin(admin.ModelAdmin):
+    """Read-only; announcements are created and cancelled through the API (audited)."""
+
+    list_display = ("subject", "status", "audience_size", "queued_count", "created_by", "created_at")
+    list_filter = ("status",)
+    readonly_fields = [field.name for field in Announcement._meta.fields]
 
     def has_add_permission(self, request) -> bool:
         return False

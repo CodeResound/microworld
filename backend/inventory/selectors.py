@@ -303,6 +303,14 @@ def list_products_public(
     return queryset.order_by(order_map.get(ordering, "-published_at"), "-created_at")
 
 
+def get_published_products_by_ids(product_ids: list[Any]) -> list[Product]:
+    """The published products among ``product_ids``, card-ready (the public base's
+    prefetches), in the order given. Unknown or unpublished ids are left out; the
+    caller compares lengths to tell. Used by the notifications announcement."""
+    found = {str(product.pk): product for product in _public_product_base().filter(pk__in=product_ids)}
+    return [found[str(pk)] for pk in product_ids if str(pk) in found]
+
+
 def get_published_product_by_slug(slug: str) -> Product | None:
     """Product detail: everything the page needs in one prefetched read."""
     return (

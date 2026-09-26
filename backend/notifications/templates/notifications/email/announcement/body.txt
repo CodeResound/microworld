@@ -1,0 +1,6 @@
+{% extends "notifications/email/layout.txt" %}{% block content %}{% if intro %}{{ intro }}
+
+{% endif %}{% for product in products %}- {{ product.name }}{% if product.brand %} ({{ product.brand }}){% endif %}{% if product.price %} — Rs. {{ product.price }}{% endif %}
+  {{ product.url }}
+{% endfor %}{% endblock %}{% block footer %}You receive this because you subscribed to {{ store_name }} product news.
+Unsubscribe: {{ unsubscribe_url }}{% endblock %}

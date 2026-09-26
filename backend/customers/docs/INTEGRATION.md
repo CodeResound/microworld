@@ -1,7 +1,7 @@
 # Integration — Customers
 
 **Owner app:** `customers`
-**Version:** 2.0.0
+**Version:** 2.1.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -15,6 +15,7 @@
 | 1.0.1 | 2026-08-18 | AI (Claude Fable 5) | §19.5 consumer-review fixes: session lifetimes and the 5-device ceiling stated; lockout semantics (per-account, no `Retry-After`) stated; password validator set listed; `meta.rating.count` declared authoritative for the aggregate; refresh single-flight guidance; three residuals added to §9 |
 | 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | Moderation queue: `?customer=` and `?status=all`; ReviewModeration gains `edited_at` (admin-portal requests 4.7, 4.9). Additive |
 | 2.0.0 | 2026-09-26 | AI (Claude Opus 5.5) | **Contract changes** (ROADMAP.md §17 Phase 3): `register` always answers 202 with empty `data` (was 201 Profile / 400 `CUSTOMERS_EMAIL_TAKEN`); `login` from an untrusted device answers 401 `CUSTOMERS_OTP_REQUIRED` and is finished by the new `login/verify/`; staging/production carry the refresh token and the trusted-device secret in cookies, not the body; `refresh`/`logout` check `Origin` there. New: email verification, password reset, email change with "this wasn't me", trusted devices, the always-ask setting, account deletion, the staff wishlist read. Profile gains `email_verified`, `pending_email`, `always_require_otp`. 401s carry `error.details.reason` |
+| 2.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | Newsletter: opting out in the profile cancels queued announcement mail; §2 inbound note for the notifications announcement audience and one-click unsubscribe (ROADMAP.md §17 Phase 5). Additive |
 | 1.0.2 | 2026-09-26 | AI (Claude Opus 5.5) | §2 inbound note brought up to date: orders is live and also reads the store-wide `product_viewed` count for its trading report. No endpoint change |
 
 ---
@@ -36,7 +37,7 @@
 | `notifications` | service call | Every email this module causes — verification links, login and confirmation codes, reset links, the "this wasn't me" notice, security notices — is queued in the notifications outbox and sent by its worker; this module registers the renderers that create each link or code at send time | No email is ever sent: nobody can verify an address, finish a login from a new device, reset a password, change email or delete an account. Trusted-device logins and everything else keep working |
 | `audit` | service call | Staff actions — block, restore, review moderation — and a customer's own account deletion or email-change revert emit one central audit event through the audit module's `record_event` service | Those admin mutations fail (the emit is synchronous inside the write path); oversight actions lose their accountability trail |
 
-**Consumed by (inbound):** the `orders` module refuses checkout to a customer whose email is not verified, and registers a guard at start-up that names a customer's open orders so account deletion can be refused while they exist. It references `Customer` on orders (nullable only for a walk-in counter sale). It snapshots `Address` rows at placement, never holding live references, and logs `order_placed` activity events. Its trading report reads the store-wide `product_viewed` count through the customers selector `count_activity_events`. All of this is service-level coupling; no customers endpoint is involved.
+**Consumed by (inbound):** the `notifications` module reads the newsletter audience (active, not deleted, email verified, `newsletter_opt_in`) through customers selectors for product announcements, and its public one-click unsubscribe turns `newsletter_opt_in` off through the customers consent service (recorded as a `consent_changed` event with `via: "unsubscribe_link"`, cancelling queued announcement mail). The `orders` module refuses checkout to a customer whose email is not verified, and registers a guard at start-up that names a customer's open orders so account deletion can be refused while they exist. It references `Customer` on orders (nullable only for a walk-in counter sale). It snapshots `Address` rows at placement, never holding live references, and logs `order_placed` activity events. Its trading report reads the store-wide `product_viewed` count through the customers selector `count_activity_events`. All of this is service-level coupling; no customers endpoint is involved.
 
 ## 3. Conventions
 
@@ -309,7 +310,7 @@
 - update: any of `name`, `phone`, `gender`, `date_of_birth`, `newsletter_opt_in`, `marketing_opt_in`, `preferred_channel` — `email` is read-only
 **Returns:** Profile.
 **Requires state:** a valid customer access token.
-**Side effects:** any actual change to `newsletter_opt_in`, `marketing_opt_in`, or `preferred_channel` appends a `consent_changed` activity event capturing from/to values, the request IP and the consent wording version (the provable-opt-in trail). Other field edits log nothing.
+**Side effects:** any actual change to `newsletter_opt_in`, `marketing_opt_in`, or `preferred_channel` appends a `consent_changed` activity event capturing from/to values, the request IP and the consent wording version (the provable-opt-in trail). Turning `newsletter_opt_in` off also cancels any product-announcement email still queued for the customer `(notifications module)`. Other field edits log nothing.
 **Errors:** none beyond the global auth failures and `VALIDATION_ERROR` (400).
 
 ### Password change — `/api/v1/customers/me/password/`

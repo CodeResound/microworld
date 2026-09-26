@@ -73,6 +73,10 @@
       "display_name": "Email Delivery"
     },
     {
+      "category_key": "marketing_email",
+      "display_name": "Marketing Email"
+    },
+    {
       "category_key": "order_fulfilment",
       "display_name": "Order Fulfilment"
     },
@@ -101,7 +105,7 @@
       "display_name": "Public Storefront"
     }
   ],
-  "endpoint_count": 174,
+  "endpoint_count": 180,
   "endpoints": [
     {
       "permission_key": "audit.event.facets",
@@ -3329,6 +3333,140 @@
           "reason": "Meaningful only for a caller who can already use inventory.product.read."
         }
       ]
+    },
+    {
+      "permission_key": "notifications.announcement.cancel",
+      "app_key": "notifications",
+      "model_key": "announcement",
+      "endpoint_key": "announcement-cancel",
+      "display_name": "Cancel Announcement",
+      "description": "Stop an announcement: no further recipients, and its unsent emails are cancelled.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/notifications/admin/announcements/<pk>/cancel/",
+      "operation_type": "custom",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "marketing_email",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "notifications.announcement.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use notifications.announcement.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "notifications.announcement.create",
+      "app_key": "notifications",
+      "model_key": "announcement",
+      "endpoint_key": "announcement-create",
+      "display_name": "Announce Products",
+      "description": "Email 1–12 published products to every verified, newsletter-opted-in customer.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/notifications/admin/announcements/",
+      "operation_type": "create",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "marketing_email",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "notifications.announcement.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use notifications.announcement.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "notifications.announcement.list",
+      "app_key": "notifications",
+      "model_key": "announcement",
+      "endpoint_key": "announcement-list",
+      "display_name": "Announcements",
+      "description": "Product announcements, newest first, with delivery counts.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/notifications/admin/announcements/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "marketing_email",
+      "is_dependency_root": true,
+      "requires_superadmin": false,
+      "dependencies": []
+    },
+    {
+      "permission_key": "notifications.announcement.read",
+      "app_key": "notifications",
+      "model_key": "announcement",
+      "endpoint_key": "announcement-read",
+      "display_name": "Announcement",
+      "description": "One announcement: its products, status and delivery progress.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/notifications/admin/announcements/<pk>/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "marketing_email",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "notifications.announcement.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use notifications.announcement.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "notifications.newsletter.unsubscribe",
+      "app_key": "notifications",
+      "model_key": "newsletter",
+      "endpoint_key": "unsubscribe",
+      "display_name": "Unsubscribe (one-click)",
+      "description": "PUBLIC. Turns the newsletter off for the customer a signed link names (RFC 8058).",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/notifications/unsubscribe/<token>/",
+      "operation_type": "custom",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "marketing_email",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "notifications.newsletter.unsubscribe_read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use notifications.newsletter.unsubscribe_read."
+        }
+      ]
+    },
+    {
+      "permission_key": "notifications.newsletter.unsubscribe_read",
+      "app_key": "notifications",
+      "model_key": "newsletter",
+      "endpoint_key": "unsubscribe-read",
+      "display_name": "Unsubscribe Link (describe)",
+      "description": "PUBLIC. Checks an unsubscribe link and describes it; changes nothing.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/notifications/unsubscribe/<token>/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "marketing_email",
+      "is_dependency_root": true,
+      "requires_superadmin": false,
+      "dependencies": []
     },
     {
       "permission_key": "notifications.outbound_email.list",

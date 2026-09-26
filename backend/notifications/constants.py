@@ -42,11 +42,24 @@ class RecoveryStatus(models.TextChoices):
     RESOLVED = "resolved", "Resolved"
 
 
+class AnnouncementStatus(models.TextChoices):
+    # Created; the worker has not started fanning it out.
+    QUEUED = "queued", "Queued"
+    # Recipients are being turned into outbox rows, a chunk per worker cycle.
+    SENDING = "sending", "Sending"
+    # Every recipient has an outbox row (their delivery is tracked there).
+    COMPLETED = "completed", "Completed"
+    CANCELLED = "cancelled", "Cancelled"
+
+
 class ErrorCode:
     """`APP_RESOURCE_REASON` error codes for the notifications app (§7)."""
 
     EMAIL_NOT_RETRYABLE = "NOTIFICATIONS_EMAIL_NOT_RETRYABLE"
     RECIPIENT_MISSING = "NOTIFICATIONS_RECIPIENT_MISSING"
+    ANNOUNCEMENT_PRODUCTS_INVALID = "NOTIFICATIONS_ANNOUNCEMENT_PRODUCTS_INVALID"
+    ANNOUNCEMENT_NOT_CANCELLABLE = "NOTIFICATIONS_ANNOUNCEMENT_NOT_CANCELLABLE"
+    UNSUBSCRIBE_INVALID = "NOTIFICATIONS_UNSUBSCRIBE_INVALID"
 
 
 # Delay before each retry of a failed send. The sixth failure is final.
@@ -66,3 +79,14 @@ SECURITY_CAP_PER_HOUR = 5
 LOG_RETENTION_DAYS = 365
 # The prefix of an anonymized customer address; never mailed.
 DELETED_ADDRESS_SUFFIX = "@invalid"
+
+# Product announcements (ROADMAP.md §17, Phase 5).
+ANNOUNCEMENT_MAX_PRODUCTS = 12
+ANNOUNCEMENT_SUBJECT_MAX = 120
+ANNOUNCEMENT_INTRO_MAX = 1000
+# Recipients turned into outbox rows per announcement per worker cycle.
+ANNOUNCEMENT_CHUNK = 200
+ANNOUNCEMENT_TEMPLATE = "announcement"
+# Salt for the signed one-click unsubscribe token (django.core.signing).
+UNSUBSCRIBE_SALT = "notifications.unsubscribe.newsletter"
+THROTTLE_SCOPE_UNSUBSCRIBE = "notifications_unsubscribe"

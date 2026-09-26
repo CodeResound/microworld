@@ -200,6 +200,34 @@ def count_activity_events(*, event_type: str, date_from: date, date_to: date) ->
     return narrow_to_window(events, field="created_at", date_from=date_from, date_to=date_to).count()
 
 
+def _newsletter_audience() -> QuerySet[Customer]:
+    return Customer.objects.filter(
+        is_active=True, deleted_at__isnull=True, email_verified_at__isnull=False, newsletter_opt_in=True
+    )
+
+
+def count_newsletter_recipients() -> int:
+    """How many customers a product announcement would reach right now."""
+    return _newsletter_audience().count()
+
+
+def is_newsletter_recipient(customer_id: Any) -> bool:
+    """Whether this customer would receive an announcement right now."""
+    return _newsletter_audience().filter(pk=customer_id).exists()
+
+
+def get_newsletter_recipients(*, after_pk: Any = None, limit: int = 200) -> list[Customer]:
+    """The next page of announcement recipients, in primary-key order (a stable cursor).
+
+    Active, not deleted, email verified, and opted in to the newsletter — the
+    marketing audience (concepts/notifications.txt). Consumed by notifications.
+    """
+    queryset = _newsletter_audience()
+    if after_pk is not None:
+        queryset = queryset.filter(pk__gt=after_pk)
+    return list(queryset.order_by("pk")[:limit])
+
+
 def get_activity_for_customer(customer: Customer) -> QuerySet[ActivityEvent]:
     """Admin view of one customer's full activity timeline."""
     return customer.activity_events.select_related("product").order_by("-created_at")
