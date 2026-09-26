@@ -50,14 +50,14 @@ Decide or obtain these before starting. The first column is the placeholder used
  │ microworld-email-worker ──SMTP──► mail relay      │               │
  │          │                                        ▼               │
  │          └──────────────────────────────► PostgreSQL 16 (local)   │
- │ timers: 4 daily jobs + nightly backup      pg_trgm; cache table   │
+ │ timers: 4 daily + half-hourly, backup      pg_trgm; cache table   │
  │ /var/lib/microworld/media (uploads, never served by nginx)       │
  └──────────────────────────────────────────────────────────────────┘
 ```
 
 - **microworld-web** — gunicorn running the Django API as user `microworld`. It is stateless apart from the database and the media directory.
 - **microworld-email-worker** — a long-running process that sends queued email. It runs as the separate user `microworld-mail` and is the only process holding the SMTP password. It also creates the one-time links and codes in security emails at the moment it sends them.
-- **Timers** — four daily maintenance commands and one nightly backup (§13, §17).
+- **Timers** — four daily maintenance commands, the half-hourly back-in-stock alerts, and one nightly backup (§13, §17).
 - **PostgreSQL** — the only source of truth. It also holds the shared rate-limit cache table.
 - **nginx** — terminates TLS, sets the forwarding headers, answers certificate renewal challenges, serves Django admin's static files and proxies everything else.
 
@@ -85,7 +85,7 @@ No Redis, message broker, container runtime or cloud service is needed. The rate
    - an AWS access key pair;
    - a Django secret key.
 
-   Change that mailbox password at the mail provider (or retire the mailbox), and revoke the AWS keys. Never reuse any value from the old system. The store owner confirms in writing that this is done. Until then, the API may run, but the email worker and the account-purge timer stay off (§11 step 11, §21 rule 2).
+   Change that mailbox password at the mail provider (or retire the mailbox), and revoke the AWS keys. Never reuse any value from the old system. The store owner confirms in writing that this is done. Until then, the API may run, but the email worker, the account-purge timer and the stock-alert timer stay off (§11 step 11, §21 rule 2).
 2. **DNS.**
    - An `A` (and `AAAA` if IPv6) record for `<API_HOST>` pointing at this host.
    - `<API_HOST>` must share a registrable domain with the storefront (for example `api.microworld.com.np` and `microworld.com.np`). The customer refresh and trusted-device cookies are host-only, `SameSite=Lax` cookies on the API. A storefront on an unrelated domain cannot keep a shopper signed in.
@@ -402,16 +402,16 @@ deploy/install-units.sh
 deploy/install-nginx.sh <API_HOST>
 certbot reconfigure --cert-name <API_HOST> --webroot --webroot-path /var/www/certbot --deploy-hook "systemctl reload nginx"
 
-# 10. Start the API and every timer except the account purge (see step 11)
+# 10. Start the API and every timer except the account purge and the stock alerts (see step 11)
 systemctl enable --now microworld-web.service
-systemctl enable --now $(ls deploy/systemd/*.timer | xargs -n1 basename | grep -v purge-expired-tokens)
+systemctl enable --now $(ls deploy/systemd/*.timer | xargs -n1 basename | grep -v -e purge-expired-tokens -e send-stock-alerts)
 ```
 
-**Step 11: only after the §4 step 1 rotation is confirmed.** Put `EMAIL_HOST_PASSWORD` in `/etc/microworld/worker.env` first (§7). This starts the email worker and the account-purge timer. The purge deletes customer accounts left unverified for 7 days, which is only fair once verification emails can actually be sent.
+**Step 11: only after the §4 step 1 rotation is confirmed.** Put `EMAIL_HOST_PASSWORD` in `/etc/microworld/worker.env` first (§7). This starts the email worker, the account-purge timer and the back-in-stock alert timer. The purge deletes customer accounts left unverified for 7 days, which is only fair once verification emails can actually be sent; the alerts are marked sent when queued, so they must not run while nothing sends the mail.
 
 ```bash
 grep -q "^EMAIL_HOST_PASSWORD='[^']" /etc/microworld/worker.env \
-  && systemctl enable --now microworld-email-worker.service microworld-purge-expired-tokens.timer
+  && systemctl enable --now microworld-email-worker.service microworld-purge-expired-tokens.timer microworld-send-stock-alerts.timer
 ```
 
 Expected:
@@ -453,6 +453,7 @@ All times are Nepal time (`Asia/Kathmandu`, UTC+05:45). The timers name the zone
 | `microworld-purge-expired-tokens` | `purge_expired_tokens` | 03:15 daily | Deletes expired email links, login codes and trusted devices, and customer accounts never verified within 7 days that have no orders. **Enabled only with the email worker** (§11 step 11) | `Purged staff_tokens=…` | Caught up at next boot |
 | `microworld-prune-email-log` | `prune_email_log` | 03:30 daily | Deletes finished email records older than 365 days | `Removed <N> email(s) older than 365 days.` | Caught up at next boot |
 | `microworld-prune-activity-events` | `prune_activity_events` | 03:45 daily | Deletes customer activity records older than 365 days | `Pruned <N> activity event(s) older than 365 days.` | Caught up at next boot |
+| `microworld-send-stock-alerts` | `send_stock_alerts` | every 30 min (:05, :35) | Queues one email per pending back-in-stock alert whose item is on sale and in stock again, and marks it sent. **Enabled only with the email worker** (§11 step 11) | `Queued <N> back-in-stock alert(s).` | Caught up at next boot; a late run only delays the emails |
 | `microworld-snapshot-stock-at-risk` | `snapshot_stock_at_risk` | 23:55 daily | Stores the day's closing count of low-stock variants; the admin report shows it as "yesterday" | `Stock at risk on <date>: <N>.` | That day shows `null` in the report. **Not** caught up after midnight: a late run would store the wrong day |
 | `microworld-backup` | `deploy/backup.sh` | 02:30 daily | §17 | `backup <STAMP> complete: /var/backups/microworld` | Caught up at next boot |
 
@@ -513,10 +514,10 @@ deploy/install-nginx.sh <API_HOST>
 
 # 7. Start again
 systemctl start microworld-web.service
-systemctl enable --now $(ls deploy/systemd/*.timer | xargs -n1 basename | grep -v purge-expired-tokens)
+systemctl enable --now $(ls deploy/systemd/*.timer | xargs -n1 basename | grep -v -e purge-expired-tokens -e send-stock-alerts)
 if systemctl is-enabled -q microworld-email-worker.service; then
   systemctl start microworld-email-worker.service
-  systemctl enable --now microworld-purge-expired-tokens.timer
+  systemctl enable --now microworld-purge-expired-tokens.timer microworld-send-stock-alerts.timer
 fi
 ```
 
@@ -543,7 +544,7 @@ systemctl is-active microworld-web
 systemctl is-active microworld-email-worker
 #   active     (before §11 step 11: "inactive", with exit status 3, which is expected)
 systemctl list-timers 'microworld-*' --no-pager | grep -c 'microworld-'
-#   5          (before §11 step 11: 4)
+#   6          (before §11 step 11: 4)
 curl -sS https://<API_HOST>/health/; echo
 #   {"status":"ok","version":"<VERSION>"}
 curl -sS https://<API_HOST>/ready/; echo
@@ -610,10 +611,10 @@ deploy/manage.sh createcachetable
 deploy/manage.sh sync_policy_registry --by system --identifier "restore-$STAMP"
 deploy/manage.sh validate_policy_engine --strict
 systemctl start microworld-web.service
-systemctl enable --now $(ls deploy/systemd/*.timer | xargs -n1 basename | grep -v purge-expired-tokens)
+systemctl enable --now $(ls deploy/systemd/*.timer | xargs -n1 basename | grep -v -e purge-expired-tokens -e send-stock-alerts)
 if systemctl is-enabled -q microworld-email-worker.service; then
   systemctl start microworld-email-worker.service
-  systemctl enable --now microworld-purge-expired-tokens.timer
+  systemctl enable --now microworld-purge-expired-tokens.timer microworld-send-stock-alerts.timer
 fi
 ```
 
@@ -671,10 +672,10 @@ deploy/install-nginx.sh <API_HOST>
 deploy/manage.sh sync_policy_registry --by system --identifier "rollback-$PREVIOUS"
 deploy/manage.sh validate_policy_engine --strict
 systemctl start microworld-web.service
-systemctl enable --now $(ls deploy/systemd/*.timer | xargs -n1 basename | grep -v purge-expired-tokens)
+systemctl enable --now $(ls deploy/systemd/*.timer | xargs -n1 basename | grep -v -e purge-expired-tokens -e send-stock-alerts)
 if systemctl is-enabled -q microworld-email-worker.service; then
   systemctl start microworld-email-worker.service
-  systemctl enable --now microworld-purge-expired-tokens.timer
+  systemctl enable --now microworld-purge-expired-tokens.timer microworld-send-stock-alerts.timer
 fi
 ```
 
@@ -758,7 +759,7 @@ Run §16, then `rm /var/backups/microworld/upgrade_state /var/backups/microworld
 ## 21. Agent decision rules
 
 1. Execute steps in the order written. **If any command exits non-zero (except where "Expected" says it will), or its output differs from "Expected", stop and report.** Do not improvise a fix, skip a step or retry blindly.
-2. Do not write `EMAIL_HOST_PASSWORD`, start the email worker, or enable the purge timer until a human confirms the §4 step 1 rotation.
+2. Do not write `EMAIL_HOST_PASSWORD`, start the email worker, or enable the purge or stock-alert timer until a human confirms the §4 step 1 rotation.
 3. Ask a human before:
    - restoring a backup or rolling back across migrations (data loss);
    - changing `SECRET_KEY`, `MFA_BACKUP_CODE_KEY`, `JWT_ISSUER` or `JWT_AUDIENCE`;

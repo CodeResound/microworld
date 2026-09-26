@@ -105,7 +105,7 @@
       "display_name": "Public Storefront"
     }
   ],
-  "endpoint_count": 187,
+  "endpoint_count": 190,
   "endpoints": [
     {
       "permission_key": "audit.event.facets",
@@ -1229,7 +1229,7 @@
       "route_pattern": "/api/v1/customers/me/delete/confirm/",
       "operation_type": "custom",
       "risk_level": "critical",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "customer_account",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -1900,6 +1900,81 @@
       "risk_level": "high",
       "version": "1.1.0",
       "category_key": "customer_account",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "customers.session.login",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use customers.session.login."
+        }
+      ]
+    },
+    {
+      "permission_key": "customers.stock_alert.create",
+      "app_key": "customers",
+      "model_key": "stock_alert",
+      "endpoint_key": "stock-alert-create",
+      "display_name": "Ask for a Stock Alert",
+      "description": "Asks to be emailed once when an out-of-stock variant is back; needs a verified email.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/customers/me/stock-alerts/",
+      "operation_type": "create",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "customer_shopping",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "customers.stock_alert.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use customers.stock_alert.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "customers.stock_alert.delete",
+      "app_key": "customers",
+      "model_key": "stock_alert",
+      "endpoint_key": "stock-alert-delete",
+      "display_name": "Remove a Stock Alert",
+      "description": "Cancels a pending alert or clears a notified one.",
+      "http_method": "DELETE",
+      "route_pattern": "/api/v1/customers/me/stock-alerts/<pk>/",
+      "operation_type": "delete",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "customer_shopping",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "customers.stock_alert.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use customers.stock_alert.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "customers.stock_alert.list",
+      "app_key": "customers",
+      "model_key": "stock_alert",
+      "endpoint_key": "stock-alert-list",
+      "display_name": "My Stock Alerts",
+      "description": "The caller's back-in-stock alerts, pending and notified.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/customers/me/stock-alerts/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "customer_shopping",
       "is_dependency_root": false,
       "requires_superadmin": false,
       "dependencies": [

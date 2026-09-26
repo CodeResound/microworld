@@ -17,6 +17,13 @@ tag (§41.2).
 
 ### Added
 
+- Back-in-stock alerts (ROADMAP §18 Phase 6, storefront 6.7):
+  `GET/POST /api/v1/customers/me/stock-alerts/` and `DELETE …/<id>/` (verified
+  email, out-of-stock variants only), the `send_stock_alerts` command and its
+  30-minute timer `microworld-send-stock-alerts` (enabled with the email
+  worker), and the `customer_back_in_stock` email. Migration `customers.0006`.
+  Operators: the timer is new; `deploy.md` §11 step 11 and §13 cover it.
+
 - Account, reviews and wishlist (ROADMAP §18 Phase 5, storefront 1.2, 1.6,
   6.1–6.6): `GET /api/v1/customers/me/sessions/`,
   `DELETE …/me/sessions/<id>/` and `POST …/me/sessions/revoke-others/`;

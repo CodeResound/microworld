@@ -158,6 +158,26 @@ Authored and updated by the backend author in the same commit as any endpoint ch
    - **Side effects:** a `wishlist_removed` activity event is appended.
    - *Failure — `NOT_FOUND`:* already gone — refresh the grid.
 
+## Flow: Back in stock
+
+- **Actor:** Customer
+- **Goal:** Be told once when an out-of-stock variant can be bought again.
+- **Entry point:** Store / Product detail (owned by inventory) — a variant whose `availability` is `out_of_stock`
+
+**Steps:**
+
+1. **Store / Product detail** — tap "Notify me" on the out-of-stock variant →
+   `POST /api/v1/customers/me/stock-alerts/` (`customers.stock_alert.create`)
+   - **Requires state:** logged-in customer with a **verified email**; the variant is on sale and out of stock **(cross-app: inventory** — variant id from `inventory.storefront.detail`**)**.
+   - **Side effects:** none now. Show "We'll email you".
+   - *Failure — `CUSTOMERS_STOCK_ALERT_EMAIL_UNVERIFIED` (403):* offer the verification resend (Account security flow).
+   - *Failure — `CUSTOMERS_STOCK_ALERT_DUPLICATE`:* treat as success.
+   - *Failure — `CUSTOMERS_STOCK_ALERT_IN_STOCK`:* refresh the product; offer "Add to cart".
+2. **(background)** — the variant is restocked; within about 30 minutes the customer gets one email **(cross-app: notifications)** linking to the product page, and the alert shows `notified_at`.
+3. **Store / Account ("stock alerts" list)** — review or remove alerts →
+   `GET /api/v1/customers/me/stock-alerts/` (`customers.stock_alert.list`), `DELETE /api/v1/customers/me/stock-alerts/<id>/` (`customers.stock_alert.delete`)
+   - *Failure — `NOT_FOUND`:* already removed — refresh the list.
+
 ## Flow: Review
 
 - **Actor:** Customer (author) — moderation is the "Review moderation" flow below
@@ -308,6 +328,9 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 | `customers.wishlist_item.list` | `GET /api/v1/customers/me/wishlist/` | Wishlist | Embeds inventory ProductCards |
 | `customers.wishlist_item.create` | `POST /api/v1/customers/me/wishlist/` | Wishlist | Published products only |
 | `customers.wishlist_item.delete` | `DELETE /api/v1/customers/me/wishlist/<id>/` | Wishlist | |
+| `customers.stock_alert.list` | `GET /api/v1/customers/me/stock-alerts/` | Back in stock | |
+| `customers.stock_alert.create` | `POST /api/v1/customers/me/stock-alerts/` | Back in stock | Verified email; out-of-stock variants only |
+| `customers.stock_alert.delete` | `DELETE /api/v1/customers/me/stock-alerts/<id>/` | Back in stock | |
 | `customers.review.list_own` | `GET /api/v1/customers/me/reviews/` | Review | Status + rejection note |
 | `customers.review.create` | `POST /api/v1/customers/me/reviews/` | Review | One per product; enters queue as pending |
 | `customers.review.update` | `PATCH /api/v1/customers/me/reviews/<id>/` | Review | Resets to pending |

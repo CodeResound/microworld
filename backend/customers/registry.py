@@ -941,3 +941,72 @@ for _entry_dict in POLICY_ENDPOINTS:
     if _entry_dict["permission_key"] in _SF5_REVISIONS:
         _version, _summary = _SF5_REVISIONS[_entry_dict["permission_key"]]
         _entry_dict.update(version=_version, change_summary=_summary, change_reason=_SF5_REASON)
+
+# Storefront requests Phase 6 (ROADMAP.md §18): back-in-stock alerts.
+_SF6_REASON = (
+    "Storefront requests Phase 6 (ROADMAP.md §18, request 6.7): an out-of-stock variant offered nothing but "
+    '"out of stock". Additive; new endpoints only (§22).'
+)
+
+
+def _sf6(**fields: Any) -> dict[str, Any]:
+    entry = _entry(**fields)
+    entry["change_summary"] = f"Initial registration of {fields['display_name'].lower()}."
+    entry["change_reason"] = _SF6_REASON
+    return entry
+
+
+POLICY_ENDPOINTS += [
+    _sf6(
+        model_key="stock_alert",
+        model_display_name="Stock Alert",
+        endpoint_key="stock-alert-list",
+        action="list",
+        operation_type="list",
+        display_name="My Stock Alerts",
+        description="The caller's back-in-stock alerts, pending and notified.",
+        http_method="GET",
+        route_pattern="/api/v1/customers/me/stock-alerts/",
+        view="StockAlertListView",
+        risk_level="low",
+        category=_SHOPPING,
+        requires="customers.session.login",
+    ),
+    _sf6(
+        model_key="stock_alert",
+        model_display_name="Stock Alert",
+        endpoint_key="stock-alert-create",
+        action="create",
+        operation_type="create",
+        display_name="Ask for a Stock Alert",
+        description="Asks to be emailed once when an out-of-stock variant is back; needs a verified email.",
+        http_method="POST",
+        route_pattern="/api/v1/customers/me/stock-alerts/",
+        view="StockAlertListView",
+        risk_level="low",
+        category=_SHOPPING,
+        requires="customers.stock_alert.list",
+    ),
+    _sf6(
+        model_key="stock_alert",
+        model_display_name="Stock Alert",
+        endpoint_key="stock-alert-delete",
+        action="delete",
+        operation_type="delete",
+        display_name="Remove a Stock Alert",
+        description="Cancels a pending alert or clears a notified one.",
+        http_method="DELETE",
+        route_pattern="/api/v1/customers/me/stock-alerts/<pk>/",
+        view="StockAlertDetailView",
+        risk_level="low",
+        category=_SHOPPING,
+        requires="customers.stock_alert.list",
+    ),
+]
+for _entry_dict in POLICY_ENDPOINTS:
+    if _entry_dict["permission_key"] == "customers.customer.confirm_deletion":
+        _entry_dict.update(
+            version="1.1.0",
+            change_summary="Also deletes the account's back-in-stock alerts.",
+            change_reason=_SF6_REASON,
+        )

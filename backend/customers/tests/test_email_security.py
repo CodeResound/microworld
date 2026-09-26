@@ -36,6 +36,7 @@ from customers.models import (
     CustomerSession,
     CustomerToken,
     EmailChallenge,
+    StockAlert,
     TrustedDevice,
     WishlistItem,
 )
@@ -430,7 +431,7 @@ class DeletionTests(_Api):
         self.customer = make_customer(phone="9800000000", newsletter_opt_in=True)
         self.client_c = customer_client(self.customer)
         self.staff = make_staff_user("adm-del", AuthorityType.ADMIN)
-        self.product, _variant = make_product(make_taxonomy(), self.staff)
+        self.product, self.variant = make_product(make_taxonomy(), self.staff)
 
     def _start(self, password: str = STRONG_PW):
         return self.client_c.post(reverse("v1:customers:delete-account"), {"password": password}, format="json")
@@ -446,6 +447,7 @@ class DeletionTests(_Api):
             customer=self.customer, label="H", recipient_name="S", phone="1", street="s", city="c", district="d"
         )
         services.add_to_wishlist(customer=self.customer, product=self.product)
+        StockAlert.objects.create(customer=self.customer, variant=self.variant)
         review = services.submit_review(customer=self.customer, product=self.product, rating=5, body="Great")
         self.assertEqual(self._start("wrong").data["error"]["code"], ErrorCode.PASSWORD_INCORRECT)
         start = self._start()
@@ -462,7 +464,7 @@ class DeletionTests(_Api):
         self.assertEqual((self.customer.name, self.customer.phone), ("Former customer", ""))
         self.assertFalse(self.customer.newsletter_opt_in or self.customer.is_active)
         self.assertIsNotNone(self.customer.deleted_at)
-        for model in (Address, WishlistItem, ActivityEvent, TrustedDevice, CustomerToken):
+        for model in (Address, WishlistItem, ActivityEvent, TrustedDevice, CustomerToken, StockAlert):
             self.assertFalse(model.objects.filter(customer=self.customer).exists(), model.__name__)
         self.assertFalse(CustomerSession.objects.filter(customer=self.customer, is_active=True).exists())
         review.refresh_from_db()
