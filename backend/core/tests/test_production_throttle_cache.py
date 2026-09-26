@@ -24,6 +24,11 @@ _BASE_ENV = {
     "DB_PASSWORD": "x",
     "CORS_ALLOWED_ORIGINS": "https://app.example.com",
     "CSRF_TRUSTED_ORIGINS": "https://app.example.com",
+    # Required since the notifications app (ROADMAP.md §17); not what these tests are about.
+    "EMAIL_HOST": "smtp.example.com",
+    "DEFAULT_FROM_EMAIL": "Shop <no-reply@example.com>",
+    "STOREFRONT_BASE_URL": "https://shop.example.com",
+    "ADMIN_PORTAL_BASE_URL": "https://admin.example.com",
 }
 
 

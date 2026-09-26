@@ -70,6 +70,26 @@ tag (§41.2).
   §11.4 (commerce seeding living in `core/`). See `requirements/README.md`
   (Management commands).
 
+- The `notifications` app, the store's outbound email channel (ROADMAP §17,
+  Phase 1):
+  - a database outbox that other apps queue messages into, inside their own
+    transaction, so an email exists only if the change behind it committed;
+  - `python manage.py run_email_worker`, a new long-running process that sends
+    queued mail through SMTP with retry at 1 min, 5 min, 30 min, 2 h and 6 h,
+    and records every attempt. Security mail stores no body: its link or code
+    is created at send time, and it is capped at 5 per recipient per hour;
+  - staff endpoints under `/api/v1/notifications/admin/`: the delivery log
+    (list and detail), retry of a failed message, and a superadmin-only test
+    email;
+  - `python manage.py prune_email_log`, which keeps the log 12 months.
+
+  New environment variables: `EMAIL_*`, `DEFAULT_FROM_EMAIL`, `EMAIL_REPLY_TO`,
+  `EMAIL_SEND_RATE_PER_MINUTE`, `STOREFRONT_BASE_URL` and
+  `ADMIN_PORTAL_BASE_URL`. Staging and production refuse to start without the
+  SMTP host, sender and https base URLs. See `requirements/README.md`. No new
+  package. Migration `notifications.0001`. Rotate the legacy SMTP password
+  (`LEGACY_ANALYSIS.md` §1) before configuring live credentials.
+
 ### Changed
 
 - **Breaking for admin sessions:** every `/api/v1/auth/users/*` endpoint now

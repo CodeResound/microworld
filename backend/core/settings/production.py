@@ -92,3 +92,24 @@ CSRF_COOKIE_SECURE = True
 SECURE_BROWSER_XSS_FILTER = True
 SECURE_CONTENT_TYPE_NOSNIFF = True
 X_FRAME_OPTIONS = "DENY"
+
+# ---------------------------------------------------------------------------
+# Outbound email must be real here (ROADMAP.md §17). Every value is required,
+# so a deployment that forgets them fails at boot instead of silently printing
+# password-reset mail to a log. The link bases must be https, because a reset
+# link sent over plain http is readable on the wire.
+# ---------------------------------------------------------------------------
+MAILERS = {
+    "default": {
+        "BACKEND": "django.core.mail.backends.smtp.EmailBackend",
+        "OPTIONS": {**SMTP_MAILER_OPTIONS, "host": config("EMAIL_HOST")},  # noqa: F405 — host required
+    }
+}
+DEFAULT_FROM_EMAIL = config("DEFAULT_FROM_EMAIL")
+STOREFRONT_BASE_URL = config("STOREFRONT_BASE_URL").rstrip("/")
+ADMIN_PORTAL_BASE_URL = config("ADMIN_PORTAL_BASE_URL").rstrip("/")
+for _name, _url in (("STOREFRONT_BASE_URL", STOREFRONT_BASE_URL), ("ADMIN_PORTAL_BASE_URL", ADMIN_PORTAL_BASE_URL)):
+    if not _url.startswith("https://"):
+        from django.core.exceptions import ImproperlyConfigured
+
+        raise ImproperlyConfigured(f"{_name} must be an https:// URL; email links are built from it.")

@@ -1,0 +1,61 @@
+# Security — Notifications
+
+**Owner app:** `notifications`
+**Version:** 1.0.0
+**Status:** Active
+**Created:** 2026-09-26
+
+This document is required per project rulebook §19 because `notifications` makes its own security-relevant decisions: it carries one-time secrets to people's inboxes, holds SMTP credentials, and is the place an attacker would try to enumerate accounts or flood a mailbox.
+
+## Change History
+
+| Version | Date | Author | Summary |
+|---------|------|--------|---------|
+| 1.0.0 | 2026-09-26 | AI (Claude Opus 5.5) | Initial security decisions for the email outbox (ROADMAP.md §17 Phase 1; adversarial review folded into the plan) |
+
+---
+
+## §1 Security mail never stores a live secret
+
+A `security` row names only the purpose, the account, and non-secret context. `queue_security_email` stores no subject and no body. At send time the worker calls the renderer the owning app registered for that purpose (`handlers.register_security_renderer`). The renderer creates the token or code, stores only its hash in its own tables, and returns the rendered message in memory. The worker sends it and keeps nothing but the recipient address and the attempt outcome.
+
+Consequences:
+- A database read, a replica, or a backup never contains a usable reset link, verification link or login code.
+- A failed security send is never retried (not by backoff, not by the staff retry endpoint): a retry would need the secret again, and the person should simply ask again.
+- A security row not sent before `expires_at` (30 minutes by default) is cancelled, never sent late.
+- At send time the renderer re-checks the account (active, address unchanged) and may return `None`, which cancels the row.
+
+## §2 No enumeration through recovery requests
+
+Password-reset, resend and registration requests are recorded by `record_recovery_request` as a `RecoveryRequest` row for **every** identifier, known or not. The request path does only that insert and answers 202, so neither its body nor its timing depends on whether an account exists. The worker resolves the row through the resolver registered for its `kind`, which decides whether any mail goes out. The plain identifier is cleared on resolution; only an HMAC under `SECRET_KEY` stays, because people sometimes type a password into that field.
+
+Throttles on those endpoints (owned by the calling apps) run before any lookup, and per-account limits never surface as a 429.
+
+## §3 Anti mail-bombing
+
+The worker sends at most 5 security messages per recipient account per rolling hour (`SECURITY_CAP_PER_HOUR`). The excess is cancelled with `recipient security cap reached` in the log; the requester sees no difference. `EMAIL_SEND_RATE_PER_MINUTE` (default 60) caps the whole worker, protecting the relay's reputation and quota.
+
+## §4 Header and content injection
+
+- Recipients come from account records only, validated by `validate_email` at queue time (a CR/LF-bearing address is refused) and by Django's header check at send time.
+- Subjects are fixed template strings collapsed to one line; they never include user-supplied names.
+- HTML bodies are rendered with Django autoescaping on. Plain-text bodies are rendered with autoescaping off, since they are not HTML. No template marks user text `|safe`.
+- Links are built only from `STOREFRONT_BASE_URL` and `ADMIN_PORTAL_BASE_URL`, never from a request's `Host`. Staging and production refuse to start unless both are `https://`.
+- Addresses ending in `@invalid` (anonymized deleted customers) are never mailed.
+
+## §5 Credentials and transport
+
+- SMTP credentials are read from the environment into `MAILERS['default']`. Only the worker process sends mail, so only its environment needs them; the web process can run without the password.
+- Staging and production force Django's SMTP backend and fail closed on a missing `EMAIL_HOST` or `DEFAULT_FROM_EMAIL`. `EMAIL_USE_TLS` defaults to on.
+- The legacy SMTP password leaked in the old repository (`LEGACY_ANALYSIS.md` §1) must be rotated before any live credential is configured.
+- The superadmin test email goes through the outbox, only to the caller's own account address.
+
+## §6 What is never logged or served
+
+- Never logged: bodies, tokens, codes, links (§17). `last_error` and `DeliveryAttempt.detail` hold only an exception class and SMTP code.
+- Never served: `body_text` and `body_html` are in no serializer. The Django admin is read-only and excludes bodies and the recovery identifier.
+- Audit events for staff actions (`email_retried`, `test_email_queued`) record the actor and the recipient, never content.
+
+## §7 Delivery guarantees
+
+Delivery is at-least-once. A worker that crashes after the relay accepted a message but before the status update leaves the row in `sending`; after 10 minutes it is requeued and may be sent again. Rows are claimed with `SELECT … FOR UPDATE SKIP LOCKED`, so parallel workers never send the same row concurrently (`tests/test_transaction_safety.py`, PostgreSQL-only).

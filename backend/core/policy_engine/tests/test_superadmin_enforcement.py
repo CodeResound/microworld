@@ -41,6 +41,7 @@ STRONG_PW = "Str0ng-Passphrase-17"
 #   a related product is routine upkeep and deliberately stays with admin; if
 #   either appears here, the decision changed without this list being revisited.
 # - the eleven account-management endpoints, since an admin manages no one.
+# - the notifications test email (ROADMAP.md §17): proving the mail configuration is the owner's job.
 EXPECTED_SUPERADMIN_ONLY = {
     "authenticate.user.block",
     "authenticate.user.create",
@@ -61,6 +62,7 @@ EXPECTED_SUPERADMIN_ONLY = {
     "inventory.product.delete",
     "inventory.product_type.delete",
     "inventory.variant.delete",
+    "notifications.outbound_email.send_test",
 }
 
 # A syntactically valid UUID that matches nothing. The gate must fire before the
