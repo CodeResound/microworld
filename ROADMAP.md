@@ -1,7 +1,7 @@
 # Roadmap — Microworld V2
 
 **Owner app:** `core`
-**Version:** 1.9.4
+**Version:** 1.9.5
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -11,6 +11,7 @@
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
+| 1.9.5 | 2026-09-27 | AI (Claude Opus 5.5) | §18.4: Phase 4 done (PR #35), Phase 5 in progress |
 | 1.9.4 | 2026-09-27 | AI (Claude Opus 5.5) | §18.4: Phase 3 done (PR #34), Phase 4 in progress. §18.1: `available_quantity` on a cart line only when stock is short (owner, 2026-09-27) |
 | 1.9.3 | 2026-09-26 | AI (Claude Opus 5.5) | §18.4: Phase 2 done (PR #33), Phase 3 in progress |
 | 1.9.2 | 2026-09-26 | AI (Claude Opus 5.5) | §18.4: Phase 1 done (PR #32), Phase 2 in progress |
@@ -767,7 +768,7 @@ Design choices recorded with the decisions:
 | 1 — contract fixes | 0.1, 0.2, 0.4, 0.5, 0.6, 0.7, 5.8 | done (PR #32) |
 | 2 — product cards and detail | 2.1, 2.2, 2.3, 2.10, 2.11, 2.12 (read side, brand detail) | done (PR #33) |
 | 3 — listing filters, sorts, facets | 2.4, 2.5, 2.6 (facet bounds), 2.7, 2.8, 2.9, 2.15 | done (PR #34) |
-| 4 — cart and my orders | 4.3–4.7, 5.3 (fee change), 5.4, 5.5 (`status`), 5.7 | in progress |
-| 5 — account, reviews, wishlist | 1.2, 1.6, 6.1–6.6 | pending |
+| 4 — cart and my orders | 4.3–4.7, 5.3 (fee change), 5.4, 5.5 (`status`), 5.7 | done (PR #35) |
+| 5 — account, reviews, wishlist | 1.2, 1.6, 6.1–6.6 | in progress |
 | 6 — back-in-stock alerts | 6.7 | pending |
 | 7 — media and store profile | 2.12 (fields, category image), 2.13, 2.14, 7.1, 7.3, 7.4 | pending |

@@ -1,7 +1,7 @@
 # Integration — Customers
 
 **Owner app:** `customers`
-**Version:** 2.4.0
+**Version:** 2.5.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -21,6 +21,7 @@
 | 2.1.1 | 2026-09-26 | AI (Claude Opus 5.5) | §2 inbound note: the orders trading report no longer reads customer activity (its product views now come from inventory's anonymous counter). No endpoint change |
 | 2.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 1: the public review list now really ignores a sent token (it refused a customer token with 401, contradicting §3); the wishlist and recently-viewed reads show only products the storefront still shows — hidden wishlist items are kept and reappear. §2 inventory row gains the selector call |
 | 2.4.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 2: embedded ProductCards gain `default_variant`, `price_min`, `price_max`, `rating_average`, `rating_count`; review edit, delete and moderation also update the product cards' rating in inventory (§2 service call); `meta.rating.average` rounds halves up |
+| 2.5.0 | 2026-09-27 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 5 (storefront 1.2, 1.6, 6.1–6.6): new Session model and the signed-in sessions endpoints; `CUSTOMERS_ACCOUNT_LOCKED` carries `details.locked_until`; ReviewPublic gains `is_verified_purchase`; public reviews take `?ordering=` and `?rating=` and `meta.rating` gains `breakdown`; `?product=` on my reviews and my wishlist; WishlistItem gains `variant` (new `CUSTOMERS_WISHLIST_VARIANT_INVALID`). §2 inbound note: orders' purchase checker. §9 review sort gap retired |
 
 ---
 
@@ -41,7 +42,7 @@
 | `notifications` | service call | Every email this module causes — verification links, login and confirmation codes, reset links, the "this wasn't me" notice, security notices — is queued in the notifications outbox and sent by its worker; this module registers the renderers that create each link or code at send time | No email is ever sent: nobody can verify an address, finish a login from a new device, reset a password, change email or delete an account. Trusted-device logins and everything else keep working |
 | `audit` | service call | Staff actions — block, restore, review moderation — and a customer's own account deletion or email-change revert emit one central audit event through the audit module's `record_event` service | Those admin mutations fail (the emit is synchronous inside the write path); oversight actions lose their accountability trail |
 
-**Consumed by (inbound):** the `notifications` module reads the newsletter audience (active, not deleted, email verified, `newsletter_opt_in`) through customers selectors for product announcements, and its public one-click unsubscribe turns `newsletter_opt_in` off through the customers consent service (recorded as a `consent_changed` event with `via: "unsubscribe_link"`, cancelling queued announcement mail). The `orders` module refuses checkout to a customer whose email is not verified, and registers a guard at start-up that names a customer's open orders so account deletion can be refused while they exist. It references `Customer` on orders (nullable only for a walk-in counter sale). It snapshots `Address` rows at placement, never holding live references, and logs `order_placed` activity events. All of this is service-level coupling; no customers endpoint is involved.
+**Consumed by (inbound):** the `notifications` module reads the newsletter audience (active, not deleted, email verified, `newsletter_opt_in`) through customers selectors for product announcements, and its public one-click unsubscribe turns `newsletter_opt_in` off through the customers consent service (recorded as a `consent_changed` event with `via: "unsubscribe_link"`, cancelling queued announcement mail). The `orders` module refuses checkout to a customer whose email is not verified, and registers a guard at start-up that names a customer's open orders so account deletion can be refused while they exist. It references `Customer` on orders (nullable only for a walk-in counter sale). It snapshots `Address` rows at placement, never holding live references, and logs `order_placed` activity events. All of this is service-level coupling; no customers endpoint is involved. It also registers a checker (`services.register_purchase_checker`) that tells the public review list which reviewers hold a delivered order for the product (`is_verified_purchase`).
 
 ## 3. Conventions
 
@@ -61,7 +62,7 @@
 ```
 
 - **Auth failures:** `AUTHENTICATION_REQUIRED` (401) — no token; `AUTHENTICATION_FAILED` (401) — bad/expired token, revoked or expired session, wrong token kind (staff token on a customer endpoint), blocked account, or a session predating a password change; `PERMISSION_DENIED` (403) — authenticated but not an administrator, on `/admin/…` only. PUBLIC endpoints ignore any `Authorization` header and never return these. An `AUTHENTICATION_FAILED` carries `error.details.reason` naming why: `token_not_valid` (the access JWT is expired or malformed — the only reason a refresh can fix), `session_revoked` (signed out: logout, a password change or reset, a block, a revert, a deletion, device eviction — a password change revokes the session first, so this is what a client sees then), `session_expired` (the session's own 7-day/12-hour limit), `session_stale` (a backstop: the session predates a password change without having been revoked), `account_blocked`, `wrong_token_kind` (a staff token), `session_mismatch`, `bad_header`. Only `token_not_valid` should trigger a refresh; every other reason means "sign in again".
-- **Domain error statuses:** `CUSTOMERS_ACCOUNT_LOCKED` and `CUSTOMERS_OTP_RATE_LIMITED` return **429** (no `Retry-After`); `CUSTOMERS_CREDENTIALS_INVALID`, `CUSTOMERS_ACCOUNT_BLOCKED`, `CUSTOMERS_OTP_REQUIRED`, `CUSTOMERS_REFRESH_INVALID`, `CUSTOMERS_REFRESH_REUSED` return **401**; `CUSTOMERS_EMAIL_TAKEN`, `CUSTOMERS_DELETION_BLOCKED`, `CUSTOMERS_CUSTOMER_DELETED` return **409**; `CUSTOMERS_ORIGIN_NOT_ALLOWED` returns **403**; every other `CUSTOMERS_*` code returns **400**. Missing records return the generic `NOT_FOUND` (404).
+- **Domain error statuses:** `CUSTOMERS_ACCOUNT_LOCKED` and `CUSTOMERS_OTP_RATE_LIMITED` return **429** (no `Retry-After`; `CUSTOMERS_ACCOUNT_LOCKED` carries `error.details.locked_until`, ISO 8601 UTC, when the lock ends); `CUSTOMERS_CREDENTIALS_INVALID`, `CUSTOMERS_ACCOUNT_BLOCKED`, `CUSTOMERS_OTP_REQUIRED`, `CUSTOMERS_REFRESH_INVALID`, `CUSTOMERS_REFRESH_REUSED` return **401**; `CUSTOMERS_EMAIL_TAKEN`, `CUSTOMERS_DELETION_BLOCKED`, `CUSTOMERS_CUSTOMER_DELETED` return **409**; `CUSTOMERS_ORIGIN_NOT_ALLOWED` returns **403**; every other `CUSTOMERS_*` code returns **400**. Missing records return the generic `NOT_FOUND` (404).
 - **`details`:** `{}` except (note `CUSTOMERS_PASSWORD_WEAK` puts the validator messages, joined, in `error.message` and leaves `details` empty): validation failures (per field); `CUSTOMERS_OTP_REQUIRED` → `{ challenge_id, expires_at }`; `CUSTOMERS_DELETION_BLOCKED` → `{ order_numbers: [...] }`; `CUSTOMERS_PASSWORD_INCORRECT` → `{ current_password: [...] }`; 401 `AUTHENTICATION_FAILED` → `{ reason }`.
 - **Ownership scoping:** on the `/me/…` surface, every id-addressed record (address, wishlist item, review) is looked up **within the calling customer's records only** — another customer's record returns `NOT_FOUND` (404), never 403. Do not treat a 404 as proof of non-existence.
 - **Token transport:**
@@ -92,19 +93,24 @@
 **CodeChallenge** — `{ challenge_id, expires_at }`
 - Returned in `error.details` of `CUSTOMERS_OTP_REQUIRED` at login, and in `data` (202) by `me/security/otp/` and `me/delete/`. Send `challenge_id` back with the emailed code.
 
+**Session** — `{ id, device_name, signed_in_at, last_used_at, is_current }`
+- One signed-in session. `signed_in_at` is when its login happened; `is_current` marks the session making the request. The `id` changes whenever the session refreshes, so re-read the list instead of keeping ids.
+
 **TrustedDevice** — `{ id, device_id, device_name, last_seen_at, trusted_until, created_at }`
 - A device that may skip the login code until `trusted_until` (90 days from trusting). `id` is the record's UUID used to forget it; `device_id` is the client's own label.
 
 **Address** — `{ id, label, recipient_name, phone, street, city, district, landmark, is_default_shipping, is_default_billing, created_at, updated_at }`
 - At most one default shipping and one default billing per customer; the first address created becomes both automatically.
 
-**WishlistItem** — `{ id, product:ProductCard, created_at }`
+**WishlistItem** — `{ id, product:ProductCard, variant?, created_at }`
+- `variant` is the saved variant's id, or null for a product-level entry — then add the card's `default_variant` to the cart.
 - `product` is inventory's public **ProductCard** shape exactly as defined in the inventory module's integration contract §4 (`id, name, slug, brand_name, category_slug, short_description, is_featured, default_variant?, price?, compare_at_price?, price_min?, price_max?, availability:[enum], primary_image?:json, rating_average?, rating_count`). `default_variant` lets a wishlist row go straight to the orders module's add-to-cart. Image URLs inside it are relative paths to inventory's media endpoints.
 
 **ReviewOwn** — `{ id, product, product_name, product_slug, rating, title, body, status:[enum], is_edited, moderation_note, created_at, updated_at }`
 - The owner's view: includes moderation `status` and the staff `moderation_note` (how a rejection reason reaches the customer). Moderator identity/timestamps are never exposed.
 
-**ReviewPublic** — `{ id, reviewer, rating, title, body, is_edited, created_at }`
+**ReviewPublic** — `{ id, reviewer, rating, title, body, is_edited, is_verified_purchase, created_at }`
+- `is_verified_purchase`: the reviewer holds a delivered order containing the product ("Verified buyer").
 - The storefront view: `reviewer` is the customer's display name only — no customer id or email, no moderation fields.
 
 **ReviewModeration (admin)** — `{ id, customer_email, customer_name, product, product_name, rating, title, body, status:[enum], is_edited, edited_at?, moderation_note, created_at }`
@@ -201,6 +207,7 @@
 - `Profile.gender`: `male` | `female` | `other` | `unspecified`
 - `Profile.preferred_channel`: `email` | `sms` | `phone`
 - `Review.status`: `pending` | `published` | `rejected`
+- Public review list `ordering` param: `newest` (default) | `highest` | `lowest`
 - `ActivityEvent.event_type`: `product_viewed` | `product_searched` | `wishlist_added` | `wishlist_removed` | `review_submitted` | `consent_changed` | `login` | `order_placed` — only `product_viewed` and `product_searched` may be **sent** by the client; `order_placed` is written by the orders module. A `consent_changed` event's `metadata` also holds `ip_address` and `wording_version` (the consent text version shown).
 - `ProductCard.availability` (from inventory, read-only): `in_stock` | `low_stock` | `out_of_stock`
 
@@ -249,7 +256,7 @@
 - `CUSTOMERS_CREDENTIALS_INVALID` (401) — unknown email or wrong password.
 - `CUSTOMERS_OTP_REQUIRED` (401) — the password was right; enter the emailed code at `login/verify/`.
 - `CUSTOMERS_OTP_RATE_LIMITED` (429) — more than 5 codes requested in an hour.
-- `CUSTOMERS_ACCOUNT_LOCKED` (429) — login during the lockout window; back off, do not retry-loop.
+- `CUSTOMERS_ACCOUNT_LOCKED` (429) — login during the lockout window; `error.details.locked_until` says when it ends — show it, do not retry-loop.
 - `CUSTOMERS_ACCOUNT_BLOCKED` (401) — login or refresh on a blocked account; show a support path, not a retry.
 - `CUSTOMERS_REFRESH_INVALID` (401) — no, unknown or expired refresh token, or a session from before a password change; log in again.
 - `CUSTOMERS_REFRESH_REUSED` (401) — rotation reuse detected; the family is revoked, log in again.
@@ -362,6 +369,23 @@
 - `CUSTOMERS_OTP_RATE_LIMITED` (429) — more than 5 codes in an hour.
 - `CUSTOMERS_DELETION_BLOCKED` (409) — an order is open or money is owed; `error.details.order_numbers` lists them as order-number strings (`MW-2026-000123`). Returned by `me/delete/` and again by `me/delete/confirm/` if an order opened in between (the code is then spent; start over).
 - `NOT_FOUND` (404) — device id not the caller's.
+### Signed-in sessions — `/api/v1/customers/me/sessions/`
+
+**Use it when:** the account screen's "where you're signed in" list, with "sign out" per device and "sign out everywhere else".
+**Methods:**
+- `GET /api/v1/customers/me/sessions/` — the caller's live sessions, most recently used first (permission: `customers.session.list`, risk: low)
+- `DELETE /api/v1/customers/me/sessions/<id>/` — sign one session out, this one included (permission: `customers.session.sign_out`, risk: medium)
+- `POST /api/v1/customers/me/sessions/revoke-others/` — sign out every session except this one (permission: `customers.session.sign_out_others`, risk: medium)
+**Send (create/update):** none.
+**Returns:** list[Session] (unpaginated) | message-only envelope `"Signed out."` | `{ revoked }` (how many were signed out).
+**Requires state:** a valid customer access token; for `DELETE`, a live session of the caller with that id (else 404).
+**Side effects:** the signed-out sessions die at once: their next call gets 401 `AUTHENTICATION_FAILED` (`details.reason: "session_revoked"`) and their refresh tokens stop working. Signing out the current session also clears the refresh cookie — treat it as a logout. Trusted devices are not forgotten (use the devices endpoints for that).
+**Notes:**
+- At most 5 sessions exist; a sixth login signs out the least recently used.
+- `id` changes on every refresh; re-read the list after any change.
+**Errors:**
+- `NOT_FOUND` (404) — no live session with that id belongs to the caller.
+
 ### Addresses — `/api/v1/customers/me/addresses/`
 
 **Use it when:** the account screen's address book with default-shipping/billing toggles; checkout's address picker reads the same list.
@@ -383,8 +407,8 @@
 
 **Use it when:** the heart/bookmark button on product cards and the wishlist grid screen.
 **Methods:**
-- `GET /api/v1/customers/me/wishlist/` — the caller's wishlist with embedded product cards, newest first (permission: `customers.wishlist_item.list`, risk: low)
-- `POST /api/v1/customers/me/wishlist/` — bookmark a product (permission: `customers.wishlist_item.create`, risk: low)
+- `GET /api/v1/customers/me/wishlist/` — the caller's wishlist with embedded product cards, newest first; `?product=<uuid>` narrows to one product (permission: `customers.wishlist_item.list`, risk: low)
+- `POST /api/v1/customers/me/wishlist/` — bookmark a product, or one variant of it (permission: `customers.wishlist_item.create`, risk: low)
 - `DELETE /api/v1/customers/me/wishlist/<id>/` — remove; the id is the **wishlist item's**, not the product's (permission: `customers.wishlist_item.delete`, risk: low)
 **Send (create/update):**
 - add: `product` (UUID)
@@ -393,14 +417,16 @@
 **Side effects:** add logs a `wishlist_added` activity event; remove logs `wishlist_removed`. A product that later leaves the storefront (archived, or its brand or category deactivated) is hidden from the GET but kept; it reappears if the product returns.
 **Errors:**
 - `CUSTOMERS_WISHLIST_PRODUCT_UNAVAILABLE` (400) — the product is not published.
-- `CUSTOMERS_WISHLIST_DUPLICATE` (400) — already wishlisted; treat as success in the UI.
-- `NOT_FOUND` (404) — no such product (add) / not the caller's item (remove).
+- `CUSTOMERS_WISHLIST_VARIANT_INVALID` (400) — the `variant` is not an active variant of the `product`.
+- `CUSTOMERS_WISHLIST_DUPLICATE` (400) — that product (or that variant) is already wishlisted; treat as success in the UI.
+- `VALIDATION_ERROR` (400) — `product` or `variant` is not a UUID.
+- `NOT_FOUND` (404) — no such product or variant (add) / not the caller's item (remove).
 
 ### My reviews — `/api/v1/customers/me/reviews/`
 
 **Use it when:** the "write a review" box on the product page and the account screen's "my reviews" list with moderation status.
 **Methods:**
-- `GET /api/v1/customers/me/reviews/` — the caller's reviews with status + moderation note, newest first (permission: `customers.review.list_own`, risk: low)
+- `GET /api/v1/customers/me/reviews/` — the caller's reviews with status + moderation note, newest first; `?product=<uuid>` returns only the review of that product (permission: `customers.review.list_own`, risk: low)
 - `POST /api/v1/customers/me/reviews/` — submit a review; enters moderation as `pending` (permission: `customers.review.create`, risk: medium)
 - `PATCH /api/v1/customers/me/reviews/<id>/` — edit; **resets the review to `pending`** for re-moderation (permission: `customers.review.update`, risk: low)
 - `DELETE /api/v1/customers/me/reviews/<id>/` — delete; frees the one-review-per-product slot (permission: `customers.review.delete`, risk: low)
@@ -440,9 +466,9 @@
 
 **Use it when:** the review list + star summary on the storefront product detail page (owned by the inventory module's UI; this endpoint plugs into it).
 **Methods:**
-- `GET /api/v1/customers/public/reviews/?product=<uuid>` — published reviews of one product, newest first; no auth; throttle `storefront_read` 120/min/IP; paginated (permission: `customers.review.list_public`, risk: low)
+- `GET /api/v1/customers/public/reviews/?product=<uuid>` — published reviews of one product, newest first or `?ordering=highest|lowest`, optionally `?rating=1…5`; no auth; throttle `storefront_read` 120/min/IP; paginated (permission: `customers.review.list_public`, risk: low)
 **Send (create/update):** none — `?product=` is required.
-**Returns:** paginated list[ReviewPublic]; `meta.rating` carries `{ average, count }` derived from published reviews.
+**Returns:** paginated list[ReviewPublic]; `meta.rating` carries `{ average, count, breakdown }` derived from published reviews — `breakdown` is `{ "5": n, "4": n, "3": n, "2": n, "1": n }` (every key present), for the star-bar chart. The summary covers all published reviews even when `?rating=` narrows the page.
 **Requires state:** none — an unknown product id yields an empty page with `rating: { average: null, count: 0 }`, not a 404.
 **Side effects:** none.
 **Notes:**
@@ -450,7 +476,7 @@
 - Take the product's UUID from inventory's public product detail (`id` field) — this endpoint is UUID-addressed while inventory's detail is slug-addressed.
 - A successful response carries `Cache-Control: public, max-age=60`, so a review a moderator just published may take up to a minute to appear through a cache.
 **Errors:**
-- `VALIDATION_ERROR` (400) — `product` missing or not a UUID.
+- `VALIDATION_ERROR` (400) — `product` missing or not a UUID, an unknown `ordering`, or `rating` outside 1–5.
 - `RATE_LIMIT_EXCEEDED` (429).
 
 ### Admin customer oversight — `/api/v1/customers/admin/`
@@ -579,7 +605,6 @@
 - **Email is delivered by a separate worker process** (`notifications` module). If the operator has not configured SMTP or is not running the worker, codes and links never arrive; the API still answers normally, and a customer on an untrusted device cannot finish logging in.
 - **No guest/anonymous activity tracking.** Only logged-in shoppers are tracked; there is no cookie/fingerprint identity for pre-login browsing, and nothing to merge at login.
 - **No OAuth/social login and no SMS codes** — email + password, with emailed codes, is the only credential.
-- **The public review list has no sort or filter params** — newest first, fixed; no rating filter, no "verified purchase" flag.
 - **Cross-site storefronts are not supported in staging or production.** The refresh and device cookies are `SameSite=Lax` and host-only, so the storefront and the API must share a registrable domain.
 - **Non-browser production clients** (native apps) have no refresh or trusted-device transport: staging and production use cookies only.
 - **The admin gate is `is_staff`, not per-key permissions.** Every administrator reaches every `/admin/…` endpoint; permission keys are descriptive for the registry, not enforced per key. Per-key enforcement is an authorization change (`CLAUDE.md` §28 item 5) that needs its own approved session.

@@ -31,7 +31,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
    - **Requires state:** a registered, unblocked account outside its lockout window.
    - **Side effects:** on a trusted device, a session (see step 4's side effects); otherwise a 6-digit code is emailed **(cross-app: notifications)** and the answer is 401 `CUSTOMERS_OTP_REQUIRED` with `error.details.challenge_id` — go to step 4. A wrong password increments the lockout counter.
    - *Failure — `CUSTOMERS_CREDENTIALS_INVALID`:* generic inline error — never reveal whether the email exists.
-   - *Failure — `CUSTOMERS_ACCOUNT_LOCKED` / `CUSTOMERS_OTP_RATE_LIMITED` (429):* blocking "too many attempts, try again later" state.
+   - *Failure — `CUSTOMERS_ACCOUNT_LOCKED` / `CUSTOMERS_OTP_RATE_LIMITED` (429):* blocking "too many attempts" state; for the lock, show when it ends from `error.details.locked_until`.
    - *Failure — `CUSTOMERS_ACCOUNT_BLOCKED`:* blocking state with a support contact path — retrying will not help.
 4. **Store / Auth screens (code)** — enter the emailed code, with a "trust this device for 90 days" checkbox →
    `POST /api/v1/customers/login/verify/` (`customers.session.verify_code`); "send a new code" → `POST /api/v1/customers/login/resend/` (`customers.session.resend_code`)
@@ -122,6 +122,10 @@ Authored and updated by the backend author in the same commit as any endpoint ch
    - *Failure — `CUSTOMERS_TOKEN_INVALID`:* the link expired (7 days) or was used.
 4. **Security** — trusted devices list with "forget" →
    `GET /api/v1/customers/me/devices/` (`customers.trusted_device.list`), `DELETE /api/v1/customers/me/devices/<id>/` (`customers.trusted_device.delete`)
+4a. **Security** — "Where you're signed in" list (mark the `is_current` row "this device") with "sign out" per row and "sign out everywhere else" →
+   `GET /api/v1/customers/me/sessions/` (`customers.session.list`), `DELETE /api/v1/customers/me/sessions/<id>/` (`customers.session.sign_out`), `POST /api/v1/customers/me/sessions/revoke-others/` (`customers.session.sign_out_others`)
+   - **Side effects:** signed-out devices get 401 on their next call. Signing out the current row is a logout — drop local tokens and go to sign-in. Re-read the list after each action (session ids change on refresh).
+   - *Failure — `NOT_FOUND`:* the session already ended — refresh the list.
 5. **Security** — "Always ask for a code" toggle → `POST /api/v1/customers/me/security/otp/` (`customers.customer.request_otp_setting`) → code screen → `POST /api/v1/customers/me/security/otp/confirm/` (`customers.customer.confirm_otp_setting`)
    - *Failure — `CUSTOMERS_OTP_INVALID` / `CUSTOMERS_CHALLENGE_INVALID`:* retype / start again.
 6. **Security** — "Delete my account" (password) → `POST /api/v1/customers/me/delete/` (`customers.customer.request_deletion`) → code screen → `POST /api/v1/customers/me/delete/confirm/` (`customers.customer.confirm_deletion`)
@@ -139,14 +143,15 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 
 1. **Store / Product detail** — tap the wishlist heart on a published product →
    `POST /api/v1/customers/me/wishlist/` (`customers.wishlist_item.create`)
-   - **Requires state:** logged-in customer; the product is published **(cross-app: inventory** — product id from `inventory.storefront.detail`**)**.
-   - **Side effects:** a `wishlist_added` activity event is appended.
+   - **Requires state:** logged-in customer; the product is published **(cross-app: inventory** — product id from `inventory.storefront.detail`**)**. Send `variant` too when the shopper picked one, so it can go straight to the cart later.
+   - **Side effects:** a `wishlist_added` activity event is appended. To set the heart when the page opens, read `GET /api/v1/customers/me/wishlist/?product=<id>` (`customers.wishlist_item.list`) instead of the whole list.
    - *Failure — `CUSTOMERS_WISHLIST_DUPLICATE`:* treat as success — show the filled heart.
    - *Failure — `CUSTOMERS_WISHLIST_PRODUCT_UNAVAILABLE`:* disable the heart — the product left the storefront.
+   - *Failure — `CUSTOMERS_WISHLIST_VARIANT_INVALID`:* the picked variant is no longer on sale — save the product instead.
 2. **Store / Account (wishlist grid)** — load →
    `GET /api/v1/customers/me/wishlist/` (`customers.wishlist_item.list`)
    - **Requires state:** logged-in customer.
-   - **Side effects:** none. Each row embeds an inventory ProductCard; tap-through navigates by the card's `slug` to `inventory.storefront.detail` **(cross-app: inventory)**. Only products still on the storefront are listed; a hidden one is kept and comes back if the product returns, so no "may be unavailable" warning is needed.
+   - **Side effects:** none. Each row embeds an inventory ProductCard; tap-through navigates by the card's `slug` to `inventory.storefront.detail` **(cross-app: inventory)**. "Add to cart" posts the row's `variant`, or the card's `default_variant` when it is null, to `orders.cart_item.create` **(cross-app: orders)**. Only products still on the storefront are listed; a hidden one is kept and comes back if the product returns, so no "may be unavailable" warning is needed.
 3. **Store / Account (wishlist grid)** — remove an item →
    `DELETE /api/v1/customers/me/wishlist/<id>/` (`customers.wishlist_item.delete`)
    - **Requires state:** the item belongs to the caller.
@@ -165,7 +170,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
    `POST /api/v1/customers/me/reviews/` (`customers.review.create`)
    - **Requires state:** logged-in customer; the product is published **(cross-app: inventory)**; no existing review by this customer for this product.
    - **Side effects:** the review enters the moderation queue as `pending` (invisible publicly); a `review_submitted` activity event is appended. Show a "pending review" notice in place of the box.
-   - *Failure — `CUSTOMERS_REVIEW_DUPLICATE`:* open the existing review in edit mode instead (fetch it from step 2).
+   - *Failure — `CUSTOMERS_REVIEW_DUPLICATE`:* open the existing review in edit mode instead — `GET /api/v1/customers/me/reviews/?product=<id>` (`customers.review.list_own`) returns just that one. The product page can load it the same way up front to show "your review".
    - *Failure — `CUSTOMERS_REVIEW_PRODUCT_UNAVAILABLE`:* hide the box — the product left the storefront.
 2. **Store / Account ("my reviews" list)** — check status and any rejection note →
    `GET /api/v1/customers/me/reviews/` (`customers.review.list_own`)
@@ -182,7 +187,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
    - **Side effects:** leaves the public list and the rating aggregate immediately; frees the one-review-per-product slot.
 5. **Store / Product detail (review list)** — any visitor reads the published reviews + star summary →
    `GET /api/v1/customers/public/reviews/?product=<id>` (`customers.review.list_public`)
-   - **Requires state:** none (public; paginated; `meta.rating` feeds the star summary).
+   - **Requires state:** none (public; paginated; `meta.rating` feeds the star summary and `meta.rating.breakdown` the 5-to-1 bars). Sort with `?ordering=highest|lowest`, filter with `?rating=` (tapping a bar); show a "Verified buyer" badge where `is_verified_purchase` is true **(from: orders — delivered orders)**.
    - **Side effects:** none.
    - *Failure — `RATE_LIMIT_EXCEEDED` (429):* back off for `Retry-After` seconds.
 
@@ -283,6 +288,9 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 | `customers.customer.change_email` | `POST /api/v1/customers/me/email/` | Account security | Pending until verified |
 | `customers.trusted_device.list` | `GET /api/v1/customers/me/devices/` | Account security | |
 | `customers.trusted_device.delete` | `DELETE /api/v1/customers/me/devices/<id>/` | Account security | |
+| `customers.session.list` | `GET /api/v1/customers/me/sessions/` | Account security | `is_current` marks this device |
+| `customers.session.sign_out` | `DELETE /api/v1/customers/me/sessions/<id>/` | Account security | The current one = logout |
+| `customers.session.sign_out_others` | `POST /api/v1/customers/me/sessions/revoke-others/` | Account security | Returns `{ revoked }` |
 | `customers.customer.request_otp_setting` | `POST /api/v1/customers/me/security/otp/` | Account security | Emails a code |
 | `customers.customer.confirm_otp_setting` | `POST /api/v1/customers/me/security/otp/confirm/` | Account security | |
 | `customers.customer.request_deletion` | `POST /api/v1/customers/me/delete/` | Account security | Refused while orders are open |
@@ -306,7 +314,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 | `customers.review.delete` | `DELETE /api/v1/customers/me/reviews/<id>/` | Review | Frees the slot |
 | `customers.activity_event.track` | `POST /api/v1/customers/me/activity/` | Track & recall activity | `product_viewed`/`product_searched` only; 120/min |
 | `customers.activity_event.recently_viewed` | `GET /api/v1/customers/me/recently-viewed/` | Track & recall activity | Max 20 distinct products |
-| `customers.review.list_public` | `GET /api/v1/customers/public/reviews/` | Review | PUBLIC; paginated; `meta.rating` star summary |
+| `customers.review.list_public` | `GET /api/v1/customers/public/reviews/` | Review | PUBLIC; paginated; `meta.rating` star summary + breakdown; sort/filter; verified buyer |
 | `customers.customer.list` | `GET /api/v1/customers/admin/` | Admin oversight | Paginated; trigram name search |
 | `customers.customer.read` | `GET /api/v1/customers/admin/<id>/` | Admin oversight | Identity + consents + addresses |
 | `customers.customer.block` | `POST /api/v1/customers/admin/<id>/block/` | Admin oversight | Revokes all sessions; audited |

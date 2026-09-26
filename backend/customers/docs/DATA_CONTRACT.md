@@ -1,7 +1,7 @@
 # Data Contract — Customers
 
 **Owner app:** `customers`
-**Version:** 2.1.0
+**Version:** 2.2.0
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** Owns the shopper: the public-portal identity (`Customer`, `CustomerSession` — deliberately separate from the staff `authenticate.User`), the address book (`Address`), wishlist (`WishlistItem`), product reviews with moderation (`Review`), and the append-only behaviour/preference log (`ActivityEvent`). It does NOT own products (`inventory`), orders (`orders`, future — orders will reference `Customer` and snapshot `Address` rows into its own tables), or staff identity (`authenticate`).
@@ -16,6 +16,7 @@
 | 2.0.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §17 Phase 3, migration `0003_customer_email_security`: Customer `email_verified_at`, `pending_email`, `always_require_otp`, `otp_failures`, `otp_failures_since`, `deleted_at` (and anonymizing deletion, §1 Soft Delete); CustomerSession `auth_time` and revocation reasons `email_change_reverted`, `account_deleted`; new `CustomerToken` (§7), `EmailChallenge` (§8), `TrustedDevice` (§9); `consent_changed` metadata carries `ip_address` and `wording_version`; ActivityEvent gains a second sanctioned delete path (account deletion) |
 | 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | `Review.edited_at` (migration `0002_review_edited_at`, partially backfilled) |
 | 2.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | §5 Review: the published-review summary is now also copied onto `inventory.Product` (`rating_average`, `rating_count`) by `services.refresh_rating_copy` after every edit, deletion and moderation; migration `0004_backfill_product_rating_copy` fills it for existing reviews. ROADMAP.md §18 Phase 2 |
+| 2.2.0 | 2026-09-27 | AI (Claude Opus 5.5) | §4 WishlistItem gains a nullable `variant` FK; the single unique pair becomes two partial unique constraints (migration `0005_wishlist_variant`). ROADMAP.md §18 Phase 5 |
 
 ---
 
@@ -159,26 +160,27 @@ Deviations from the legacy `customers` models (`LEGACY_ANALYSIS.md` §6), all de
 
 ## 4. WishlistItem
 
-**Purpose:** Customer × product bookmark.
+**Purpose:** Customer × product bookmark, optionally naming one variant.
 **Table:** `customers_wishlistitem`
 
 | Field | Type | Required | Nullable | Generated | Description |
 |-------|------|----------|----------|-----------|--------------|
 | id | UUID | — | No | Yes | Primary key |
 | customer | FK → Customer, CASCADE | Yes | No | No | |
-| product | FK → inventory.Product, CASCADE | Yes | No | No | Archived products stay wishlisted but render unavailable |
+| product | FK → inventory.Product, CASCADE | Yes | No | No | Archived products stay wishlisted but are hidden from the customer's list |
+| variant | FK → inventory.ProductVariant, CASCADE | No | Yes | No | The saved variant, so it can go straight to the cart; null = the product in general. Added by migration `0005_wishlist_variant` |
 | created_at / updated_at | DateTimeField | — | No | Yes | |
 
-**Validation Rules:** unique `(customer, product)`; product must be published at add time.
+**Validation Rules:** product must be published at add time; `variant`, when set, must be an active variant of `product` (`CUSTOMERS_WISHLIST_VARIANT_INVALID`). One product-level row per `(customer, product)` and one row per `(customer, product, variant)` — enforced by two partial unique constraints, `uniq_wishlist_product` (`variant IS NULL`) and `uniq_wishlist_variant` (`variant IS NOT NULL`), because NULLs never collide in a plain unique constraint. They replace `uniq_wishlist_pair`.
 
 **Soft Delete:** N/A — removing from the wishlist deletes the row.
 
 **Example:**
 ```json
-{ "id": "…", "product": "…", "created_at": "2026-08-18T09:10:00Z" }
+{ "id": "…", "product": "…", "variant": null, "created_at": "2026-08-18T09:10:00Z" }
 ```
 
-**Cross-App Dependencies:** `inventory.Product` (FK, CASCADE — a wishlist row is disposable; recorded in inventory's contract too).
+**Cross-App Dependencies:** `inventory.Product` and `inventory.ProductVariant` (FK, CASCADE — a wishlist row is disposable; recorded in inventory's contract too). The customer's list reads apply inventory's `publicly_visible_q`.
 
 ---
 

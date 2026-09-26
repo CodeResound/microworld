@@ -77,7 +77,10 @@ class RatingCopyTests(APITestCase):
         card = listing.data["data"][0]
         reviews = self.client.get(reverse("v1:customers:public-reviews"), {"product": str(self.product.id)})
         self.assertEqual((card["rating_average"], card["rating_count"]), (4.3, 4))
-        self.assertEqual(reviews.data["meta"]["rating"], {"average": 4.3, "count": 4})
+        self.assertEqual(
+            reviews.data["meta"]["rating"],
+            {"average": 4.3, "count": 4, "breakdown": {"5": 1, "4": 3, "3": 0, "2": 0, "1": 0}},
+        )
 
     def test_the_customer_edit_endpoint_updates_the_copy(self) -> None:
         review = self._published(self.alice, 5)

@@ -148,7 +148,10 @@ class ReviewTests(SelfServiceBase):
         self.client.credentials()
         public = self.client.get(reverse("v1:customers:public-reviews"), {"product": str(self.product.id)})
         self.assertEqual(public.data["meta"]["count"], 1)
-        self.assertEqual(public.data["meta"]["rating"], {"average": 5.0, "count": 1})
+        self.assertEqual(
+            public.data["meta"]["rating"],
+            {"average": 5.0, "count": 1, "breakdown": {"5": 1, "4": 0, "3": 0, "2": 0, "1": 0}},
+        )
         self.assertEqual(public.data["data"][0]["reviewer"], "Sita Sharma")
         self.assertNotIn("moderation_note", public.data["data"][0])
 

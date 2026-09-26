@@ -235,15 +235,32 @@ class Address(BaseModel):
 
 
 class WishlistItem(BaseModel):
-    """Customer × product bookmark."""
+    """Customer × product bookmark, optionally naming one variant."""
 
     customer = models.ForeignKey(Customer, on_delete=models.CASCADE, related_name="wishlist_items")
     product = models.ForeignKey("inventory.Product", on_delete=models.CASCADE, related_name="wishlisted_by")
+    # Set when the shopper saved a specific variant, so it can go straight to
+    # the cart. Always a variant of ``product`` (checked by the service).
+    variant = models.ForeignKey(
+        "inventory.ProductVariant", on_delete=models.CASCADE, null=True, blank=True, related_name="wishlisted_by"
+    )
 
     class Meta:
         ordering = ["-created_at"]
+        # Unique per (customer, product, variant). Two partial constraints,
+        # because a NULL variant never collides with another NULL in a plain
+        # unique constraint: one product-level entry, and one per variant.
         constraints = [
-            models.UniqueConstraint(fields=["customer", "product"], name="uniq_wishlist_pair"),
+            models.UniqueConstraint(
+                fields=["customer", "product"],
+                condition=models.Q(variant__isnull=True),
+                name="uniq_wishlist_product",
+            ),
+            models.UniqueConstraint(
+                fields=["customer", "product", "variant"],
+                condition=models.Q(variant__isnull=False),
+                name="uniq_wishlist_variant",
+            ),
         ]
 
     def __str__(self) -> str:

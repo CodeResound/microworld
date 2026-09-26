@@ -15,7 +15,7 @@ from inventory.serializers import ProductCardSerializer
 from rest_framework import serializers
 
 from customers.constants import ActivityEventType
-from customers.models import ActivityEvent, Address, Customer, Review, TrustedDevice, WishlistItem
+from customers.models import ActivityEvent, Address, Customer, CustomerSession, Review, TrustedDevice, WishlistItem
 
 
 def _normalize(value: str | None) -> str | None:
@@ -132,6 +132,27 @@ class DeleteAccountSerializer(serializers.Serializer):
     password = serializers.CharField(max_length=128)
 
 
+class CustomerSessionSerializer(serializers.ModelSerializer):
+    """One signed-in session on the account screen. ``signed_in_at`` is when the
+    credentials were proven (``auth_time``; older rows fall back to creation),
+    ``is_current`` marks the session making the request (context
+    ``current_session_id``)."""
+
+    signed_in_at = serializers.SerializerMethodField()
+    is_current = serializers.SerializerMethodField()
+
+    class Meta:
+        model = CustomerSession
+        fields = ["id", "device_name", "signed_in_at", "last_used_at", "is_current"]
+        read_only_fields = fields
+
+    def get_signed_in_at(self, obj: CustomerSession) -> str:
+        return serializers.DateTimeField().to_representation(obj.auth_time or obj.created_at)
+
+    def get_is_current(self, obj: CustomerSession) -> bool:
+        return str(obj.pk) == str(self.context.get("current_session_id", ""))
+
+
 class TrustedDeviceSerializer(serializers.ModelSerializer):
     class Meta:
         model = TrustedDevice
@@ -206,7 +227,9 @@ class WishlistItemSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = WishlistItem
-        fields = ["id", "product", "created_at"]
+        # ``variant``: the saved variant's id, or null for a product-level entry
+        # (then the card's ``default_variant`` is the one to add to the cart).
+        fields = ["id", "product", "variant", "created_at"]
         read_only_fields = fields
 
 
@@ -250,11 +273,16 @@ class ReviewPublicSerializer(serializers.ModelSerializer):
     """Storefront shape: reviewer masked to a display name; no moderation internals."""
 
     reviewer = serializers.CharField(source="customer.name", read_only=True)
+    is_verified_purchase = serializers.SerializerMethodField()
 
     class Meta:
         model = Review
-        fields = ["id", "reviewer", "rating", "title", "body", "is_edited", "created_at"]
+        fields = ["id", "reviewer", "rating", "title", "body", "is_edited", "is_verified_purchase", "created_at"]
         read_only_fields = fields
+
+    def get_is_verified_purchase(self, obj: Review) -> bool:
+        """Context ``verified_customer_ids``: reviewers with a delivered order for the product."""
+        return obj.customer_id in self.context.get("verified_customer_ids", set())
 
 
 class ReviewModerationSerializer(serializers.ModelSerializer):

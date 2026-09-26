@@ -85,6 +85,7 @@ class ErrorCode:
     ADDRESS_LIMIT_REACHED = "CUSTOMERS_ADDRESS_LIMIT_REACHED"
     WISHLIST_DUPLICATE = "CUSTOMERS_WISHLIST_DUPLICATE"
     WISHLIST_PRODUCT_UNAVAILABLE = "CUSTOMERS_WISHLIST_PRODUCT_UNAVAILABLE"
+    WISHLIST_VARIANT_INVALID = "CUSTOMERS_WISHLIST_VARIANT_INVALID"
     REVIEW_DUPLICATE = "CUSTOMERS_REVIEW_DUPLICATE"
     REVIEW_PRODUCT_UNAVAILABLE = "CUSTOMERS_REVIEW_PRODUCT_UNAVAILABLE"
     REVIEW_STATUS_INVALID = "CUSTOMERS_REVIEW_STATUS_INVALID"
@@ -176,3 +177,7 @@ class NoticeKind(models.TextChoices):
     PASSWORD_CHANGED = "password_changed", "Password changed"
     EMAIL_CHANGED = "email_changed", "Email changed"
     OTP_SETTING_CHANGED = "otp_setting_changed", "Sign-in code setting changed"
+
+
+# The public review list's ?ordering= values (default newest).
+REVIEW_ORDERINGS = ("newest", "highest", "lowest")

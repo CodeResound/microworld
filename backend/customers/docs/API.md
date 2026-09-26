@@ -1,7 +1,7 @@
 # API Documentation — Customers
 
 **Owner app:** `customers`
-**Version:** 2.3.0
+**Version:** 2.4.0
 **Status:** Active
 **Created:** 2026-08-18
 **Base prefix:** `/api/v1/customers/`
@@ -21,6 +21,7 @@
 | 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | §9.1 moderation queue: `?customer=<uuid>` and `?status=all`; rows carry `edited_at` (migration `0002_review_edited_at`) |
 | 2.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 1 (storefront 0.1, 0.4): §7.1 public reviews run no authentication, so a customer token is ignored instead of refused with 401; §4.1 the wishlist and §6.2 recently viewed list only products the storefront still shows (published, active brand, active category) — hidden items are kept; the staff read (§8.6) still lists every item |
 | 2.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 2: §5.3, §5.4 and §9.2 also rewrite inventory's rating copy on the product; §7.1 `meta.rating.average` rounds halves up (the card's rule, so the two never disagree); embedded ProductCards gain `default_variant`, `price_min`, `price_max`, `rating_average`, `rating_count` |
+| 2.4.0 | 2026-09-27 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 5: §1.2/§1.5 `CUSTOMERS_ACCOUNT_LOCKED` carries `details.locked_until`; new §11.6 signed-in sessions (list, sign out one, sign out others); §7.1 `?ordering=`, `?rating=`, `is_verified_purchase`, `meta.rating.breakdown`; §5.1 and §4.1 `?product=`; §4.2 optional `variant` (new `CUSTOMERS_WISHLIST_VARIANT_INVALID`) |
 
 ---
 
@@ -83,9 +84,9 @@ The refresh credential is an **opaque** 48-byte token (never a JWT); only its SH
 **Request:** `{ "email": "…", "password": "…", "device_id": "web-chrome", "device_name": "Chrome on Mac", "trust_token": "…" }` — `device_id` is a client-chosen stable device identifier (required); `device_name` optional; `trust_token` development only (staging/production read the `microworld_customer_device` cookie).
 **Response:** on a trusted device of an account not set to always ask: `{ "access": "<jwt>", "refresh": "<opaque, development only>", "customer": { …Profile (§2.1)… } }`, message "Logged in." Otherwise 401 `CUSTOMERS_OTP_REQUIRED` with `error.details = { challenge_id, expires_at }`.
 **Validation rules:** email lowercased; all credential failures return the same generic message (no enumeration).
-**Error codes:** `CUSTOMERS_CREDENTIALS_INVALID` (401 — unknown email or wrong password, indistinguishable); `CUSTOMERS_OTP_REQUIRED` (401); `CUSTOMERS_OTP_RATE_LIMITED` (429 — 5 challenges already this hour); `CUSTOMERS_ACCOUNT_LOCKED` (429 — lockout window active); `CUSTOMERS_ACCOUNT_BLOCKED` (401 — staff-blocked account, correct password); `VALIDATION_ERROR` (400); `RATE_LIMIT_EXCEEDED` (429).
+**Error codes:** `CUSTOMERS_CREDENTIALS_INVALID` (401 — unknown email or wrong password, indistinguishable); `CUSTOMERS_OTP_REQUIRED` (401); `CUSTOMERS_OTP_RATE_LIMITED` (429 — 5 challenges already this hour); `CUSTOMERS_ACCOUNT_LOCKED` (429 — lockout window active; `error.details.locked_until` is when it ends, ISO 8601 UTC); `CUSTOMERS_ACCOUNT_BLOCKED` (401 — staff-blocked account, correct password); `VALIDATION_ERROR` (400); `RATE_LIMIT_EXCEEDED` (429).
 **Business rules:**
-- **Lockout:** 5 consecutive password failures → 15-minute lockout (`lockout_until`); 10 wrong codes in an hour (§1.5) set the same lockout. During the window even the correct password returns `CUSTOMERS_ACCOUNT_LOCKED`.
+- **Lockout:** 5 consecutive password failures → 15-minute lockout (`lockout_until`); 10 wrong codes in an hour (§1.5) set the same lockout. During the window even the correct password returns `CUSTOMERS_ACCOUNT_LOCKED` with `details: { "locked_until": "2026-09-27T05:30:00Z" }` (`exceptions.AccountLockedError`; the same on §1.5). The refusal already confirms the account exists, so the end time reveals nothing more; there is no `Retry-After` header — it is a lock, not a rate limit.
 - Unknown-email requests burn a hash check anyway (timing equalization, `SECURITY.md` §2). A deleted account's email is scrambled, so its old address reads as unknown.
 - The block check runs after the password check and **before** any code is sent.
 - Trust = a `TrustedDevice` row matching the customer, the `device_id` **and** the SHA-256 of the presented secret, unexpired (`selectors.get_trusted_device_by_secret`). The id alone never counts.
@@ -200,18 +201,19 @@ The refresh credential is an **opaque** 48-byte token (never a JWT); only its SH
 ### 4.1 List — `GET /api/v1/customers/me/wishlist/`
 
 **Policy key(s):** `customers.wishlist_item.list` (risk: low)
-**Response:** unpaginated `data` = WishlistItem rows, newest first: `{ "id", "product": { …inventory ProductCard… }, "created_at" }` — the embedded `product` is inventory's public **ProductCard** shape (`inventory/docs/INTEGRATION.md` §4): `id`, `name`, `slug`, `brand_name`, `category_slug`, `short_description`, `is_featured`, `price`, `compare_at_price`, `availability`, `primary_image`.
-**Error codes:** none beyond the global auth failures.
+**Request:** optional `?product=<uuid>` — only the entries for that product (the product page's heart).
+**Response:** unpaginated `data` = WishlistItem rows, newest first: `{ "id", "product": { …inventory ProductCard… }, "variant", "created_at" }` — `variant` is the saved variant's id, or null for a product-level entry (then the card's `default_variant` is the one to add to the cart) — the embedded `product` is inventory's public **ProductCard** shape (`inventory/docs/INTEGRATION.md` §4): `id`, `name`, `slug`, `brand_name`, `category_slug`, `short_description`, `is_featured`, `price`, `compare_at_price`, `availability`, `primary_image`.
+**Error codes:** `VALIDATION_ERROR` (400 — `product` is not a UUID); global auth failures.
 **Business rules:** only items whose product the storefront still shows are listed — published, under an active brand and an active category (`inventory.selectors.publicly_visible_q`). Other items are hidden, not deleted, and reappear if the product returns.
 **Query access pattern:** `selectors.get_wishlist` — filtered by `inventory.selectors.publicly_visible_q("product__")`, `select_related` product/brand/category, `prefetch_related` images + variants so the card serializes without N+1.
 
 ### 4.2 Add — `POST /api/v1/customers/me/wishlist/`
 
 **Policy key(s):** `customers.wishlist_item.create` (risk: low)
-**Request:** `{ "product": "<product uuid>" }`
+**Request:** `{ "product": "<product uuid>", "variant": "<variant uuid>" }` — `variant` optional: save one variant of the product so it can go straight to the cart.
 **Response:** 201, the created WishlistItem row (§4.1 shape).
-**Error codes:** `CUSTOMERS_WISHLIST_PRODUCT_UNAVAILABLE` (400 — the product exists but is not `published`); `CUSTOMERS_WISHLIST_DUPLICATE` (400 — already on the wishlist); `VALIDATION_ERROR` (400 — `product` is not a UUID); `NOT_FOUND` (404 — no such product); global auth failures.
-**Business rules:** only **published** inventory products can be added; a product archived later (or whose brand or category is deactivated) stays on the wishlist but drops out of §4.1 until it is back on the storefront. Logs a `wishlist_added` activity event.
+**Error codes:** `CUSTOMERS_WISHLIST_PRODUCT_UNAVAILABLE` (400 — the product exists but is not `published`); `CUSTOMERS_WISHLIST_VARIANT_INVALID` (400 — the variant is not an active variant of that product); `CUSTOMERS_WISHLIST_DUPLICATE` (400 — that product, or that variant, is already on the wishlist); `VALIDATION_ERROR` (400 — `product` or `variant` is not a UUID); `NOT_FOUND` (404 — no such product or variant); global auth failures.
+**Business rules:** one entry per product and one per saved variant — the product-level entry and each variant entry are separate (partial unique constraints `uniq_wishlist_product` / `uniq_wishlist_variant`). Only **published** inventory products can be added; a product archived later (or whose brand or category is deactivated) stays on the wishlist but drops out of §4.1 until it is back on the storefront. Logs a `wishlist_added` activity event.
 
 ### 4.3 Remove — `DELETE /api/v1/customers/me/wishlist/<pk>/`
 
@@ -227,8 +229,9 @@ The refresh credential is an **opaque** 48-byte token (never a JWT); only its SH
 ### 5.1 List my reviews — `GET /api/v1/customers/me/reviews/`
 
 **Policy key(s):** `customers.review.list_own` (risk: low)
+**Request:** optional `?product=<uuid>` — only the caller's review of that product (the product page's "your review" box).
 **Response:** unpaginated `data` = ReviewOwn rows, newest first: `id`, `product`, `product_name`, `product_slug`, `rating`, `title`, `body`, `status`, `is_edited`, `moderation_note`, `created_at`, `updated_at` — `DATA_CONTRACT.md §5`. Unlike the public shape (§7.1), the owner **does** see `status` and `moderation_note` (how a rejection's reason reaches the customer); moderator identity and timestamps stay internal.
-**Error codes:** none beyond the global auth failures.
+**Error codes:** `VALIDATION_ERROR` (400 — `product` is not a UUID); global auth failures.
 
 ### 5.2 Submit — `POST /api/v1/customers/me/reviews/`
 
@@ -284,15 +287,15 @@ The refresh credential is an **opaque** 48-byte token (never a JWT); only its SH
 
 **Policy key(s):** `customers.review.list_public` (risk: low)
 **Access:** **public** (no auth; the view declares no authentication class, so a sent Bearer token is ignored, never refused). Throttle scope `storefront_read` — 120/minute/IP (shared with inventory's storefront: this list renders inside the product detail page). A 200 carries `Cache-Control: public, max-age=60` (`core.responses.PublicCacheMixin`); a newly published review can take up to a minute to show through a cache.
-**Request:** `?product=<uuid>` **required**; standard `?page=`/`?page_size=`.
-**Response:** **paginated** `data` = ReviewPublic rows, newest first: `{ "id", "reviewer", "rating", "title", "body", "is_edited", "created_at" }` — `reviewer` is the customer's display **name only**; no customer id, email, or moderation internals ever appear (`SECURITY.md` §5). `meta` additionally carries the derived rating aggregate:
+**Request:** `?product=<uuid>` **required**; optional `?ordering=` (`newest` default, `highest`, `lowest` — rating first, newest breaking ties) and `?rating=` (1–5, one star rating only); standard `?page=`/`?page_size=`.
+**Response:** **paginated** `data` = ReviewPublic rows: `{ "id", "reviewer", "rating", "title", "body", "is_edited", "is_verified_purchase", "created_at" }` — `is_verified_purchase` is true when the reviewer holds an order in status `delivered` containing the product (asked of the orders module through the checker it registers, `services.register_purchase_checker`; one query per page) — `reviewer` is the customer's display **name only**; no customer id, email, or moderation internals ever appear (`SECURITY.md` §5). `meta` additionally carries the derived rating aggregate:
 ```json
-"meta": { "count": 12, "page": 1, "page_size": 20, "next": null, "previous": null, "rating": { "average": 4.6, "count": 12 } }
+"meta": { "count": 12, "page": 1, "page_size": 20, "next": null, "previous": null, "rating": { "average": 4.6, "count": 12, "breakdown": { "5": 9, "4": 2, "3": 1, "2": 0, "1": 0 } } }
 ```
-`rating.average` is rounded to 1 decimal with halves rounding up (`inventory.serializers.display_rating`, the same rule as the product card's `rating_average`), `null` when there are no published reviews; `rating.count` counts **published** reviews (equals `meta.count` unfiltered — both cover published only).
-**Error codes:** `VALIDATION_ERROR` (400 — `product` missing or not a UUID); `RATE_LIMIT_EXCEEDED` (429).
+`rating.average` is rounded to 1 decimal with halves rounding up (`inventory.serializers.display_rating`, the same rule as the product card's `rating_average`), `null` when there are no published reviews; `rating.count` counts **published** reviews (equals `meta.count` without `?rating=` — both cover published only); `rating.breakdown` counts them per star rating, every key present. The `meta.rating` summary never narrows with `?rating=`.
+**Error codes:** `VALIDATION_ERROR` (400 — `product` missing or not a UUID, an unknown `ordering`, or `rating` outside 1–5); `RATE_LIMIT_EXCEEDED` (429).
 **Business rules:** `published` reviews of a product whose own status is `published` — pending and rejected reviews, and every review of a product no longer published, are invisible here (the aggregate follows the same filter). An unknown product UUID returns an empty page with `rating: { "average": null, "count": 0 }`, not a 404 (no product-existence probing through this app). The aggregate is **derived at read time** from the reviews (`selectors.get_rating_aggregate`); the copy on the product that cards show is kept equal to it (`DATA_CONTRACT.md §5`).
-**Query access pattern:** `selectors.get_published_reviews_for_product` — `(product, status)` filter riding `idx_review_product_status`, customer `select_related` for the reviewer name; `selectors.get_rating_aggregate` — one `Avg`/`Count` aggregate over the same filter.
+**Query access pattern:** `selectors.get_published_reviews_for_product` — `(product, status)` filter riding `idx_review_product_status`, customer `select_related` for the reviewer name; `selectors.get_rating_aggregate` — one `Avg`/`Count` aggregate over the same filter; `selectors.get_rating_breakdown` — one `GROUP BY rating`; `services.verified_buyer_ids` — one query into orders for the page's reviewers (`orders.selectors.customers_with_delivered_product`).
 
 ---
 
@@ -427,6 +430,13 @@ All links are minted by `email_handlers.py` at send time; only SHA-256 hashes li
 **Response:** list of `{ id, device_id, device_name, last_seen_at, trusted_until, created_at }` (unexpired only) | 200 message-only.
 **Error codes:** `NOT_FOUND` (404 — not the caller's).
 
+### 11.6 Signed-in sessions — `GET /api/v1/customers/me/sessions/`, `DELETE …/me/sessions/<pk>/`, `POST …/me/sessions/revoke-others/`
+
+**Policy key(s):** `customers.session.list` (low), `customers.session.sign_out` (medium), `customers.session.sign_out_others` (medium).
+**Response:** list of `{ id, device_name, signed_in_at, last_used_at, is_current }` — the caller's live sessions (active and inside both lifetimes), most recently used first; `signed_in_at` is the login behind the session (`auth_time`, else the row's creation), `is_current` marks the session making the request (the token's `csid`) | 200 `"Signed out."` | 200 `{ "revoked": <n> }`, `"Signed out everywhere else."`.
+**Error codes:** `NOT_FOUND` (404 — no live session with that id belongs to the caller).
+**Business rules:** a session row is replaced on every refresh (same family), so `id` changes over time — re-read the list rather than caching ids. Signing out revokes the row with reason `logout`; that device's next call gets 401 `session_revoked`. Signing out the current session also clears the refresh cookie. Sign-out-others keeps only the caller's session. At most 5 sessions exist (`CUSTOMER_MAX_ACTIVE_DEVICES`). Trusted devices (§11.3) are separate: signing a session out does not forget the device.
+
 ### 11.4 Always ask for a code — `POST /api/v1/customers/me/security/otp/`, `…/confirm/`
 
 **Policy key(s):** `customers.customer.request_otp_setting` (medium), `customers.customer.confirm_otp_setting` (medium; throttle `customer_code`).
@@ -469,6 +479,7 @@ All `CUSTOMERS_*` codes are defined in `customers/constants.py` (`ErrorCode`). D
 | `CUSTOMERS_ADDRESS_LIMIT_REACHED` | 400 | Address book already holds 10 |
 | `CUSTOMERS_WISHLIST_DUPLICATE` | 400 | Product already on the wishlist |
 | `CUSTOMERS_WISHLIST_PRODUCT_UNAVAILABLE` | 400 | Product exists but is not published |
+| `CUSTOMERS_WISHLIST_VARIANT_INVALID` | 400 | The variant sent is not an active variant of the product |
 | `CUSTOMERS_REVIEW_DUPLICATE` | 400 | Second review for the same product (edit the first) |
 | `CUSTOMERS_REVIEW_PRODUCT_UNAVAILABLE` | 400 | Reviewed product is not published |
 | `CUSTOMERS_REVIEW_STATUS_INVALID` | 400 | Moderating a review that is not pending |

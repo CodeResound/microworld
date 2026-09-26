@@ -17,6 +17,16 @@ tag (§41.2).
 
 ### Added
 
+- Account, reviews and wishlist (ROADMAP §18 Phase 5, storefront 1.2, 1.6,
+  6.1–6.6): `GET /api/v1/customers/me/sessions/`,
+  `DELETE …/me/sessions/<id>/` and `POST …/me/sessions/revoke-others/`;
+  `CUSTOMERS_ACCOUNT_LOCKED` carries `error.details.locked_until`; public
+  reviews take `?ordering=newest|highest|lowest` and `?rating=`, carry
+  `is_verified_purchase` (a delivered order holds the product — a checker
+  orders registers with customers) and `meta.rating.breakdown`; `?product=`
+  on my reviews and my wishlist; a wishlist entry may name a `variant`
+  (migration `customers.0005`, new `CUSTOMERS_WISHLIST_VARIANT_INVALID`).
+
 - Cart and my orders (ROADMAP §18 Phase 4, storefront 4.3–4.7, 5.3–5.5,
   5.7): cart lines carry `category_slug`, `primary_image`,
   `unavailable_reason` (`inactive` / `unpublished` / `insufficient_stock`) and

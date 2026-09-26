@@ -105,6 +105,13 @@ class LoginTests(APITestCase):
         locked = self._login()  # correct password, but locked
         self.assertEqual(locked.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
         self.assertEqual(locked.data["error"]["code"], ErrorCode.ACCOUNT_LOCKED)
+        # The refusal says when the lock ends (storefront 1.6); it already
+        # confirms the account exists, so the time reveals nothing more.
+        self.customer.refresh_from_db()
+        self.assertEqual(
+            locked.data["error"]["details"],
+            {"locked_until": self.customer.lockout_until.isoformat().replace("+00:00", "Z")},
+        )
 
     def test_lockout_expires(self) -> None:
         for _ in range(5):

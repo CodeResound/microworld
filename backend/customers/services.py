@@ -25,7 +25,7 @@ from django.db.models import F
 from django.utils import timezone
 from django.utils.crypto import constant_time_compare, salted_hmac
 from inventory.constants import ProductStatus
-from inventory.models import Product
+from inventory.models import Product, ProductVariant
 from inventory.services import refresh_product_rating
 from notifications import services as mail
 from rest_framework_simplejwt.tokens import AccessToken
@@ -70,7 +70,7 @@ from customers.constants import (
     SessionRevocationReason,
     TokenPurpose,
 )
-from customers.exceptions import AuthError, DeletionBlockedError, OtpRequiredError, RuleError
+from customers.exceptions import AccountLockedError, AuthError, DeletionBlockedError, OtpRequiredError, RuleError
 from customers.models import (
     ActivityEvent,
     Address,
@@ -90,6 +90,11 @@ from customers.selectors import (
     get_session_by_refresh_hash,
     get_trusted_device_by_secret,
 )
+
+
+def _iso(moment: datetime) -> str:
+    """The API's ISO form for a timestamp (DRF renders UTC as "Z")."""
+    return moment.isoformat().replace("+00:00", "Z")
 
 
 def _hash_refresh(raw: str) -> str:
@@ -221,6 +226,25 @@ def revoke_session(session: CustomerSession, reason: str) -> None:
     session.save(update_fields=["is_active", "revoked_at", "revoked_reason", "updated_at"])
 
 
+def sign_out_session(*, customer: Customer, session_id: Any) -> bool:
+    """End one of the customer's own live sessions (any device, the current one
+    included). False when no such live session belongs to the customer."""
+    session = CustomerSession.objects.filter(customer=customer, pk=session_id, is_active=True).first()
+    if session is None:
+        return False
+    revoke_session(session, SessionRevocationReason.LOGOUT)
+    return True
+
+
+def sign_out_other_sessions(*, customer: Customer, current_session_id: Any) -> int:
+    """End every live session of the customer except the one making the request."""
+    count = 0
+    for session in CustomerSession.objects.filter(customer=customer, is_active=True).exclude(pk=current_session_id):
+        revoke_session(session, SessionRevocationReason.LOGOUT)
+        count += 1
+    return count
+
+
 def revoke_all_sessions(customer: Customer, reason: str) -> int:
     count = 0
     for session in CustomerSession.objects.filter(customer=customer, is_active=True):
@@ -347,7 +371,7 @@ def login_customer(
         raise AuthError("Invalid email or password.", code=ErrorCode.CREDENTIALS_INVALID)
     now = timezone.now()
     if customer.lockout_until is not None and now < customer.lockout_until:
-        raise AuthError("Too many failed attempts; try again later.", code=ErrorCode.ACCOUNT_LOCKED)
+        raise AccountLockedError(_iso(customer.lockout_until))
     if not check_password(password, customer.password):
         # Increment in the database, not in Python. Read-modify-write here meant
         # N parallel wrong-password attempts all read the same count and wrote
@@ -370,7 +394,7 @@ def login_customer(
             customer=customer, purpose=ChallengePurpose.LOGIN, device_id=device_id, device_name=device_name
         )
         # Same ISO form as every other timestamp in the API (DRF renders UTC as "Z").
-        raise OtpRequiredError(str(challenge.id), challenge.expires_at.isoformat().replace("+00:00", "Z"))
+        raise OtpRequiredError(str(challenge.id), _iso(challenge.expires_at))
     TrustedDevice.objects.filter(pk=device.pk).update(last_seen_at=now)
     session, access, raw_refresh = _complete_login(
         customer, device_id=device_id, device_name=device_name, ip_address=ip_address, user_agent=user_agent
@@ -555,12 +579,16 @@ def delete_address(*, address: Address) -> None:
 
 
 @transaction.atomic
-def add_to_wishlist(*, customer: Customer, product: Product) -> WishlistItem:
+def add_to_wishlist(*, customer: Customer, product: Product, variant: ProductVariant | None = None) -> WishlistItem:
+    """Save a product, or one variant of it, to the wishlist. The product and
+    the variant each have their own entry; saving either twice is refused."""
     if product.status != ProductStatus.PUBLISHED:
         raise RuleError("This product is not available.", code=ErrorCode.WISHLIST_PRODUCT_UNAVAILABLE)
-    if customer.wishlist_items.filter(product=product).exists():
+    if variant is not None and (variant.product_id != product.pk or not variant.is_active):
+        raise RuleError("That variant is not on sale for this product.", code=ErrorCode.WISHLIST_VARIANT_INVALID)
+    if customer.wishlist_items.filter(product=product, variant=variant).exists():
         raise RuleError("Already on the wishlist.", code=ErrorCode.WISHLIST_DUPLICATE)
-    item = WishlistItem.objects.create(customer=customer, product=product)
+    item = WishlistItem.objects.create(customer=customer, product=product, variant=variant)
     log_activity(customer=customer, event_type=ActivityEventType.WISHLIST_ADDED, product=product)
     return item
 
@@ -832,7 +860,7 @@ def _check_code(
             raise RuleError("This code request has expired. Start again.", code=ErrorCode.CHALLENGE_INVALID)
         owner = challenge.customer
         if owner.lockout_until is not None and now < owner.lockout_until:
-            raise AuthError("Too many failed attempts; try again later.", code=ErrorCode.ACCOUNT_LOCKED)
+            raise AccountLockedError(_iso(owner.lockout_until))
         if challenge.code_hmac and constant_time_compare(challenge.code_hmac, _code_hmac(challenge.pk, code.strip())):
             challenge.consumed_at = now
             challenge.save(update_fields=["consumed_at", "updated_at"])
@@ -1165,6 +1193,30 @@ _DELETION_GUARDS: list[DeletionGuard] = []
 def register_deletion_guard(guard: DeletionGuard) -> None:
     if guard not in _DELETION_GUARDS:
         _DELETION_GUARDS.append(guard)
+
+
+# Verified buyers. orders knows who bought what; it registers a checker here
+# at start-up (orders/apps.py) so this app never imports orders, which already
+# depends on customers.
+
+PurchaseChecker = Callable[[Any, list[Any]], set[Any]]
+_PURCHASE_CHECKERS: list[PurchaseChecker] = []
+
+
+def register_purchase_checker(checker: PurchaseChecker) -> None:
+    if checker not in _PURCHASE_CHECKERS:
+        _PURCHASE_CHECKERS.append(checker)
+
+
+def verified_buyer_ids(product_id: Any, customer_ids: list[Any]) -> set[Any]:
+    """The customers among ``customer_ids`` with a delivered order containing
+    the product (the review list's "verified buyer"). Empty without a checker."""
+    if not customer_ids:
+        return set()
+    found: set[Any] = set()
+    for checker in _PURCHASE_CHECKERS:
+        found |= checker(product_id, customer_ids)
+    return found
 
 
 def open_obligations(customer: Customer) -> list[str]:
