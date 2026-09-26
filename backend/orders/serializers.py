@@ -14,7 +14,7 @@ from core.nepal.calendar import to_bs
 from core.nepal.text import normalize_unicode
 from rest_framework import serializers
 
-from orders.constants import OrderChannel, PaymentMethod
+from orders.constants import STAFF_ACTOR_PUBLIC_LABEL, LogActorType, OrderChannel, PaymentMethod
 from orders.models import CartItem, Order, OrderItem, OrderStatusLog, PaymentRecord
 
 
@@ -141,6 +141,15 @@ class StatusLogSerializer(serializers.ModelSerializer):
         return _bs(obj.created_at)
 
 
+class CustomerStatusLogSerializer(StatusLogSerializer):
+    """The customer's timeline: a staff step reads "Store", never a username."""
+
+    actor_label = serializers.SerializerMethodField()
+
+    def get_actor_label(self, obj: OrderStatusLog) -> str:
+        return STAFF_ACTOR_PUBLIC_LABEL if obj.actor_type == LogActorType.STAFF else obj.actor_label
+
+
 class OrderRowSerializer(serializers.ModelSerializer):
     """Customer 'my orders' row."""
 
@@ -173,7 +182,7 @@ class OrderDetailSerializer(OrderRowSerializer):
     """Customer order detail: items, timeline, payment summary — no staff internals."""
 
     items = OrderItemSerializer(many=True, read_only=True)
-    timeline = StatusLogSerializer(source="status_logs", many=True, read_only=True)
+    timeline = CustomerStatusLogSerializer(source="status_logs", many=True, read_only=True)
     amount_paid = serializers.SerializerMethodField()
     delivered_at_bs = serializers.SerializerMethodField()
     closed_at_bs = serializers.SerializerMethodField()
@@ -258,6 +267,7 @@ class OrderAdminDetailSerializer(OrderDetailSerializer):
     customer_name = serializers.CharField(source="customer.name", read_only=True, default=None)
     customer_phone = serializers.CharField(source="customer.phone", read_only=True, default=None)
     payments = PaymentRecordSerializer(many=True, read_only=True)
+    timeline = StatusLogSerializer(source="status_logs", many=True, read_only=True)  # staff see who
     placed_by_username = serializers.CharField(source="placed_by.username", read_only=True, default=None)
 
     class Meta(OrderDetailSerializer.Meta):

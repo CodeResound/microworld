@@ -14,6 +14,8 @@ from decimal import Decimal
 from typing import Any
 
 from core.querying import narrow_to_window
+from django.contrib.postgres.search import TrigramWordSimilarity
+from django.db import connection
 from django.db.models import (
     Count,
     Exists,
@@ -29,9 +31,9 @@ from django.db.models import (
     Sum,
     Value,
 )
-from django.db.models.functions import Coalesce
+from django.db.models.functions import Coalesce, Greatest
 
-from inventory.constants import AUTOCOMPLETE_LIMIT, AttributeValueType, ProductStatus
+from inventory.constants import AUTOCOMPLETE_LIMIT, SEARCH_SIMILARITY_THRESHOLD, AttributeValueType, ProductStatus
 from inventory.models import (
     Attribute,
     AttributeValue,
@@ -238,9 +240,22 @@ def get_product_admin(product_id: Any) -> Product | None:
 # ---------------------------------------------------------------------------
 
 
+def publicly_visible_q(prefix: str = "") -> Q:
+    """What the storefront may show: a published product under an active brand
+    and an active category. ``prefix`` reaches it through a relation, e.g.
+    ``"product__"`` from a wishlist row, so other apps apply the same rule."""
+    return Q(
+        **{
+            f"{prefix}status": ProductStatus.PUBLISHED,
+            f"{prefix}brand__is_active": True,
+            f"{prefix}category__is_active": True,
+        }
+    )
+
+
 def _public_product_base() -> QuerySet[Product]:
     return (
-        Product.objects.filter(status=ProductStatus.PUBLISHED)
+        Product.objects.filter(publicly_visible_q())
         .select_related("brand", "category")
         .prefetch_related(
             "images",  # default ordering (display_order); primary read in serializer
@@ -263,7 +278,7 @@ def list_products_public(
     attribute_filters: dict[Any, list[Any]] | None = None,
     attribute_ranges: list[tuple[list[Any], Decimal | None, Decimal | None]] | None = None,
     query: str = "",
-    ordering: str = "newest",
+    ordering: str | None = None,
     featured_only: bool = False,
 ) -> QuerySet[Product]:
     """The storefront listing engine: category tree + brand + price + availability +
@@ -278,6 +293,10 @@ def list_products_public(
     numeric attribute's ``value_number`` (either bound may be None). A product
     matches when one of its product-level values or one active variant's
     coordinate for those attributes lies within the bounds; several ranges AND.
+
+    ``query`` is a substring match first. Only when that finds nothing does a
+    typo-tolerant trigram match on product and brand names run (PostgreSQL
+    only), ranked by similarity unless the caller chose an ``ordering``.
     """
     queryset = _public_product_base()
     if category is not None:
@@ -324,13 +343,23 @@ def list_products_public(
                 )
             )
         )
+    is_fuzzy = False
     if query:
-        queryset = queryset.filter(
+        substring = queryset.filter(
             Q(name__icontains=query)
             | Q(brand__name__icontains=query)
             | Q(category__name__icontains=query)
             | Q(tags__icontains=query)
         )
+        if connection.vendor == "postgresql" and not substring.exists():
+            queryset = queryset.annotate(
+                search_similarity=Greatest(
+                    TrigramWordSimilarity(query, "name"), TrigramWordSimilarity(query, "brand__name")
+                )
+            ).filter(search_similarity__gte=SEARCH_SIMILARITY_THRESHOLD)
+            is_fuzzy = True
+        else:
+            queryset = substring
     queryset = queryset.distinct()
     order_map = {
         "newest": "-published_at",
@@ -339,7 +368,9 @@ def list_products_public(
         "featured": "-is_featured",
         "name": "name",
     }
-    return queryset.order_by(order_map.get(ordering, "-published_at"), "-created_at")
+    if is_fuzzy and ordering is None:
+        return queryset.order_by("-search_similarity", "-created_at")
+    return queryset.order_by(order_map.get(ordering or "newest", "-published_at"), "-created_at")
 
 
 def get_numeric_filter_attribute_ids(code: str, *, product_type_id: Any = None) -> list[uuid.UUID]:
@@ -374,13 +405,13 @@ def get_published_products_by_ids(product_ids: list[Any]) -> list[Product]:
 
 def get_published_product_id_by_slug(slug: str) -> uuid.UUID | None:
     """The id of a published product, or None: a bare lookup for the view beacon."""
-    return Product.objects.filter(slug=slug, status=ProductStatus.PUBLISHED).values_list("id", flat=True).first()
+    return Product.objects.filter(publicly_visible_q(), slug=slug).values_list("id", flat=True).first()
 
 
 def get_published_product_by_slug(slug: str) -> Product | None:
     """Product detail: everything the page needs in one prefetched read."""
     return (
-        Product.objects.filter(slug=slug, status=ProductStatus.PUBLISHED)
+        Product.objects.filter(publicly_visible_q(), slug=slug)
         .select_related("brand", "category", "product_type")
         .prefetch_related(
             Prefetch("variants", queryset=ProductVariant.objects.filter(is_active=True)),
@@ -391,7 +422,7 @@ def get_published_product_by_slug(slug: str) -> Product | None:
             Prefetch(
                 "related_links",
                 queryset=RelatedProduct.objects.select_related("to_product", "to_product__brand").filter(
-                    to_product__status=ProductStatus.PUBLISHED
+                    publicly_visible_q("to_product__")
                 ),
             ),
         )
@@ -400,10 +431,18 @@ def get_published_product_by_slug(slug: str) -> Product | None:
 
 
 def search_autocomplete(query: str) -> list[str]:
-    """Bounded name suggestions for the search box (never the legacy full dump)."""
+    """Bounded name suggestions for the search box (never the legacy full dump).
+    Substring matches first; with none, the closest names by trigram similarity."""
+    visible = Product.objects.filter(publicly_visible_q())
+    names = list(
+        visible.filter(name__icontains=query).order_by("name").values_list("name", flat=True)[:AUTOCOMPLETE_LIMIT]
+    )
+    if names or connection.vendor != "postgresql":
+        return names
     return list(
-        Product.objects.filter(status=ProductStatus.PUBLISHED, name__icontains=query)
-        .order_by("name")
+        visible.annotate(search_similarity=TrigramWordSimilarity(query, "name"))
+        .filter(search_similarity__gte=SEARCH_SIMILARITY_THRESHOLD)
+        .order_by("-search_similarity", "name")
         .values_list("name", flat=True)[:AUTOCOMPLETE_LIMIT]
     )
 

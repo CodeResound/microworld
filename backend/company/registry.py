@@ -155,3 +155,20 @@ for _decl in POLICY_ENDPOINTS:
     if _decl["permission_key"] in _P7_REVISIONS:
         _version, _summary = _P7_REVISIONS[_decl["permission_key"]]
         _decl.update(version=_version, change_summary=_summary, change_reason=_P7_REASON)
+
+# Storefront requests Phase 1 (ROADMAP.md §18): contract fixes the storefront reported.
+_SF1_REASON = "Storefront requests Phase 1 (ROADMAP.md §18): the public profile refused a customer token with 401 and returned a partial shape before the first save. Relaxes auth; adds fields to the empty response only (§22)."
+_SF1_REVISIONS: dict[str, tuple[str, str]] = {
+    "company.profile.read_public": (
+        "1.2.0",
+        'A bearer token sent to this public route is ignored instead of refused with 401. Before the profile is first saved, every documented field is returned with its default (name "Microworld", other text empty, coordinates and media null) instead of only hours and is_open_now; the read never creates the row.',
+    ),
+    "company.profile.media": (
+        "1.1.0",
+        "A bearer token sent to this public route is ignored instead of refused with 401.",
+    ),
+}
+for _decl in POLICY_ENDPOINTS:
+    if _decl["permission_key"] in _SF1_REVISIONS:
+        _version, _summary = _SF1_REVISIONS[_decl["permission_key"]]
+        _decl.update(version=_version, change_summary=_summary, change_reason=_SF1_REASON)

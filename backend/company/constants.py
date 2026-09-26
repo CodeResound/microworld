@@ -9,3 +9,7 @@ class ErrorCode:
 
 # Streamable media fields on the Company row (whitelist for the media endpoint).
 MEDIA_FIELDS = ("logo_light", "logo_dark", "hero_image")
+
+# The store name a profile row starts with, and what the public profile shows
+# before that row exists.
+DEFAULT_COMPANY_NAME = "Microworld"

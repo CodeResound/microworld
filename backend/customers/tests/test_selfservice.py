@@ -6,13 +6,15 @@ from authenticate.constants import AuthorityType
 from django.core.management import call_command
 from django.urls import reverse
 from django.utils import timezone
+from inventory.constants import ProductStatus
+from inventory.models import Brand, Product
 from inventory.tests.factories import make_product, make_taxonomy
 from inventory.tests.factories import make_user as make_staff_user
 from rest_framework import status
 from rest_framework.test import APITestCase
 
 from customers.constants import ActivityEventType, ErrorCode, ReviewStatus
-from customers.models import ActivityEvent, Address
+from customers.models import ActivityEvent, Address, WishlistItem
 from customers.services import moderate_review, submit_review
 from customers.tests.factories import customer_client, make_customer
 
@@ -108,6 +110,17 @@ class WishlistTests(SelfServiceBase):
         )
         response = self.client_c.post(reverse("v1:customers:wishlist"), {"product": str(draft.id)})
         self.assertEqual(response.data["error"]["code"], ErrorCode.WISHLIST_PRODUCT_UNAVAILABLE)
+
+    def test_hidden_products_leave_the_wishlist_read_until_republished(self) -> None:
+        self.client_c.post(reverse("v1:customers:wishlist"), {"product": str(self.product.id)})
+        Product.objects.filter(pk=self.product.pk).update(status=ProductStatus.ARCHIVED)
+        self.assertEqual(self.client_c.get(reverse("v1:customers:wishlist")).data["data"], [])
+        self.assertEqual(WishlistItem.objects.filter(customer=self.customer).count(), 1)  # hidden, not deleted
+        Product.objects.filter(pk=self.product.pk).update(status=ProductStatus.PUBLISHED)
+        Brand.objects.filter(pk=self.product.brand_id).update(is_active=False)
+        self.assertEqual(self.client_c.get(reverse("v1:customers:wishlist")).data["data"], [])
+        Brand.objects.filter(pk=self.product.brand_id).update(is_active=True)
+        self.assertEqual(len(self.client_c.get(reverse("v1:customers:wishlist")).data["data"]), 1)
 
 
 class ReviewTests(SelfServiceBase):

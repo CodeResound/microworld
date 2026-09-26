@@ -9,6 +9,7 @@ from django.db.models import Avg, Count, Prefetch, Q, QuerySet
 from django.utils import timezone
 from inventory.constants import ProductStatus
 from inventory.models import ProductVariant
+from inventory.selectors import publicly_visible_q
 
 from customers.constants import RECENTLY_VIEWED_LIMIT, ActivityEventType, ReviewStatus
 from customers.models import ActivityEvent, Address, Customer, CustomerSession, Review, TrustedDevice, WishlistItem
@@ -100,13 +101,16 @@ def get_address(customer: Customer, address_id: Any) -> Address | None:
 _CARD_VARIANTS = Prefetch("product__variants", queryset=ProductVariant.objects.filter(is_active=True))
 
 
-def get_wishlist(customer: Customer) -> QuerySet[WishlistItem]:
+def get_wishlist(customer: Customer, *, include_hidden: bool = False) -> QuerySet[WishlistItem]:
     """Wishlist rows with the product card data prefetched (no N+1; active variants
-    only, matching inventory's public card semantics)."""
-    return (
-        customer.wishlist_items.select_related("product", "product__brand", "product__category")
-        .prefetch_related("product__images", _CARD_VARIANTS)
-        .all()
+    only, matching inventory's public card semantics). A product the storefront
+    no longer shows is hidden from the customer, not deleted: it reappears if it
+    is republished. Staff pass ``include_hidden`` to see every row."""
+    rows = customer.wishlist_items.all()
+    if not include_hidden:
+        rows = rows.filter(publicly_visible_q("product__"))
+    return rows.select_related("product", "product__brand", "product__category").prefetch_related(
+        "product__images", _CARD_VARIANTS
     )
 
 
@@ -169,9 +173,7 @@ def get_moderation_queue(
 def get_recently_viewed(customer: Customer) -> list[ActivityEvent]:
     """The customer's own recently-viewed products (deduplicated, newest first)."""
     events = (
-        customer.activity_events.filter(
-            event_type=ActivityEventType.PRODUCT_VIEWED, product__status=ProductStatus.PUBLISHED
-        )
+        customer.activity_events.filter(publicly_visible_q("product__"), event_type=ActivityEventType.PRODUCT_VIEWED)
         .select_related("product", "product__brand", "product__category")
         .prefetch_related("product__images", _CARD_VARIANTS)
         .order_by("-created_at")[: RECENTLY_VIEWED_LIMIT * 3]

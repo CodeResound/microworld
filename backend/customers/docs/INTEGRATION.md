@@ -1,7 +1,7 @@
 # Integration — Customers
 
 **Owner app:** `customers`
-**Version:** 2.2.0
+**Version:** 2.3.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -19,6 +19,7 @@
 | 1.0.2 | 2026-09-26 | AI (Claude Opus 5.5) | §2 inbound note brought up to date: orders is live and also reads the store-wide `product_viewed` count for its trading report. No endpoint change |
 | 2.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | The public review list carries `Cache-Control: public, max-age=60` on success. Additive |
 | 2.1.1 | 2026-09-26 | AI (Claude Opus 5.5) | §2 inbound note: the orders trading report no longer reads customer activity (its product views now come from inventory's anonymous counter). No endpoint change |
+| 2.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 1: the public review list now really ignores a sent token (it refused a customer token with 401, contradicting §3); the wishlist and recently-viewed reads show only products the storefront still shows — hidden wishlist items are kept and reappear. §2 inventory row gains the selector call |
 
 ---
 
@@ -35,7 +36,7 @@
 |------------|------|-----|------------------------|
 | `core` | framework | Response envelope, pagination, global exception handler, throttle scopes (`customer_register` 10/hour/IP, `customer_login_ip` 20/min/IP, `customer_refresh` 60/min/IP, `customer_activity` 120/min, and inventory's `storefront_read` 120/min reused on public reviews), Unicode normalization of user-entered text | Responses lose the `{ success, message, data, meta }` shape; pagination meta and the 401/403/404/429 codes disappear; the account endpoints lose their anti-abuse rate limits |
 | `authenticate` | framework | Supplies the staff request user for the admin-oversight gate (`is_authenticated` + `is_staff`); FK target for `Review.moderated_by` (which staff account moderated a review) | Every `/admin/…` endpoint returns 401/403 for everyone; moderation verdicts lose their author attribution |
-| `inventory` | FK | Wishlist items (CASCADE), reviews (PROTECT — review history outlives catalogue edits), and activity events (SET_NULL) all reference inventory products; wishlist and recently-viewed responses embed inventory's public **ProductCard** shape; wishlist add and review submit require the product to be `published` | Wishlist, reviews, and product-scoped activity cannot exist at all; the storefront product cards inside wishlist/recently-viewed responses have no source |
+| `inventory` | FK, selector call | Wishlist items (CASCADE), reviews (PROTECT — review history outlives catalogue edits), and activity events (SET_NULL) all reference inventory products; wishlist and recently-viewed responses embed inventory's public **ProductCard** shape; wishlist add and review submit require the product to be `published`; the wishlist and recently-viewed reads apply inventory's storefront visibility rule (`inventory.selectors.publicly_visible_q`: published, active brand, active category) so they show exactly what the storefront shows | Wishlist, reviews, and product-scoped activity cannot exist at all; the storefront product cards inside wishlist/recently-viewed responses have no source |
 | `notifications` | service call | Every email this module causes — verification links, login and confirmation codes, reset links, the "this wasn't me" notice, security notices — is queued in the notifications outbox and sent by its worker; this module registers the renderers that create each link or code at send time | No email is ever sent: nobody can verify an address, finish a login from a new device, reset a password, change email or delete an account. Trusted-device logins and everything else keep working |
 | `audit` | service call | Staff actions — block, restore, review moderation — and a customer's own account deletion or email-change revert emit one central audit event through the audit module's `record_event` service | Those admin mutations fail (the emit is synchronous inside the write path); oversight actions lose their accountability trail |
 
@@ -388,7 +389,7 @@
 - add: `product` (UUID)
 **Returns:** list[WishlistItem] (unpaginated) | WishlistItem (201); delete returns a message-only envelope.
 **Requires state:** a valid customer access token; add requires the product to exist and be **published** `(inventory module)`; the pair must not already be wishlisted.
-**Side effects:** add logs a `wishlist_added` activity event; remove logs `wishlist_removed`. A product archived later stays on the list but its card degrades (availability/price from inventory data).
+**Side effects:** add logs a `wishlist_added` activity event; remove logs `wishlist_removed`. A product that later leaves the storefront (archived, or its brand or category deactivated) is hidden from the GET but kept; it reappears if the product returns.
 **Errors:**
 - `CUSTOMERS_WISHLIST_PRODUCT_UNAVAILABLE` (400) — the product is not published.
 - `CUSTOMERS_WISHLIST_DUPLICATE` (400) — already wishlisted; treat as success in the UI.

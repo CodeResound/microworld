@@ -1,7 +1,7 @@
 # Integration — Orders
 
 **Owner app:** `orders`
-**Version:** 1.7.0
+**Version:** 1.8.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -21,6 +21,7 @@
 | 1.6.0 | 2026-09-26 | AI (Claude Opus 5.5) | Trading report history (ROADMAP.md §17 Phase 6): DayFigures `stock_at_risk` on `yesterday` is the day's closing snapshot (null only when none was taken); `product_views` counts every product-page open, signed in or not. §2: the trading-report reads move from customers to inventory. §9 report-history gap narrowed to revenue |
 | 1.5.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §17 Phase 4, all additive: the customer is emailed at each customer-facing step and for each payment or refund; checkout accepts an optional `billing_address`; "my orders" accepts `?date_from=`, `?date_to=`, `?fiscal_year=`. Two §9 gaps retired |
 | 1.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | Admin order console (admin-portal requests 2.7, 4.1–4.3, 4.6, 4.8, 4.10–4.12), all additive:
+| 1.8.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 1: an empty cart's `total` is `"0.00"` (was `"0"`); on the customer's order detail a staff timeline row's `actor_label` is `"Store"`, never the staff username (the 1.0.1 note that staff `actor_label` = username now holds on the staff detail only) |
 - `GET admin/by-number/<order_number>/`
 - `PATCH admin/<id>/staff-note/`
 - queue filters `?variant=`/`?product=`/`?date_from=`/`?date_to=`/`?fiscal_year=`
@@ -96,13 +97,13 @@
 - Prices and availability are **live** (nothing is locked in a cart — they lock at placement). `is_available` is false when the variant went inactive, its product left `published`, or stock no longer covers the quantity. `variant` is the inventory variant UUID.
 
 **Cart** — `{ items:[CartItem], total }`
-- `total` is the live sum over **all** lines, including currently unavailable ones — checkout is where unavailable lines actually block.
+- `total` is the live sum over **all** lines, including currently unavailable ones — checkout is where unavailable lines actually block. An empty cart's `total` is `"0.00"`.
 
 **OrderItem** — `{ id, variant, product, product_name, variant_suffix, sku, unit_price, quantity, line_total }`
 - A frozen snapshot at placement — catalogue edits never touch it. `variant` still links to the live inventory variant. `product` is that variant's product UUID, for linking a line to its product page. It appears on both the customer and staff views.
 
 **TimelineEntry** — `{ from_status, to_status, actor_type:[enum], actor_label, note, created_at, created_at_bs?:json }`
-- The customer-visible tracking timeline, oldest first. The opening (placement) row has an empty `from_status`. `note` carries transition reasons (customer-visible). A delivery-fee change appears as a row whose `from_status` equals `to_status`.
+- The customer-visible tracking timeline, oldest first. The opening (placement) row has an empty `from_status`. `actor_label` is the customer's email on a `customer` row; on a `staff` row the customer sees `"Store"`, and only the staff order detail carries the staff username. `note` carries transition reasons (customer-visible). A delivery-fee change appears as a row whose `from_status` equals `to_status`.
 
 **OrderRow** — `{ id, order_number, status:[enum], payment_status:[enum], grand_total, item_count, placed_at, placed_at_bs:json }`
 

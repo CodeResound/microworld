@@ -1,7 +1,7 @@
 # API Documentation — Orders
 
 **Owner app:** `orders`
-**Version:** 1.6.0
+**Version:** 1.7.0
 **Status:** Active
 **Created:** 2026-08-18
 **Base prefix:** `/api/v1/orders/`
@@ -23,6 +23,7 @@
 | 1.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | §5 Sales reports: seven staff read endpoints under `admin/reports/` (trading, top sellers, summary, product sales, product stats, brand sales, customer stats), with the owner's revenue rule |
 | 1.3.1 | 2026-09-26 | AI (Claude Opus 5.5) | Order-number year is taken in Nepal time; the report and queue date windows are index-backed (`idx_order_created`) |
 | 1.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | Admin order console (admin-portal requests):
+| 1.7.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 1 (storefront 0.6, 5.8): an empty cart's `total` is `"0.00"`; the customer's order timeline shows `"Store"` as the `actor_label` of staff rows instead of the staff username (`CustomerStatusLogSerializer`); the staff detail is unchanged |
 - §4.1 queue filters (`variant`, `product`, `date_from`/`date_to`, `fiscal_year`) and row money/delivery fields
 - §4.2 walk-in placement without a customer (migration `0002`)
 - §4.3 `customer_phone`, and `product` on items
@@ -123,7 +124,7 @@ Placement and delivery times are user-facing, so they carry Bikram Sambat twins:
 
 **Policy key(s):** `orders.cart.read` (risk: low)
 **Response:** `data` = `{ "items": [ …CartItem… ], "total": "250000.00" }`. Each CartItem: `id`, `variant`, `product_name`, `product_slug`, `sku`, `variant_suffix`, `unit_price`, `quantity`, `line_total`, `is_available` — prices are **live** (nothing is locked in a cart; they lock at placement, `DATA_CONTRACT.md §2`). `is_available` is true only when the variant is active, its product `published`, and cached stock covers the quantity.
-**Error codes:** none beyond the global auth failures. A customer who has never carted gets `{ "items": [], "total": "0" }` — the cart row itself is created lazily on first add.
+**Error codes:** none beyond the global auth failures. A customer who has never carted (or has an empty cart) gets `{ "items": [], "total": "0.00" }` — two places like every money field (it was `"0"` before 2026-09-26) — the cart row itself is created lazily on first add.
 **Business rules:** `total` is the live sum of `unit_price × quantity` over **all** lines, including ones currently flagged `is_available: false` — the client should surface unavailable lines before checkout, which will refuse them.
 **Query access pattern:** `selectors.get_cart_with_items` — `prefetch_related` through variant → product → brand so the whole cart serializes without N+1.
 
@@ -187,7 +188,7 @@ Placement and delivery times are user-facing, so they carry Bikram Sambat twins:
 ### 3.2 Detail — `GET /api/v1/orders/mine/<pk>/`
 
 **Policy key(s):** `orders.order.read_own` (risk: low)
-**Response:** `data` = OrderDetail: every §3.1 field plus `channel`, `shipping_address` (the placement snapshot), `billing_address` (null = same as shipping), `subtotal`, `vat_amount`, `delivery_fee`, `customer_note`, `delivered_at`, `delivered_at_bs`, `closed_at`, `closed_at_bs`, `items` (frozen OrderItem snapshots — `DATA_CONTRACT.md §4`), `timeline` (the status log, oldest first: `from_status`, `to_status`, `actor_type`, `actor_label`, `note`, `created_at`, `created_at_bs`), and `amount_paid` (the net sum of payment facts, as a decimal string). **Never** `staff_note`, individual payment records, or `placed_by` — those are staff-only internals.
+**Response:** `data` = OrderDetail: every §3.1 field plus `channel`, `shipping_address` (the placement snapshot), `billing_address` (null = same as shipping), `subtotal`, `vat_amount`, `delivery_fee`, `customer_note`, `delivered_at`, `delivered_at_bs`, `closed_at`, `closed_at_bs`, `items` (frozen OrderItem snapshots — `DATA_CONTRACT.md §4`), `timeline` (the status log, oldest first: `from_status`, `to_status`, `actor_type`, `actor_label`, `note`, `created_at`, `created_at_bs`; on this customer shape a `staff` row's `actor_label` is always `"Store"` (`STAFF_ACTOR_PUBLIC_LABEL`) — the stored username appears only on the staff detail §4.2), and `amount_paid` (the net sum of payment facts, as a decimal string). **Never** `staff_note`, individual payment records, or `placed_by` — those are staff-only internals.
 **Error codes:** `NOT_FOUND` (404 — unknown id or another customer's order); global auth failures.
 **Query access pattern:** `selectors.get_own_order` — `_order_base`: customer `select_related`; items, status logs, and payments prefetched.
 

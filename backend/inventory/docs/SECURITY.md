@@ -1,7 +1,7 @@
 # Security — Inventory
 
 **Owner app:** `inventory`
-**Version:** 1.2.0
+**Version:** 1.3.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -13,13 +13,14 @@
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial security decisions for the inventory rebuild |
 | 1.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | §1 stale `staff`-tier note replaced; §3 public JSON caching |
+| 1.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | §1 public views run no authentication (a sent token is ignored, never refused); the media routes' optional staff authenticator |
 | 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | §3 the `storefront_view` scope; §6 the public product-view beacon, the only unauthenticated write in the app |
 
 ---
 
 ## §1 Two surfaces, one app
 
-Inventory deliberately carries both portals: staff admin endpoints and the public storefront. The split is per-endpoint, not per-app. Admin surfaces use the interim §9 gate (`is_authenticated` + `is_staff`); public surfaces are explicitly `AllowAny` and are the **only** unauthenticated API surface in the project. A public endpoint never serializes: `cost_price`, raw `stock_cached` (only the derived `in_stock`/`low_stock`/`out_of_stock` signal), draft/archived products, inactive variants/brands/departments, `created_by`, or the admin-only coordinates internals. The public serializers are separate classes, not filtered admin serializers — a field added to an admin serializer cannot leak into the storefront by default.
+Inventory deliberately carries both portals: staff admin endpoints and the public storefront. The split is per-endpoint, not per-app. Admin surfaces use the interim §9 gate (`is_authenticated` + `is_staff`); public surfaces are explicitly `AllowAny` and are the **only** unauthenticated API surface in the project. They also declare `authentication_classes = []`: a header is never read, so a shopper's customer token (or garbage) cannot turn a public read into a 401, and no public response depends on who asked. The two media routes are the exception: they use `authenticate.authentication.OptionalStaffJWTAuthentication`, which recognises a valid staff session (to preview unpublished images) and treats every other token as anonymous. A token that fails there gets the public answer, never an error that would reveal why it failed. A public endpoint never serializes: `cost_price`, raw `stock_cached` (only the derived `in_stock`/`low_stock`/`out_of_stock` signal), draft/archived products, inactive variants/brands/departments, `created_by`, or the admin-only coordinates internals. The public serializers are separate classes, not filtered admin serializers — a field added to an admin serializer cannot leak into the storefront by default.
 
 Both staff tiers (`superadmin`, `admin`) carry Django `is_staff` and pass the interim gate; the eight structural deletes are additionally superadmin-only. (A third `staff` tier, which lacked `is_staff`, was removed on 2026-08-18.) Finer per-key access is an authorization change (§28 item 5) awaiting the owner's authority design.
 

@@ -1,7 +1,7 @@
 # Integration — Company
 
 **Owner app:** `company`
-**Version:** 1.2.0
+**Version:** 1.3.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -14,6 +14,7 @@
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial integration contract — 5 endpoints: public profile with hours + open-now, admin profile read/update with image uploads, bulk hours set, public media streaming |
 | 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | CompanyAdmin includes `hours`; MediaMap paths are versioned (`?v=`); §7 re-save note clarified (admin-portal requests 5.1–5.3). Additive |
 | 1.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | An image field sent as `null` clears it (the contract wrongly said `null` was rejected); a cleared or replaced file is deleted. The public profile carries `Cache-Control: public, max-age=60`. §9 gaps rewritten with the reason each stays open. Additive |
+| 1.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 1: the public endpoints ignore a sent token instead of refusing it with 401; before the first save the public profile returns the full CompanyPublic shape with defaults (it returned only `hours` and `is_open_now`); the claim that the first public read creates the row is corrected |
 
 ---
 
@@ -21,7 +22,7 @@
 
 - **Name:** Company — the store's own face: one enforced-singleton store profile (identity, contacts, map pin, logos/hero, social links) and the weekly business hours, with "open now" derived server-side in Nepal time. Public read for the storefront's header/footer/about/contact; staff-only writes, audited. It does **not** own other apps' operational settings (no key-value settings table shipped — see §9).
 - **Base path:** `/api/v1/company/`
-- **Auth:** the two public endpoints (`public/profile/`, `media/<field>/`) need no auth. The `admin/…` endpoints need a Bearer **staff** access token with administrator authority (`is_staff`), issued by the authenticate module.
+- **Auth:** the two public endpoints (`public/profile/`, `media/<field>/`) need no auth, and a Bearer token sent to them (a shopper's, or an expired one) is ignored, never refused. The `admin/…` endpoints need a Bearer **staff** access token with administrator authority (`is_staff`), issued by the authenticate module.
 - **Status:** active
 
 ## 2. Requires
@@ -150,8 +151,8 @@
 - `GET /api/v1/company/public/profile/` — the whole public face in one call (permission: `company.profile.read_public`, risk: low)
 **Send (create/update):** none.
 **Returns:** CompanyPublic.
-**Requires state:** none — no auth, and the profile exists from the first request (default `name: "Microworld"`, everything else empty until staff fill it in).
-**Side effects:** none a consumer can observe (the very first request lazily creates the singleton row server-side).
+**Requires state:** none — no auth. The full CompanyPublic shape is returned from the very first request: until staff first save the profile, `name` is `"Microworld"`, every other text field is `""`, `latitude`/`longitude` and every `media` path are `null`, `hours` is `[]` and `is_open_now` is `null`.
+**Side effects:** none — a public read never creates or changes the profile.
 **Notes:**
 - `is_open_now` is server-derived in Nepal time at the moment of the request — render it as-is, do not recompute client-side; `null` means "hours not set", not "closed".
 - One call serves the whole layout — there is no separate hours endpoint on the public surface.

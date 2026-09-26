@@ -1,11 +1,11 @@
 # API Documentation — Inventory
 
 **Owner app:** `inventory`
-**Version:** 1.7.0
+**Version:** 1.8.0
 **Status:** Active
 **Created:** 2026-08-18
 **Base prefix:** `/api/v1/inventory/`
-**Auth:** Admin endpoints: Bearer access token AND `is_staff` — interim access pattern (`CLAUDE.md` §9). **The eight structural deletes are superadmin-only** (`department`, `category`, `brand`, `product_type`, `attribute`, `attribute_value`, `product`, `variant`): an admin receives `PERMISSION_DENIED` (403). Image delete and related-product unlink stay with admin as routine upkeep. Public storefront endpoints: no auth (`AllowAny`), explicitly documented as public per endpoint below.
+**Auth:** Admin endpoints: Bearer access token AND `is_staff` — interim access pattern (`CLAUDE.md` §9). **The eight structural deletes are superadmin-only** (`department`, `category`, `brand`, `product_type`, `attribute`, `attribute_value`, `product`, `variant`): an admin receives `PERMISSION_DENIED` (403). Image delete and related-product unlink stay with admin as routine upkeep. Public storefront endpoints: no auth (`AllowAny`, no authentication class, so a sent token is ignored rather than refused), explicitly documented as public per endpoint below; the two media routes (§13) additionally recognise a staff session.
 **Throttle:** Admin endpoints: project defaults (`AnonRateThrottle`/`UserRateThrottle`). Public endpoints: `ScopedRateThrottle` — scope `storefront_read` (120/minute/IP) on browse/detail/media, `storefront_search` (60/minute/IP) on autocomplete, `storefront_view` (30/minute/IP) on the product-view beacon.
 **Access level:** Mixed — staff-only admin surface (with eight superadmin-only deletes) + public read-only storefront surface.
 
@@ -25,6 +25,7 @@
 | 1.4.0 | 2026-09-26 | AI (Claude Opus 5.5) | §11: ledger rows carry `balance_after` (migration 0002, backfilled); `rebuild_stock_cache` now repairs it and runs each variant under the row lock |
 | 1.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | Admin-portal reads (additive; ROADMAP.md §16): §1.5 single-record GET for all six taxonomy resources; count fields on categories (§2), brands (§3) and attribute values (§6); §7.1 `?ordering=` and four row figures; §9.0 catalogue-wide variant list and §9.4 variant read; `product_id`/`product_name` on the admin variant shape; §11.1 ledger filters; §11.3 coordinates prefetch (an N+1 fixed); §3 `logo: null` removal, with the previous file purged on removal or replacement |
 | 1.1.0 | 2026-08-18 | AI (Claude Opus 5) | Public listing §5.3: `price_min`/`price_max`/`in_stock` are now enforced against a single variant rather than across variants (they were three independent joins), and the rule is stated explicitly; query access pattern updated to the `Exists()` subquery |
+| 1.8.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 1: public routes set no authentication (`authentication_classes = []`), so a customer token is ignored instead of refused with 401; the two media routes use `OptionalStaffJWTAuthentication` (staff previews still work, other tokens are ignored). One visibility rule, `selectors.publicly_visible_q` (published, active brand, active category), now backs listing, detail, related, beacon and autocomplete — before, an inactive brand's products still listed. `q` falls back to trigram word similarity (≥ 0.5 on product or brand name) when its substring match finds nothing; `ordering` absent then means best match first |
 
 ---
 
@@ -440,7 +441,9 @@ See the §14 file-upload block above for formats, limits, storage, and filenames
 
 ## 12. Public Storefront
 
-All §12 endpoints are **public** (no auth) and throttled with scope `storefront_read` (120/minute/IP), except autocomplete (§12.5), which uses `storefront_search` (60/minute/IP), and the view beacon (§12.6), which uses `storefront_view` (30/minute/IP). They only ever expose published products, active variants/brands/departments/categories, and never `cost_price` or raw stock counts — availability is the three-state signal only. Throttle rejections return `RATE_LIMIT_EXCEEDED` (429) with a `Retry-After` header.
+All §12 endpoints are **public** (no auth) and throttled with scope `storefront_read` (120/minute/IP), except autocomplete (§12.5), which uses `storefront_search` (60/minute/IP), and the view beacon (§12.6), which uses `storefront_view` (30/minute/IP). They only ever expose published products under an active brand and an active category (`selectors.publicly_visible_q`, which customers also applies to the wishlist and recently-viewed reads), active variants/brands/departments/categories, and never `cost_price` or raw stock counts — availability is the three-state signal only. Throttle rejections return `RATE_LIMIT_EXCEEDED` (429) with a `Retry-After` header.
+
+**Tokens:** these views declare no authentication class, so a Bearer token (a shopper's customer JWT, an expired staff token, garbage) is never read and never causes a 401. Before 2026-09-26 they fell back to the project's staff authenticator and refused a customer token with 401 (`DEBUG_HISTORY.md`).
 
 **Caching:** a successful (2xx) GET on §12.1–§12.5 carries `Cache-Control: public, max-age=60` (`core.responses.PublicCacheMixin`): none of them varies by caller, and a minute bounds how stale a price or availability can look. Errors, 429s and the §12.6 beacon carry no cache header. Checkout re-reads live prices and stock, so a cached card never sells at a stale price.
 
@@ -471,8 +474,8 @@ All §12 endpoints are **public** (no auth) and throttled with scope `storefront
 | `featured` | `true`/`1` | Featured products only |
 | `values` | comma-separated AttributeValue UUIDs | Attribute facet multiselect: OR within one attribute, AND across attributes (grouped server-side by attribute). A product matches via its product-level links OR any active variant's coordinates |
 | `attr.<code>_min` / `attr.<code>_max` | number | Inclusive bounds on a numeric (integer/decimal), filterable attribute's `value_number`, e.g. `?attr.ram_min=16`. A product matches when one product-level value or one **active** variant's coordinate of that attribute is in range. Several codes AND. `<code>` resolves across product types unless `category` is bound to one, which narrows it to that type. At most 10 codes |
-| `q` | string | Search over product name, brand name, category name, tags (trigram-index-backed `icontains`) |
-| `ordering` | `newest` (default) / `price_asc` / `price_desc` / `featured` / `name` | Sort |
+| `q` | string | Substring search over product name, brand name, category name, tags. When that matches nothing, a typo-tolerant fallback matches product or brand names whose trigram word similarity to `q` is at least 0.5 (`SEARCH_SIMILARITY_THRESHOLD`), e.g. `thinkpda` → ThinkPad (PostgreSQL only) |
+| `ordering` | `newest` / `price_asc` / `price_desc` / `featured` / `name` | Sort. Absent: `newest`, except that a typo-tolerant `q` result is ranked by similarity |
 | `include_facets` | `true`/`1` | Adds `meta.facets` (below) |
 | `page` / `page_size` | int | Standard pagination |
 
@@ -482,29 +485,29 @@ All §12 endpoints are **public** (no auth) and throttled with scope `storefront
 **Business rules:**
 - **The single-variant rule:** `price_min`, `price_max` and `in_stock` must all be satisfied by **one** variant, not by different variants of the same product. A product with a 50,000 variant and a 500,000 variant does **not** match `?price_min=100000&price_max=200000`, and a product whose cheap variant is out of stock does not match `?price_max=60000&in_stock=true` on the strength of an expensive in-stock variant. Enforced by an `Exists()` subquery correlated on the variant row (until 2026-08-18 these were three independent joins and the rule did not hold — see `DEBUG_HISTORY.md`).
 - Numeric attribute **ranges** (`attr.<code>_min`/`_max`) test each value on its own row, not across a product's variants: a range is met by one product-level value or one active variant's coordinate. They are independent of the single-variant price/stock rule, so `?attr.ram_min=32&price_max=100000` can match a product whose 32 GB variant costs more and whose cheaper variant has 16 GB. Parameters whose names do not match `attr.<lowercase code>_(min|max)` are ignored.
-**Query access pattern:** `selectors.list_products_public` — one composable SQL query over the published base (brand/category `select_related`, images + active variants prefetched, `Min`/`Max` price annotations); status/category/brand paths ride `idx_product_status_featured`, `idx_product_category_status`, `idx_product_brand_status`; search rides the trigram GIN indexes; price/availability resolve through a correlated `Exists()` subquery on `inventory_productvariant` (riding `idx_variant_price`) rather than a join, so they add no result multiplication; attribute filters join through `idx_pav_value_product` and variant coordinates; `distinct()` guards the remaining M2M joins. Each numeric range adds two `Exists()` subqueries (product links, active variant coordinates), filtered on the denormalized `attribute` column and the value's `value_number`; the attribute codes resolve first in one query per code (`selectors.get_numeric_filter_attribute_ids`). Facets (`selectors.get_listing_facets`) run one query per facet family, live, uncached (one-level rule — revisit only if measured slow).
+**Query access pattern:** `selectors.list_products_public` — one composable SQL query over the published base (brand/category `select_related`, images + active variants prefetched, `Min`/`Max` price annotations); status/category/brand paths ride `idx_product_status_featured`, `idx_product_category_status`, `idx_product_brand_status`; search is one `icontains` pass; only when an `EXISTS` probe finds no substring match does the query switch to `GREATEST(word_similarity(q, name), word_similarity(q, brand.name)) >= 0.5` — a scan of the visible catalogue, acceptable at catalogue sizes and only on zero-hit searches (the GUC-bound `%>` operator would use the GIN indexes but fixes the threshold at 0.6, which misses `lenvo` → Lenovo); price/availability resolve through a correlated `Exists()` subquery on `inventory_productvariant` (riding `idx_variant_price`) rather than a join, so they add no result multiplication; attribute filters join through `idx_pav_value_product` and variant coordinates; `distinct()` guards the remaining M2M joins. Each numeric range adds two `Exists()` subqueries (product links, active variant coordinates), filtered on the denormalized `attribute` column and the value's `value_number`; the attribute codes resolve first in one query per code (`selectors.get_numeric_filter_attribute_ids`). Facets (`selectors.get_listing_facets`) run one query per facet family, live, uncached (one-level rule — revisit only if measured slow).
 
 ### 12.4 Product detail — `GET /api/v1/inventory/public/products/<slug>/`
 
 **Policy key(s):** `inventory.storefront.detail` (risk: low)
 **Response:** `data` = the public detail: every §12.3 card field plus `brand` (`{ id, name, slug, logo_url }`), `description`, `tags`, `warranty_months`, `warranty_note`, `release_year`, `variants` (public shape: `{ id, sku, name_suffix, price, compare_at_price, availability, coordinates: [ { attribute, code, value } ] }` — **no `cost_price`, no `stock_cached`**), `images`, `specifications`, `attributes` (`{ attribute, code, unit, value }`), `related` (published targets only: `{ product_id, name, slug, brand_name, relation }`).
-**Error codes:** `NOT_FOUND` (404 — no **published** product with that slug; drafts and archived products 404 here by design); `RATE_LIMIT_EXCEEDED` (429).
+**Error codes:** `NOT_FOUND` (404 — no **published** product with that slug under an active brand and category; drafts, archived products and products under an inactive brand or category 404 here by design); `RATE_LIMIT_EXCEEDED` (429).
 **Query access pattern:** `selectors.get_published_product_by_slug` — single prefetched read (active variants + coordinates, attribute links, specs, images, published related targets with brands); everything the detail page needs in one call.
 
 ### 12.5 Search autocomplete — `GET /api/v1/inventory/public/search/autocomplete/`
 
 **Policy key(s):** `inventory.storefront.autocomplete` (risk: low; throttle scope `storefront_search`)
 **Request:** `?q=<term>` — under 2 characters returns an empty list (200, not an error).
-**Response:** `data` = up to 10 published product **name strings**, alphabetical — not objects.
+**Response:** `data` = up to 10 visible product **name strings**, alphabetical — not objects. When no name contains `q`, the closest names by trigram word similarity (≥ 0.5), best first.
 **Error codes:** `RATE_LIMIT_EXCEEDED` (429).
-**Query access pattern:** `selectors.search_autocomplete` — `name icontains` on published products, trigram-index-backed, hard-capped at 10 (`AUTOCOMPLETE_LIMIT`).
+**Query access pattern:** `selectors.search_autocomplete` — `name icontains` on visible products, hard-capped at 10 (`AUTOCOMPLETE_LIMIT`); a second, similarity-ranked query runs only when the first returns nothing.
 
 ### 12.6 Product view beacon — `POST /api/v1/inventory/public/products/<slug>/view/`
 
 **Policy key(s):** `inventory.storefront.record_view` (risk: low; throttle scope `storefront_view`, 30/minute/IP; requires `inventory.storefront.detail`)
 **Request:** no body.
 **Response:** 200, `data: {}`, `message: "View recorded."`.
-**Error codes:** `NOT_FOUND` (404 — no **published** product with that slug; nothing counted); `RATE_LIMIT_EXCEEDED` (429 — not counted).
+**Error codes:** `NOT_FOUND` (404 — no visible product with that slug; nothing counted); `RATE_LIMIT_EXCEEDED` (429 — not counted).
 **Business rules:**
 - Counts one product-page open toward the product's total for the current Nepal-time day (`ProductViewDaily`). The storefront calls it once per page open, fire and forget.
 - **Identity-free by owner decision (2026-09-26):** no customer, session, IP, device or user agent is read into or stored with the count. A Bearer token, if sent, is ignored. The only per-visitor control is the per-IP throttle, which is held in the cache and never persisted.
@@ -515,7 +518,7 @@ All §12 endpoints are **public** (no auth) and throttled with scope `storefront
 
 ## 13. Public Media Streaming
 
-Raw-bytes endpoints — they return the file with `Cache-Control: public, max-age=86400`, **not** the JSON envelope. Public, throttle scope `storefront_read`. This is the only read path to `MEDIA_ROOT` (see the §14 block above).
+Raw-bytes endpoints — they return the file with `Cache-Control: public, max-age=86400`, **not** the JSON envelope. Public, throttle scope `storefront_read`. Authentication is `authenticate.authentication.OptionalStaffJWTAuthentication`: a valid staff session authenticates (for previews), and any other token is ignored instead of refused. This is the only read path to `MEDIA_ROOT` (see the §14 block above).
 
 ### 13.1 Product image file — `GET /api/v1/inventory/images/<pk>/file/`
 

@@ -809,6 +809,7 @@ class RecentlyViewedView(APIView):
 class ProductReviewsPublicView(PublicCacheMixin, APIView):
     """Published reviews of one product + the derived rating aggregate in meta."""
 
+    authentication_classes: list = []  # public: a sent token is ignored, never refused
     permission_classes = [AllowAny]
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "storefront_read"
@@ -924,7 +925,9 @@ class CustomerWishlistAdminView(APIView):
         customer = selectors.get_customer_by_id(pk)
         if customer is None:
             raise NotFound
-        return success_response(WishlistItemSerializer(selectors.get_wishlist(customer), many=True).data)
+        return success_response(
+            WishlistItemSerializer(selectors.get_wishlist(customer, include_hidden=True), many=True).data
+        )
 
 
 class ReviewModerationQueueView(APIView):

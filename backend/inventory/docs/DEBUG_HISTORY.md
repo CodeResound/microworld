@@ -1,5 +1,30 @@
 # Debug History — Inventory
 
+## 2026-09-26 — Public reads refused a shopper's token, listed hidden brands, and search was not typo-tolerant
+
+**Endpoint/module:** every `GET /api/v1/inventory/public/*` route, `POST public/products/<slug>/view/`, the two media routes (`images/<pk>/file/`, `brands/<pk>/logo/`); `inventory.selectors.list_products_public`, `get_published_product_by_slug`, `search_autocomplete`
+**Problem:** The storefront reported three defects (ROADMAP.md §18, requests 0.1, 0.2, 0.7).
+1. A signed-in shopper's browser sends its customer JWT on every call, and every public read answered it with 401 `AUTHENTICATION_FAILED`. The contract said public endpoints "never return these". The storefront had to strip the header from public calls by hand.
+2. A published product under an **inactive** brand or category still listed, opened and appeared in brand facets. `API.md` §12 said only active brands and categories are exposed; only the `?brands=` filter checked it.
+3. `INTEGRATION.md` promised typo-tolerant search, but the code was a plain `icontains`, so `thinkpda` found nothing.
+**Root cause:**
+1. The public views set `permission_classes = [AllowAny]` but no `authentication_classes`, so DRF ran the project default, the staff `SessionBoundJWTAuthentication`. `AllowAny` does not stop authentication from running first. A customer token has no `user_id` claim, and the authenticator raises rather than returning `None`. No test ever sent a customer token to a public route.
+2. `_public_product_base` filtered on `status` alone; the brand check lived only in the `brand_slugs` branch.
+3. The trigram GIN indexes were built for search and the contract was written from the intent. No query ever used similarity.
+**Changed files:** `inventory/views.py`, `inventory/selectors.py`, `inventory/constants.py`, `authenticate/authentication.py`, `inventory/registry.py`, `core/tests/test_public_routes_ignore_tokens.py`, `inventory/tests/test_public.py`, `inventory/tests/test_search_typo_tolerance.py`
+**Fix summary:**
+1. The JSON public views and the beacon declare `authentication_classes: list = []`. The media routes use the new `OptionalStaffJWTAuthentication`, which authenticates a valid staff session and returns `None` for any other token, so draft previews keep working.
+2. One rule, `selectors.publicly_visible_q(prefix)`: published, active brand, active category. It backs the base, detail, related, beacon and autocomplete. customers applies the same rule to the wishlist and recently-viewed reads.
+3. After the substring pass, an `EXISTS` probe decides. With no hit, products whose product or brand name has trigram word similarity ≥ 0.5 match, ranked by similarity unless `ordering` is given. SQLite has no pg_trgm, so the fallback runs on PostgreSQL only.
+**Contract impact:** Public routes ignore tokens (§28 item 4, owner-approved 2026-09-26), and results narrow to what the contract already promised. `ordering` absent now means relevance for a fuzzy result. No field renamed or removed. Endpoint versions bumped in `registry.py`.
+**Tests added/updated:**
+- `core/tests/test_public_routes_ignore_tokens.py`: every public route with a customer token and with garbage returns 200. A customer token cannot preview a draft; a staff token still can. Failed on the old code (23 subtests).
+- `inventory/tests/test_public.py::test_inactive_brand_or_category_hides_its_products`
+- `inventory/tests/test_search_typo_tolerance.py` (PostgreSQL only): misspelled product and brand names, an unrelated word, substring precedence, a chosen ordering, and autocomplete.
+**Notes for future AI:** `AllowAny` is a permission, not an authentication setting. A public view that should tolerate any header needs `authentication_classes = []` as well; the customers app already did this for its own public views. When a rule like "active brands only" is stated in a contract, give it one named selector and use it everywhere; a rule applied in one branch is a rule applied nowhere.
+
+---
+
 ## 2026-09-26 — A migration test left the schema rolled back for the rest of the suite
 
 **Endpoint/module:** `inventory/tests/test_balance_after.py::BackfillMigrationTests::test_migration_reverses_and_reapplies_with_the_same_result` (test code only)

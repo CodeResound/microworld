@@ -736,3 +736,44 @@ for _decl in POLICY_ENDPOINTS:
     if _decl["permission_key"] in _P7_REVISIONS:
         _version, _summary = _P7_REVISIONS[_decl["permission_key"]]
         _decl.update(version=_version, change_summary=_summary, change_reason=_P7_REASON)
+
+# Storefront requests Phase 1 (ROADMAP.md §18): contract fixes the storefront reported.
+_SF1_REASON = "Storefront requests Phase 1 (ROADMAP.md §18): public reads refused a customer token with 401, listed products under inactive brands and categories, and promised typo-tolerant search that was a substring match. Relaxes auth and narrows results; no field removed or renamed, no error code changed (§22)."
+_SF1_REVISIONS: dict[str, tuple[str, str]] = {
+    "inventory.storefront.navigation": (
+        "1.2.0",
+        "A bearer token sent to this public route is ignored instead of refused with 401.",
+    ),
+    "inventory.storefront.brands": (
+        "1.2.0",
+        "A bearer token sent to this public route is ignored instead of refused with 401.",
+    ),
+    "inventory.storefront.browse": (
+        "1.2.0",
+        "A bearer token sent to this public route is ignored instead of refused with 401. Lists only products under an active brand and an active category. A search whose substring match finds nothing falls back to a typo-tolerant trigram match on product and brand names, ranked by similarity unless ?ordering= is given.",
+    ),
+    "inventory.storefront.detail": (
+        "1.2.0",
+        "A bearer token sent to this public route is ignored instead of refused with 401. A product under an inactive brand or category is 404; related products follow the same rule.",
+    ),
+    "inventory.storefront.autocomplete": (
+        "1.2.0",
+        "A bearer token sent to this public route is ignored instead of refused with 401. Lists only products under an active brand and an active category. With no substring match, suggests the closest names by trigram similarity.",
+    ),
+    "inventory.storefront.record_view": (
+        "1.1.0",
+        "A bearer token sent to this public route is ignored instead of refused with 401. A product under an inactive brand or category is 404.",
+    ),
+    "inventory.image.file": (
+        "1.1.0",
+        "A token that is not a valid staff session is ignored instead of refused with 401; a staff session still previews draft and archived products' images.",
+    ),
+    "inventory.brand.logo": (
+        "1.1.0",
+        "A token that is not a valid staff session is ignored instead of refused with 401; a staff session still previews inactive brands' logos.",
+    ),
+}
+for _decl in POLICY_ENDPOINTS:
+    if _decl["permission_key"] in _SF1_REVISIONS:
+        _version, _summary = _SF1_REVISIONS[_decl["permission_key"]]
+        _decl.update(version=_version, change_summary=_summary, change_reason=_SF1_REASON)

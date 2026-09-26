@@ -1,5 +1,24 @@
 # Debug History — Orders
 
+## 2026-09-26 — The customer's order timeline exposed staff usernames; an empty cart total was "0"
+
+**Endpoint/module:** `GET /api/v1/orders/mine/<pk>/` (`OrderDetailSerializer.timeline`); `GET /api/v1/orders/cart/` (`CartView`)
+**Problem:** The storefront reported two defects (ROADMAP.md §18, requests 5.8 and 0.6).
+1. A customer's own order timeline carried the staff member's username in `actor_label` on every staff step, fee change and staff placement. The storefront had been ignoring the field and showing "Store".
+2. An empty cart returned `"total": "0"`, while every other money field is a two-place string.
+**Root cause:**
+1. The customer and staff detail serializers shared one `StatusLogSerializer`, and the log stores the username for staff steps. `INTEGRATION.md` 1.0.1 had documented "staff actor_label = username" without separating the customer view.
+2. `sum()` over an empty generator returns the int `0`.
+**Changed files:** `orders/serializers.py`, `orders/constants.py`, `orders/views.py`, `orders/registry.py`, `orders/tests/test_orders.py`
+**Fix summary:**
+1. A new `CustomerStatusLogSerializer` returns `STAFF_ACTOR_PUBLIC_LABEL` ("Store") for `staff` rows. `OrderDetailSerializer` uses it, and `OrderAdminDetailSerializer` declares the raw `StatusLogSerializer` explicitly so staff keep the name.
+2. The sum starts from `Decimal("0.00")`.
+**Contract impact:** The value of `actor_label` changes for staff rows on the customer detail only (CHANGELOG `### Changed`; nothing is released yet). The empty total is now two places. `API.md` §3.2 and `INTEGRATION.md` §4 are updated.
+**Tests added/updated:** `orders/tests/test_orders.py`: `test_customer_timeline_names_the_store_not_the_staff_user`, `test_empty_cart_total_has_two_places`.
+**Notes for future AI:** A staff-only fact can reach a customer through a shared nested serializer. When a detail serializer subclasses the customer one, re-declare every nested field whose content differs by audience, on both sides.
+
+---
+
 ## 2026-09-26 — Orders placed in the first 5¾ hours of 1 January got the previous year's number
 
 **Endpoint/module:** order placement (`orders.services._allocate_order_number`), which serves checkout and staff placement

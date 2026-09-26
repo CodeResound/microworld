@@ -166,7 +166,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 2. **Store / My orders + Order detail (detail)** — open an order: timeline, items, totals, payments summary, cancel/return button while allowed →
    `GET /api/v1/orders/mine/<id>/` (`orders.order.read_own`)
    - **Requires state:** the order belongs to the caller.
-   - **Side effects:** none. The timeline is the status log (fee changes appear as same-status rows with a note); payment state is `payment_status` + net `amount_paid` — individual records are staff-only.
+   - **Side effects:** none. The timeline is the status log (fee changes appear as same-status rows with a note); a staff row's `actor_label` is `"Store"`; payment state is `payment_status` + net `amount_paid` — individual records are staff-only.
    - *Failure — `NOT_FOUND`:* unknown or not the caller's order — back to the list.
 
 ## Flow: Place an order for a customer
