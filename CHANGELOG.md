@@ -17,7 +17,23 @@ tag (§41.2).
 
 ### Added
 
-- Nothing yet.
+- `PATCH /api/v1/auth/me/` (`authenticate.user.update_self`): any signed-in user
+  can edit their own display name, full name and phone. Changing email also
+  needs the current password. Until now nobody could edit their own details:
+  nobody manages a superadmin, and an admin manages no one.
+- Account-management reads (`users/*`) return `blocked_at` and `blocked_reason`.
+- The policy engine's endpoint-detail and permission-tree responses include
+  `requires_superadmin`.
+
+### Changed
+
+- **Breaking for admin sessions:** every `/api/v1/auth/users/*` endpoint now
+  answers an admin with `403 PERMISSION_DENIED` before any lookup. It used to
+  answer `404 AUTH_USER_NOT_FOUND` on `users/<id>/*`. All eleven endpoints
+  declare `requires_superadmin` (registry version 1.1.0). Superadmin behavior
+  is unchanged. Approved by the owner on 2026-09-26 (§28 item 5); taken in place
+  on `/api/v1/` because an admin was already refused on every one of these
+  routes, and only the error code changed.
 
 ### Fixed
 

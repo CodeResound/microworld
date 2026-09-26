@@ -1,7 +1,7 @@
 # FLOWS — Audit
 
 **Owner app:** `audit`
-**Updated:** 2026-07-24
+**Updated:** 2026-09-26
 **Purpose:** The user-flow binding layer for the audit app — connects the product intent in
 `concepts/audit.txt` to the callable endpoints in `backend/audit/docs/INTEGRATION.md`.
 Authored and updated by the backend author in the same commit as any endpoint change (CLAUDE.md §36).
@@ -75,7 +75,8 @@ Authored and updated by the backend author in the same commit as any endpoint ch
    - **Side effects:** none.
    - Note: this central view complements `authenticate`'s own per-account review at
      `GET /api/v1/auth/users/<id>/events/` (`authenticate.user.list_events`)
-     **(cross-app: authenticate)** — the authenticate endpoint reads that app's authoritative
+     **(cross-app: authenticate)**, which is **superadmin only**. An admin gets `403` there, so
+     this central view is an admin's only route to auth activity. The authenticate endpoint reads that app's authoritative
      `AuthEvent` log; audit shows the federated central copy alongside every other app's events.
      `authenticate`'s central emit is best-effort, so treat a gap here as a gap in the copy, not
      as evidence that nothing happened.

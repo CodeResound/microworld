@@ -126,6 +126,30 @@ POLICY_ENDPOINTS: list[dict[str, Any]] = [
         "change_summary": "Initial registration of the current-user endpoint.",
         "change_reason": "authenticate app Phase 1 foundation.",
     },
+    # 4b. Edit own profile — the four profile fields; email needs the current password.
+    {
+        **_BASE,
+        "endpoint_key": "user-update-self",
+        "permission_key": "authenticate.user.update_self",
+        "model_key": "user",
+        "model_display_name": "User",
+        "operation_type": "update",
+        "display_name": "Edit Own Profile",
+        "description": (
+            "Change the caller's own display name, full name, email, or phone. "
+            "Changing email requires the current password."
+        ),
+        "http_method": "PATCH",
+        "route_pattern": "/api/v1/auth/me/",
+        "view_import_path": "authenticate.views.CurrentUserView",
+        "risk_level": "medium",
+        "dependencies": [_dep("authenticate.user.me", "Editing your profile presupposes reading it.")],
+        "change_summary": "Initial registration of the self-profile-edit endpoint.",
+        "change_reason": (
+            "Admin-portal request 1.2 (ROADMAP.md §16): nobody manages a superadmin and an admin manages "
+            "no one, so neither could change their own details. Additive; no compatibility impact."
+        ),
+    },
     # 5. Change own password — clears must_change_password; revokes all sessions.
     {
         **_BASE,
@@ -429,3 +453,42 @@ POLICY_ENDPOINTS: list[dict[str, Any]] = [
         "change_reason": "authenticate app Phase 3 (session management).",
     },
 ]
+
+
+# Account management belongs to the superadmin alone: an admin manages no one
+# since the staff tier was removed on 2026-08-18. Each view enforces this with
+# `core.permissions.require_superadmin`, and
+# `core/policy_engine/tests/test_superadmin_enforcement.py` holds the declaration
+# and the enforcement together. Version 1.1.0 marks the one behavior change: an
+# admin now gets 403 on `users/<id>/*`, where it used to get 404.
+_SUPERADMIN_ONLY_KEYS = frozenset(
+    {
+        "authenticate.user.list",
+        "authenticate.user.create",
+        "authenticate.user.read",
+        "authenticate.user.update",
+        "authenticate.user.block",
+        "authenticate.user.restore",
+        "authenticate.user.reset_password",
+        "authenticate.user.reset_mfa",
+        "authenticate.user.list_sessions",
+        "authenticate.user.revoke_sessions",
+        "authenticate.user.list_events",
+    }
+)
+for _entry in POLICY_ENDPOINTS:
+    if _entry["permission_key"] in _SUPERADMIN_ONLY_KEYS:
+        _entry.update(
+            requires_superadmin=True,
+            version="1.1.0",
+            change_summary=(
+                "Declared requires_superadmin; an admin is now refused with 403 PERMISSION_DENIED "
+                "before any lookup (previously 404 AUTH_USER_NOT_FOUND on users/<id>/*)."
+            ),
+            change_reason=(
+                "Admin-portal requests 1.3 and 1.7 (ROADMAP.md §16): the registry said these endpoints "
+                "were open to admins while the views refused them, and the error an admin got depended "
+                "on the route. The owner approved a uniform 403 (§28 item 5). The error code changes "
+                "for admins only; superadmin behavior is unchanged."
+            ),
+        )

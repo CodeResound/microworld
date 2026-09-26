@@ -1,7 +1,7 @@
 # API Documentation — Core Policy Engine
 
 **App:** `core.policy_engine`
-**Version:** 1.10.0
+**Version:** 1.11.0
 **Base prefix:** `/api/v1/policy/`
 **Auth:** All endpoints require `IsAuthenticated` + `is_staff` (interim pattern per CLAUDE.md §9)
 **Throttle:** Default DRF throttle classes apply (anon: 100/hour, user: 1000/hour)
@@ -22,6 +22,7 @@
 | 1.8.0 | 2026-07-13 | AI (Claude Fable 5) | No HTTP contract change. `register_category()`, `map_endpoint_to_category()`, and `add_dependency()` now fully reconcile metadata on resync instead of freezing it at first-creation values (see `DATA_CONTRACT.md` §4, §5, §7); `register_endpoint()`'s update path now also reconciles `operation_type`, `policy_model` re-parenting, and `is_internal` (§3), which were previously accepted as parameters but silently never applied. Running `sync_policy_registry` against the real dev database with this fix surfaced and corrected genuine pre-existing drift: 2 endpoint-category mappings and 3 dependency `reason` fields had silently diverged from their `registry.py` declarations (no `enforcement_mode` drift found — see `DEBUG_HISTORY.md`) |
 | 1.9.0 | 2026-07-14 | AI (Claude Fable 5) | §3.4 — the changelog response gains `branch_name` and `based_on_commit_sha`, non-breaking additive fields (see `DATA_CONTRACT.md` §8 Provenance rule). Both are auto-captured by `log_change()`, not caller-supplied. `migration_reference` (pre-existing field, previously always blank) is now actually populated when a caller of `register_model()`/`register_endpoint()`/`run_endpoint_lifecycle()` provides one |
 | 1.10.0 | 2026-07-14 | AI (Claude Opus 4.8) | §3.1 and §2.1 — the endpoint-detail response and each permission-tree node gain six retirement-lifecycle fields: `deprecated_at`, `disabled_at`, `sunset_at`, `replaced_by_permission_key`, `removal_ticket`, `removal_reason` (see `DATA_CONTRACT.md` §3). Non-breaking additive fields, `null`/empty for active endpoints. No route/method/permission_key change, so no endpoint version bump. Adds `validate_policy_engine` rule 15 (lifecycle boolean ↔ timestamp consistency) |
+| 1.11.0 | 2026-09-26 | AI (Claude Opus 5.5) | §3.1 endpoint detail (and the embedded `endpoints[]` of the application detail) and §2.1 permission-tree nodes gain `requires_superadmin`, already stored and exported but not served over HTTP until now. A portal can read the flag and hide actions an admin session cannot perform, instead of hardcoding the list. Non-breaking additive field; no route/method/permission_key change, so no endpoint version bump |
 
 ## 1. Policy Applications
 
@@ -128,6 +129,7 @@
               "description": "...",
               "risk_level": "medium",
               "is_sensitive": false,
+              "requires_superadmin": true,
               "is_active": true,
               "is_deprecated": false,
               "deprecated_at": null,
@@ -189,6 +191,7 @@
     "current_version": "1.0.0",
     "is_internal": false,
     "is_dependency_root": false,
+    "requires_superadmin": false,
     "is_active": true,
     "is_deprecated": false,
     "deprecated_at": null,
