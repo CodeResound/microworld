@@ -5,12 +5,15 @@ from rest_framework.permissions import AllowAny
 from rest_framework.request import Request
 from rest_framework.response import Response
 
+from core import __version__
+
 
 @api_view(["GET"])
 @permission_classes([AllowAny])
 @throttle_classes([])
 def health(request: Request) -> Response:
-    return Response({"status": "ok"}, status=status.HTTP_200_OK)
+    # The running version (§41.2), so a deployer can confirm which release is live.
+    return Response({"status": "ok", "version": __version__}, status=status.HTTP_200_OK)
 
 
 @api_view(["GET"])

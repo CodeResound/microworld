@@ -701,6 +701,6 @@ concept files were revised first: `concepts/authenticate.txt`, `customers.txt`,
 | 4 — order emails | Lifecycle emails, my-orders date filters, billing address | done (PR #26) |
 | 5 — announcements | Announce and unsubscribe | done (PR #27) |
 | 6 — report history | Stock-at-risk snapshot, anonymous view counter | done (PR #28) |
-| 7 — gap batch | Company image clearing, storefront cache headers, dead error codes, numeric range filters, audit source, stale notes | in progress |
-| 8 — deploy contract | `deploy.md`, `deploy/` units and timers, env example, mail DNS | planned |
+| 7 — gap batch | Company image clearing, storefront cache headers, dead error codes, numeric range filters, audit source, stale notes | done (PR #29) |
+| 8 — deploy contract | `deploy.md`, `deploy/` units and timers, env example, mail DNS | in progress |
 
