@@ -1,7 +1,7 @@
 # API Documentation — Audit
 
 **App:** `audit`
-**Version:** 1.1.0
+**Version:** 1.1.1
 **Base prefix:** `/api/v1/audit/`
 **Auth:** Bearer access token AND `is_staff` (Admin/Superadmin). Interim access pattern (`CLAUDE.md` §9); Staffs have no access.
 **Throttle:** Project defaults (`AnonRateThrottle`/`UserRateThrottle`).
@@ -15,6 +15,7 @@
 |---------|------|--------|---------|
 | 1.0.0 | 2026-07-22 | AI (Claude Opus 4.8) | Initial API docs — read-only central audit log (2 endpoints) |
 | 1.1.0 | 2026-07-24 | AI (Claude Opus 4.8) | Added `?search=`/`?date_from=`/`?date_to=`/`?order=` and `created_at_bs` to §1.1–§1.2; added the filter-values endpoint (§1.3); corrected the emitter inventory |
+| 1.1.1 | 2026-09-26 | AI (Claude Opus 5.5) | `fiscal_year` now covers the whole year in NPT (last Ashadh days and the NPT midnight boundaries were wrong); stated the exclusive end — see `DEBUG_HISTORY.md` |
 
 ---
 
@@ -56,7 +57,7 @@
 **Response:** paginated `data` = list[AuditEvent] (newest first unless `order=asc`) — see `DATA_CONTRACT.md §1`. Each item carries `created_at` (UTC) and `created_at_bs` (the BS projection, §39.4). `meta` carries `count`/`page`/`page_size`/`next`/`previous`.
 **Validation rules:** a bad UUID, non-boolean `success`, unparseable date, `date_from` later than `date_to`, `search` under 2 characters, or an unknown `order` returns `VALIDATION_ERROR` (400) with per-field messages in `error.details` — never a 500.
 **Error codes:** `VALIDATION_ERROR` (400); `AUTHENTICATION_REQUIRED` (401); `PERMISSION_DENIED` (403, non-staff).
-**Business rules:** No side effects. A record's timeline = this endpoint filtered by `entity_type` + `entity_id`, with `order=asc` for chronological reading — clients must not reverse a page instead, since page 1 of a descending list is the newest page. `fiscal_year` maps to a Gregorian range via `core.nepal.calendar.fiscal_year_gregorian_range`; `date_from`/`date_to` convert to NPT day boundaries in the selector.
+**Business rules:** No side effects. A record's timeline = this endpoint filtered by `entity_type` + `entity_id`, with `order=asc` for chronological reading — clients must not reverse a page instead, since page 1 of a descending list is the newest page. `fiscal_year` maps to a Gregorian range via `core.nepal.calendar.fiscal_year_gregorian_range` (Shrawan 1 inclusive to the next Shrawan 1 exclusive); it and `date_from`/`date_to` all convert to NPT day boundaries in the selector.
 **Query access pattern:** indexed on `(entity_type, entity_id)`, `actor_id`, `app_label`, `action`, `actor_type`, `created_at`; `?search=` is served by the `audit_summary_trgm_idx` GIN trigram index (`DATA_CONTRACT.md §1` `Indexes`). Ordered by `-created_at` (or `created_at`).
 
 ### 1.2 Read one event — `GET /api/v1/audit/events/<id>/`

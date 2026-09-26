@@ -30,6 +30,13 @@ tag (§41.2).
   `.env` out of git. The test is now split on the fixture, so CI verifies the
   fail-closed half of the property rather than failing on the convenience half.
   See `backend/core/docs/DEBUG_HISTORY.md` (2026-09-14).
+- `?fiscal_year=` filters now cover the whole Nepali fiscal year. The range
+  helper returned Ashadh 31 as an exclusive end, which dropped the last day of
+  every year, and the last two in a 32-day Ashadh (including the current FY
+  2082/83). The audit log also compared the fiscal-year bounds against UTC
+  midnight rather than NPT midnight, which moved both edges by 5h45m. See
+  `backend/core/docs/DEBUG_HISTORY.md` and `backend/audit/docs/DEBUG_HISTORY.md`
+  (2026-09-26).
 
 ### Deferred
 

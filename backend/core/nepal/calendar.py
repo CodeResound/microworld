@@ -124,11 +124,13 @@ def fiscal_year_label(bs: BsDate) -> str:
 
 
 def fiscal_year_gregorian_range(fy_label: str) -> tuple[date, date]:
-    """Return the Gregorian (start, end) date range for a Nepal fiscal year label.
+    """Return the Gregorian ``(start, end)`` range for a Nepal fiscal year label.
 
-    Fiscal year starts Shrawan 1 and ends Ashadh last day.
-    The exact end day of Ashadh varies by year — we use day 31 as the safe
-    upper bound (Ashadh is always 31 or 32 days).
+    ``start`` (Shrawan 1) is inclusive; ``end`` is **exclusive** — Shrawan 1 of
+    the next fiscal year, which is the day after Ashadh's last day. Ashadh runs
+    31 or 32 days depending on the year, so the next year's first day is the one
+    boundary that never needs the month length. Every caller compares with
+    ``< end``.
     """
     try:
         parts = fy_label.strip().split("/")
@@ -140,14 +142,9 @@ def fiscal_year_gregorian_range(fy_label: str) -> tuple[date, date]:
 
     end_bs_year = start_bs_year + 1
     fy_start = to_gregorian(start_bs_year, 4, 1)
+    fy_end_exclusive = to_gregorian(end_bs_year, 4, 1)
 
-    # Ashadh (month 3) of the end year — use day 31 as upper bound
-    try:
-        fy_end = to_gregorian(end_bs_year, 3, 31)
-    except Exception:
-        fy_end = to_gregorian(end_bs_year, 3, 30)
-
-    return fy_start, fy_end
+    return fy_start, fy_end_exclusive
 
 
 def nepal_today() -> date:
