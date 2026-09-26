@@ -1,7 +1,7 @@
 # Integration — Customers
 
 **Owner app:** `customers`
-**Version:** 2.5.0
+**Version:** 2.6.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -22,6 +22,7 @@
 | 2.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 1: the public review list now really ignores a sent token (it refused a customer token with 401, contradicting §3); the wishlist and recently-viewed reads show only products the storefront still shows — hidden wishlist items are kept and reappear. §2 inventory row gains the selector call |
 | 2.4.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 2: embedded ProductCards gain `default_variant`, `price_min`, `price_max`, `rating_average`, `rating_count`; review edit, delete and moderation also update the product cards' rating in inventory (§2 service call); `meta.rating.average` rounds halves up |
 | 2.5.0 | 2026-09-27 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 5 (storefront 1.2, 1.6, 6.1–6.6): new Session model and the signed-in sessions endpoints; `CUSTOMERS_ACCOUNT_LOCKED` carries `details.locked_until`; ReviewPublic gains `is_verified_purchase`; public reviews take `?ordering=` and `?rating=` and `meta.rating` gains `breakdown`; `?product=` on my reviews and my wishlist; WishlistItem gains `variant` (new `CUSTOMERS_WISHLIST_VARIANT_INVALID`). §2 inbound note: orders' purchase checker. §9 review sort gap retired |
+| 2.6.0 | 2026-09-27 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 6 (storefront 6.7): the StockAlert model and the back-in-stock alert endpoints; deletion also deletes alerts; §2 notifications row names the new template |
 
 ---
 
@@ -39,7 +40,7 @@
 | `core` | framework | Response envelope, pagination, global exception handler, throttle scopes (`customer_register` 10/hour/IP, `customer_login_ip` 20/min/IP, `customer_refresh` 60/min/IP, `customer_activity` 120/min, and inventory's `storefront_read` 120/min reused on public reviews), Unicode normalization of user-entered text | Responses lose the `{ success, message, data, meta }` shape; pagination meta and the 401/403/404/429 codes disappear; the account endpoints lose their anti-abuse rate limits |
 | `authenticate` | framework | Supplies the staff request user for the admin-oversight gate (`is_authenticated` + `is_staff`); FK target for `Review.moderated_by` (which staff account moderated a review) | Every `/admin/…` endpoint returns 401/403 for everyone; moderation verdicts lose their author attribution |
 | `inventory` | FK, selector call, service call | Wishlist items (CASCADE), reviews (PROTECT — review history outlives catalogue edits), and activity events (SET_NULL) all reference inventory products; wishlist and recently-viewed responses embed inventory's public **ProductCard** shape; wishlist add and review submit require the product to be `published`; the wishlist and recently-viewed reads apply inventory's storefront visibility rule (`inventory.selectors.publicly_visible_q`: published, active brand, active category) so they show exactly what the storefront shows; every review edit, deletion and moderation rewrites the product's rating copy through `inventory.services.refresh_product_rating` | Wishlist, reviews, and product-scoped activity cannot exist at all; the storefront product cards inside wishlist/recently-viewed responses have no source |
-| `notifications` | service call | Every email this module causes — verification links, login and confirmation codes, reset links, the "this wasn't me" notice, security notices — is queued in the notifications outbox and sent by its worker; this module registers the renderers that create each link or code at send time | No email is ever sent: nobody can verify an address, finish a login from a new device, reset a password, change email or delete an account. Trusted-device logins and everything else keep working |
+| `notifications` | service call | Every email this module causes — back-in-stock alerts (template `customer_back_in_stock`), verification links, login and confirmation codes, reset links, the "this wasn't me" notice, security notices — is queued in the notifications outbox and sent by its worker; this module registers the renderers that create each link or code at send time | No email is ever sent: nobody can verify an address, finish a login from a new device, reset a password, change email or delete an account. Trusted-device logins and everything else keep working |
 | `audit` | service call | Staff actions — block, restore, review moderation — and a customer's own account deletion or email-change revert emit one central audit event through the audit module's `record_event` service | Those admin mutations fail (the emit is synchronous inside the write path); oversight actions lose their accountability trail |
 
 **Consumed by (inbound):** the `notifications` module reads the newsletter audience (active, not deleted, email verified, `newsletter_opt_in`) through customers selectors for product announcements, and its public one-click unsubscribe turns `newsletter_opt_in` off through the customers consent service (recorded as a `consent_changed` event with `via: "unsubscribe_link"`, cancelling queued announcement mail). The `orders` module refuses checkout to a customer whose email is not verified, and registers a guard at start-up that names a customer's open orders so account deletion can be refused while they exist. It references `Customer` on orders (nullable only for a walk-in counter sale). It snapshots `Address` rows at placement, never holding live references, and logs `order_placed` activity events. All of this is service-level coupling; no customers endpoint is involved. It also registers a checker (`services.register_purchase_checker`) that tells the public review list which reviewers hold a delivered order for the product (`is_verified_purchase`).
@@ -62,7 +63,7 @@
 ```
 
 - **Auth failures:** `AUTHENTICATION_REQUIRED` (401) — no token; `AUTHENTICATION_FAILED` (401) — bad/expired token, revoked or expired session, wrong token kind (staff token on a customer endpoint), blocked account, or a session predating a password change; `PERMISSION_DENIED` (403) — authenticated but not an administrator, on `/admin/…` only. PUBLIC endpoints ignore any `Authorization` header and never return these. An `AUTHENTICATION_FAILED` carries `error.details.reason` naming why: `token_not_valid` (the access JWT is expired or malformed — the only reason a refresh can fix), `session_revoked` (signed out: logout, a password change or reset, a block, a revert, a deletion, device eviction — a password change revokes the session first, so this is what a client sees then), `session_expired` (the session's own 7-day/12-hour limit), `session_stale` (a backstop: the session predates a password change without having been revoked), `account_blocked`, `wrong_token_kind` (a staff token), `session_mismatch`, `bad_header`. Only `token_not_valid` should trigger a refresh; every other reason means "sign in again".
-- **Domain error statuses:** `CUSTOMERS_ACCOUNT_LOCKED` and `CUSTOMERS_OTP_RATE_LIMITED` return **429** (no `Retry-After`; `CUSTOMERS_ACCOUNT_LOCKED` carries `error.details.locked_until`, ISO 8601 UTC, when the lock ends); `CUSTOMERS_CREDENTIALS_INVALID`, `CUSTOMERS_ACCOUNT_BLOCKED`, `CUSTOMERS_OTP_REQUIRED`, `CUSTOMERS_REFRESH_INVALID`, `CUSTOMERS_REFRESH_REUSED` return **401**; `CUSTOMERS_EMAIL_TAKEN`, `CUSTOMERS_DELETION_BLOCKED`, `CUSTOMERS_CUSTOMER_DELETED` return **409**; `CUSTOMERS_ORIGIN_NOT_ALLOWED` returns **403**; every other `CUSTOMERS_*` code returns **400**. Missing records return the generic `NOT_FOUND` (404).
+- **Domain error statuses:** `CUSTOMERS_ACCOUNT_LOCKED` and `CUSTOMERS_OTP_RATE_LIMITED` return **429** (no `Retry-After`; `CUSTOMERS_ACCOUNT_LOCKED` carries `error.details.locked_until`, ISO 8601 UTC, when the lock ends); `CUSTOMERS_CREDENTIALS_INVALID`, `CUSTOMERS_ACCOUNT_BLOCKED`, `CUSTOMERS_OTP_REQUIRED`, `CUSTOMERS_REFRESH_INVALID`, `CUSTOMERS_REFRESH_REUSED` return **401**; `CUSTOMERS_EMAIL_TAKEN`, `CUSTOMERS_DELETION_BLOCKED`, `CUSTOMERS_CUSTOMER_DELETED` return **409**; `CUSTOMERS_STOCK_ALERT_EMAIL_UNVERIFIED` returns **403**; `CUSTOMERS_ORIGIN_NOT_ALLOWED` returns **403**; every other `CUSTOMERS_*` code returns **400**. Missing records return the generic `NOT_FOUND` (404).
 - **`details`:** `{}` except (note `CUSTOMERS_PASSWORD_WEAK` puts the validator messages, joined, in `error.message` and leaves `details` empty): validation failures (per field); `CUSTOMERS_OTP_REQUIRED` → `{ challenge_id, expires_at }`; `CUSTOMERS_DELETION_BLOCKED` → `{ order_numbers: [...] }`; `CUSTOMERS_PASSWORD_INCORRECT` → `{ current_password: [...] }`; 401 `AUTHENTICATION_FAILED` → `{ reason }`.
 - **Ownership scoping:** on the `/me/…` surface, every id-addressed record (address, wishlist item, review) is looked up **within the calling customer's records only** — another customer's record returns `NOT_FOUND` (404), never 403. Do not treat a 404 as proof of non-existence.
 - **Token transport:**
@@ -92,6 +93,9 @@
 
 **CodeChallenge** — `{ challenge_id, expires_at }`
 - Returned in `error.details` of `CUSTOMERS_OTP_REQUIRED` at login, and in `data` (202) by `me/security/otp/` and `me/delete/`. Send `challenge_id` back with the emailed code.
+
+**StockAlert** — `{ id, variant, product_name, product_slug, variant_suffix, notified_at?, created_at }`
+- A back-in-stock alert. `notified_at` is null while pending and set when the email was queued.
 
 **Session** — `{ id, device_name, signed_in_at, last_used_at, is_current }`
 - One signed-in session. `signed_in_at` is when its login happened; `is_current` marks the session making the request. The `id` changes whenever the session refreshes, so re-read the list instead of keeping ids.
@@ -361,7 +365,7 @@
 **Side effects:**
 - email: the address becomes `pending_email` and is emailed a verification link — or, if another account already uses it, a plain notice with no link (the response is the same either way). A verified current address gets a notice with a 7-day "this wasn't me" link. Sending the current address cancels a pending change. `email` changes only when the link is opened; then trusted devices are forgotten and old links and codes die, but signed-in sessions stay signed in.
 - otp confirm: the setting changes, the code proves the inbox (email verified), and a notice is emailed.
-- delete confirm: the account is **anonymized** — name becomes "Former customer", email a random `deleted-<hex>@invalid`, phone, birth date and consents cleared; addresses, wishlist, activity, trusted devices, links and codes deleted; every session revoked; queued email cancelled; a central audit event `(audit module)`. Orders keep their shipping snapshot for the store's books and reviews stay, shown as "Former customer". It cannot be undone and the old email and password no longer sign in.
+- delete confirm: the account is **anonymized** — name becomes "Former customer", email a random `deleted-<hex>@invalid`, phone, birth date and consents cleared; addresses, wishlist, stock alerts, activity, trusted devices, links and codes deleted; every session revoked; queued email cancelled; a central audit event `(audit module)`. Orders keep their shipping snapshot for the store's books and reviews stay, shown as "Former customer". It cannot be undone and the old email and password no longer sign in.
 **Errors:**
 - `CUSTOMERS_EMAIL_NOTHING_TO_VERIFY` (400) — resend with nothing unverified.
 - `CUSTOMERS_PASSWORD_INCORRECT` (400) — email or delete with a wrong password; `error.details.current_password`.
@@ -369,6 +373,29 @@
 - `CUSTOMERS_OTP_RATE_LIMITED` (429) — more than 5 codes in an hour.
 - `CUSTOMERS_DELETION_BLOCKED` (409) — an order is open or money is owed; `error.details.order_numbers` lists them as order-number strings (`MW-2026-000123`). Returned by `me/delete/` and again by `me/delete/confirm/` if an order opened in between (the code is then spent; start over).
 - `NOT_FOUND` (404) — device id not the caller's.
+### Back-in-stock alerts — `/api/v1/customers/me/stock-alerts/`
+
+**Use it when:** the "notify me" button on an out-of-stock variant of the product page, and the account screen's list of alerts.
+**Methods:**
+- `GET /api/v1/customers/me/stock-alerts/` — the caller's alerts, newest first (permission: `customers.stock_alert.list`, risk: low)
+- `POST /api/v1/customers/me/stock-alerts/` — ask to be emailed when a variant is back (permission: `customers.stock_alert.create`, risk: low)
+- `DELETE /api/v1/customers/me/stock-alerts/<id>/` — cancel a pending alert or clear a notified one (permission: `customers.stock_alert.delete`, risk: low)
+**Send (create/update):**
+- create: `variant` (UUID of the out-of-stock variant, from the product detail in the inventory module)
+**Returns:** list[StockAlert] (unpaginated) | StockAlert (201) | message-only envelope.
+**Requires state:** a valid customer access token; create: a **verified email**, and the variant active on a product the storefront shows `(inventory module)` and out of stock; no pending alert for it yet.
+**Side effects:** none at once. A job run every 30 minutes emails the customer once the variant is in stock and on sale again `(notifications module)` and sets `notified_at`. Stock is not held for them. Deleting the account deletes its alerts.
+**Notes:**
+- Offer the button only where the variant's `availability` is `out_of_stock`.
+- The email can arrive up to about 30 minutes after the restock (plus the email worker's delay).
+**Errors:**
+- `CUSTOMERS_STOCK_ALERT_EMAIL_UNVERIFIED` (403) — send the shopper to verify their email first.
+- `CUSTOMERS_STOCK_ALERT_VARIANT_UNAVAILABLE` (400) — the variant is withdrawn or off the storefront.
+- `CUSTOMERS_STOCK_ALERT_IN_STOCK` (400) — it is in stock; offer "add to cart" instead.
+- `CUSTOMERS_STOCK_ALERT_DUPLICATE` (400) — already waiting; treat as success.
+- `VALIDATION_ERROR` (400) — `variant` missing or not a UUID.
+- `NOT_FOUND` (404) — unknown variant (create) / not the caller's alert (delete).
+
 ### Signed-in sessions — `/api/v1/customers/me/sessions/`
 
 **Use it when:** the account screen's "where you're signed in" list, with "sign out" per device and "sign out everywhere else".
@@ -611,6 +638,7 @@
 - **No admin view of one customer's reviews list apart from the moderation queue's `?customer=` filter.**
 - **The storefront URL the emailed links open is server configuration** (the deployment's storefront base URL); the three link routes must exist on exactly that origin.
 - **Trusted devices** carry no "this device" flag (compare `device_id` with the one this browser stores) and have no count limit.
+- **Back-in-stock alerts are not capped per customer** and are checked every 30 minutes, not at the moment of restock.
 - **Deletion is anonymization, not erasure.** Orders keep their shipping snapshot (recipient, phone, address) for the store's books, and reviews stay under "Former customer".
 - **Accounts registered before 2026-09-26 start unverified**, so their owners must verify (a link, a login code or a reset) before their next checkout.
 - **`meta.rating.count` vs `meta.count`:** both count published reviews for the product; they coincide on page requests but only `rating.count` is the aggregate.

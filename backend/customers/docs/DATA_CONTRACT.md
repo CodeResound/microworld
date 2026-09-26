@@ -1,7 +1,7 @@
 # Data Contract — Customers
 
 **Owner app:** `customers`
-**Version:** 2.2.0
+**Version:** 2.3.0
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** Owns the shopper: the public-portal identity (`Customer`, `CustomerSession` — deliberately separate from the staff `authenticate.User`), the address book (`Address`), wishlist (`WishlistItem`), product reviews with moderation (`Review`), and the append-only behaviour/preference log (`ActivityEvent`). It does NOT own products (`inventory`), orders (`orders`, future — orders will reference `Customer` and snapshot `Address` rows into its own tables), or staff identity (`authenticate`).
@@ -17,6 +17,7 @@
 | 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | `Review.edited_at` (migration `0002_review_edited_at`, partially backfilled) |
 | 2.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | §5 Review: the published-review summary is now also copied onto `inventory.Product` (`rating_average`, `rating_count`) by `services.refresh_rating_copy` after every edit, deletion and moderation; migration `0004_backfill_product_rating_copy` fills it for existing reviews. ROADMAP.md §18 Phase 2 |
 | 2.2.0 | 2026-09-27 | AI (Claude Opus 5.5) | §4 WishlistItem gains a nullable `variant` FK; the single unique pair becomes two partial unique constraints (migration `0005_wishlist_variant`). ROADMAP.md §18 Phase 5 |
+| 2.3.0 | 2026-09-27 | AI (Claude Opus 5.5) | New §10 StockAlert (migration `0006_stock_alert`): back-in-stock alerts, sent by the `send_stock_alerts` job. ROADMAP.md §18 Phase 6 |
 
 ---
 
@@ -347,3 +348,32 @@ Deviations from the legacy `customers` models (`LEGACY_ANALYSIS.md` §6), all de
 ```json
 { "id": "…", "device_id": "web-chrome", "device_name": "Chrome on Mac", "last_seen_at": "2026-09-26T09:00:00Z", "trusted_until": "2026-12-25T09:00:00Z" }
 ```
+
+---
+
+## 10. StockAlert
+
+**Purpose:** "Tell me when this is back in stock": one customer asks to be emailed once when one out-of-stock variant is on sale and in stock again (storefront request 6.7, ROADMAP.md §18 Phase 6).
+**Table:** `customers_stockalert`
+
+| Field | Type | Required | Nullable | Generated | Description |
+|-------|------|----------|----------|-----------|-------------|
+| id | UUID | — | No | Yes | Primary key (used to remove the alert) |
+| customer | FK → Customer, CASCADE | Yes | No | No | `related_name="stock_alerts"` |
+| variant | FK → inventory.ProductVariant, CASCADE | Yes | No | No | The variant the customer is waiting for |
+| notified_at | DateTimeField | No | Yes | Auto | Set by `send_stock_alerts` when the email is queued; null = pending |
+| created_at / updated_at | DateTimeField | — | No | Yes | |
+
+**Validation Rules:** created only for a customer with a verified email (`CUSTOMERS_STOCK_ALERT_EMAIL_UNVERIFIED`), on an active variant of a product the storefront shows (`CUSTOMERS_STOCK_ALERT_VARIANT_UNAVAILABLE`) that is out of stock (`stock_cached <= 0`, else `CUSTOMERS_STOCK_ALERT_IN_STOCK`). One **pending** alert per `(customer, variant)` (partial unique constraint `uniq_pending_stock_alert`, `CUSTOMERS_STOCK_ALERT_DUPLICATE`); a notified alert does not block asking again after the next sell-out. `send_stock_alerts` sends an alert once the variant is active, in stock and visible and the account is active, not deleted and verified; it locks the row, queues the email (idempotency key `stock_alert:<id>`) and stamps `notified_at` in one transaction.
+
+**Indexes:** partial index `idx_stock_alert_pending` on `variant` where `notified_at IS NULL` (the job's scan); the partial unique constraint.
+
+**Soft Delete:** N/A — the customer removes alerts (pending or notified), and account deletion deletes them.
+
+**Example:**
+```json
+{ "id": "…", "variant": "…", "product_name": "Zephyrus G14", "product_slug": "zephyrus-g14", "variant_suffix": "32GB", "notified_at": null, "created_at": "2026-09-27T03:10:00Z" }
+```
+
+**Cross-App Dependencies:** `inventory.ProductVariant` (FK, CASCADE; reads `stock_cached`, `is_active` and the product's storefront visibility through `inventory.selectors.publicly_visible_q`); `notifications` (service call — the `customer_back_in_stock` email, category `transactional`). Migration `0006_stock_alert`.
+

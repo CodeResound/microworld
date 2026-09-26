@@ -13,7 +13,16 @@ from inventory.models import ProductVariant
 from inventory.selectors import publicly_visible_q
 
 from customers.constants import RECENTLY_VIEWED_LIMIT, ActivityEventType, ReviewStatus
-from customers.models import ActivityEvent, Address, Customer, CustomerSession, Review, TrustedDevice, WishlistItem
+from customers.models import (
+    ActivityEvent,
+    Address,
+    Customer,
+    CustomerSession,
+    Review,
+    StockAlert,
+    TrustedDevice,
+    WishlistItem,
+)
 
 
 def get_customer_by_email(email: str) -> Customer | None:
@@ -272,3 +281,31 @@ def search_customers(query: str = "", *, include_blocked: bool = True) -> QueryS
     if query:
         queryset = queryset.filter(Q(name__icontains=query) | Q(email__icontains=query) | Q(phone__icontains=query))
     return queryset
+
+
+def get_own_stock_alerts(customer: Customer) -> QuerySet[StockAlert]:
+    """The customer's alerts, newest first, with the variant and product for display."""
+    return customer.stock_alerts.select_related("variant", "variant__product").order_by("-created_at")
+
+
+def get_own_stock_alert(customer: Customer, alert_id: Any) -> StockAlert | None:
+    return customer.stock_alerts.filter(pk=alert_id).first()
+
+
+def get_stock_alerts_ready() -> QuerySet[StockAlert]:
+    """Pending alerts that can be sent now: the variant is active, in stock and
+    on a product the storefront shows, and the account is active, not deleted
+    and verified. Rides ``idx_stock_alert_pending``."""
+    return (
+        StockAlert.objects.filter(
+            publicly_visible_q("variant__product__"),
+            notified_at__isnull=True,
+            variant__is_active=True,
+            variant__stock_cached__gt=0,
+            customer__is_active=True,
+            customer__deleted_at__isnull=True,
+            customer__email_verified_at__isnull=False,
+        )
+        .select_related("customer", "variant", "variant__product")
+        .order_by("created_at")
+    )

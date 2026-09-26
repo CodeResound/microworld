@@ -15,7 +15,16 @@ from inventory.serializers import ProductCardSerializer
 from rest_framework import serializers
 
 from customers.constants import ActivityEventType
-from customers.models import ActivityEvent, Address, Customer, CustomerSession, Review, TrustedDevice, WishlistItem
+from customers.models import (
+    ActivityEvent,
+    Address,
+    Customer,
+    CustomerSession,
+    Review,
+    StockAlert,
+    TrustedDevice,
+    WishlistItem,
+)
 
 
 def _normalize(value: str | None) -> str | None:
@@ -230,6 +239,19 @@ class WishlistItemSerializer(serializers.ModelSerializer):
         # ``variant``: the saved variant's id, or null for a product-level entry
         # (then the card's ``default_variant`` is the one to add to the cart).
         fields = ["id", "product", "variant", "created_at"]
+        read_only_fields = fields
+
+
+class StockAlertSerializer(serializers.ModelSerializer):
+    """A back-in-stock alert. Pending while ``notified_at`` is null."""
+
+    product_name = serializers.CharField(source="variant.product.name", read_only=True)
+    product_slug = serializers.CharField(source="variant.product.slug", read_only=True)
+    variant_suffix = serializers.CharField(source="variant.name_suffix", read_only=True)
+
+    class Meta:
+        model = StockAlert
+        fields = ["id", "variant", "product_name", "product_slug", "variant_suffix", "notified_at", "created_at"]
         read_only_fields = fields
 
 

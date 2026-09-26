@@ -1,7 +1,7 @@
 # API Documentation — Customers
 
 **Owner app:** `customers`
-**Version:** 2.4.0
+**Version:** 2.5.0
 **Status:** Active
 **Created:** 2026-08-18
 **Base prefix:** `/api/v1/customers/`
@@ -22,6 +22,7 @@
 | 2.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 1 (storefront 0.1, 0.4): §7.1 public reviews run no authentication, so a customer token is ignored instead of refused with 401; §4.1 the wishlist and §6.2 recently viewed list only products the storefront still shows (published, active brand, active category) — hidden items are kept; the staff read (§8.6) still lists every item |
 | 2.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 2: §5.3, §5.4 and §9.2 also rewrite inventory's rating copy on the product; §7.1 `meta.rating.average` rounds halves up (the card's rule, so the two never disagree); embedded ProductCards gain `default_variant`, `price_min`, `price_max`, `rating_average`, `rating_count` |
 | 2.4.0 | 2026-09-27 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 5: §1.2/§1.5 `CUSTOMERS_ACCOUNT_LOCKED` carries `details.locked_until`; new §11.6 signed-in sessions (list, sign out one, sign out others); §7.1 `?ordering=`, `?rating=`, `is_verified_purchase`, `meta.rating.breakdown`; §5.1 and §4.1 `?product=`; §4.2 optional `variant` (new `CUSTOMERS_WISHLIST_VARIANT_INVALID`) |
+| 2.5.0 | 2026-09-27 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 6: new §12 back-in-stock alerts (list, create, delete) and four `CUSTOMERS_STOCK_ALERT_*` codes; §11.5 deletion also deletes stock alerts |
 
 ---
 
@@ -451,7 +452,20 @@ All links are minted by `email_handlers.py` at send time; only SHA-256 hashes li
 **Request:** `{ "password": "…" }`; then `{ "challenge_id", "code" }`.
 **Response:** 202 `{ challenge_id, expires_at }`; confirm → 200 message-only (refresh cookie cleared).
 **Error codes:** `CUSTOMERS_PASSWORD_INCORRECT` (400); `CUSTOMERS_DELETION_BLOCKED` (409, `details.order_numbers`); code errors as §11.4.
-**Business rules:** blockers come from guards registered with `services.register_deletion_guard` — the orders module registers `orders.selectors.open_order_numbers_for_customer` (non-terminal orders; delivered with a non-zero balance; cancelled/returned still holding money). Checked at request and again at confirm. `confirm_account_deletion` anonymizes in one transaction (email `deleted-<hex>@invalid`, name "Former customer", phone/birth date/consents cleared, unusable password, `is_active=False`, `deleted_at`), deletes addresses, wishlist, activity events, tokens, challenges and trusted devices, revokes sessions (`account_deleted`), cancels every queued email for the account, and writes an `account_deleted` audit event (actor `system`; there is no customer actor type). Orders and reviews are kept.
+**Business rules:** blockers come from guards registered with `services.register_deletion_guard` — the orders module registers `orders.selectors.open_order_numbers_for_customer` (non-terminal orders; delivered with a non-zero balance; cancelled/returned still holding money). Checked at request and again at confirm. `confirm_account_deletion` anonymizes in one transaction (email `deleted-<hex>@invalid`, name "Former customer", phone/birth date/consents cleared, unusable password, `is_active=False`, `deleted_at`), deletes addresses, wishlist, stock alerts, activity events, tokens, challenges and trusted devices, revokes sessions (`account_deleted`), cancels every queued email for the account, and writes an `account_deleted` audit event (actor `system`; there is no customer actor type). Orders and reviews are kept.
+
+---
+
+## 12. Back-in-stock alerts (customer)
+
+### 12.1 My alerts — `GET /api/v1/customers/me/stock-alerts/`, `POST …/me/stock-alerts/`, `DELETE …/me/stock-alerts/<pk>/`
+
+**Policy key(s):** `customers.stock_alert.list` (low), `customers.stock_alert.create` (low), `customers.stock_alert.delete` (low).
+**Request:** create `{ "variant": "<variant uuid>" }` (required).
+**Response:** list (newest first) | 201 one alert | 200 `"Removed."`. An alert: `{ "id", "variant", "product_name", "product_slug", "variant_suffix", "notified_at", "created_at" }` — `notified_at` null while pending (`DATA_CONTRACT.md §10`).
+**Error codes:** `CUSTOMERS_STOCK_ALERT_EMAIL_UNVERIFIED` (**403** — the caller's email is not verified; the alert is an email); `CUSTOMERS_STOCK_ALERT_VARIANT_UNAVAILABLE` (400 — the variant is inactive or its product is not on the storefront); `CUSTOMERS_STOCK_ALERT_IN_STOCK` (400 — it can be bought now); `CUSTOMERS_STOCK_ALERT_DUPLICATE` (400 — a pending alert already exists); `VALIDATION_ERROR` (400 — `variant` missing or not a UUID); `NOT_FOUND` (404 — unknown variant; an alert that is not the caller's); global auth failures.
+**Business rules:** one **pending** alert per customer and variant (partial unique constraint); a notified alert may stay in the list and does not block asking again after the next sell-out. The `send_stock_alerts` job (every 30 minutes, `deploy.md` §13 (Scheduled jobs)) emails each pending alert whose variant is active, in stock and on a visible product, for an account that is active, not deleted and verified, then stamps `notified_at` — once, by the outbox idempotency key `stock_alert:<id>`. It never reserves stock. Blocked or unverified accounts' alerts stay pending. Account deletion deletes the alerts.
+**Query access pattern:** `selectors.get_own_stock_alerts` — the caller's rows with variant and product `select_related`. The job reads `selectors.get_stock_alerts_ready` over the partial index `idx_stock_alert_pending` and locks each row before queueing.
 
 ## Error code reference
 
@@ -480,6 +494,10 @@ All `CUSTOMERS_*` codes are defined in `customers/constants.py` (`ErrorCode`). D
 | `CUSTOMERS_WISHLIST_DUPLICATE` | 400 | Product already on the wishlist |
 | `CUSTOMERS_WISHLIST_PRODUCT_UNAVAILABLE` | 400 | Product exists but is not published |
 | `CUSTOMERS_WISHLIST_VARIANT_INVALID` | 400 | The variant sent is not an active variant of the product |
+| `CUSTOMERS_STOCK_ALERT_EMAIL_UNVERIFIED` | 403 | A stock alert needs a verified email |
+| `CUSTOMERS_STOCK_ALERT_VARIANT_UNAVAILABLE` | 400 | The variant is inactive or its product is off the storefront |
+| `CUSTOMERS_STOCK_ALERT_IN_STOCK` | 400 | The variant is in stock; no alert is needed |
+| `CUSTOMERS_STOCK_ALERT_DUPLICATE` | 400 | A pending alert for that variant already exists |
 | `CUSTOMERS_REVIEW_DUPLICATE` | 400 | Second review for the same product (edit the first) |
 | `CUSTOMERS_REVIEW_PRODUCT_UNAVAILABLE` | 400 | Reviewed product is not published |
 | `CUSTOMERS_REVIEW_STATUS_INVALID` | 400 | Moderating a review that is not pending |

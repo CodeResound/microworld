@@ -335,3 +335,38 @@ class ActivityEvent(BaseModel):
 
     def __str__(self) -> str:
         return f"{self.customer.email}: {self.event_type}"
+
+
+class StockAlert(BaseModel):
+    """ "Tell me when this is back in stock": one customer, one variant.
+
+    Pending while ``notified_at`` is null. The ``send_stock_alerts`` job emails
+    the customer once the variant is in stock and on sale, then stamps it; a
+    notified alert stays until the customer removes it.
+    """
+
+    customer = models.ForeignKey(Customer, on_delete=models.CASCADE, related_name="stock_alerts")
+    variant = models.ForeignKey("inventory.ProductVariant", on_delete=models.CASCADE, related_name="stock_alerts")
+    notified_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        constraints = [
+            # One pending alert per customer and variant; a notified one does
+            # not block asking again after the next sell-out.
+            models.UniqueConstraint(
+                fields=["customer", "variant"],
+                condition=models.Q(notified_at__isnull=True),
+                name="uniq_pending_stock_alert",
+            ),
+        ]
+        indexes = [
+            # The job's scan: pending alerts by variant.
+            models.Index(
+                fields=["variant"], condition=models.Q(notified_at__isnull=True), name="idx_stock_alert_pending"
+            ),
+        ]
+
+    def __str__(self) -> str:
+        state = "notified" if self.notified_at else "pending"
+        return f"{self.customer.email} ⟶ {self.variant.sku} ({state})"

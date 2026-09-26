@@ -1,0 +1,9 @@
+{% extends "notifications/email/layout.txt" %}{% block content %}{% if name %}Hello {{ name }},
+
+{% endif %}Good news: {{ product_name }} is back in stock at Rs. {{ price }}.
+
+Stock is limited and is not held for you, so it may sell out again.
+
+See it: {{ product_url }}
+
+You asked us to tell you. This was a one-time alert.{% endblock %}

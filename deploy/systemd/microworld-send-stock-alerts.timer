@@ -1,0 +1,13 @@
+# Email customers whose back-in-stock alerts can now be met (deploy.md §13 (Scheduled jobs)).
+# Enabled only together with the email worker: without it the alerts would be
+# marked sent while their emails wait in the outbox.
+[Unit]
+Description=Microworld: back-in-stock alerts, every 30 minutes
+
+[Timer]
+OnCalendar=*-*-* *:05,35:00 Asia/Kathmandu
+Persistent=true
+Unit=microworld-job@send_stock_alerts.service
+
+[Install]
+WantedBy=timers.target

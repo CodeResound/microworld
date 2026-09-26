@@ -100,6 +100,10 @@ class ErrorCode:
     EMAIL_NOTHING_TO_VERIFY = "CUSTOMERS_EMAIL_NOTHING_TO_VERIFY"
     DELETION_BLOCKED = "CUSTOMERS_DELETION_BLOCKED"
     ORIGIN_NOT_ALLOWED = "CUSTOMERS_ORIGIN_NOT_ALLOWED"
+    STOCK_ALERT_EMAIL_UNVERIFIED = "CUSTOMERS_STOCK_ALERT_EMAIL_UNVERIFIED"
+    STOCK_ALERT_VARIANT_UNAVAILABLE = "CUSTOMERS_STOCK_ALERT_VARIANT_UNAVAILABLE"
+    STOCK_ALERT_IN_STOCK = "CUSTOMERS_STOCK_ALERT_IN_STOCK"
+    STOCK_ALERT_DUPLICATE = "CUSTOMERS_STOCK_ALERT_DUPLICATE"
 
 
 # Customer access-token claims (disjoint from authenticate's staff claims —
@@ -181,3 +185,6 @@ class NoticeKind(models.TextChoices):
 
 # The public review list's ?ordering= values (default newest).
 REVIEW_ORDERINGS = ("newest", "highest", "lowest")
+
+# The notifications template a back-in-stock alert is rendered from.
+STOCK_ALERT_TEMPLATE = "customer_back_in_stock"

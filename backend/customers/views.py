@@ -75,6 +75,7 @@ from customers.serializers import (
     ReviewOwnSerializer,
     ReviewPublicSerializer,
     ReviewWriteSerializer,
+    StockAlertSerializer,
     TokenSerializer,
     TrustedDeviceSerializer,
     WishlistItemSerializer,
@@ -103,6 +104,7 @@ _STATUS_BY_CODE: dict[str, int] = {
     ErrorCode.PASSWORD_INCORRECT: status.HTTP_400_BAD_REQUEST,
     ErrorCode.EMAIL_TAKEN: status.HTTP_409_CONFLICT,
     ErrorCode.DELETION_BLOCKED: status.HTTP_409_CONFLICT,
+    ErrorCode.STOCK_ALERT_EMAIL_UNVERIFIED: status.HTTP_403_FORBIDDEN,
     ErrorCode.CUSTOMER_DELETED: status.HTTP_409_CONFLICT,
 }
 
@@ -772,6 +774,48 @@ class WishlistView(APIView):
         except CustomersError as exc:
             return _domain_error(exc)
         return success_response(WishlistItemSerializer(item).data, http_status=status.HTTP_201_CREATED)
+
+
+class StockAlertListView(APIView):
+    """GET/POST /api/v1/customers/me/stock-alerts/ — back-in-stock alerts."""
+
+    authentication_classes = [CustomerJWTAuthentication]
+    permission_classes = [AllowAny]
+
+    def get(self, request: Request) -> Response:
+        customer = _require_customer(request)
+        return success_response(StockAlertSerializer(selectors.get_own_stock_alerts(customer), many=True).data)
+
+    def post(self, request: Request) -> Response:
+        customer = _require_customer(request)
+        variant_id, errors = _optional_uuid(request.data, "variant", "Must be a variant id.")
+        if variant_id is None and not errors:
+            errors = {"variant": ["This field is required."]}
+        if errors:
+            return error_response("VALIDATION_ERROR", "Invalid input.", details=errors)
+        variant = get_variant_by_id(variant_id)
+        if variant is None:
+            raise NotFound
+        try:
+            alert = services.create_stock_alert(customer=customer, variant=variant)
+        except CustomersError as exc:
+            return _domain_error(exc)
+        return success_response(StockAlertSerializer(alert).data, http_status=status.HTTP_201_CREATED)
+
+
+class StockAlertDetailView(APIView):
+    """DELETE /api/v1/customers/me/stock-alerts/<id>/ — cancel or clear an alert."""
+
+    authentication_classes = [CustomerJWTAuthentication]
+    permission_classes = [AllowAny]
+
+    def delete(self, request: Request, pk: str) -> Response:
+        customer = _require_customer(request)
+        alert = selectors.get_own_stock_alert(customer, pk)
+        if alert is None:
+            raise NotFound
+        services.delete_stock_alert(alert=alert)
+        return success_response(message="Removed.")
 
 
 class WishlistDetailView(APIView):

@@ -26,8 +26,10 @@ from django.utils import timezone
 from django.utils.crypto import constant_time_compare, salted_hmac
 from inventory.constants import ProductStatus
 from inventory.models import Product, ProductVariant
+from inventory.selectors import publicly_visible_q
 from inventory.services import refresh_product_rating
 from notifications import services as mail
+from notifications.constants import EmailCategory
 from rest_framework_simplejwt.tokens import AccessToken
 
 from customers.constants import (
@@ -56,6 +58,7 @@ from customers.constants import (
     MAX_ADDRESSES_PER_CUSTOMER,
     RECOVERY_PASSWORD_RESET,
     REFRESH_TOKEN_BYTES,
+    STOCK_ALERT_TEMPLATE,
     TOKEN_KIND_CUSTOMER,
     TRUST_SECRET_BYTES,
     TRUSTED_DEVICE_TTL,
@@ -79,6 +82,7 @@ from customers.models import (
     CustomerToken,
     EmailChallenge,
     Review,
+    StockAlert,
     TrustedDevice,
     WishlistItem,
 )
@@ -88,6 +92,7 @@ from customers.selectors import (
     get_customer_by_email,
     get_rating_summary,
     get_session_by_refresh_hash,
+    get_stock_alerts_ready,
     get_trusted_device_by_secret,
 )
 
@@ -598,6 +603,75 @@ def remove_from_wishlist(*, customer: Customer, item: WishlistItem) -> None:
     product = item.product
     item.delete()
     log_activity(customer=customer, event_type=ActivityEventType.WISHLIST_REMOVED, product=product)
+
+
+# ---------------------------------------------------------------------------
+# Back-in-stock alerts
+# ---------------------------------------------------------------------------
+
+
+def create_stock_alert(*, customer: Customer, variant: ProductVariant) -> StockAlert:
+    """Ask to be emailed when an out-of-stock variant is back.
+
+    Only for a verified email (the alert is an email), on a variant that is
+    on sale but out of stock; one pending alert per customer and variant.
+    """
+    if customer.email_verified_at is None:
+        raise RuleError(
+            "Verify your email address to get back-in-stock alerts.", code=ErrorCode.STOCK_ALERT_EMAIL_UNVERIFIED
+        )
+    if not variant.is_active or not Product.objects.filter(publicly_visible_q(), pk=variant.product_id).exists():
+        raise RuleError("This item is not on sale.", code=ErrorCode.STOCK_ALERT_VARIANT_UNAVAILABLE)
+    if variant.stock_cached > 0:
+        raise RuleError("This item is in stock.", code=ErrorCode.STOCK_ALERT_IN_STOCK)
+    try:
+        with transaction.atomic():
+            return StockAlert.objects.create(customer=customer, variant=variant)
+    except IntegrityError:
+        raise RuleError("You will already be told when this is back.", code=ErrorCode.STOCK_ALERT_DUPLICATE) from None
+
+
+def delete_stock_alert(*, alert: StockAlert) -> None:
+    alert.delete()
+
+
+def send_stock_alerts(*, now: datetime | None = None) -> int:
+    """Email every pending alert whose variant is back: active, on a product the
+    storefront shows, with stock on hand. Skips (and keeps pending) alerts of
+    blocked, deleted or no-longer-verified accounts. Each alert is stamped
+    ``notified_at`` in the same transaction as its outbox row, and the row's
+    idempotency key is the alert id, so a crash between them cannot mail twice.
+    Returns how many were queued. Run by the ``send_stock_alerts`` job.
+    """
+    now = now or timezone.now()
+    sent = 0
+    for alert in get_stock_alerts_ready():
+        with transaction.atomic():
+            locked = StockAlert.objects.select_for_update().filter(pk=alert.pk, notified_at__isnull=True).first()
+            if locked is None:
+                continue  # removed or sent by a concurrent run
+            variant = alert.variant
+            product = variant.product
+            mail.queue_email(
+                template_key=STOCK_ALERT_TEMPLATE,
+                category=EmailCategory.TRANSACTIONAL,
+                to_email=alert.customer.email,
+                context={
+                    "name": alert.customer.name[:40],
+                    "product_name": f"{product.name} {variant.name_suffix}".strip(),
+                    "price": variant.price,
+                    "product_url": f"{settings.STOREFRONT_BASE_URL}/products/{product.slug}",
+                },
+                idempotency_key=f"stock_alert:{alert.pk}",
+                account_type=_ACCOUNT_TYPE,
+                account_id=str(alert.customer_id),
+                entity_type="stock_alert",
+                entity_id=str(alert.pk),
+            )
+            locked.notified_at = now
+            locked.save(update_fields=["notified_at", "updated_at"])
+            sent += 1
+    return sent
 
 
 # ---------------------------------------------------------------------------
@@ -1269,6 +1343,7 @@ def confirm_account_deletion(*, customer: Customer, challenge_id: Any, code: str
         customer.save()
         customer.addresses.all().delete()
         customer.wishlist_items.all().delete()
+        customer.stock_alerts.all().delete()
         customer.activity_events.all().delete()
         CustomerToken.objects.filter(customer=customer).delete()
         EmailChallenge.objects.filter(customer=customer).delete()

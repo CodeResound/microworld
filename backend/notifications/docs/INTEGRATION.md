@@ -1,7 +1,7 @@
 # Integration — Notifications
 
 **Owner app:** `notifications`
-**Version:** 1.3.0
+**Version:** 1.4.0
 **Status:** Active
 **Created:** 2026-09-26
 
@@ -15,6 +15,7 @@
 | 1.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | Product announcements (`admin/announcements/…`, 4 endpoints) and the public one-click unsubscribe (`unsubscribe/<token>/`, GET and POST) — ROADMAP.md §17 Phase 5. Additive |
 | 1.0.0 | 2026-09-26 | AI (Claude Opus 5.5) | Initial integration contract — 4 staff endpoints: the delivery log (list, detail), retry of a failed message, and the superadmin test email |
 | 1.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | §4 Announcement `products`: snapshots taken from 2026-09-26 carry the inventory ProductCard's newer fields (`default_variant`, `price_min`, `price_max`, `rating_average`, `rating_count`); older ones do not (ROADMAP.md §18 Phase 2) |
+| 1.4.0 | 2026-09-27 | AI (Claude Opus 5.5) | §2 inbound note: customers queues back-in-stock alerts (template `customer_back_in_stock`). No endpoint change |
 
 ---
 
@@ -37,7 +38,7 @@
 | `inventory` | selector + serializer reuse | An announcement's products are checked as published and snapshotted in inventory's public ProductCard shape | Nothing can be announced |
 | SMTP relay | external | The worker delivers through the relay configured by the operator (`EMAIL_HOST` and credentials) | Messages stay `queued`, then retry and end `failed`; nothing reaches an inbox |
 
-**Consumed by (inbound):** authenticate and customers queue security mail and register the per-purpose renderers that create its links and codes; orders queues transactional order and payment emails (template `order_update`). No other module calls this one over HTTP.
+**Consumed by (inbound):** authenticate and customers queue security mail and register the per-purpose renderers that create its links and codes; orders queues transactional order and payment emails (template `order_update`); customers queues transactional back-in-stock alerts (template `customer_back_in_stock`, from its `send_stock_alerts` job). No other module calls this one over HTTP.
 
 ## 3. Conventions
 
