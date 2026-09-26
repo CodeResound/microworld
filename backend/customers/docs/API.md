@@ -1,7 +1,7 @@
 # API Documentation — Customers
 
 **Owner app:** `customers`
-**Version:** 2.0.0
+**Version:** 2.1.0
 **Status:** Active
 **Created:** 2026-08-18
 **Base prefix:** `/api/v1/customers/`
@@ -16,6 +16,7 @@
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial API docs for the customers rebuild — 28 endpoints: account/session, profile + consents, addresses, wishlist, reviews with moderation, activity log, admin oversight |
+| 2.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §17 Phase 7: §7.1 a successful public review list carries `Cache-Control: public, max-age=60` |
 | 2.0.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §17 Phase 3, migration `0003_customer_email_security`. **Contract changes:** §1.1 register always 202 (no `CUSTOMERS_EMAIL_TAKEN`); §1.2 login on an untrusted device → 401 `CUSTOMERS_OTP_REQUIRED`; refresh and trust secret in cookies in staging/production, `Origin` checked on §1.3/§1.4. New §1.5–§1.6 (codes), §10 (links and recovery), §11 (email change, devices, the always-ask setting, deletion), §8.6 (staff wishlist read). §6.2/§7.1 hide unpublished products; §8.1 `?status=` validated; consent provenance; `error.details.reason` on 401s |
 | 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | §9.1 moderation queue: `?customer=<uuid>` and `?status=all`; rows carry `edited_at` (migration `0002_review_edited_at`) |
 
@@ -279,7 +280,7 @@ The refresh credential is an **opaque** 48-byte token (never a JWT); only its SH
 ### 7.1 List published reviews — `GET /api/v1/customers/public/reviews/?product=<uuid>`
 
 **Policy key(s):** `customers.review.list_public` (risk: low)
-**Access:** **public** (no auth). Throttle scope `storefront_read` — 120/minute/IP (shared with inventory's storefront: this list renders inside the product detail page).
+**Access:** **public** (no auth). Throttle scope `storefront_read` — 120/minute/IP (shared with inventory's storefront: this list renders inside the product detail page). A 200 carries `Cache-Control: public, max-age=60` (`core.responses.PublicCacheMixin`); a newly published review can take up to a minute to show through a cache.
 **Request:** `?product=<uuid>` **required**; standard `?page=`/`?page_size=`.
 **Response:** **paginated** `data` = ReviewPublic rows, newest first: `{ "id", "reviewer", "rating", "title", "body", "is_edited", "created_at" }` — `reviewer` is the customer's display **name only**; no customer id, email, or moderation internals ever appear (`SECURITY.md` §5). `meta` additionally carries the derived rating aggregate:
 ```json

@@ -4,6 +4,8 @@ Services raise these; views translate them onto the standard error envelope
 (§7) with the matching ``constants.ErrorCode``.
 """
 
+from customers.constants import ErrorCode
+
 
 class CustomersError(Exception):
     """Base class for customers domain errors."""
@@ -26,7 +28,7 @@ class OtpRequiredError(AuthError):
     """The password was right; an emailed code must now confirm the login (401)."""
 
     def __init__(self, challenge_id: str, expires_at: str) -> None:
-        super().__init__("A sign-in code was sent to your email.", code="CUSTOMERS_OTP_REQUIRED")
+        super().__init__("A sign-in code was sent to your email.", code=ErrorCode.OTP_REQUIRED)
         self.challenge_id = challenge_id
         self.expires_at = expires_at
 

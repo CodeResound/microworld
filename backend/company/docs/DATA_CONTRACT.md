@@ -1,7 +1,7 @@
 # Data Contract — Company
 
 **Owner app:** `company`
-**Version:** 1.0.0
+**Version:** 1.1.0
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** Owns the store's own face: the enforced-singleton store profile (`Company`) and weekly business hours (`BusinessHour`). Public read for the storefront (about/contact/footer, "open now" derived in NPT); Admin write, audited. It does NOT own operational settings of other apps (the orders delivery fee stayed staff-entered per order) or any catalogue/customer data.
@@ -13,6 +13,7 @@
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial contract for the company rebuild (concepts/company.txt) |
+| 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | §1: a cleared (`null`) or replaced image file is deleted from storage after commit. No schema change |
 
 ---
 
@@ -48,7 +49,7 @@
 | traffic_note | CharField(255), blank | No | No | No | "Parking behind the building" etc. |
 | created_at / updated_at | DateTimeField | — | No | Yes | |
 
-**Validation Rules:** singleton enforced by `services.get_or_create_company()` — no create endpoint exists; images content-validated (JPEG/PNG/WEBP) by `inventory.validators.validate_image_upload` (shared utility usage recorded in both contracts); text normalized.
+**Validation Rules:** singleton enforced by `services.get_or_create_company()` — no create endpoint exists; images content-validated (JPEG/PNG/WEBP) by `inventory.validators.validate_image_upload` (shared utility usage recorded in both contracts); text normalized. An image field set to `null` clears it; the file a clear or replacement leaves behind is deleted by `services.update_company` in `transaction.on_commit`.
 
 **Soft Delete:** N/A — the row is permanent; fields are emptied, never the row removed.
 

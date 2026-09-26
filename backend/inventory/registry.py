@@ -704,3 +704,35 @@ POLICY_ENDPOINTS: list[dict[str, Any]] = [
         ),
     ),
 ]
+
+# Phase 7 of the email and recovery track (ROADMAP.md §17): documented gaps closed.
+_P7_REASON = (
+    "Email and recovery track Phase 7 (ROADMAP.md §17): documented gaps closed. Additive; "
+    "no field removed or renamed, no error code changed (§22)."
+)
+_P7_REVISIONS: dict[str, tuple[str, str]] = {
+    "inventory.storefront.navigation": (
+        "1.1.0",
+        "Successful responses carry Cache-Control: public, max-age=60.",
+    ),
+    "inventory.storefront.brands": (
+        "1.1.0",
+        "Successful responses carry Cache-Control: public, max-age=60.",
+    ),
+    "inventory.storefront.browse": (
+        "1.1.0",
+        "Numeric attribute ranges ?attr.<code>_min= / ?attr.<code>_max= (inclusive; VALIDATION_ERROR on a non-numeric bound, min > max, an unknown or non-numeric attribute, or more than 10 ranges). Successful responses carry Cache-Control: public, max-age=60.",
+    ),
+    "inventory.storefront.detail": (
+        "1.1.0",
+        "Successful responses carry Cache-Control: public, max-age=60.",
+    ),
+    "inventory.storefront.autocomplete": (
+        "1.1.0",
+        "Successful responses carry Cache-Control: public, max-age=60.",
+    ),
+}
+for _decl in POLICY_ENDPOINTS:
+    if _decl["permission_key"] in _P7_REVISIONS:
+        _version, _summary = _P7_REVISIONS[_decl["permission_key"]]
+        _decl.update(version=_version, change_summary=_summary, change_reason=_P7_REASON)

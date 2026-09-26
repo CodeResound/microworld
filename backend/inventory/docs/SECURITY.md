@@ -1,7 +1,7 @@
 # Security — Inventory
 
 **Owner app:** `inventory`
-**Version:** 1.1.0
+**Version:** 1.2.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -12,6 +12,7 @@
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial security decisions for the inventory rebuild |
+| 1.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | §1 stale `staff`-tier note replaced; §3 public JSON caching |
 | 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | §3 the `storefront_view` scope; §6 the public product-view beacon, the only unauthenticated write in the app |
 
 ---
@@ -20,7 +21,7 @@
 
 Inventory deliberately carries both portals: staff admin endpoints and the public storefront. The split is per-endpoint, not per-app. Admin surfaces use the interim §9 gate (`is_authenticated` + `is_staff`); public surfaces are explicitly `AllowAny` and are the **only** unauthenticated API surface in the project. A public endpoint never serializes: `cost_price`, raw `stock_cached` (only the derived `in_stock`/`low_stock`/`out_of_stock` signal), draft/archived products, inactive variants/brands/departments, `created_by`, or the admin-only coordinates internals. The public serializers are separate classes, not filtered admin serializers — a field added to an admin serializer cannot leak into the storefront by default.
 
-Note: the `staff` authority tier does **not** carry Django `is_staff`, so under the interim gate store staff have no inventory admin access. Widening that is an authorization change (§28 item 5) awaiting the owner's per-app authority design — recorded in the project-level `INTEGRATION.md` §10.
+Both staff tiers (`superadmin`, `admin`) carry Django `is_staff` and pass the interim gate; the eight structural deletes are additionally superadmin-only. (A third `staff` tier, which lacked `is_staff`, was removed on 2026-08-18.) Finer per-key access is an authorization change (§28 item 5) awaiting the owner's authority design.
 
 ## §2 Image handling
 
@@ -34,6 +35,8 @@ The legacy system validated uploads by filename extension (accepted PDFs on Imag
 ## §3 Public throttling
 
 Storefront endpoints replace the default anon throttle (100/hour would break a shopper mid-browse) with scoped per-IP rates: `storefront_read` 120/minute (navigation, listing, detail, media) `storefront_search` 60/minute (autocomplete — debounce the search box) and `storefront_view` 30/minute (the product-view beacon, §6). Rates live in `core/settings/base.py` `DEFAULT_THROTTLE_RATES`. The throttle identity honors `NUM_PROXIES` like every other limit in the project.
+
+Successful public JSON reads carry `Cache-Control: public, max-age=60` so a CDN can absorb browsing load. It is safe because none of those responses depends on the caller: they never read the request user, and the mixin that adds the header never touches an error, a 429 or a non-GET.
 
 ## §4 Stock integrity
 

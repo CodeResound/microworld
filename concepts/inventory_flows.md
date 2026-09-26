@@ -106,7 +106,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
    - **Side effects:** none.
 2. **Store / Category listing** — load the listing with the facet panel →
    `GET /api/v1/inventory/public/products/?category=<slug>&include_facets=true` (`inventory.storefront.browse`)
-   - **Requires state:** none; refine with `brands`, `price_min`/`price_max`, `in_stock`, `values` (facet value ids), `ordering`, `page`.
+   - **Requires state:** none; refine with `brands`, `price_min`/`price_max`, `in_stock`, `values` (facet value ids), numeric sliders as `attr.<code>_min`/`attr.<code>_max` (e.g. `attr.ram_min=16`), `ordering`, `page`.
    - **Side effects:** none. Facets arrive under `meta.facets`; attribute facets only when the category is type-bound.
    - *Failure — `VALIDATION_ERROR`:* fix the offending param from `error.details`; treat an unknown category slug as a 404-style empty state.
    - *Failure — `RATE_LIMIT_EXCEEDED` (429):* back off for `Retry-After` seconds.
@@ -236,7 +236,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 | `inventory.image.delete` | `DELETE /api/v1/inventory/images/<id>/` | — | `admin utility — gallery cleanup; a published product keeps its last image` |
 | `inventory.storefront.navigation` | `GET /api/v1/inventory/public/navigation/` | Shop the catalogue | PUBLIC |
 | `inventory.storefront.brands` | `GET /api/v1/inventory/public/brands/` | Shop the catalogue | PUBLIC |
-| `inventory.storefront.browse` | `GET /api/v1/inventory/public/products/` | Shop the catalogue; Search | PUBLIC; paginated; facets under `meta.facets` |
+| `inventory.storefront.browse` | `GET /api/v1/inventory/public/products/` | Shop the catalogue; Search | PUBLIC; paginated; facets under `meta.facets`; numeric `attr.<code>_min`/`_max` ranges; cacheable 60 s |
 | `inventory.storefront.detail` | `GET /api/v1/inventory/public/products/<slug>/` | Shop the catalogue | PUBLIC; slug-addressed |
 | `inventory.storefront.record_view` | `POST /api/v1/inventory/public/products/<slug>/view/` | Shop the catalogue | PUBLIC; fire and forget; `storefront_view` throttle; identity-free |
 | `inventory.storefront.autocomplete` | `GET /api/v1/inventory/public/search/autocomplete/` | Search | PUBLIC; `storefront_search` throttle |

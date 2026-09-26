@@ -138,3 +138,72 @@ class CompanyAdminHoursTests(APITestCase):
 
     def test_hours_are_empty_before_they_are_set(self) -> None:
         self.assertEqual(self.client.get(reverse("v1:company:admin-profile")).data["data"]["hours"], [])
+
+
+class CompanyImageClearingTests(APITestCase):
+    """An image can be cleared with ``null``; a cleared or replaced file is purged after commit."""
+
+    def setUp(self) -> None:
+        from inventory.tests.factories import uploaded_png
+
+        self.admin = make_user("admini", AuthorityType.ADMIN)
+        self.client_s = self.client_class()
+        self.client_s.credentials(HTTP_AUTHORIZATION=f"Bearer {token_for(self.admin)}")
+        self.url = reverse("v1:company:admin-profile")
+        company = get_or_create_company()
+        company.logo_light = uploaded_png("store-logo.png")
+        company.hero_image = uploaded_png("store-hero.png")
+        company.save()
+        self.logo_name, self.hero_name = company.logo_light.name, company.hero_image.name
+        self.storage = company.logo_light.storage
+        self.addCleanup(self._remove_files)
+
+    def _remove_files(self) -> None:
+        company = get_or_create_company()
+        for field in ("logo_light", "logo_dark", "hero_image"):
+            if getattr(company, field):
+                getattr(company, field).delete(save=False)
+        for name in (self.logo_name, self.hero_name):
+            if self.storage.exists(name):
+                self.storage.delete(name)
+
+    def test_null_clears_the_image_and_purges_the_file(self) -> None:
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client_s.patch(self.url, {"logo_light": None}, format="json")
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        self.assertIsNone(response.data["data"]["media"]["logo_light"])
+        self.assertIsNotNone(response.data["data"]["media"]["hero_image"])
+        self.assertFalse(get_or_create_company().logo_light)
+        self.assertFalse(self.storage.exists(self.logo_name))
+        self.assertTrue(self.storage.exists(self.hero_name))
+        self.assertEqual(self.client.get(reverse("v1:company:media", args=["logo_light"])).status_code, 404)
+
+    def test_replacing_an_image_purges_the_old_file(self) -> None:
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        upload = SimpleUploadedFile("new-hero.png", png_bytes(), content_type="image/png")
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client_s.patch(self.url, {"hero_image": upload}, format="multipart")
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        new_name = get_or_create_company().hero_image.name
+        self.assertTrue(self.storage.exists(new_name))
+        self.assertFalse(self.storage.exists(self.hero_name))
+        self.assertTrue(self.storage.exists(self.logo_name))
+
+    def test_an_unrelated_edit_keeps_every_file(self) -> None:
+        with self.captureOnCommitCallbacks(execute=True):
+            self.client_s.patch(self.url, {"tagline": "Laptops and more"}, format="json")
+        self.assertTrue(self.storage.exists(self.logo_name))
+        self.assertTrue(self.storage.exists(self.hero_name))
+
+    def test_a_rolled_back_update_keeps_the_file(self) -> None:
+        from unittest import mock
+
+        from company.services import update_company
+
+        with mock.patch("company.services._audit", side_effect=RuntimeError("boom")):
+            with self.assertRaises(RuntimeError):
+                with self.captureOnCommitCallbacks(execute=True):
+                    update_company(actor=self.admin, logo_light=None)
+        self.assertTrue(get_or_create_company().logo_light)
+        self.assertTrue(self.storage.exists(self.logo_name))

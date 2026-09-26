@@ -48,7 +48,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 2. **Admin / Store settings** — save the form; logo/hero slots attach files (multipart) →
    `PATCH /api/v1/company/admin/profile/` (`company.profile.update`)
    - **Requires state:** an administrator token; images JPEG/PNG/WEBP — logos ≤ 2 MB, hero ≤ 5 MB (validated by decoding, not extension).
-   - **Side effects:** one central audit event **(cross-app: audit)**; the public profile and `media` paths change immediately — every storefront shell reflects it on next load. Images can only be replaced, never cleared.
+   - **Side effects:** one central audit event **(cross-app: audit)**; the public profile and `media` paths change immediately — every storefront shell reflects it on next load. An image can be replaced (a new file part) or cleared (`null` in a JSON body); the old file is deleted either way.
    - *Failure — `VALIDATION_ERROR`:* per-field messages in `error.details` — show inline next to the field/upload slot (oversize or undecodable image is the common case).
 
 ## Flow: Set the business hours

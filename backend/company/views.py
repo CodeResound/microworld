@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from core.responses import error_response, success_response
+from core.responses import PublicCacheMixin, error_response, success_response
 from django.http import FileResponse
 from rest_framework import status
 from rest_framework.exceptions import NotAuthenticated, NotFound, PermissionDenied
@@ -35,7 +35,7 @@ def _require_staff(request: Request) -> None:
         raise PermissionDenied("Staff access required.")
 
 
-class CompanyPublicView(APIView):
+class CompanyPublicView(PublicCacheMixin, APIView):
     """PUBLIC. The storefront's about/contact payload: profile + hours + open_now (NPT)."""
 
     permission_classes = [AllowAny]

@@ -163,8 +163,24 @@ tag (§41.2).
   stores the day's closing count of low-stock variants. Schedule it once a day
   around 23:55 NPT. Migration `inventory.0003` adds both tables.
 
+- Numeric attribute ranges on the public product listing (ROADMAP §17,
+  Phase 7): `?attr.<code>_min=` and `?attr.<code>_max=` bound an integer or
+  decimal attribute, e.g. `?attr.ram_min=16` (`inventory.storefront.browse`
+  1.1.0). A product matches through one product-level value or one active
+  variant's value. Closes ROADMAP §10's range-filter gap.
+- Company images can be cleared: `PATCH /api/v1/company/admin/profile/` with
+  `{"hero_image": null}` (or either logo). Clearing already worked, but the
+  contract said `null` was rejected, and the file stayed on disk.
+
 ### Changed
 
+- Successful public storefront reads carry `Cache-Control: public, max-age=60`:
+  inventory's navigation, brands, listing, detail and autocomplete, company's
+  public profile and customers' public review list. Errors, 429s and
+  authenticated responses carry none.
+- Every new audit event has a `source`: the dotted path of the function that
+  emitted it, e.g. `inventory.services.publish_product`. It was empty for
+  every app except authenticate and customers, which wrote only their own name.
 - The trading report (`orders.report.trading` 1.1.0): `yesterday.stock_at_risk`
   is the closing snapshot for that day, `null` only when none was taken, and
   `product_views` counts every product-page open, signed in or not (it counted
@@ -223,6 +239,15 @@ tag (§41.2).
   routes, and only the error code changed.
 
 ### Fixed
+
+- A cleared or replaced company logo or hero image is now deleted from
+  storage after the change commits; it used to stay behind for good.
+- Stale documentation: the "staff tier" notes left from before 2026-08-18 in
+  the audit, inventory and company contracts and the README; inventory's §9
+  claim that declared error codes never fire (none such exist); the audit
+  count of emitting apps. The three authenticate error codes that were
+  declared but never raised or documented (`AUTH_PASSWORD_CHANGE_REQUIRED`,
+  `AUTH_SESSION_REVOKED`, `AUTH_FORBIDDEN_HIERARCHY`) are removed.
 
 - Customer sessions: a refresh that raced a password change could produce a
   session that survived it; sessions now carry `auth_time` through rotation,

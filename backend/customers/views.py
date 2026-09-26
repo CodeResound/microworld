@@ -14,7 +14,7 @@ from typing import Any
 
 from core.network import client_ip
 from core.pagination import StandardPagination
-from core.responses import error_response, success_response
+from core.responses import PublicCacheMixin, error_response, success_response
 from django.conf import settings
 from inventory.constants import ProductStatus
 from inventory.selectors import get_product_by_id
@@ -806,7 +806,7 @@ class RecentlyViewedView(APIView):
 # ---------------------------------------------------------------------------
 
 
-class ProductReviewsPublicView(APIView):
+class ProductReviewsPublicView(PublicCacheMixin, APIView):
     """Published reviews of one product + the derived rating aggregate in meta."""
 
     permission_classes = [AllowAny]

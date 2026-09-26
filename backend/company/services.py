@@ -17,6 +17,8 @@ from company.constants import ErrorCode
 from company.exceptions import CompanyError
 from company.models import BusinessHour, Company
 
+_IMAGE_FIELDS = ("logo_light", "logo_dark", "hero_image")
+
 
 def _audit(actor: Any, action: str, company: Company, summary: str) -> None:
     record_event(
@@ -47,9 +49,17 @@ def update_company(*, actor: Any, **data: Any) -> Company:
     for field in ("name", "tagline", "description", "address", "traffic_note"):
         if isinstance(data.get(field), str):
             data[field] = normalize_unicode(data[field])
+    previous = {field: getattr(company, field).name for field in _IMAGE_FIELDS if field in data}
     for field, value in data.items():
         setattr(company, field, value)
     company.save()
+    for field, old_name in previous.items():
+        current = getattr(company, field)
+        if old_name and old_name != (current.name if current else None):
+            # A cleared (``null``) or replaced image is purged from storage after
+            # commit, so a rolled-back update never points at a deleted file.
+            storage = current.storage
+            transaction.on_commit(lambda name=old_name, storage=storage: storage.delete(name))
     _audit(actor, "company_updated", company, "Updated the store profile.")
     return company
 

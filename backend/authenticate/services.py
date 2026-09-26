@@ -191,7 +191,6 @@ def _emit_to_central_audit(
                 entity_type="authenticate.user",
                 entity_id=str(subject.id) if subject else None,
                 reason=reason,
-                source="authenticate",
                 ip_address=ip_address,
                 success=success,
                 summary=f"{event_type} for {subject_username}",

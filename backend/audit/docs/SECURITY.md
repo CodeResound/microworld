@@ -1,7 +1,7 @@
 # Security — Audit
 
 **Owner app:** `audit`
-**Version:** 1.0.0
+**Version:** 1.1.0
 **Status:** Active
 **Created:** 2026-07-22
 
@@ -12,6 +12,7 @@
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
 | 1.0.0 | 2026-07-22 | AI (Claude Opus 4.8) | Initial security notes — immutable central audit log |
+| 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | §3 stale `staff`-tier wording replaced |
 
 ---
 
@@ -38,9 +39,9 @@ hard delete of the referenced user.
 ## §3 Read access — Admin/Superadmin only
 
 The read endpoints require an authenticated user with `is_staff` (Admin/Superadmin);
-Staffs have no audit access in V1. This is the interim access pattern (§9): 401
-when unauthenticated, 403 when authenticated but not staff. Own-scope Staff
-access is deferred until record ownership lives in the operational apps.
+Both staff tiers carry `is_staff`. This is the interim access pattern (§9): 401
+when unauthenticated, 403 when authenticated but not staff. (The `staff` tier this
+section once excluded was removed on 2026-08-18.)
 
 ## §4 Federated, best-effort emission
 

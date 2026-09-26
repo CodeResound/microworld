@@ -1,7 +1,7 @@
 # Integration — Microworld Backend
 
 **Owner app:** `core`
-**Version:** 1.13.0
+**Version:** 1.14.0
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** The entry point for anyone — human or AI — integrating a client against this backend from outside the repository. Read this file first, then the per-app `INTEGRATION.md` for each app you consume.
@@ -14,6 +14,7 @@
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial project-level integration entry point for the Microworld remake: platform infrastructure ported (core + policy engine) with `authenticate` and `audit`; inventory reset to those three apps. The commerce apps (`inventory`, `customers`, `orders`, `company`) are rebuilt in subsequent sessions and join this inventory as they ship |
 | 1.1.0 | 2026-08-18 | AI (Claude Fable 5) | Added `inventory` (`/api/v1/inventory/`) to the app inventory and dependency graph — the first commerce app, and **the first app with a public (unauthenticated) surface**: the storefront endpoints under `/api/v1/inventory/public/` plus two media-streaming routes. §10's "no public API surface" gap is corrected accordingly |
+| 1.14.0 | 2026-09-26 | AI (Claude Opus 5.5) | Documented gaps closed (ROADMAP.md §17 Phase 7): §3 public JSON caching (`Cache-Control: public, max-age=60` on successful storefront reads); §10 the public-surface list names company's public profile and media, and each remaining gap says why it stays |
 | 1.13.0 | 2026-09-26 | AI (Claude Opus 5.5) | Report history (ROADMAP.md §17 Phase 6): §5 the storefront view beacon's `storefront_view` scope (30/minute/IP); §7 `orders` → `inventory` gains the trading report's selector reads, and the `orders` → `customers` product-view read is gone |
 | 1.12.0 | 2026-09-26 | AI (Claude Opus 5.5) | Product announcements and unsubscribe (ROADMAP.md §17 Phase 5): §4 the test email is superadmin-only too; §6 the notifications row; §7 `notifications` → `customers`, `inventory`; §10 `unsubscribe/<token>/` is public; §10's stale `staff`-tier note rewritten |
 | 1.11.0 | 2026-09-26 | AI (Claude Opus 5.5) | §7: the `orders` → `notifications` edge (order lifecycle and payment emails) |
@@ -152,6 +153,8 @@ An unpaginated list endpoint returns the same bare array in `data` with `meta: {
 
 **Media URLs.** Every image URL in a JSON response (company logos and hero, brand logos) is a **relative** path to a streaming endpoint, e.g. `/api/v1/inventory/brands/<id>/logo/?v=1787045400000000`. Prefix your API origin. Keep the query string as given: the bytes are served with `Cache-Control: public, max-age=86400`, and `v` changes whenever the owning record is saved, so a replaced image always arrives under a new URL. Product image URLs need no version, because every upload gets a new id.
 
+**Public JSON caching.** A successful GET on a public storefront read (inventory's navigation, brands, product listing, product detail and autocomplete; company's public profile; customers' public review list) carries `Cache-Control: public, max-age=60`, so a browser or CDN may reuse it for a minute. None of these responses depends on who asks. Errors, 429s, writes and every authenticated response carry no public cache header. Checkout always re-reads live prices and stock.
+
 ## 4. Authentication
 
 JWT via SimpleJWT, sent as `Authorization: Bearer <access_token>`.
@@ -263,9 +266,9 @@ Generated from the endpoint registry, committed, and CI-checked for drift — th
 
 ## 10. Gaps
 
-- Request/response body schemas are not machine-readable (see §8).
-- Permission-key-based authorization is not yet enforced in the request path (see §4); every endpoint has a registered permission key ready for that wiring, but no view consults one yet.
-- **Three token surfaces exist — do not mix them.** Staff JWTs (`authenticate`), customer JWTs (`customers` — disjoint claims; each surface rejects the other's tokens), and the unauthenticated public surface: authenticate's `login`/`refresh` and its four emailed-link endpoints (`password/reset/`, `password/reset/confirm/`, `email/verify/`, `email/revert/`), inventory's storefront endpoints, the media routes, customers' `register`, `login`, `login/verify`, `login/resend`, `refresh`, `verify-email`, `password/reset`, `password/reset/confirm` and `email/revert`, the public product-reviews list, and notifications' `unsubscribe/<token>/`.
+- Request/response body schemas are not machine-readable (see §8). Generating them for every app is a separate, large effort.
+- Permission-key-based authorization is not yet enforced in the request path (see §4); every endpoint has a registered permission key ready for that wiring, but no view consults one yet. Wiring it is an authorization change (`CLAUDE.md` §28 item 5) that needs its own approved session.
+- **Three token surfaces exist — do not mix them.** Staff JWTs (`authenticate`), customer JWTs (`customers` — disjoint claims; each surface rejects the other's tokens), and the unauthenticated public surface: authenticate's `login`/`refresh` and its four emailed-link endpoints (`password/reset/`, `password/reset/confirm/`, `email/verify/`, `email/revert/`), inventory's storefront endpoints, the media routes, customers' `register`, `login`, `login/verify`, `login/resend`, `refresh`, `verify-email`, `password/reset`, `password/reset/confirm` and `email/revert`, the public product-reviews list, company's public profile and media, and notifications' `unsubscribe/<token>/`.
 - **There are two staff tiers, `superadmin` and `admin`** (a `staff` tier was removed on 2026-08-18). The interim §9 gate is `is_staff`, which both carry; finer per-role access is an authorization change (§28 item 5) pending the owner's authority design.
 - **`superadmin` is not a superset of `admin`.** A superadmin administers accounts and sessions, and reaches `core.policy_engine` and `audit` (which gate on `is_staff`). Business apps will define their own tier rules as they ship — do not build navigation that assumes tier inheritance.
 - No host is published here. Every path in this documentation set is relative to a base URL you must obtain from the deploying team (locally, `http://localhost:8000`). There is no public sandbox environment.
