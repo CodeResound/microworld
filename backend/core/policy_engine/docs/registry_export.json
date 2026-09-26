@@ -85,7 +85,7 @@
       "display_name": "Public Storefront"
     }
   ],
-  "endpoint_count": 130,
+  "endpoint_count": 131,
   "endpoints": [
     {
       "permission_key": "audit.event.facets",
@@ -357,10 +357,10 @@
       "route_pattern": "/api/v1/auth/users/<user_id>/block/",
       "operation_type": "custom",
       "risk_level": "high",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "account_management",
       "is_dependency_root": false,
-      "requires_superadmin": false,
+      "requires_superadmin": true,
       "dependencies": [
         {
           "target_permission_key": "authenticate.user.read",
@@ -407,10 +407,10 @@
       "route_pattern": "/api/v1/auth/users/",
       "operation_type": "create",
       "risk_level": "high",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "account_management",
       "is_dependency_root": false,
-      "requires_superadmin": false,
+      "requires_superadmin": true,
       "dependencies": [
         {
           "target_permission_key": "authenticate.user.list",
@@ -432,10 +432,10 @@
       "route_pattern": "/api/v1/auth/users/",
       "operation_type": "list",
       "risk_level": "low",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "account_management",
       "is_dependency_root": false,
-      "requires_superadmin": false,
+      "requires_superadmin": true,
       "dependencies": [
         {
           "target_permission_key": "authenticate.session.login",
@@ -457,10 +457,10 @@
       "route_pattern": "/api/v1/auth/users/<user_id>/events/",
       "operation_type": "list",
       "risk_level": "low",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "account_management",
       "is_dependency_root": false,
-      "requires_superadmin": false,
+      "requires_superadmin": true,
       "dependencies": [
         {
           "target_permission_key": "authenticate.user.read",
@@ -482,10 +482,10 @@
       "route_pattern": "/api/v1/auth/users/<user_id>/sessions/",
       "operation_type": "list",
       "risk_level": "low",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "account_management",
       "is_dependency_root": false,
-      "requires_superadmin": false,
+      "requires_superadmin": true,
       "dependencies": [
         {
           "target_permission_key": "authenticate.user.read",
@@ -532,10 +532,10 @@
       "route_pattern": "/api/v1/auth/users/<user_id>/",
       "operation_type": "read",
       "risk_level": "low",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "account_management",
       "is_dependency_root": false,
-      "requires_superadmin": false,
+      "requires_superadmin": true,
       "dependencies": [
         {
           "target_permission_key": "authenticate.user.list",
@@ -557,10 +557,10 @@
       "route_pattern": "/api/v1/auth/users/<user_id>/reset-mfa/",
       "operation_type": "custom",
       "risk_level": "high",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "account_management",
       "is_dependency_root": false,
-      "requires_superadmin": false,
+      "requires_superadmin": true,
       "dependencies": [
         {
           "target_permission_key": "authenticate.user.read",
@@ -582,10 +582,10 @@
       "route_pattern": "/api/v1/auth/users/<user_id>/reset-password/",
       "operation_type": "custom",
       "risk_level": "high",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "account_management",
       "is_dependency_root": false,
-      "requires_superadmin": false,
+      "requires_superadmin": true,
       "dependencies": [
         {
           "target_permission_key": "authenticate.user.read",
@@ -607,10 +607,10 @@
       "route_pattern": "/api/v1/auth/users/<user_id>/restore/",
       "operation_type": "custom",
       "risk_level": "medium",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "account_management",
       "is_dependency_root": false,
-      "requires_superadmin": false,
+      "requires_superadmin": true,
       "dependencies": [
         {
           "target_permission_key": "authenticate.user.read",
@@ -632,10 +632,10 @@
       "route_pattern": "/api/v1/auth/users/<user_id>/sessions/revoke/",
       "operation_type": "custom",
       "risk_level": "high",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "account_management",
       "is_dependency_root": false,
-      "requires_superadmin": false,
+      "requires_superadmin": true,
       "dependencies": [
         {
           "target_permission_key": "authenticate.user.list_sessions",
@@ -657,10 +657,10 @@
       "route_pattern": "/api/v1/auth/users/<user_id>/",
       "operation_type": "update",
       "risk_level": "medium",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "account_management",
       "is_dependency_root": false,
-      "requires_superadmin": false,
+      "requires_superadmin": true,
       "dependencies": [
         {
           "target_permission_key": "authenticate.user.read",
@@ -668,6 +668,31 @@
           "dependency_type": "requires",
           "enforcement_mode": "strict",
           "reason": "Editing requires read access to the account."
+        }
+      ]
+    },
+    {
+      "permission_key": "authenticate.user.update_self",
+      "app_key": "authenticate",
+      "model_key": "user",
+      "endpoint_key": "user-update-self",
+      "display_name": "Edit Own Profile",
+      "description": "Change the caller's own display name, full name, email, or phone. Changing email requires the current password.",
+      "http_method": "PATCH",
+      "route_pattern": "/api/v1/auth/me/",
+      "operation_type": "update",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "authentication",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "authenticate.user.me",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Editing your profile presupposes reading it."
         }
       ]
     },

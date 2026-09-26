@@ -11,11 +11,11 @@ from typing import Any
 
 from core.network import client_ip
 from core.pagination import StandardPagination
+from core.permissions import require_superadmin
 from core.responses import error_response, success_response
 from django.conf import settings
 from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import status
-from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -43,9 +43,9 @@ from authenticate.selectors import (
     get_active_sessions_for_user,
     get_events_for_user,
     get_manageable_users,
-    managed_tier_for,
 )
 from authenticate.serializers import (
+    AccountAdminSerializer,
     AccountCreateSerializer,
     AccountUpdateSerializer,
     AdminResetPasswordSerializer,
@@ -55,6 +55,7 @@ from authenticate.serializers import (
     LoginSerializer,
     MfaDisableSerializer,
     MfaVerifySerializer,
+    OwnProfileUpdateSerializer,
     PasswordChangeSerializer,
     RefreshSerializer,
     RevokeOwnSessionsSerializer,
@@ -237,7 +238,7 @@ class LogoutView(APIView):
 
 
 class CurrentUserView(APIView):
-    """GET /api/v1/auth/me/ — authenticated. The current user."""
+    """GET/PATCH /api/v1/auth/me/ — authenticated. Read or edit the current user."""
 
     permission_classes = [IsAuthenticated]
 
@@ -246,6 +247,28 @@ class CurrentUserView(APIView):
             data=CurrentUserSerializer(request.user).data,
             message="Current user.",
         )
+
+    def patch(self, request: Request) -> Response:
+        serializer = OwnProfileUpdateSerializer(data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        fields = dict(serializer.validated_data)
+        current_password = fields.pop("current_password", None)
+        try:
+            updated = services.update_own_profile(
+                user=request.user,
+                fields=fields,
+                current_password=current_password,
+                ip_address=_client_ip(request),
+                user_agent=_user_agent(request),
+            )
+        except PasswordIncorrectError:
+            return error_response(
+                ErrorCode.PASSWORD_INCORRECT,
+                "Changing your email requires your current password.",
+                details={"current_password": ["Missing or incorrect."]},
+                http_status=status.HTTP_400_BAD_REQUEST,
+            )
+        return success_response(data=CurrentUserSerializer(updated).data, message="Profile updated.")
 
 
 class PasswordChangeView(APIView):
@@ -400,8 +423,16 @@ class MfaDisableView(APIView):
 
 
 # ---------------------------------------------------------------------------
-# Phase 3 — account & session management (inline authority-hierarchy checks)
+# Phase 3 — account & session management
 # ---------------------------------------------------------------------------
+#
+# Every handler below calls `require_superadmin` first. Since the staff tier was
+# removed, only a superadmin manages accounts, and the registry marks all eleven
+# keys `requires_superadmin`. Running the gate before any lookup or validation
+# gives an admin the same 403 on every route. Previously they got 403 on
+# `users/` and 404 on `users/<id>/*`. The 404 inside `_resolve_target` still
+# covers a superadmin addressing an account outside their tier, such as another
+# superadmin.
 
 
 def _resolve_target(request: Request, user_id: str) -> tuple[object | None, Response | None]:
@@ -422,30 +453,22 @@ class AccountListCreateView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request: Request) -> Response:
-        if managed_tier_for(request.user) is None:
-            # An authority that manages nobody is refused, not handed an empty
-            # page. `get_manageable_users` returns none() for such an actor, so
-            # this used to answer 200 with `[]` — indistinguishable to a client
-            # from "you may list accounts, there just are none", and the only
-            # endpoint in the app whose denial looked like a success. Since the
-            # staff tier was removed this is the path every Admin takes.
-            raise PermissionDenied("This authority may not manage accounts.")
+        # An admin is refused, not handed an empty page: `get_manageable_users`
+        # returns none() for them, and `200 []` would look like "no accounts".
+        require_superadmin(request)
         queryset = get_manageable_users(request.user)
         paginator = StandardPagination()
         page = paginator.paginate_queryset(queryset, request)
-        serializer = CurrentUserSerializer(page if page is not None else queryset, many=True)
+        serializer = AccountAdminSerializer(page if page is not None else queryset, many=True)
         if page is not None:
             return paginator.get_paginated_response(serializer.data)
         return success_response(data=serializer.data, message="Accounts retrieved.")
 
     def post(self, request: Request) -> Response:
-        # Authority first, fields second. `create_managed_account` raises
-        # InvalidAuthorityError for an actor who manages nobody, so denial was
-        # never in doubt — but running validation ahead of it answered an
-        # unauthorized caller with a 400 enumerating the fields and rules of an
+        # Authority first, fields second. Validating first would answer an
+        # unauthorized caller with a 400 listing the fields and rules of an
         # endpoint they may not use. Deny before describing.
-        if managed_tier_for(request.user) is None:
-            raise PermissionDenied("This authority may not create accounts.")
+        require_superadmin(request)
 
         serializer = AccountCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -475,7 +498,7 @@ class AccountListCreateView(APIView):
                 "That username is already in use.",
                 http_status=status.HTTP_409_CONFLICT,
             )
-        payload = {"user": CurrentUserSerializer(user).data}
+        payload = {"user": AccountAdminSerializer(user).data}
         if temp_password is not None:
             payload["temporary_password"] = temp_password
         return success_response(data=payload, message="Account created.", http_status=status.HTTP_201_CREATED)
@@ -487,12 +510,14 @@ class AccountDetailView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request: Request, user_id: str) -> Response:
+        require_superadmin(request)
         target, err = _resolve_target(request, user_id)
         if err:
             return err
-        return success_response(data=CurrentUserSerializer(target).data, message="Account retrieved.")
+        return success_response(data=AccountAdminSerializer(target).data, message="Account retrieved.")
 
     def patch(self, request: Request, user_id: str) -> Response:
+        require_superadmin(request)
         target, err = _resolve_target(request, user_id)
         if err:
             return err
@@ -505,7 +530,7 @@ class AccountDetailView(APIView):
             ip_address=_client_ip(request),
             user_agent=_user_agent(request),
         )
-        return success_response(data=CurrentUserSerializer(updated).data, message="Account updated.")
+        return success_response(data=AccountAdminSerializer(updated).data, message="Account updated.")
 
 
 class AccountBlockView(APIView):
@@ -514,6 +539,7 @@ class AccountBlockView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request: Request, user_id: str) -> Response:
+        require_superadmin(request)
         target, err = _resolve_target(request, user_id)
         if err:
             return err
@@ -535,6 +561,7 @@ class AccountRestoreView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request: Request, user_id: str) -> Response:
+        require_superadmin(request)
         target, err = _resolve_target(request, user_id)
         if err:
             return err
@@ -553,6 +580,7 @@ class AccountResetPasswordView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request: Request, user_id: str) -> Response:
+        require_superadmin(request)
         target, err = _resolve_target(request, user_id)
         if err:
             return err
@@ -583,6 +611,7 @@ class AccountResetMfaView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request: Request, user_id: str) -> Response:
+        require_superadmin(request)
         target, err = _resolve_target(request, user_id)
         if err:
             return err
@@ -601,6 +630,7 @@ class AccountSessionListView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request: Request, user_id: str) -> Response:
+        require_superadmin(request)
         target, err = _resolve_target(request, user_id)
         if err:
             return err
@@ -614,6 +644,7 @@ class AccountSessionRevokeView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request: Request, user_id: str) -> Response:
+        require_superadmin(request)
         target, err = _resolve_target(request, user_id)
         if err:
             return err
@@ -643,6 +674,7 @@ class AccountEventsView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request: Request, user_id: str) -> Response:
+        require_superadmin(request)
         target, err = _resolve_target(request, user_id)
         if err:
             return err

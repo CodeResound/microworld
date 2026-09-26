@@ -126,6 +126,44 @@ class AccountUpdateSerializer(serializers.Serializer):
         return _norm(value) or ""
 
 
+class OwnProfileUpdateSerializer(AccountUpdateSerializer):
+    """`PATCH /me/`: the same four fields as an administrative edit, plus the password.
+
+    `current_password` is needed only when `email` changes. Whether it does is
+    decided by the service, which can compare against the stored value.
+    """
+
+    current_password = serializers.CharField(write_only=True, required=False, trim_whitespace=False)
+
+
+class AccountAdminSerializer(CurrentUserSerializer):
+    """Read shape for an account in the account-management endpoints.
+
+    Adds the block metadata the block action records. It is kept off
+    `CurrentUserSerializer`, which also serves `me` and `login`, so the reason an
+    administrator wrote about an account is shown to administrators only.
+    """
+
+    blocked_at = serializers.SerializerMethodField()
+    blocked_reason = serializers.SerializerMethodField()
+
+    class Meta(CurrentUserSerializer.Meta):
+        fields = [*CurrentUserSerializer.Meta.fields, "blocked_at", "blocked_reason"]
+        read_only_fields = fields
+
+    def get_blocked_at(self, obj: User) -> str | None:
+        state = getattr(obj, "security_state", None)
+        if state is None or state.blocked_at is None:
+            return None
+        return serializers.DateTimeField().to_representation(state.blocked_at)
+
+    def get_blocked_reason(self, obj: User) -> str | None:
+        state = getattr(obj, "security_state", None)
+        if state is None or state.blocked_at is None:
+            return None
+        return state.blocked_reason
+
+
 class BlockAccountSerializer(serializers.Serializer):
     reason = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
 

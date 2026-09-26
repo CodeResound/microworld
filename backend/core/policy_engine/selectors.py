@@ -163,6 +163,7 @@ def get_ui_permission_tree(app_key: str | None = None, include_inactive: bool = 
                     "description": ep.description,
                     "risk_level": ep.risk_level,
                     "is_sensitive": cm.is_sensitive,
+                    "requires_superadmin": ep.requires_superadmin,
                     "is_active": ep.is_active,
                     "is_deprecated": ep.is_deprecated,
                     "deprecated_at": ep.deprecated_at,

@@ -11,7 +11,7 @@ from rest_framework.test import APITestCase
 
 from authenticate import services
 from authenticate.constants import AuthorityType, ErrorCode
-from authenticate.models import AuthSession, User
+from authenticate.models import AuthEvent, AuthSession, User
 from authenticate.selectors import has_confirmed_mfa
 
 STRONG_PW = "Str0ng-Passphrase-17"
@@ -185,6 +185,151 @@ class TestAccountManagement(APITestCase):
         resp = self.client.get(self._url("user-events", self.lm))
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertGreaterEqual(len(resp.data["data"]), 1)
+
+
+class TestAdminIsRefusedEveryAccountRoute(APITestCase):
+    """An admin gets one answer on every `users/*` route: 403 before any lookup.
+
+    Before 2026-09-26 an admin got 403 on `users/` and 404 `AUTH_USER_NOT_FOUND`
+    on `users/<id>/*`, so the error depended on the route. The existence of the
+    target must not change the answer either, or the 404/403 split becomes a way
+    to find out which account ids exist.
+    """
+
+    def setUp(self) -> None:
+        self.admin = make("adm-gate", AuthorityType.ADMIN)
+        self.other = make("adm-other", AuthorityType.ADMIN)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token_for(self.admin)}")
+
+    def test_detail_routes_are_403_permission_denied_for_real_and_absent_targets(self) -> None:
+        absent = "00000000-0000-4000-8000-000000000000"
+        for target in (str(self.other.id), absent):
+            with self.subTest(target=target):
+                resp = self.client.get(reverse("v1:auth:user-detail", args=[target]))
+                self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+                self.assertEqual(resp.data["error"]["code"], "PERMISSION_DENIED")
+                self.assertFalse(resp.data["success"])
+
+    def test_write_route_is_refused_before_validation(self) -> None:
+        resp = self.client.post(
+            reverse("v1:auth:user-block", args=[self.other.id]), {"reason": "x" * 999}, format="json"
+        )
+        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+        self.other.refresh_from_db()
+        self.assertTrue(self.other.is_active)
+
+
+class TestBlockMetadataOnAccountReads(APITestCase):
+    """`blocked_at`/`blocked_reason` are on the management reads, not on `me`."""
+
+    def setUp(self) -> None:
+        self.superadmin = make("root-blk", AuthorityType.SUPERADMIN)
+        self.target = make("adm-blk", AuthorityType.ADMIN)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token_for(self.superadmin)}")
+
+    def test_active_account_has_null_block_fields(self) -> None:
+        resp = self.client.get(reverse("v1:auth:user-detail", args=[self.target.id]))
+        self.assertIsNone(resp.data["data"]["blocked_at"])
+        self.assertIsNone(resp.data["data"]["blocked_reason"])
+
+    def test_blocked_account_carries_the_full_reason_on_detail_and_list(self) -> None:
+        reason = "Shared the login with a courier. " * 5  # longer than the 100-char event copy
+        services.block_account(actor=self.superadmin, target=self.target, reason=reason)
+        detail = self.client.get(reverse("v1:auth:user-detail", args=[self.target.id]))
+        self.assertEqual(detail.data["data"]["blocked_reason"], reason)
+        self.assertIsNotNone(detail.data["data"]["blocked_at"])
+        listing = self.client.get(reverse("v1:auth:user-list"))
+        row = next(r for r in listing.data["data"] if r["id"] == str(self.target.id))
+        self.assertEqual(row["blocked_reason"], reason)
+
+    def test_restore_clears_the_block_fields(self) -> None:
+        services.block_account(actor=self.superadmin, target=self.target, reason="temp")
+        services.restore_account(actor=self.superadmin, target=self.target)
+        resp = self.client.get(reverse("v1:auth:user-detail", args=[self.target.id]))
+        self.assertIsNone(resp.data["data"]["blocked_at"])
+        self.assertIsNone(resp.data["data"]["blocked_reason"])
+
+    def test_me_does_not_expose_block_fields(self) -> None:
+        resp = self.client.get(reverse("v1:auth:me"))
+        self.assertNotIn("blocked_at", resp.data["data"])
+        self.assertNotIn("blocked_reason", resp.data["data"])
+
+
+class TestEditOwnProfile(APITestCase):
+    """`PATCH /me/`: anyone may edit their own details; email needs the password."""
+
+    def setUp(self) -> None:
+        self.user = make("root-self", AuthorityType.SUPERADMIN)
+        self.user.email = "old@example.com"
+        self.user.save(update_fields=["email"])
+        self.url = reverse("v1:auth:me")
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token_for(self.user)}")
+
+    def test_superadmin_edits_names_and_phone_without_a_password(self) -> None:
+        resp = self.client.patch(
+            self.url, {"display_name": "Owner", "full_name": "Ram Bahadur", "phone": "9800000000"}, format="json"
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
+        self.assertEqual(resp.data["data"]["display_name"], "Owner")
+        self.user.refresh_from_db()
+        self.assertEqual((self.user.full_name, self.user.phone), ("Ram Bahadur", "9800000000"))
+        event = AuthEvent.objects.filter(subject=self.user, event_type="account_updated").latest("created_at")
+        self.assertTrue(event.success)
+        self.assertEqual(event.actor_id, self.user.id)
+
+    def test_admin_can_edit_their_own_profile(self) -> None:
+        admin = make("adm-self", AuthorityType.ADMIN)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token_for(admin)}")
+        resp = self.client.patch(self.url, {"display_name": "Counter 1"}, format="json")
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        admin.refresh_from_db()
+        self.assertEqual(admin.display_name, "Counter 1")
+
+    def test_email_change_without_password_is_refused_and_logged(self) -> None:
+        resp = self.client.patch(self.url, {"email": "new@example.com"}, format="json")
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(resp.data["error"]["code"], ErrorCode.PASSWORD_INCORRECT)
+        self.assertIn("current_password", resp.data["error"]["details"])
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.email, "old@example.com")
+        # The failed attempt survives the error (the service is deliberately not atomic).
+        self.assertTrue(
+            AuthEvent.objects.filter(subject=self.user, event_type="account_updated", success=False).exists()
+        )
+
+    def test_email_change_with_wrong_password_is_refused(self) -> None:
+        resp = self.client.patch(
+            self.url, {"email": "new@example.com", "current_password": "wrong-password"}, format="json"
+        )
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(resp.data["error"]["code"], ErrorCode.PASSWORD_INCORRECT)
+
+    def test_email_change_with_correct_password_succeeds(self) -> None:
+        resp = self.client.patch(self.url, {"email": "new@example.com", "current_password": STRONG_PW}, format="json")
+        self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
+        self.assertEqual(resp.data["data"]["email"], "new@example.com")
+
+    def test_resending_the_same_email_needs_no_password(self) -> None:
+        resp = self.client.patch(self.url, {"email": "old@example.com", "display_name": "Same"}, format="json")
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+
+    def test_username_and_authority_cannot_be_changed(self) -> None:
+        resp = self.client.patch(self.url, {"username": "hijack", "authority_type": "admin"}, format="json")
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.user.refresh_from_db()
+        self.assertEqual((self.user.username, self.user.authority_type), ("root-self", AuthorityType.SUPERADMIN))
+
+    def test_invalid_email_is_a_validation_error(self) -> None:
+        resp = self.client.patch(self.url, {"email": "not-an-email", "current_password": STRONG_PW}, format="json")
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(resp.data["error"]["code"], "VALIDATION_ERROR")
+        self.assertIn("email", resp.data["error"]["details"])
+
+    def test_anonymous_is_401(self) -> None:
+        self.client.credentials()
+        resp = self.client.patch(self.url, {"display_name": "x"}, format="json")
+        self.assertEqual(resp.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertFalse(resp.data["success"])
 
 
 class TestAccountListQueryCount(APITestCase):

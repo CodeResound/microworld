@@ -1,7 +1,7 @@
 # FLOWS — Authenticate
 
 **Owner app:** `authenticate`
-**Updated:** 2026-07-22
+**Updated:** 2026-09-26
 **Purpose:** The user-flow binding layer for this app — connects the product intent in
 `concepts/authenticate.txt` to the callable endpoints in `backend/authenticate/docs/INTEGRATION.md`.
 Authored and updated by the backend author in the same commit as any endpoint change (CLAUDE.md §36).
@@ -109,7 +109,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 
 ## Flow: Provision a subordinate account
 
-- **Actor:** Superadmin only (creates admins). An Admin manages no accounts and receives 403 from every endpoint in this flow, so an admin session should not render it.
+- **Actor:** Superadmin only (creates admins). An Admin receives `403 PERMISSION_DENIED` from every endpoint in this flow. Every one declares `requires_superadmin`, so hide the flow for an admin session by reading the flag, not a hardcoded rule.
 - **Goal:** Create the next-tier account and hand off a temporary password.
 - **Entry point:** Account management screen
 
@@ -119,7 +119,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
    `GET /api/v1/auth/users/` (`authenticate.user.list`) to show existing accounts.
 2. **Create account form** — submit username + one-tier-below `authority_type` →
    `POST /api/v1/auth/users/` (`authenticate.user.create`)
-   - **Requires state:** caller's tier is exactly one above the requested `authority_type`.
+   - **Requires state:** a superadmin session; `authority_type` is `admin`.
    - **Side effects:** account created `must_change_password`; `temporary_password` returned once.
    - *Failure — `AUTH_INVALID_AUTHORITY`:* the chosen tier isn't creatable by you.
    - *Failure — `AUTH_USERNAME_TAKEN`:* choose another username.
@@ -127,7 +127,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 
 ## Flow: Recover or secure a subordinate
 
-- **Actor:** Admin/Superadmin managing the tier below
+- **Actor:** Superadmin only (an Admin gets `403 PERMISSION_DENIED` on every step)
 - **Goal:** Resolve a lost password, lost authenticator, or compromised account.
 - **Entry point:** Account detail screen
 
@@ -135,12 +135,31 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 
 1. **Account detail screen** — load the account and its state →
    `GET /api/v1/auth/users/<id>/` (`authenticate.user.read`).
-   - *Failure — `AUTH_USER_NOT_FOUND`:* the account is outside your authority (or absent) — show not-found.
+   - *Failure — `PERMISSION_DENIED` (403):* the session is not the superadmin. Hide the screen.
+   - *Failure — `AUTH_USER_NOT_FOUND` (404):* the id is not an admin account (another superadmin, yourself, or deleted). Show not-found.
 2. **Account detail screen** — pick a remedy:
    - Lost password → `POST /api/v1/auth/users/<id>/reset-password/` (`authenticate.user.reset_password`) → `temporary_password` once; sessions revoked.
    - Lost authenticator → `POST /api/v1/auth/users/<id>/reset-mfa/` (`authenticate.user.reset_mfa`) → MFA removed; sessions revoked.
    - Compromise → `POST /api/v1/auth/users/<id>/block/` (`authenticate.user.block`); later `POST /api/v1/auth/users/<id>/restore/` (`authenticate.user.restore`).
 3. **Optional review** — `GET /api/v1/auth/users/<id>/events/` (`authenticate.user.list_events`) and `GET /api/v1/auth/users/<id>/sessions/` (`authenticate.user.list_sessions`); force sign-out via `POST /api/v1/auth/users/<id>/sessions/revoke/` (`authenticate.user.revoke_sessions`).
+
+## Flow: Edit my own details
+
+- **Actor:** Any signed-in user (superadmin or admin)
+- **Goal:** Change my display name, full name, phone, or email.
+- **Entry point:** Settings → My account → My details
+
+**Steps:**
+
+1. **My details** — prefill the form →
+   `GET /api/v1/auth/me/` (`authenticate.user.me`).
+2. **My details** — save the changed fields →
+   `PATCH /api/v1/auth/me/` (`authenticate.user.update_self`). Include `current_password` only when the email changed.
+   - **Requires state:** a valid session.
+   - **Side effects:** an `account_updated` event with you as actor and subject **(cross-app: audit)**. Sessions are not affected.
+   - *Failure — `AUTH_PASSWORD_INCORRECT` (400):* the email changed and the password was missing or wrong. Show a password field and resubmit.
+   - *Failure — `VALIDATION_ERROR` (400):* show `error.details` inline.
+3. **My details** — re-render from the returned User.
 
 ## Flow: Manage my own devices
 
@@ -166,12 +185,13 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 | `authenticate.session.login` | `POST /api/v1/auth/login/` | Sign in; First login; Stay signed in | Public |
 | `authenticate.session.refresh` | `POST /api/v1/auth/refresh/` | Stay signed in and sign out | Public (credential is the refresh token) |
 | `authenticate.session.logout` | `POST /api/v1/auth/logout/` | Stay signed in and sign out | |
-| `authenticate.user.me` | `GET /api/v1/auth/me/` | Sign in and load the current user | |
+| `authenticate.user.me` | `GET /api/v1/auth/me/` | Sign in and load the current user; Edit my own details | |
+| `authenticate.user.update_self` | `PATCH /api/v1/auth/me/` | Edit my own details | Email change needs `current_password` |
 | `authenticate.user.change_password` | `POST /api/v1/auth/password/change/` | First login — forced password change | Also used for voluntary change; revokes all sessions |
 | `authenticate.mfa.enroll` | `POST /api/v1/auth/mfa/enroll/` | Enroll MFA; Superadmin mandatory MFA | Returns secret + otpauth URL once |
 | `authenticate.mfa.verify` | `POST /api/v1/auth/mfa/verify/` | Enroll MFA; Superadmin mandatory MFA | Activates MFA |
 | `authenticate.mfa.disable` | `POST /api/v1/auth/mfa/disable/` | Disable MFA | Not permitted for superadmin; revokes all sessions |
-| `authenticate.user.list` | `GET /api/v1/auth/users/` | Provision a subordinate; Manage a subordinate | Paginated; scoped to managed tier |
+| `authenticate.user.list` | `GET /api/v1/auth/users/` | Provision a subordinate; Manage a subordinate | Paginated; superadmin only (all `users/*` rows are) |
 | `authenticate.user.create` | `POST /api/v1/auth/users/` | Provision a subordinate | Returns temp password once |
 | `authenticate.user.read` | `GET /api/v1/auth/users/<id>/` | Manage a subordinate | |
 | `authenticate.user.update` | `PATCH /api/v1/auth/users/<id>/` | Manage a subordinate | Profile fields only |

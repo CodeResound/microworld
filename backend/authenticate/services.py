@@ -873,6 +873,49 @@ def update_managed_account(
     return target
 
 
+def update_own_profile(
+    *,
+    user: User,
+    fields: dict[str, Any],
+    current_password: str | None = None,
+    ip_address: str | None = None,
+    user_agent: str = "",
+) -> User:
+    """Update the caller's own profile fields (`PATCH /me/`).
+
+    The same four fields, normalization, and `account_updated` event as an
+    administrative edit, with actor and subject both the caller. Changing
+    `email` also requires the current password. The address is where the
+    account can be reached, so someone holding only a stolen session must not
+    be able to redirect it. Raises ``PasswordIncorrectError`` if that password
+    is missing or wrong.
+
+    Not wrapped in ``atomic`` on purpose: the failed-attempt event has to survive
+    the raise that follows it. The write itself is atomic inside
+    ``update_managed_account``.
+    """
+    email_changes = "email" in fields and fields["email"] != user.email
+    if email_changes and not (current_password and user.check_password(current_password)):
+        record_auth_event(
+            event_type=AuthEventType.ACCOUNT_UPDATED,
+            actor=user,
+            subject=user,
+            subject_username=user.username,
+            success=False,
+            reason="current_password_incorrect",
+            ip_address=ip_address,
+            user_agent=user_agent,
+        )
+        raise PasswordIncorrectError
+    return update_managed_account(
+        actor=user,
+        target=user,
+        fields=fields,
+        ip_address=ip_address,
+        user_agent=user_agent,
+    )
+
+
 @transaction.atomic
 def block_account(
     *,

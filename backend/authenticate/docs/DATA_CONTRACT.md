@@ -1,7 +1,7 @@
 # Data Contract — Authenticate
 
 **Owner app:** `authenticate`
-**Version:** 1.3.0
+**Version:** 1.4.0
 **Status:** Active
 **Created:** 2026-07-22
 **Purpose:** Owns platform identity: the login account (`User`), its non-identity security state (`UserSecurityState`), revocable device-bound refresh sessions (`AuthSession`), and an append-only authentication audit log (`AuthEvent`). It establishes *who* is calling and *which authority level* applies. It does NOT own authorization decisions (which products/orders/customer records a user may touch — those stay with operational apps), the failed-login counter (owned by `django-axes`), or MFA device secrets (owned by `django-otp`, MFA phase).
@@ -16,6 +16,7 @@
 | 1.1.0 | 2026-07-22 | AI (Claude Opus 4.8) | Phase 2 MFA — external `TOTPDevice`, `mfa_change` revocation reason, 4 MFA event types, derived MFA state |
 | 1.2.0 | 2026-07-22 | AI (Claude Opus 4.8) | Phase 3 — account/session management: 3 new event types, block metadata usage, account create/reset payloads (no new tables) |
 | 1.3.0 | 2026-07-25 | AI (Claude Opus 4.8) | **Breaking:** English-only names — dropped the `_np`/`_romanized` columns and renamed `_en` fields to bare (User `full_name`). Taken in place on `/api/v1/`; see the iterations log 20260725_0037 |
+| 1.4.0 | 2026-09-26 | AI (Claude Opus 5.5) | Two payload contracts, no schema change: **AccountAdmin** (the `users/*` read shape, User + block metadata) and **Own profile update** (`PATCH /me/` input) |
 
 ---
 
@@ -246,6 +247,29 @@ A third value, `staff`, existed until 2026-08-18 and was removed: the store owne
 - `temporary_password` is present ONLY when the server generated it (no `password` supplied). It is returned exactly once, never stored in retrievable form, and the account is flagged `must_change_password`.
 **Produced by:** `authenticate.services.create_managed_account` / `admin_reset_password`.
 **Consumed by:** the creating admin/superadmin UI (display once, deliver out-of-band).
+
+### AccountAdmin
+
+**Purpose:** the read shape of every account-management response (`users/*` list, create, read, update). It adds block metadata to the User shape (§1) for the superadmin who manages the account. It is never returned by `me` or `login`, so the reason an administrator recorded about an account is not shown to its holder.
+**Shape:**
+```json
+{ "…User…": "", "blocked_at": "2026-09-26T07:10:00Z", "blocked_reason": "Shared the login with a courier." }
+```
+- `blocked_at`, `blocked_reason`: from `UserSecurityState` (§2). Both `null` unless `blocked_at` is set; `restore` clears them.
+**Produced by:** `authenticate.serializers.AccountAdminSerializer`.
+**Consumed by:** the admin portal's account screens.
+
+### Own profile update (input)
+
+**Purpose:** `PATCH /me/`, where the caller edits their own profile.
+**Shape:**
+```json
+{ "display_name": "Owner", "full_name": "Ram Bahadur", "email": "owner@example.com", "phone": "9800000000", "current_password": "…" }
+```
+- Every field is optional. The editable set is the same allow-list as an administrative update (`display_name`, `full_name`, `email`, `phone`). Any other key is ignored.
+- **Validation Rules:** `email` must be a valid address or empty. `display_name`/`full_name` ≤ 255 characters and Unicode-normalized (§39.2). `phone` ≤ 32 characters. `current_password` is write-only and required only when `email` differs from the stored value. If it is missing or wrong, the call fails with `AUTH_PASSWORD_INCORRECT` and nothing is written.
+**Produced by:** the signed-in user.
+**Consumed by:** `authenticate.services.update_own_profile`.
 
 ## Cross-App Dependencies
 

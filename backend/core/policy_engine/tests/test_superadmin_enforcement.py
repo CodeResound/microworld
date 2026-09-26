@@ -22,6 +22,7 @@ bottom.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from authenticate import services as auth_services
@@ -35,11 +36,23 @@ from core.policy_engine.models import PolicyEndpoint
 
 STRONG_PW = "Str0ng-Passphrase-17"
 
-# The eight structural catalogue deletes the owner reserved to superadmin.
-# Deleting a product image or unlinking a related product is routine upkeep and
-# deliberately stays with admin — if either appears here, the decision changed
-# without this list being revisited.
+# The owner's superadmin-only set (ROADMAP.md §1.1 and §16.1):
+# - the eight structural catalogue deletes. Deleting a product image or unlinking
+#   a related product is routine upkeep and deliberately stays with admin; if
+#   either appears here, the decision changed without this list being revisited.
+# - the eleven account-management endpoints, since an admin manages no one.
 EXPECTED_SUPERADMIN_ONLY = {
+    "authenticate.user.block",
+    "authenticate.user.create",
+    "authenticate.user.list",
+    "authenticate.user.list_events",
+    "authenticate.user.list_sessions",
+    "authenticate.user.read",
+    "authenticate.user.reset_mfa",
+    "authenticate.user.reset_password",
+    "authenticate.user.restore",
+    "authenticate.user.revoke_sessions",
+    "authenticate.user.update",
     "inventory.attribute.delete",
     "inventory.attribute_value.delete",
     "inventory.brand.delete",
@@ -54,6 +67,9 @@ EXPECTED_SUPERADMIN_ONLY = {
 # lookup, so a refused caller gets 403 rather than 404 — being told a record does
 # not exist is itself information an unauthorized caller should not receive.
 ABSENT_UUID = "00000000-0000-4000-8000-000000000000"
+
+# Any `<name>` path parameter in a registered route_pattern (`<pk>`, `<user_id>`).
+_PATH_PARAM = re.compile(r"<[^>]+>")
 
 
 def _make(username: str, authority: str) -> Any:
@@ -97,7 +113,12 @@ class SuperadminOnlyEndpointsAreEnforcedTests(TestCase):
 
     def _url_for(self, endpoint: PolicyEndpoint) -> str:
         """Turn a registered `route_pattern` into a callable URL."""
-        return endpoint.route_pattern.replace("<pk>", ABSENT_UUID)
+        return _PATH_PARAM.sub(ABSENT_UUID, endpoint.route_pattern)
+
+    def _call(self, client: APIClient, endpoint: PolicyEndpoint) -> Any:
+        """Call the endpoint with its registered method and an empty JSON body."""
+        method = getattr(client, endpoint.http_method.lower())
+        return method(self._url_for(endpoint), {}, format="json")
 
     def test_the_declared_set_is_exactly_what_was_agreed(self) -> None:
         declared = {endpoint.permission_key for endpoint in self._declared()}
@@ -113,7 +134,7 @@ class SuperadminOnlyEndpointsAreEnforcedTests(TestCase):
         client = _client_for(self.admin)
         for endpoint in declared:
             with self.subTest(permission_key=endpoint.permission_key):
-                response = client.delete(self._url_for(endpoint))
+                response = self._call(client, endpoint)
                 self.assertEqual(
                     response.status_code,
                     status.HTTP_403_FORBIDDEN,
@@ -124,26 +145,29 @@ class SuperadminOnlyEndpointsAreEnforcedTests(TestCase):
     def test_every_declared_endpoint_admits_a_superadmin(self) -> None:
         """The gate must refuse the right tier, not simply refuse everyone.
 
-        A superadmin gets past the authority check and reaches the lookup, so the
-        expected answer is 404 for the absent record — never 403.
+        A superadmin gets past the authority check. On a record route it reaches
+        the lookup, so the answer for the absent record is 404, never 403. A
+        collection route (`users/`) has no record to miss, so it only has to not
+        be a 403.
         """
         client = _client_for(self.superadmin)
         for endpoint in self._declared():
             with self.subTest(permission_key=endpoint.permission_key):
-                response = client.delete(self._url_for(endpoint))
+                response = self._call(client, endpoint)
                 self.assertNotEqual(
                     response.status_code,
                     status.HTTP_403_FORBIDDEN,
                     f"{endpoint.permission_key} refuses a superadmin — the gate is over-tight",
                 )
-                self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+                if _PATH_PARAM.search(endpoint.route_pattern):
+                    self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
     def test_an_anonymous_caller_gets_401_not_403(self) -> None:
         """Unauthenticated and forbidden must stay distinguishable to a client."""
         client = APIClient()
         for endpoint in self._declared():
             with self.subTest(permission_key=endpoint.permission_key):
-                response = client.delete(self._url_for(endpoint))
+                response = self._call(client, endpoint)
                 self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
 
     def test_unflagged_deletes_remain_available_to_an_admin(self) -> None:
