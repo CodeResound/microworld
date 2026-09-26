@@ -702,5 +702,7 @@ concept files were revised first: `concepts/authenticate.txt`, `customers.txt`,
 | 5 — announcements | Announce and unsubscribe | done (PR #27) |
 | 6 — report history | Stock-at-risk snapshot, anonymous view counter | done (PR #28) |
 | 7 — gap batch | Company image clearing, storefront cache headers, dead error codes, numeric range filters, audit source, stale notes | done (PR #29) |
-| 8 — deploy contract | `deploy.md`, `deploy/` units and timers, env example, mail DNS | in progress |
+| 8 — deploy contract | `deploy.md`, `deploy/` units and timers, env example, mail DNS | done (PR #30) |
+
+**Track status: complete (2026-09-26).** Every phase has shipped. Before live email: rotate the leaked legacy SMTP password and publish SPF, DKIM and DMARC for the sending domain (`deploy.md` §4 (External prerequisites)). The next step is the first release (`/release 0.1.0` or later), which refreshes `deploy.md` rather than creating it.
 
