@@ -60,8 +60,11 @@ def get_events(filters: dict[str, Any] | None = None) -> QuerySet[AuditEvent]:
     if fiscal_year:
         from core.nepal.calendar import fiscal_year_gregorian_range
 
+        # Both bounds are dates; convert them to NPT midnights. A bare date
+        # compared with a datetime column is read as UTC midnight, which moves
+        # the boundary by 5h45m and puts early-morning events in the wrong year.
         start, end = fiscal_year_gregorian_range(fiscal_year)
-        queryset = queryset.filter(created_at__gte=start, created_at__lt=end)
+        queryset = queryset.filter(created_at__gte=_npt_day_start(start), created_at__lt=_npt_day_start(end))
 
     date_from = filters.get("date_from")
     if date_from:

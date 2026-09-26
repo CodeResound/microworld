@@ -1,5 +1,18 @@
 # Debug History — Core
 
+## 2026-09-26 — Fiscal-year ranges ended a day or two early
+
+**Endpoint/module:** `core.nepal.calendar.fiscal_year_gregorian_range`, `core.querying.resolve_window`/`narrow_to_window`
+**Problem:** Any `?fiscal_year=` filter left out the last day of Ashadh, and the last two days in a year where Ashadh has 32 days. FY 2081/82 and the current FY 2082/83 are both 32-day years.
+**Root cause:** The function returned `to_gregorian(end_year, 3, 31)` as the end. Its docstring called that a "safe upper bound", but it is really the first excluded day, because every caller compares `< end`. `resolve_window`'s docstring already stated the end was exclusive, so the helper and its callers disagreed about which day was meant. The `try/except` fallback to Ashadh 30 was never reachable, since Ashadh always has at least 31 days.
+**Changed files:** `nepal/calendar.py`, `tests/test_fiscal_year_window.py`
+**Fix summary:** The end is now Shrawan 1 of the following fiscal year, which is exclusive by definition and does not depend on how long Ashadh is. The docstring now states that it is exclusive. No caller changed: `core.querying`, `core.validators` and `audit.selectors` already used it as exclusive.
+**Contract impact:** None to any response shape. Every `?fiscal_year=` filter now covers the whole year. `audit` is the only endpoint using it today; the planned order reports and date filters will use it through `narrow_to_window`.
+**Tests added/updated:** `core/tests/test_fiscal_year_window.py` checks the 31-day and 32-day Ashadh last days, that consecutive years join with no gap, and what `resolve_window` passes through. All four tests failed against the old code.
+**Notes for future AI:** A fiscal year is best bounded by the next year's first day. Month lengths in the BS calendar change from year to year, so any "last day" constant is wrong in some year.
+
+---
+
 ## 2026-09-14 — `development.py` could not be imported without `.env.development`, breaking CI
 
 **Endpoint/module:** `core.settings.development`, `core.tests.test_settings_selection`
