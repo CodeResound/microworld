@@ -85,7 +85,7 @@
       "display_name": "Public Storefront"
     }
   ],
-  "endpoint_count": 131,
+  "endpoint_count": 139,
   "endpoints": [
     {
       "permission_key": "audit.event.facets",
@@ -1533,6 +1533,31 @@
       "dependencies": []
     },
     {
+      "permission_key": "inventory.attribute.read",
+      "app_key": "inventory",
+      "model_key": "attribute",
+      "endpoint_key": "attribute-read",
+      "display_name": "View Attribute",
+      "description": "Retrieve one attribute with the same fields as the list (staff).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/inventory/attributes/<pk>/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.attribute.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.attribute.list."
+        }
+      ]
+    },
+    {
       "permission_key": "inventory.attribute.update",
       "app_key": "inventory",
       "model_key": "attribute",
@@ -1623,6 +1648,31 @@
       "is_dependency_root": true,
       "requires_superadmin": false,
       "dependencies": []
+    },
+    {
+      "permission_key": "inventory.attribute_value.read",
+      "app_key": "inventory",
+      "model_key": "attribute_value",
+      "endpoint_key": "attribute-value-read",
+      "display_name": "View Attribute Value",
+      "description": "Retrieve one attribute value with the same fields as the list (staff).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/inventory/attribute-values/<pk>/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.attribute_value.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.attribute_value.list."
+        }
+      ]
     },
     {
       "permission_key": "inventory.attribute_value.update",
@@ -1734,6 +1784,31 @@
       "dependencies": []
     },
     {
+      "permission_key": "inventory.brand.read",
+      "app_key": "inventory",
+      "model_key": "brand",
+      "endpoint_key": "brand-read",
+      "display_name": "View Brand",
+      "description": "Retrieve one brand with the same fields as the list (staff).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/inventory/brands/<pk>/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.brand.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.brand.list."
+        }
+      ]
+    },
+    {
       "permission_key": "inventory.brand.update",
       "app_key": "inventory",
       "model_key": "brand",
@@ -1826,6 +1901,31 @@
       "dependencies": []
     },
     {
+      "permission_key": "inventory.category.read",
+      "app_key": "inventory",
+      "model_key": "category",
+      "endpoint_key": "category-read",
+      "display_name": "View Category",
+      "description": "Retrieve one category with the same fields as the list (staff).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/inventory/categories/<pk>/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.category.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.category.list."
+        }
+      ]
+    },
+    {
       "permission_key": "inventory.category.update",
       "app_key": "inventory",
       "model_key": "category",
@@ -1916,6 +2016,31 @@
       "is_dependency_root": true,
       "requires_superadmin": false,
       "dependencies": []
+    },
+    {
+      "permission_key": "inventory.department.read",
+      "app_key": "inventory",
+      "model_key": "department",
+      "endpoint_key": "department-read",
+      "display_name": "View Department",
+      "description": "Retrieve one department with the same fields as the list (staff).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/inventory/departments/<pk>/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.department.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.department.list."
+        }
+      ]
     },
     {
       "permission_key": "inventory.department.update",
@@ -2319,6 +2444,31 @@
       "dependencies": []
     },
     {
+      "permission_key": "inventory.product_type.read",
+      "app_key": "inventory",
+      "model_key": "product_type",
+      "endpoint_key": "product-type-read",
+      "display_name": "View Product Type",
+      "description": "Retrieve one product type with the same fields as the list (staff).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/inventory/product-types/<pk>/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.product_type.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.product_type.list."
+        }
+      ]
+    },
+    {
       "permission_key": "inventory.product_type.update",
       "app_key": "inventory",
       "model_key": "product_type",
@@ -2579,6 +2729,23 @@
       ]
     },
     {
+      "permission_key": "inventory.variant.list",
+      "app_key": "inventory",
+      "model_key": "variant",
+      "endpoint_key": "variant-list",
+      "display_name": "List Variants",
+      "description": "Every variant across the catalogue, paginated, with its product id and name. Filters: q (SKU or product name), active, product_status, on_offer (staff).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/inventory/variants/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": true,
+      "requires_superadmin": false,
+      "dependencies": []
+    },
+    {
       "permission_key": "inventory.variant.low_stock",
       "app_key": "inventory",
       "model_key": "variant",
@@ -2594,6 +2761,31 @@
       "is_dependency_root": true,
       "requires_superadmin": false,
       "dependencies": []
+    },
+    {
+      "permission_key": "inventory.variant.read",
+      "app_key": "inventory",
+      "model_key": "variant",
+      "endpoint_key": "variant-read",
+      "display_name": "View Variant",
+      "description": "Retrieve one variant with its coordinates, product id and name (staff).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/inventory/variants/<pk>/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "catalogue_management",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "inventory.variant.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use inventory.variant.list."
+        }
+      ]
     },
     {
       "permission_key": "inventory.variant.update",
