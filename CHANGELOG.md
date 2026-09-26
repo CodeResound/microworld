@@ -128,6 +128,17 @@ tag (§41.2).
   devices, and customer accounts never verified or signed in to after 7 days.
   Migration `customers.0003`. No new environment variable.
 
+- Order lifecycle email to the customer (ROADMAP §17, Phase 4): placed,
+  confirmed, shipped, delivered, cancelled, return requested, return approved
+  or declined, and a receipt for each payment or refund. Queued in the same
+  transaction as the change and sent by the email worker; only to verified,
+  non-deleted customers; walk-in sales without a customer send nothing.
+- `GET /api/v1/orders/mine/` accepts `?date_from=`, `?date_to=` and
+  `?fiscal_year=`.
+- Checkout accepts an optional `billing_address` from the customer's address
+  book; the order stores a snapshot of it (null still means "same as
+  shipping").
+
 ### Changed
 
 - **Breaking for storefront clients (customers):**

@@ -86,9 +86,20 @@ def open_order_numbers_for_customer(customer: Customer) -> list[str]:
     return list(blocking.values_list("order_number", flat=True))
 
 
-def get_own_orders(customer: Customer) -> QuerySet[Order]:
-    """ "My orders", newest first (idx_order_customer_time)."""
-    return Order.objects.filter(customer=customer).prefetch_related("items").order_by("-created_at")
+def get_own_orders(
+    customer: Customer,
+    *,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    fiscal_year: str | None = None,
+) -> QuerySet[Order]:
+    """ "My orders", newest first (idx_order_customer_time), optionally narrowed by
+    placement date — Nepal-time days, ``date_to`` inclusive — or Nepali fiscal year."""
+    queryset = Order.objects.filter(customer=customer).prefetch_related("items")
+    queryset = narrow_to_window(
+        queryset, field="created_at", date_from=date_from, date_to=date_to, fiscal_year=fiscal_year
+    )
+    return queryset.order_by("-created_at")
 
 
 def get_own_order(customer: Customer, order_id: Any) -> Order | None:

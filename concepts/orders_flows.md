@@ -44,9 +44,9 @@ Authored and updated by the backend author in the same commit as any endpoint ch
    - **Requires state:** signed-in customer; at least one saved address (route to the address form in Store / Account if empty).
    - **Side effects:** none.
 5. **Store / Checkout** — place the order →
-   `POST /api/v1/orders/checkout/` (`orders.order.checkout`) with `{ address, customer_note?, expected_total: <total from step 2> }`
+   `POST /api/v1/orders/checkout/` (`orders.order.checkout`) with `{ address, billing_address?, customer_note?, expected_total: <total from step 2> }` — offer "bill to a different address" from the same book
    - **Requires state:** the customer's email is verified **(cross-app: customers)**; non-empty cart, every line still orderable, the address belongs to the caller.
-   - **Side effects:** one transaction — order number allocated, prices + address snapshotted, **stock consumed line-by-line in inventory's ledger (reference = order number)** **(cross-app: inventory)**, opening timeline row written, an `order_placed` activity event appended to the customer's timeline **(cross-app: customers)**, and the cart emptied. Show the confirmation screen from the response (`order_number` is the headline).
+   - **Side effects:** one transaction — order number allocated, prices + address snapshotted, **stock consumed line-by-line in inventory's ledger (reference = order number)** **(cross-app: inventory)**, opening timeline row written, an `order_placed` activity event appended to the customer's timeline **(cross-app: customers)**, an order confirmation emailed **(cross-app: notifications)**, and the cart emptied. Show the confirmation screen from the response (`order_number` is the headline).
    - *Failure — `ORDERS_CHECKOUT_EMAIL_UNVERIFIED` (403):* show "confirm your email to place an order" with a resend button → `POST /api/v1/customers/me/verify-email/resend/` (`customers.customer.resend_verification`) **(cross-app: customers)**; keep the cart; retry after the link is opened.
    - *Failure — `ORDERS_CHECKOUT_STOCK_INSUFFICIENT` (409):* flag the `details.sku` line in the cart, let the shopper adjust, retry — nothing was placed.
    - *Failure — `ORDERS_CHECKOUT_PRICE_CHANGED` (409):* show the old vs new total (`details.current_total`), re-confirm, retry with the new `expected_total`.
@@ -86,7 +86,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 4. **Admin / Order detail** — one-click transitions with optional note: confirm → processing → shipped (courier note) → delivered →
    `POST /api/v1/orders/admin/<id>/transition/` (`orders.order.transition`), one call per step
    - **Requires state:** each edge allowed by the status machine from the current status — render only the buttons the machine offers.
-   - **Side effects:** one timeline row + one audit event per step **(cross-app: audit)**; `delivered` stamps `delivered_at` (BS twin included for the customer).
+   - **Side effects:** one timeline row + one audit event per step **(cross-app: audit)**; `delivered` stamps `delivered_at` (BS twin included for the customer). The customer is emailed on confirmed, shipped and delivered (not on processing), with the step's note **(cross-app: notifications)** — tell staff the note is customer-visible.
    - *Failure — `ORDERS_ORDER_TRANSITION_INVALID`:* a colleague moved it first — refresh the detail; never retry blind.
 
 ## Flow: Cancel an order
@@ -145,7 +145,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 1. **Admin / Order detail (payment records + add form)** — record a fact: amount, method, reference →
    `POST /api/v1/orders/admin/<id>/payments/` (`orders.payment_record.create`)
    - **Requires state:** an administrator token; any order status (COD lands after delivery, refunds after cancel/return).
-   - **Side effects:** `payment_status` re-derives from the net sum — partial payments accumulate (`unpaid` → `partial` → `paid`; the legacy Advance/Partial concept kept as derived math); audit event **(cross-app: audit)**. Refresh the detail for the new status and `amount_paid`.
+   - **Side effects:** `payment_status` re-derives from the net sum — partial payments accumulate (`unpaid` → `partial` → `paid`; the legacy Advance/Partial concept kept as derived math); audit event **(cross-app: audit)**; the customer is emailed a receipt, or a refund notice for a negative amount, showing the method and reference **(cross-app: notifications)**. Refresh the detail for the new status and `amount_paid`.
    - *Failure — `ORDERS_PAYMENT_AMOUNT_INVALID`:* zero amount — reject in the form before posting.
 2. **Admin / Order detail** — a mistaken entry is corrected by a **compensating record**, never an edit. The form's "reverse this entry" posts the negative amount with the same `method`, `reverses: <that payment's id>` and a `note`. Several partial reversals are allowed, up to the original amount.
    - *Failure — `ORDERS_PAYMENT_REVERSAL_INVALID`:* over the remaining amount, a different method, or not a positive payment on this order.
@@ -159,9 +159,10 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 **Steps:**
 
 1. **Store / My orders + Order detail (list)** — order history with status chips →
-   `GET /api/v1/orders/mine/` (`orders.order.list_own`)
+   `GET /api/v1/orders/mine/` (`orders.order.list_own`), optionally `?date_from=`/`?date_to=` or `?fiscal_year=` for a date-range picker
    - **Requires state:** signed-in customer.
-   - **Side effects:** none. Paginated, newest first; chips from `status` + `payment_status`; dates render Gregorian + BS (`placed_at_bs`).
+   - **Side effects:** none. Paginated, newest first; chips from `status` + `payment_status`; dates render Gregorian + BS (`placed_at_bs`). The customer also receives an email at each step; its "See your order" button opens `/account/orders/<id>` on the storefront, so that route must exist.
+   - *Failure — `VALIDATION_ERROR`:* a bad date in the picker — inline.
 2. **Store / My orders + Order detail (detail)** — open an order: timeline, items, totals, payments summary, cancel/return button while allowed →
    `GET /api/v1/orders/mine/<id>/` (`orders.order.read_own`)
    - **Requires state:** the order belongs to the caller.
@@ -256,7 +257,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 | `orders.cart_item.update` | `PATCH /api/v1/orders/cart/items/<id>/` | Build a cart and place the order | Quantity 1–20 |
 | `orders.cart_item.delete` | `DELETE /api/v1/orders/cart/items/<id>/` | Build a cart and place the order | |
 | `orders.order.checkout` | `POST /api/v1/orders/checkout/` | Build a cart and place the order | Needs a verified email (403); consumes inventory stock; clears the cart |
-| `orders.order.list_own` | `GET /api/v1/orders/mine/` | Track my order | Paginated; BS date twins |
+| `orders.order.list_own` | `GET /api/v1/orders/mine/` | Track my order | Paginated; BS date twins; date and fiscal-year filters |
 | `orders.order.read_own` | `GET /api/v1/orders/mine/<id>/` | Track my order | Timeline + net payments only |
 | `orders.order.cancel` | `POST /api/v1/orders/mine/<id>/cancel/` | Cancel an order | `pending`/`confirmed` only; restores stock |
 | `orders.order.request_return` | `POST /api/v1/orders/mine/<id>/return/` | Return a delivered order | `delivered` only; moves nothing yet |

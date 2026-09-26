@@ -33,7 +33,7 @@
 | `company` | selector call | Every email's layout carries the store name from the company profile | Rendering falls back to "Microworld" only when no profile exists; a failing company read fails the queueing call |
 | SMTP relay | external | The worker delivers through the relay configured by the operator (`EMAIL_HOST` and credentials) | Messages stay `queued`, then retry and end `failed`; nothing reaches an inbox |
 
-**Consumed by (inbound):** authenticate, customers and orders queue mail server-side and register per-purpose renderers for security mail. No other module calls this one over HTTP.
+**Consumed by (inbound):** authenticate and customers queue security mail and register the per-purpose renderers that create its links and codes; orders queues transactional order and payment emails (template `order_update`). No other module calls this one over HTTP.
 
 ## 3. Conventions
 

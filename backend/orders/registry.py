@@ -433,3 +433,39 @@ POLICY_ENDPOINTS += [
         risk="medium",
     ),
 ]
+
+
+# --- Order lifecycle email and the Phase 4 gaps (ROADMAP.md §17) -------------
+_P4_REASON = (
+    "Email and recovery track Phase 4 (ROADMAP.md §17; concepts/orders.txt and "
+    "concepts/notifications.txt, revision 2026-09-26): the customer is emailed at each step of their "
+    "order and each payment or refund; 'my orders' gains date filters; checkout may capture a billing "
+    "address. Additive; no response field removed."
+)
+_P4_REVISIONS: dict[str, tuple[str, str]] = {
+    "orders.order.checkout": (
+        "1.2.0",
+        "Accepts an optional billing_address (an address-book id); emails the customer an order "
+        "confirmation. Still refuses an unverified email (1.1.0).",
+    ),
+    "orders.order.place": (
+        "1.1.0",
+        "Emails the customer an order confirmation (not for a walk-in sale with no customer).",
+    ),
+    "orders.order.list_own": ("1.1.0", "Adds ?date_from=, ?date_to= and ?fiscal_year= on placement time."),
+    "orders.order.cancel": ("1.1.0", "Emails the customer that the order was cancelled."),
+    "orders.order.request_return": ("1.1.0", "Emails the customer that the return request was received."),
+    "orders.order.transition": (
+        "1.1.0",
+        "Emails the customer on confirmed, shipped, delivered, cancelled, returned (return approved) "
+        "and return_requested → delivered (return declined).",
+    ),
+    "orders.payment_record.create": (
+        "1.1.0",
+        "Emails the customer a receipt, or a refund notice for a negative amount.",
+    ),
+}
+for _decl in POLICY_ENDPOINTS:
+    if _decl["permission_key"] in _P4_REVISIONS:
+        _version, _summary = _P4_REVISIONS[_decl["permission_key"]]
+        _decl.update(version=_version, change_summary=_summary, change_reason=_P4_REASON)

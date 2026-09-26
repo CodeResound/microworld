@@ -1,0 +1,19 @@
+{% extends "notifications/email/layout.txt" %}{% block content %}{% if name %}Hello {{ name }},
+
+{% endif %}{{ headline }}: order {{ order_number }}, placed {{ placed_on }}.
+
+{{ detail }}{% if note %}
+
+Note: {{ note }}{% endif %}{% if payment %}
+
+Amount: Rs. {{ payment.amount }}
+Method: {{ payment.method }}
+Recorded: {{ payment.on }}{% if payment.reference %}
+Reference: {{ payment.reference }}{% endif %}{% endif %}
+
+{% for line in lines %}- {{ line.name }} x {{ line.quantity }}: Rs. {{ line.total }}
+{% endfor %}Subtotal: Rs. {{ subtotal }}
+Delivery: Rs. {{ delivery_fee }}
+Total: Rs. {{ grand_total }}
+
+See your order: {{ order_url }}{% endblock %}
