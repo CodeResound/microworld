@@ -1,7 +1,7 @@
 # API Documentation — Core Policy Engine
 
 **App:** `core.policy_engine`
-**Version:** 1.11.0
+**Version:** 1.11.1
 **Base prefix:** `/api/v1/policy/`
 **Auth:** All endpoints require `IsAuthenticated` + `is_staff` (interim pattern per CLAUDE.md §9)
 **Throttle:** Default DRF throttle classes apply (anon: 100/hour, user: 1000/hour)
@@ -23,6 +23,7 @@
 | 1.9.0 | 2026-07-14 | AI (Claude Fable 5) | §3.4 — the changelog response gains `branch_name` and `based_on_commit_sha`, non-breaking additive fields (see `DATA_CONTRACT.md` §8 Provenance rule). Both are auto-captured by `log_change()`, not caller-supplied. `migration_reference` (pre-existing field, previously always blank) is now actually populated when a caller of `register_model()`/`register_endpoint()`/`run_endpoint_lifecycle()` provides one |
 | 1.10.0 | 2026-07-14 | AI (Claude Opus 4.8) | §3.1 and §2.1 — the endpoint-detail response and each permission-tree node gain six retirement-lifecycle fields: `deprecated_at`, `disabled_at`, `sunset_at`, `replaced_by_permission_key`, `removal_ticket`, `removal_reason` (see `DATA_CONTRACT.md` §3). Non-breaking additive fields, `null`/empty for active endpoints. No route/method/permission_key change, so no endpoint version bump. Adds `validate_policy_engine` rule 15 (lifecycle boolean ↔ timestamp consistency) |
 | 1.11.0 | 2026-09-26 | AI (Claude Opus 5.5) | §3.1 endpoint detail (and the embedded `endpoints[]` of the application detail) and §2.1 permission-tree nodes gain `requires_superadmin`, already stored and exported but not served over HTTP until now. A portal can read the flag and hide actions an admin session cannot perform, instead of hardcoding the list. Non-breaking additive field; no route/method/permission_key change, so no endpoint version bump |
+| 1.11.1 | 2026-09-26 | AI (Claude Opus 5.5) | No HTTP contract change. `sync_policy_registry` retries, in a second pass, any dependency whose target was declared later, so one sync converges whatever the declaration order. A dependency on a nonexistent endpoint is still reported, once. The lifecycle summary gains `dependency_errors` |
 
 ## 1. Policy Applications
 
