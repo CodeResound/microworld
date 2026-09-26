@@ -82,6 +82,7 @@ tag (§41.2).
 
 ### Fixed
 
+- Deleting a brand also deletes its logo file (it used to be left on disk).
 - Order numbers take their year in Nepal time. An order placed between 00:00
   and 05:45 NPT on 1 January used to carry the previous year. Orders also gain
   a `created_at` index for the report and queue date windows (migration

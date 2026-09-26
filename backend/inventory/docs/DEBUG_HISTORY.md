@@ -1,5 +1,18 @@
 # Debug History — Inventory
 
+## 2026-09-26 — Deleting a brand left its logo file on disk
+
+**Endpoint/module:** `DELETE /api/v1/inventory/brands/<pk>/` (`inventory.services.delete_taxonomy_record`)
+**Problem:** A deleted brand's logo stayed in `MEDIA_ROOT/inventory/brands/`, unreferenced for good. It was the last orphan path after the removal and replacement fix earlier the same day.
+**Root cause:** Django never deletes a `FileField`'s file when the row is deleted, and the generic taxonomy delete had no brand-specific step. The product delete already purges its images.
+**Changed files:** `inventory/services.py`, `inventory/tests/test_admin_reads.py`
+**Fix summary:** For a brand, the service reads the logo name before deleting. It purges the file in `transaction.on_commit`, and only after `_delete_guarded` succeeds. A delete refused as in use (409) raises before the purge is scheduled, so the file stays.
+**Contract impact:** None to response shapes. `API.md` §3, `INTEGRATION.md` and `DATA_CONTRACT.md` §3 state the purge.
+**Tests added/updated:** `BrandDeletePurgesLogoTests`: the delete purges the file (failed against the old code), and a refused delete keeps it.
+**Notes for future AI:** Every path that ends a file's reference must purge the file after commit: replace, clear and delete. If a model gains a new file field, check all three.
+
+---
+
 ## 2026-09-26 — `rebuild_stock_cache` could overwrite the stock it was repairing
 
 **Endpoint/module:** `inventory.services.rebuild_stock_cache` (`python manage.py rebuild_stock_cache`)
