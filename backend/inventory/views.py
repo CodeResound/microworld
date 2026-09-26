@@ -9,6 +9,7 @@ onto the standard error envelope here.
 
 from __future__ import annotations
 
+import re
 import uuid
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -16,7 +17,7 @@ from typing import Any
 from core.pagination import StandardPagination
 from core.permissions import require_superadmin
 from core.querying import parse_date_window
-from core.responses import error_response, success_response
+from core.responses import PublicCacheMixin, error_response, success_response
 from django.db.models import QuerySet
 from django.http import FileResponse
 from rest_framework import status
@@ -647,7 +648,7 @@ class LowStockView(APIView):
 # ---------------------------------------------------------------------------
 
 
-class StorefrontNavView(APIView):
+class StorefrontNavView(PublicCacheMixin, APIView):
     """Public navigation: active departments with their active category trees."""
 
     permission_classes = [AllowAny]
@@ -659,7 +660,7 @@ class StorefrontNavView(APIView):
         return success_response(DepartmentNavSerializer(rows, many=True).data)
 
 
-class BrandListPublicView(APIView):
+class BrandListPublicView(PublicCacheMixin, APIView):
     permission_classes = [AllowAny]
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "storefront_read"
@@ -714,14 +715,54 @@ def _parse_public_filters(request: Request) -> tuple[dict[str, Any], dict[str, l
                 errors["values"] = ["Must be a comma-separated list of attribute value ids."]
                 break
         if "values" not in errors and value_ids:
-            grouped: dict[Any, list[Any]] = {}
-            for row in AttributeValue.objects.filter(pk__in=value_ids).values_list("attribute_id", "id"):
-                grouped.setdefault(row[0], []).append(row[1])
-            kwargs["attribute_filters"] = grouped
+            kwargs["attribute_filters"] = selectors.group_attribute_value_ids(value_ids)
+    ranges = _parse_attribute_ranges(params, category, errors)
+    if ranges:
+        kwargs["attribute_ranges"] = ranges
     return kwargs, errors
 
 
-class ProductListPublicView(APIView):
+_ATTR_RANGE_PARAM = re.compile(r"^attr\.([a-z][a-z0-9_]*)_(min|max)$")
+_ATTR_RANGE_LIMIT = 10
+
+
+def _parse_attribute_ranges(
+    params: Any, category: Any, errors: dict[str, list[str]]
+) -> list[tuple[list[Any], Decimal | None, Decimal | None]]:
+    """``?attr.<code>_min=`` / ``?attr.<code>_max=`` on numeric attributes (inclusive bounds)."""
+    bounds: dict[str, dict[str, Decimal]] = {}
+    for key in params:
+        match = _ATTR_RANGE_PARAM.match(key)
+        if match is None:
+            continue
+        code, side = match.groups()
+        try:
+            value = Decimal(params[key])
+            if not value.is_finite():
+                raise InvalidOperation
+        except InvalidOperation:
+            errors[key] = ["Must be a number."]
+            continue
+        bounds.setdefault(code, {})[side] = value
+    if len(bounds) > _ATTR_RANGE_LIMIT:
+        errors["attr"] = [f"At most {_ATTR_RANGE_LIMIT} attribute ranges."]
+        return []
+    product_type_id = getattr(category, "product_type_id", None)
+    ranges: list[tuple[list[Any], Decimal | None, Decimal | None]] = []
+    for code, sides in bounds.items():
+        low, high = sides.get("min"), sides.get("max")
+        if low is not None and high is not None and low > high:
+            errors[f"attr.{code}_min"] = ["Must not be greater than the maximum."]
+            continue
+        attribute_ids = selectors.get_numeric_filter_attribute_ids(code, product_type_id=product_type_id)
+        if not attribute_ids:
+            errors[f"attr.{code}"] = ["Unknown numeric attribute."]
+            continue
+        ranges.append((attribute_ids, low, high))
+    return ranges
+
+
+class ProductListPublicView(PublicCacheMixin, APIView):
     """The storefront listing/search engine (published products only)."""
 
     permission_classes = [AllowAny]
@@ -755,7 +796,7 @@ class ProductListPublicView(APIView):
         return response
 
 
-class ProductDetailPublicView(APIView):
+class ProductDetailPublicView(PublicCacheMixin, APIView):
     permission_classes = [AllowAny]
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "storefront_read"
@@ -783,7 +824,7 @@ class ProductViewBeaconView(APIView):
         return success_response(message="View recorded.")
 
 
-class SearchAutocompleteView(APIView):
+class SearchAutocompleteView(PublicCacheMixin, APIView):
     permission_classes = [AllowAny]
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "storefront_search"

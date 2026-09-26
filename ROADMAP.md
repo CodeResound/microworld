@@ -421,10 +421,9 @@ No new app required; high storefront visibility.
 
 - **Product compare.** Mudita carries it in the main navigation. Microworld has a wishlist but no
   compare. `ProductSpecification` already has the group/label/value shape an aligned comparison needs.
-- **Numeric attribute range filters.** `AttributeValue.value_number` exists and is indexed, but the
-  public listing accepts only id-multiselect — there is no `?attr.ram_min=16`. This is exactly the
-  "all 16GB laptops under 150k, in stock, any brand" question that `concepts/inventory.txt` names as
-  the legacy system's core defect.
+- ~~**Numeric attribute range filters.**~~ **DONE 2026-09-26** in §17 Phase 7: the public listing
+  accepts `?attr.<code>_min=` / `?attr.<code>_max=` on integer and decimal attributes, so "16 GB or
+  more, under 150k, in stock" is one request.
 - **Delivery methods.** Mudita offers free 2-day delivery *and* store pickup, with a tracking number
   on dispatch. Microworld has a flat staff-entered `delivery_fee`, no method, no zones, no tracking
   field.
@@ -591,7 +590,7 @@ ended up with six copies of the same helper.
 | Capability | Microworld today | Track |
 |---|---|---|
 | Catalogue, brands, categories, specs, gallery | **Built** — stronger: typed attributes, SKU variants, stock ledger | — |
-| Search, autocomplete, facets | **Built** — pg_trgm | §10 (range filters) |
+| Search, autocomplete, facets | **Built** — pg_trgm, numeric range filters | — |
 | Accounts, wishlist, cart, orders | **Built** | — |
 | Reviews and ratings | **Built** — moderated | — |
 | Store profile, hours, location | **Built** | — |
@@ -701,7 +700,7 @@ concept files were revised first: `concepts/authenticate.txt`, `customers.txt`,
 | 3 — customer email security | Verification and checkout gate, reset, email change, login codes, trusted devices, deletion, refresh cookie, account gaps | done (PR #25) |
 | 4 — order emails | Lifecycle emails, my-orders date filters, billing address | done (PR #26) |
 | 5 — announcements | Announce and unsubscribe | done (PR #27) |
-| 6 — report history | Stock-at-risk snapshot, anonymous view counter | in progress |
-| 7 — gap batch | Company image clearing, storefront cache headers, dead error codes, numeric range filters, audit source, stale notes | planned |
+| 6 — report history | Stock-at-risk snapshot, anonymous view counter | done (PR #28) |
+| 7 — gap batch | Company image clearing, storefront cache headers, dead error codes, numeric range filters, audit source, stale notes | in progress |
 | 8 — deploy contract | `deploy.md`, `deploy/` units and timers, env example, mail DNS | planned |
 

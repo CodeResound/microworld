@@ -135,3 +135,23 @@ POLICY_ENDPOINTS: list[dict[str, Any]] = [
         category=_STOREFRONT,
     ),
 ]
+
+# Phase 7 of the email and recovery track (ROADMAP.md §17): documented gaps closed.
+_P7_REASON = (
+    "Email and recovery track Phase 7 (ROADMAP.md §17): documented gaps closed. Additive; "
+    "no field removed or renamed, no error code changed (§22)."
+)
+_P7_REVISIONS: dict[str, tuple[str, str]] = {
+    "company.profile.read_public": (
+        "1.1.0",
+        "Successful responses carry Cache-Control: public, max-age=60.",
+    ),
+    "company.profile.update": (
+        "1.1.0",
+        "logo_light, logo_dark and hero_image accept null to clear the image; a cleared or replaced file is deleted from storage after commit.",
+    ),
+}
+for _decl in POLICY_ENDPOINTS:
+    if _decl["permission_key"] in _P7_REVISIONS:
+        _version, _summary = _P7_REVISIONS[_decl["permission_key"]]
+        _decl.update(version=_version, change_summary=_summary, change_reason=_P7_REASON)

@@ -1,7 +1,7 @@
 # Integration — Company
 
 **Owner app:** `company`
-**Version:** 1.1.0
+**Version:** 1.2.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -13,6 +13,7 @@
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial integration contract — 5 endpoints: public profile with hours + open-now, admin profile read/update with image uploads, bulk hours set, public media streaming |
 | 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | CompanyAdmin includes `hours`; MediaMap paths are versioned (`?v=`); §7 re-save note clarified (admin-portal requests 5.1–5.3). Additive |
+| 1.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | An image field sent as `null` clears it (the contract wrongly said `null` was rejected); a cleared or replaced file is deleted. The public profile carries `Cache-Control: public, max-age=60`. §9 gaps rewritten with the reason each stays open. Additive |
 
 ---
 
@@ -45,6 +46,7 @@
 
 - **Auth failures** (admin endpoints only): `AUTHENTICATION_REQUIRED` (401) — no token; `AUTHENTICATION_FAILED` (401) — bad/expired token, revoked session, wrong token kind; `PERMISSION_DENIED` (403) — authenticated but not an administrator.
 - **Pagination:** not paginated — single objects and a fixed 7-row array only.
+- **Caching:** a successful public profile read carries `Cache-Control: public, max-age=60`; the media bytes carry one day (`max-age=86400`, made safe by the versioned paths). Errors and admin responses carry no public cache header.
 - **Throttling:** the two public endpoints share the per-IP `storefront_read` scope (120/minute — replaces the anonymous default; same scope as the inventory storefront). Admin endpoints use the project default (1000/hour authenticated). A trip returns `RATE_LIMIT_EXCEEDED` (429) with `Retry-After`.
 - **Write statuses:** all writes return **200** (the module has no create — the profile row exists implicitly).
 - **IDs:** the public profile exposes **no id** (it is "the" store); the admin profile has a UUID `id`. The media endpoint is addressed by field name, not id.
@@ -180,9 +182,9 @@
 - update: any subset of `name`, `tagline`, `description`, `pan_number`, `contact_email`, `support_email`, `phone_primary`, `phone_secondary`, `address`, `latitude`, `longitude`, `facebook_url`, `instagram_url`, `tiktok_url`, `traffic_note` (JSON), and/or `logo_light`, `logo_dark`, `hero_image` as `multipart/form-data` file parts — JPEG/PNG/WEBP, content-validated by decoding; logos ≤ 2 MB, hero ≤ 5 MB
 **Returns:** CompanyAdmin (both; the PATCH response carries the refreshed, re-versioned `media` paths, and `hours`).
 **Requires state:** an administrator (`is_staff`) token.
-**Side effects:** PATCH emits one central audit event `(audit module)`. Changes are live on the public profile immediately. GET: none.
+**Side effects:** PATCH emits one central audit event `(audit module)`. Changes are live on the public profile immediately; a public reader may see the previous profile for up to a minute (its cache lifetime). A cleared or replaced image file is deleted from storage. GET: none.
 **Notes:**
-- Images cannot be cleared through the API (`null` is rejected) — only replaced.
+- Clear an image by sending that field as `null` in a JSON body (for example `{ "hero_image": null }`); its `media` path becomes `null`. Replace it with a new multipart file part.
 - Text fields are Unicode-normalized server-side; don't rely on byte-identical round-trips of accented input.
 **Errors:**
 - `VALIDATION_ERROR` (400) — image oversize / not a decodable image / format outside JPEG/PNG/WEBP, or malformed email/URL/decimal; per-field messages in `error.details`.
@@ -222,9 +224,8 @@
 ## 9. Gaps
 
 - **No multi-branch.** Exactly one store profile exists; a second branch would be a schema change with its own approval gate.
-- **No contact-form inbox.** The contact page is display-only — no message-submission endpoint (deliberately drafted out of V1).
-- **`is_open_now` is server-time derived only** — weekly schedule vs. the current Nepal time; there is no holiday/exception calendar, so a festival closure reads "open".
+- **No contact-form inbox.** The contact page is display-only — no message-submission endpoint. The owner declined one on 2026-09-26 (ROADMAP.md §17.1): the store is reached by phone and social channels.
+- **`is_open_now` is server-time derived only** — weekly schedule vs. the current Nepal time; there is no holiday/exception calendar, so a festival closure reads "open". The owner declined holiday closures on 2026-09-26 (ROADMAP.md §17.1).
 - **No StoreSetting key-value table.** Deliberately not built (minimalism): the one candidate knob — the orders delivery fee — stayed a per-order staff-entered amount in the orders module, so nothing needed it.
-- **Images cannot be cleared, only replaced** — and a replaced image's old bytes remain in storage (no cleanup, no delete endpoint).
-- **Staff vs. Admin is not distinguishable.** The concept intends Staff read-only / Admin write, but the interim `is_staff` gate cannot separate them — any staff account can write (and read the PAN). Resolves when views enforce permission keys.
+- **Admin vs. superadmin is not distinguished here.** Both tiers carry `is_staff`, so either can write the profile and read the PAN. Finer per-key enforcement is an authorization change (`CLAUDE.md` §28 item 5) that needs its own approved session.
 - **The media 404 is the generic `NOT_FOUND`** — this app declares no per-resource not-found code; match on the generic one.

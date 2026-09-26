@@ -1,9 +1,9 @@
 # API Documentation — Audit
 
 **App:** `audit`
-**Version:** 1.1.1
+**Version:** 1.2.0
 **Base prefix:** `/api/v1/audit/`
-**Auth:** Bearer access token AND `is_staff` (Admin/Superadmin). Interim access pattern (`CLAUDE.md` §9); Staffs have no access.
+**Auth:** Bearer access token AND `is_staff` (both staff tiers: superadmin and admin). Interim access pattern (`CLAUDE.md` §9).
 **Throttle:** Project defaults (`AnonRateThrottle`/`UserRateThrottle`).
 **Access level:** Staff-only (Admin/Superadmin). Read-only — no write endpoints.
 
@@ -16,6 +16,7 @@
 | 1.0.0 | 2026-07-22 | AI (Claude Opus 4.8) | Initial API docs — read-only central audit log (2 endpoints) |
 | 1.1.0 | 2026-07-24 | AI (Claude Opus 4.8) | Added `?search=`/`?date_from=`/`?date_to=`/`?order=` and `created_at_bs` to §1.1–§1.2; added the filter-values endpoint (§1.3); corrected the emitter inventory |
 | 1.1.1 | 2026-09-26 | AI (Claude Opus 5.5) | `fiscal_year` now covers the whole year in NPT (last Ashadh days and the NPT midnight boundaries were wrong); stated the exclusive end — see `DEBUG_HISTORY.md` |
+| 1.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | `source` defaults to the emitting function's dotted path (`audit.services.record_event`); emitter count and staff-tier wording corrected |
 
 ---
 
@@ -31,7 +32,7 @@
 { "success": false, "error": { "code": "...", "message": "...", "details": {} }, "meta": {} }
 ```
 
-**AI debugging notes (app-wide):** Audit is read-only over HTTP. Events are appended only by other apps through `audit.services.record_event` (never over the API). Twelve apps emit today — see `DATA_CONTRACT.md` `Cross-App Dependencies` for the list. A missing event usually means that particular action was never wired to emit, not that the write was lost; `authenticate`'s emit is additionally best-effort (a failure there is logged, not raised), so its absence proves even less. Non-staff callers get `PERMISSION_DENIED` (403).
+**AI debugging notes (app-wide):** Audit is read-only over HTTP. Events are appended only by other apps through `audit.services.record_event` (never over the API). Six apps emit today (`authenticate`, `company`, `customers`, `inventory`, `notifications` and `orders`) — see `DATA_CONTRACT.md` `Cross-App Dependencies`. Each new event's `source` names the function that emitted it (for example `orders.services.transition_order`), so an unexpected event can be traced to its code path. A missing event usually means that particular action was never wired to emit, not that the write was lost; `authenticate`'s emit is additionally best-effort (a failure there is logged, not raised), so its absence proves even less. Non-staff callers get `PERMISSION_DENIED` (403).
 
 ---
 

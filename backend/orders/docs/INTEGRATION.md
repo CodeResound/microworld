@@ -1,7 +1,7 @@
 # Integration — Orders
 
 **Owner app:** `orders`
-**Version:** 1.6.0
+**Version:** 1.7.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -17,6 +17,7 @@
 | 1.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | Seven staff sales reports under `admin/reports/` (admin-portal requests 2.1–2.6 and 4.5): trading, top sellers, summary, product sales, product stats, brand sales, customer stats. Revenue is the owner's rule: line totals of orders not cancelled or returned, by NPT placement day. §2 records the new selector reads from inventory and customers |
 | 1.3.1 | 2026-09-26 | AI (Claude Opus 5.5) | Order numbers take their year in Nepal time; the §9 gap describing the UTC behavior is retired |
 | 1.4.0 | 2026-09-26 | AI (Claude Opus 5.5) | Checkout refuses a customer whose email is not verified: `ORDERS_CHECKOUT_EMAIL_UNVERIFIED` (403). The module now also tells the customers module which of a customer's orders keep them from deleting their account (ROADMAP.md §17 Phase 3) |
+| 1.7.0 | 2026-09-26 | AI (Claude Opus 5.5) | §9 gaps state why each stays open (ROADMAP.md §17 Phase 7); the stale Staff-vs-Admin wording replaced. No endpoint change |
 | 1.6.0 | 2026-09-26 | AI (Claude Opus 5.5) | Trading report history (ROADMAP.md §17 Phase 6): DayFigures `stock_at_risk` on `yesterday` is the day's closing snapshot (null only when none was taken); `product_views` counts every product-page open, signed in or not. §2: the trading-report reads move from customers to inventory. §9 report-history gap narrowed to revenue |
 | 1.5.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §17 Phase 4, all additive: the customer is emailed at each customer-facing step and for each payment or refund; checkout accepts an optional `billing_address`; "my orders" accepts `?date_from=`, `?date_to=`, `?fiscal_year=`. Two §9 gaps retired |
 | 1.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | Admin order console (admin-portal requests 2.7, 4.1–4.3, 4.6, 4.8, 4.10–4.12), all additive:
@@ -513,12 +514,12 @@ Entering `cancelled` or `returned` restores every line's stock (inventory module
 ## 9. Gaps
 
 - **Revenue history is not snapshotted.** Revenue is recomputed on every read: cancelling an old order changes the historic days it counted in. (Stock at risk and product views now have daily history.)
-- **No payment gateway.** Nothing here moves money — payment facts are staff-entered records after the fact. There is no online-payment step in checkout, no card/wallet integration, no webhook surface, and the shopper cannot pay (or see individual payment records) through the API — only `payment_status` and the net `amount_paid`.
-- **No guest checkout.** The cart and checkout require a signed-in customer; there is no anonymous cart to merge at login (deferred per the concept, owner to confirm).
-- **No delivery-fee zones or fee table.** The fee is a flat staff-entered amount per order while `pending`/`confirmed`; online shoppers see `delivery_fee: "0.00"` at placement and the total can rise afterwards — the client should message that delivery is confirmed by staff.
-- **No auto-cancel of stale unpaid orders.** A `pending` unpaid order stays pending until a human acts (V1 is staff-managed; no expiry window exists).
-- **No invoice PDF** — `vat_amount` is an informational line in the JSON; nothing renders a printable invoice.
-- **No per-item returns or partial cancellation** — cancel and return apply to the whole order only; there are no split shipments and no backorders (an out-of-stock line blocks the whole placement).
+- **No payment gateway.** Nothing here moves money — payment facts are staff-entered records after the fact. There is no online-payment step in checkout, no card/wallet integration, no webhook surface, and the shopper cannot pay (or see individual payment records) through the API — only `payment_status` and the net `amount_paid`. A gateway is its own track: it needs a provider decision and an external integration approval (`CLAUDE.md` §28 item 10).
+- **No guest checkout.** The cart and checkout require a signed-in customer; there is no anonymous cart to merge at login (deferred per the concept). It is its own track: it changes checkout, the verified-email gate and the order's owner model.
+- **No delivery-fee zones or fee table.** The fee is a flat staff-entered amount per order while `pending`/`confirmed`; online shoppers see `delivery_fee: "0.00"` at placement and the total can rise afterwards — the client should message that delivery is confirmed by staff. Zones and a fee table are their own track, waiting on the owner's delivery pricing.
+- **No auto-cancel of stale unpaid orders.** A `pending` unpaid order stays pending until a human acts. The owner declined auto-cancel on 2026-09-26 (ROADMAP.md §17.1): payment is settled out-of-band, so an unpaid order is not necessarily abandoned.
+- **No invoice PDF** — `vat_amount` is an informational line in the JSON; nothing renders a printable invoice. The owner declined an invoice on 2026-09-26 (ROADMAP.md §17.1).
+- **No per-item returns or partial cancellation** — cancel and return apply to the whole order only; there are no split shipments and no backorders (an out-of-stock line blocks the whole placement). Per-item returns are their own track: they need line-level status, stock and refund rules.
 - **Staff placement takes no billing address** — only checkout captures one; staff placements store null ("same as shipping").
 - **Order emails are not configurable per customer** — every verified customer receives the lifecycle emails; there is no opt-out short of deleting the account (they are transactional, not marketing). Staff receive no order alerts.
-- **Permission keys are descriptive, not enforced per-key** — the staff surface is gated by the single `is_staff` flag (interim pattern), so the concept's Staff-vs-Admin override distinction (e.g. who may cancel a shipped order) cannot be expressed yet; every administrator can drive every edge the machine allows.
+- **Permission keys are descriptive, not enforced per-key** — the staff surface is gated by the single `is_staff` flag (interim pattern), which both tiers (superadmin and admin) carry, so a finer rule such as who may cancel a shipped order cannot be expressed yet; every administrator can drive every edge the machine allows. Per-key enforcement is an authorization change (`CLAUDE.md` §28 item 5) that needs its own approved session.

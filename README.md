@@ -5,7 +5,7 @@ the governed platform template (`.claude/` rulebook + `core` infrastructure + Co
 
 Two portals consume this API:
 
-- **Admin portal** — store staff (superadmin / admin / staff tiers): catalogue, stock, orders,
+- **Admin portal** — store staff (superadmin and admin tiers): catalogue, stock, orders,
   customers, company profile, audit history.
 - **Public storefront** — customers: browse/search the catalogue, accounts, wishlists, reviews,
   orders. (No accounting and no payment-gateway integration — orders are tracked with status logs;

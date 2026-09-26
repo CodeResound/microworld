@@ -164,11 +164,10 @@ Open questions
   locked? Drafted as locked once any variant exists; owner to confirm. Note
   it is not currently enforced either way, and axis coverage is not validated
   on variant create.
-- Numeric attribute range filters. AttributeValue.value_number exists and is
-  indexed precisely so "RAM >= 16" resolves in SQL, but the public listing
-  accepts only id-multiselect — so the flagship question this app was built
-  to answer ("all 16GB laptops under 150k, in stock, any brand") still cannot
-  be asked. The column is there; the parameter is not.
+- Numeric attribute range filters. RESOLVED 2026-09-26 (ROADMAP.md §17
+  Phase 7): the public listing accepts ?attr.<code>_min= / ?attr.<code>_max=
+  on integer and decimal attributes, so "all 16GB laptops under 150k, in
+  stock, any brand" is one request.
 
 
 V2 couplings (added 2026-08-18)

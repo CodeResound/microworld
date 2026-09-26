@@ -1,7 +1,7 @@
 # Integration — Inventory
 
 **Owner app:** `inventory`
-**Version:** 1.6.0
+**Version:** 1.7.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -18,6 +18,7 @@
 | 1.5.1 | 2026-09-26 | AI (Claude Opus 5.5) | Brands: a successful delete also removes the logo file |
 | 1.4.1 | 2026-09-26 | AI (Claude Opus 5.5) | §2 inbound note: orders is live and reads catalogue selectors for its sales reports. §9 now points sales figures at the orders report endpoints. No endpoint change |
 | 1.5.2 | 2026-09-26 | AI (Claude Opus 5.5) | §2 inbound note: notifications reads published products for announcements. No endpoint change |
+| 1.7.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §17 Phase 7: numeric attribute ranges `?attr.<code>_min=`/`_max=` on the public listing; successful public JSON reads carry `Cache-Control: public, max-age=60`; the stale staff-tier note and the stale "declared codes never fire" gap removed; §9 gaps say why each stays open. Additive |
 | 1.6.0 | 2026-09-26 | AI (Claude Opus 5.5) | The product-view beacon `POST public/products/<slug>/view/` (`inventory.storefront.record_view`, throttle `storefront_view` 30/min): an identity-free daily count of product-page opens for the trading report. §2 inbound note: orders reads the view count and the daily stock-at-risk snapshot. Additive |
 | 1.4.0 | 2026-09-26 | AI (Claude Opus 5.5) | StockMovement gains `balance_after`, the stock on hand right after the row, so a ledger page can show a balance column without a full walk (admin-portal request 3.7). Additive |
 | 1.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | Admin-portal reads (ROADMAP.md §16, items 2.4 and 3.1–3.11), all additive: catalogue-wide variant list `GET variants/` and `GET variants/<id>/`; single-record GET on all six taxonomy resources; `product_count`(`_total`) on Category, `product_count` on Brand, `usage_count` on AttributeValue; `product_id`/`product_name` on VariantAdmin; `primary_image_url`/`price_min`/`price_max`/`stock_total` on ProductAdminRow; `?ordering=` on the admin product list; `?reason=`/`?date_from=`/`?date_to=` on stock movements; `logo: null` documented as removing a brand logo (the file is now purged) |
@@ -58,7 +59,7 @@
 
 - **Auth failures:** `AUTHENTICATION_REQUIRED` (401) — no/invalid token; `PERMISSION_DENIED` (403) — authenticated but not an administrator. Public endpoints never return these.
 - **Throttling:** the public endpoints **and both media routes** are governed by their per-IP scopes alone (`storefront_read` 120/minute; autocomplete `storefront_search` 60/minute; the view beacon `storefront_view` 30/minute) — the scoped throttle **replaces** the project's 100/hour anonymous default, which does not stack. A trip returns `RATE_LIMIT_EXCEEDED` (429) with a `Retry-After` header (seconds). Admin endpoints use the project default (1000/hour authenticated).
-- **Who can call the admin surface:** every admin endpoint is gated on the Django `is_staff` flag, which only the `superadmin` and `admin` authority tiers carry. **The `staff` authority tier is currently locked out of this entire app** (see the project `INTEGRATION.md` §10); where this contract says "staff" it means "an account with `is_staff`", not the `staff` tier.
+- **Who can call the admin surface:** every admin endpoint is gated on the Django `is_staff` flag, which both staff tiers (`superadmin` and `admin`) carry. Where this contract says "staff" it means either tier.
 - **Write statuses:** every create returns **201** with the created resource in `data`; updates and the lifecycle/bulk-set actions return **200**; deletes return **200** with an empty `data` and a confirmation `message` (never 204). Slugs are client-supplied (never auto-generated from the name); a duplicate slug or SKU returns `VALIDATION_ERROR` (400) from the uniqueness validator, not a domain code.
 - **Eight deletes are superadmin-only** — taxonomy (`department`, `category`, `brand`, `product_type`, `attribute`, `attribute_value`), `product`, and `variant`. An admin session gets `PERMISSION_DENIED` (403) on those and should not be shown the control at all; check `requires_superadmin` on the endpoint in the exported registry, or `x-requires-superadmin` in the OpenAPI doc, rather than hardcoding the list. Image delete and related-product unlink remain available to an admin.
 - **`?in_stock=true` includes `low_stock`** — the filter is "any active variant with stock above zero", so low-stock products still appear. Boolean filter params activate only on `true`/`1`; any other value (including `false`) deactivates the filter rather than inverting it.
@@ -68,6 +69,7 @@
 - **IDs:** UUID strings. Public product detail is addressed by **slug**, not UUID; public listing filters use category/brand **slugs**.
 - **Times:** ISO 8601 UTC. Money is NPR, serialized as decimal strings (`"215000.00"`).
 - **Domain error statuses:** in-use/conflict codes (`*_IN_USE`, `INVENTORY_STOCK_INSUFFICIENT`, `INVENTORY_VARIANT_DELETE_BLOCKED`) return HTTP 409; every other `INVENTORY_*` code returns 400. Missing records return the generic `NOT_FOUND` (404).
+- **Caching:** a successful GET on the five public JSON endpoints (navigation, brands, listing, detail, autocomplete) carries `Cache-Control: public, max-age=60` — a price or availability shown from a cache is at most a minute old; checkout always re-reads both. Errors, 429s, the view beacon and every admin response carry no public cache header.
 - **File streaming:** the two media endpoints (product image file, brand logo) return **raw file bytes** with `Cache-Control: public, max-age=86400` — not the JSON envelope. Every image URL in a JSON response is a **relative path** to one of them (e.g. `/api/v1/inventory/images/<id>/file/`); prefix your API origin.
 - **List/search/filter/order params:**
   - Admin product list: `?status=` (`draft`/`published`/`archived`), `?category=<uuid>` (includes descendants), `?brand=<uuid>`, `?q=` (name or variant SKU substring), `?featured=` (`true`/`1`), `?ordering=`:
@@ -77,9 +79,9 @@
   - Stock movements: `?reason=` (one StockMovement reason), `?date_from=`/`?date_to=` (`YYYY-MM-DD`, inclusive, read as Nepal-time days).
   - A malformed admin filter (unknown `ordering`/`reason`/`product_status`, a non-boolean flag, an unparseable or inverted date) returns `VALIDATION_ERROR` (400) with per-field messages.
   - Admin attribute list: `?product_type=<uuid>`. Admin attribute-value list: `?attribute=<uuid>`.
-  - Public product listing: `?category=<slug>` (includes descendants), `?brands=<slug,slug>`, `?price_min=` / `?price_max=` (non-negative decimals), `?in_stock=` (`true`/`1`), `?featured=` (`true`/`1`), `?values=<uuid,uuid>` (attribute-value multiselect — OR within one attribute, AND across attributes), `?q=` (name/brand/category/tags, typo-tolerant), `?ordering=` (`newest` default / `price_asc` / `price_desc` / `featured` / `name`), `?include_facets=` (`true`/`1`).
+  - Public product listing: `?category=<slug>` (includes descendants), `?brands=<slug,slug>`, `?price_min=` / `?price_max=` (non-negative decimals), `?in_stock=` (`true`/`1`), `?featured=` (`true`/`1`), `?values=<uuid,uuid>` (attribute-value multiselect — OR within one attribute, AND across attributes), `?attr.<code>_min=` / `?attr.<code>_max=` (inclusive bounds on a numeric attribute, e.g. `?attr.ram_min=16`; met by one product-level value or one active variant's value; several codes AND; at most 10; `category` bound to a product type narrows the code to that type), `?q=` (name/brand/category/tags, typo-tolerant), `?ordering=` (`newest` default / `price_asc` / `price_desc` / `featured` / `name`), `?include_facets=` (`true`/`1`).
   - Autocomplete: `?q=` (minimum 2 characters; shorter returns an empty list, not an error).
-  - A malformed public filter (unknown category slug, negative price, bad UUID in `values`, unknown `ordering`) returns `VALIDATION_ERROR` (400) with per-field messages — it does not 500.
+  - A malformed public filter (unknown category slug, negative price, bad UUID in `values`, unknown `ordering`) returns `VALIDATION_ERROR` (400) with per-field messages — it does not 500. For ranges the keys are `attr.<code>_min`/`attr.<code>_max` (not a number; min above max is reported on `_min`), `attr.<code>` (no numeric, filterable attribute has that code) and `attr` (more than 10 codes). A parameter that does not match `attr.<lowercase code>_min|_max` is ignored.
 
 ## 4. Models
 
@@ -534,9 +536,10 @@
 **Side effects:** none.
 **Notes:**
 - Attribute facets appear only when scoped by `?category=` to a type-bound category; brand and price facets always compute.
-- Numeric range filters on attributes are not implemented — `values` id-multiselect only (§9).
+- Numeric attributes also take ranges: `?attr.<code>_min=` / `?attr.<code>_max=` (§3), e.g. "16 GB or more" is `?attr.ram_min=16`.
+- A successful response carries `Cache-Control: public, max-age=60` (§3).
 **Errors:**
-- `VALIDATION_ERROR` (400) — unknown category slug, bad price bound, malformed `values`, unknown `ordering`; per-field messages in `error.details`.
+- `VALIDATION_ERROR` (400) — unknown category slug, bad price bound, malformed `values`, unknown `ordering`, or a bad attribute range (keys `attr.<code>_min`/`_max`, `attr.<code>`, `attr` — §3); per-field messages in `error.details`.
 
 ### Storefront product detail — `/api/v1/inventory/public/products/<slug>/` — **PUBLIC**
 
@@ -624,19 +627,18 @@
 
 ## 9. Gaps
 
-- **Numeric attribute range filters are not implemented.** `AttributeValue.value_number` exists to power them, but the public listing accepts only the `values` id-multiselect; there is no `?attr.<code>_min=` style param yet despite internal references to that prefix.
-- **Permission keys are descriptive, not enforced.** The real gate on every admin endpoint is `is_authenticated` + `is_staff`; the `inventory.*` keys describe the surface for the policy registry. The one per-tier split is the eight structural deletes, which are superadmin-only (`requires_superadmin`). Every other admin endpoint is open to superadmin and admin alike.
-- **No machine-readable request-body schemas.** Writable fields are listed in §7 prose; the registry export/OpenAPI artifacts cover routes and methods, not body shapes.
+- **Numeric ranges have no facet bounds.** The facet panel lists a numeric attribute's values (each with `value_number`) but no min/max summary; a range slider derives its ends from those values.
+- **Permission keys are descriptive, not enforced.** The real gate on every admin endpoint is `is_authenticated` + `is_staff`; the `inventory.*` keys describe the surface for the policy registry. The one per-tier split is the eight structural deletes, which are superadmin-only (`requires_superadmin`). Every other admin endpoint is open to superadmin and admin alike. Enforcing keys per endpoint is an authorization change (`CLAUDE.md` §28 item 5) that needs its own approved session.
+- **No machine-readable request-body schemas.** Writable fields are listed in §7 prose; the registry export/OpenAPI artifacts cover routes and methods, not body shapes. Generating them for every app is a separate, large effort.
 - **Image URLs are relative paths.** Every `url`/`logo_url` is origin-less (`/api/v1/inventory/…`); the consumer must prefix its API origin. Publicly, bytes are only reachable while the owning product is published / brand active; an `is_staff` token may fetch any (admin preview).
-- **Some declared error codes never fire.** Missing products/variants return generic `NOT_FOUND` (404), a taken SKU returns `VALIDATION_ERROR` (400), and a rejected image file returns `VALIDATION_ERROR` — the specific `INVENTORY_*` codes for those cases exist in constants but are unused. Match on what actually returns.
+- **Some failures use generic codes.** Missing products and variants return `NOT_FOUND` (404), and a taken SKU or slug and a rejected image file return `VALIDATION_ERROR` (400) with the field in `error.details`. There is no `INVENTORY_*` code for these cases; every `INVENTORY_*` code listed in §7 is raised.
 - **Facet availability is conditional.** Attribute facets require `?category=` scoping to a type-bound category; an unscoped or search-only listing gets brand/price facets only.
-- **Autocomplete returns bare strings** — no ids/slugs; a selected suggestion must round-trip through `?q=` on the listing.
+- **Autocomplete returns bare strings** — no ids/slugs; a selected suggestion must round-trip through `?q=` on the listing. Changing the item shape would break existing clients (`CLAUDE.md` §29), so it waits for an API version.
 - **CORS and the base URL are deployment configuration**, not part of this contract — obtain allowed origins and the host from whoever runs the backend.
-- **No image derivatives.** The stream serves the uploaded original (≤ 5 MB); there are no thumbnail/resize params. A grid-heavy storefront should cache aggressively (the endpoints send `Cache-Control: public, max-age=86400`) or front the API with a resizing proxy.
-- **An out-of-range `?page=` returns the generic `NOT_FOUND` (404)** (DRF paginator behaviour), not an empty page.
+- **No image derivatives.** The stream serves the uploaded original (≤ 5 MB); there are no thumbnail/resize params. A grid-heavy storefront should cache aggressively (the endpoints send `Cache-Control: public, max-age=86400`) or front the API with a resizing proxy. Thumbnails are a feature for a later track, not a defect.
+- **An out-of-range `?page=` returns the generic `NOT_FOUND` (404)** (DRF paginator behaviour), not an empty page. Every paginated endpoint in the project behaves this way; changing it would break clients that rely on it (`CLAUDE.md` §29).
 - **Money input** is accepted as a decimal string or JSON number; responses always serialize strings. Send strings to avoid client float damage.
 - **Variant-axis coverage is not enforced on create** — a variant may omit an axis (its `coordinates_key` simply reflects the values given); duplicate combinations are what is rejected. Complete coordinates are a client-side authoring concern for now.
 - On the public listing, `ordering=featured` sorts featured first then newest; `ordering=name` is plain alphabetical.
 - **Sales figures are not on inventory rows.** Units sold and revenue for products and brands come from the orders module's report endpoints (`/api/v1/orders/admin/reports/products/`, `…/products/<id>/`, `…/brands/`), not from ProductAdminRow or Brand.
-- **JSON storefront responses carry no cache headers** (only the media routes do).
 - **Product views are page opens, not people.** The beacon keeps no identity, so one visitor opening a page five times counts five, up to the 30-per-minute-per-IP throttle. Shoppers behind one shared IP share that limit.

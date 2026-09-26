@@ -1,7 +1,7 @@
 # Integration — Customers
 
 **Owner app:** `customers`
-**Version:** 2.1.1
+**Version:** 2.2.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -17,6 +17,7 @@
 | 2.0.0 | 2026-09-26 | AI (Claude Opus 5.5) | **Contract changes** (ROADMAP.md §17 Phase 3): `register` always answers 202 with empty `data` (was 201 Profile / 400 `CUSTOMERS_EMAIL_TAKEN`); `login` from an untrusted device answers 401 `CUSTOMERS_OTP_REQUIRED` and is finished by the new `login/verify/`; staging/production carry the refresh token and the trusted-device secret in cookies, not the body; `refresh`/`logout` check `Origin` there. New: email verification, password reset, email change with "this wasn't me", trusted devices, the always-ask setting, account deletion, the staff wishlist read. Profile gains `email_verified`, `pending_email`, `always_require_otp`. 401s carry `error.details.reason` |
 | 2.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | Newsletter: opting out in the profile cancels queued announcement mail; §2 inbound note for the notifications announcement audience and one-click unsubscribe (ROADMAP.md §17 Phase 5). Additive |
 | 1.0.2 | 2026-09-26 | AI (Claude Opus 5.5) | §2 inbound note brought up to date: orders is live and also reads the store-wide `product_viewed` count for its trading report. No endpoint change |
+| 2.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | The public review list carries `Cache-Control: public, max-age=60` on success. Additive |
 | 2.1.1 | 2026-09-26 | AI (Claude Opus 5.5) | §2 inbound note: the orders trading report no longer reads customer activity (its product views now come from inventory's anonymous counter). No endpoint change |
 
 ---
@@ -445,6 +446,7 @@
 **Notes:**
 - Only `published` reviews of a product that is itself still published appear; the reviewer is a display name only ("Former customer" once its author deleted the account).
 - Take the product's UUID from inventory's public product detail (`id` field) — this endpoint is UUID-addressed while inventory's detail is slug-addressed.
+- A successful response carries `Cache-Control: public, max-age=60`, so a review a moderator just published may take up to a minute to appear through a cache.
 **Errors:**
 - `VALIDATION_ERROR` (400) — `product` missing or not a UUID.
 - `RATE_LIMIT_EXCEEDED` (429).
@@ -578,7 +580,7 @@
 - **The public review list has no sort or filter params** — newest first, fixed; no rating filter, no "verified purchase" flag.
 - **Cross-site storefronts are not supported in staging or production.** The refresh and device cookies are `SameSite=Lax` and host-only, so the storefront and the API must share a registrable domain.
 - **Non-browser production clients** (native apps) have no refresh or trusted-device transport: staging and production use cookies only.
-- **The admin gate is `is_staff`, not per-key permissions.** Every administrator reaches every `/admin/…` endpoint; permission keys are descriptive for the registry, not enforced per key.
+- **The admin gate is `is_staff`, not per-key permissions.** Every administrator reaches every `/admin/…` endpoint; permission keys are descriptive for the registry, not enforced per key. Per-key enforcement is an authorization change (`CLAUDE.md` §28 item 5) that needs its own approved session.
 - **No admin view of one customer's reviews list apart from the moderation queue's `?customer=` filter.**
 - **The storefront URL the emailed links open is server configuration** (the deployment's storefront base URL); the three link routes must exist on exactly that origin.
 - **Trusted devices** carry no "this device" flag (compare `device_id` with the one this browser stores) and have no count limit.

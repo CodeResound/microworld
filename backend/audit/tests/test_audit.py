@@ -320,3 +320,30 @@ class TestAuthenticateEmitsToAudit(APITestCase):
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         after = AuditEvent.objects.filter(app_label="authenticate", action="login_success").count()
         self.assertGreater(after, before)
+
+
+class EventSourceTests(TestCase):
+    """``source`` names the public function that emitted the event (ROADMAP.md §17 Phase 7)."""
+
+    def test_explicit_source_wins(self) -> None:
+        event = audit_services.record_event(app_label="x", action="y", source="manual.origin")
+        self.assertEqual(event.source, "manual.origin")
+
+    def test_a_direct_call_names_its_caller(self) -> None:
+        event = audit_services.record_event(app_label="x", action="y")
+        self.assertEqual(event.source, f"{__name__}.test_a_direct_call_names_its_caller")
+
+    def test_every_app_emitter_is_named_past_private_helpers_and_atomic(self) -> None:
+        from company.services import update_company
+        from inventory.services import archive_product
+        from inventory.tests.factories import make_product, make_taxonomy
+
+        admin = make("src-admin", AuthorityType.ADMIN)
+        update_company(actor=admin, tagline="Hi")  # @transaction.atomic, then company's _audit
+        product, _ = make_product(make_taxonomy(), admin)
+        archive_product(actor=admin, product=product)
+        sources = set(AuditEvent.objects.values_list("action", "source"))
+        self.assertIn(("company_updated", "company.services.update_company"), sources)
+        self.assertIn(("product_published", "inventory.services.publish_product"), sources)
+        self.assertIn(("product_archived", "inventory.services.archive_product"), sources)
+        self.assertFalse(AuditEvent.objects.filter(source="").exists())

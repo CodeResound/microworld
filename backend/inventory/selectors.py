@@ -31,7 +31,7 @@ from django.db.models import (
 )
 from django.db.models.functions import Coalesce
 
-from inventory.constants import AUTOCOMPLETE_LIMIT, ProductStatus
+from inventory.constants import AUTOCOMPLETE_LIMIT, AttributeValueType, ProductStatus
 from inventory.models import (
     Attribute,
     AttributeValue,
@@ -39,12 +39,14 @@ from inventory.models import (
     Category,
     Department,
     Product,
+    ProductAttributeValue,
     ProductType,
     ProductVariant,
     ProductViewDaily,
     RelatedProduct,
     StockMovement,
     StockRiskSnapshot,
+    VariantAttributeValue,
 )
 
 
@@ -259,6 +261,7 @@ def list_products_public(
     price_max: Decimal | None = None,
     in_stock_only: bool = False,
     attribute_filters: dict[Any, list[Any]] | None = None,
+    attribute_ranges: list[tuple[list[Any], Decimal | None, Decimal | None]] | None = None,
     query: str = "",
     ordering: str = "newest",
     featured_only: bool = False,
@@ -270,6 +273,11 @@ def list_products_public(
     ``AttributeValue`` ids (multi-select facets OR within an attribute, AND
     across attributes). A product matches a value through its product-level
     links OR any active variant's coordinates (DATA_CONTRACT §10).
+
+    ``attribute_ranges`` holds ``(attribute ids, low, high)`` bounds on a
+    numeric attribute's ``value_number`` (either bound may be None). A product
+    matches when one of its product-level values or one active variant's
+    coordinate for those attributes lies within the bounds; several ranges AND.
     """
     queryset = _public_product_base()
     if category is not None:
@@ -302,6 +310,20 @@ def list_products_public(
                 variants__coordinates__attribute_value_id__in=value_ids,
             )
         )
+    for attribute_ids, low, high in attribute_ranges or []:
+        in_range = Q(attribute_id__in=attribute_ids)
+        if low is not None:
+            in_range &= Q(attribute_value__value_number__gte=low)
+        if high is not None:
+            in_range &= Q(attribute_value__value_number__lte=high)
+        queryset = queryset.filter(
+            Exists(ProductAttributeValue.objects.filter(in_range, product=OuterRef("pk")))
+            | Exists(
+                VariantAttributeValue.objects.filter(
+                    in_range, variant__product=OuterRef("pk"), variant__is_active=True
+                )
+            )
+        )
     if query:
         queryset = queryset.filter(
             Q(name__icontains=query)
@@ -318,6 +340,28 @@ def list_products_public(
         "name": "name",
     }
     return queryset.order_by(order_map.get(ordering, "-published_at"), "-created_at")
+
+
+def get_numeric_filter_attribute_ids(code: str, *, product_type_id: Any = None) -> list[uuid.UUID]:
+    """Ids of the filterable integer/decimal attributes with this ``code``.
+
+    Codes are unique per product type only, so an unscoped listing ranges over
+    every type's attribute of that code; a type-bound category narrows it.
+    """
+    attributes = Attribute.objects.filter(
+        code=code, is_filterable=True, value_type__in=(AttributeValueType.INTEGER, AttributeValueType.DECIMAL)
+    )
+    if product_type_id is not None:
+        attributes = attributes.filter(product_type_id=product_type_id)
+    return list(attributes.values_list("id", flat=True))
+
+
+def group_attribute_value_ids(value_ids: list[str]) -> dict[Any, list[Any]]:
+    """Attribute value ids grouped by their attribute (the listing's facet multiselect)."""
+    grouped: dict[Any, list[Any]] = {}
+    for attribute_id, value_id in AttributeValue.objects.filter(pk__in=value_ids).values_list("attribute_id", "id"):
+        grouped.setdefault(attribute_id, []).append(value_id)
+    return grouped
 
 
 def get_published_products_by_ids(product_ids: list[Any]) -> list[Product]:

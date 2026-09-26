@@ -1025,7 +1025,6 @@ def revert_email_change(*, raw_token: str) -> Customer:
             action="email_change_reverted",
             entity_type="customer",
             entity_id=str(customer.id),
-            source="customers",
             summary="An email change was reverted from the previous address.",
         )
     return customer
@@ -1214,7 +1213,6 @@ def confirm_account_deletion(*, customer: Customer, challenge_id: Any, code: str
             action="account_deleted",
             entity_type="customer",
             entity_id=str(customer.id),
-            source="customers",
             summary="A customer deleted their account; it was anonymized.",
         )
 

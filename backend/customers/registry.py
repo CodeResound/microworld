@@ -778,3 +778,19 @@ for _entry_dict in POLICY_ENDPOINTS:
             change_summary=_P3_REVISIONS[_entry_dict["permission_key"]],
             change_reason=_P3_REASON,
         )
+
+# Phase 7 of the email and recovery track (ROADMAP.md §17): documented gaps closed.
+_P7_REASON = (
+    "Email and recovery track Phase 7 (ROADMAP.md §17): documented gaps closed. Additive; "
+    "no field removed or renamed, no error code changed (§22)."
+)
+_P7_REVISIONS: dict[str, tuple[str, str]] = {
+    "customers.review.list_public": (
+        "1.2.0",
+        "Successful responses carry Cache-Control: public, max-age=60.",
+    ),
+}
+for _entry_dict in POLICY_ENDPOINTS:
+    if _entry_dict["permission_key"] in _P7_REVISIONS:
+        _version, _summary = _P7_REVISIONS[_entry_dict["permission_key"]]
+        _entry_dict.update(version=_version, change_summary=_summary, change_reason=_P7_REASON)

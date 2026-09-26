@@ -1,5 +1,18 @@
 # Debug History — Company
 
+## 2026-09-26 — Cleared and replaced store images stayed on disk, and the contract said they could not be cleared
+
+**Endpoint/module:** `PATCH /api/v1/company/admin/profile/` (`company.services.update_company`)
+**Problem:** Replacing `logo_light`, `logo_dark` or `hero_image` left the old file in `MEDIA_ROOT/company/` for good. Sending `null` cleared the image, although `API.md` and `INTEGRATION.md` said `null` was rejected, and it left the file behind too.
+**Root cause:** Django never deletes a `FileField`'s previous file, and the service simply assigned the new values. The contract's "`null` is rejected" was written from intent, not checked: the model fields are nullable, so the `ModelSerializer` accepts `null`.
+**Changed files:** `company/services.py`, `company/tests/test_company.py`
+**Fix summary:** `update_company` records each sent image field's old file name and, once the row is saved, deletes a file that was cleared or replaced in `transaction.on_commit`. A rolled-back update keeps both the reference and the file.
+**Contract impact:** None to response shapes. `API.md` §1.3, `INTEGRATION.md` §7/§9, `DATA_CONTRACT.md` §1 and the flows now say `null` clears an image and the old file is deleted.
+**Tests added/updated:** `CompanyImageClearingTests`: clearing purges only that file; replacing purges the old file; an unrelated edit keeps every file; a rolled-back update keeps the file.
+**Notes for future AI:** The same defect was fixed for brand logos earlier the same day (`inventory/docs/DEBUG_HISTORY.md`). Any new file field needs the purge on clear, replace and delete. And check a "rejected" claim against the serializer before writing it: a nullable model field makes its serializer field nullable.
+
+---
+
 ## 2026-08-18 — Weekly hours were writable only once; service bypassed Unicode normalization
 
 **Endpoint/module:** `PUT /api/v1/company/admin/hours/` (`company.views.BusinessHoursAdminView`, `company.serializers`), `company.services.update_company`
