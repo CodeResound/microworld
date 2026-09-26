@@ -1,7 +1,7 @@
 # API Documentation — Company
 
 **Owner app:** `company`
-**Version:** 1.3.0
+**Version:** 1.4.0
 **Status:** Active
 **Created:** 2026-08-18
 **Base prefix:** `/api/v1/company/`
@@ -19,6 +19,7 @@
 | 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | §1.2/§1.3: the admin profile response includes `hours`. Media paths carry `?v=<version>` so replaced images are never served stale from the day-long cache (admin-portal requests 5.2, 5.3) |
 | 1.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §17 Phase 7: §1.3 an image field sent as `null` clears it, and a cleared or replaced file is deleted after commit (the doc wrongly said `null` was rejected; clearing already worked but left the file); §1.1 successful public reads carry `Cache-Control: public, max-age=60` |
 | 1.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 1 (storefront 0.1, 0.5): the public routes run no authentication, so a sent token is ignored instead of refused with 401; before the first save the public profile returns every field with its default instead of only `hours` and `is_open_now` |
+| 1.4.0 | 2026-09-27 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 7 (storefront 7.1, 7.3, 7.4): the profile gains `whatsapp_number`, `map_url`, `vat_registered`; `pan_number` and `vat_registered` are public |
 
 ---
 
@@ -52,7 +53,7 @@ Nothing here paginates — every JSON response is a single object or a small fix
 
 **Policy key(s):** `company.profile.read_public` (risk: low)
 **Access:** public (documented per §9 — no auth). Throttle: `storefront_read` (120/minute per IP). A 200 carries `Cache-Control: public, max-age=60` (`core.responses.PublicCacheMixin`), so `is_open_now` may lag the clock by up to a minute in a cache.
-**Response:** `data` = the public profile: every `DATA_CONTRACT.md §1` field **except** `id`, `pan_number`, `created_at`/`updated_at`, and the raw image fields — plus three assembled extras:
+**Response:** `data` = the public profile: every `DATA_CONTRACT.md §1` field **except** `id`, `created_at`/`updated_at`, and the raw image fields — `pan_number` and `vat_registered` included since 2026-09-26 (owner decision, ROADMAP.md §18.1; they are shown on Nepali storefront footers), and `whatsapp_number` and `map_url` — plus three assembled extras:
 - `media` — `{ "logo_light": <path|null>, "logo_dark": <path|null>, "hero_image": <path|null> }`, each a **relative** streaming path (`/api/v1/company/media/<field>/?v=<version>`) when set, `null` when unset. `v` is the company row's `updated_at` in microseconds (`core.media.versioned_media_url`), so a replaced image gets a new URL and the day-long cache is never stale. The stream ignores the query string.
 - `hours` — the 7 `BusinessHour` rows (`DATA_CONTRACT.md §2` shape), ordered by `weekday` (0=Monday); an **empty array** until hours are first set.
 - `is_open_now` — `true`/`false` derived at request time, **`null`** when today's hours row is unset.
@@ -65,7 +66,7 @@ Nothing here paginates — every JSON response is a single object or a small fix
 
 **Policy key(s):** `company.profile.read` (risk: low)
 **Access:** staff.
-**Response:** `data` = the admin profile: `id` (UUID), every public text/contact/location/social field, **`pan_number`** (admin surface only — never public), `media` (same versioned path map as §1.1), `updated_at`, and **`hours`**: the 7 `BusinessHour` rows, or an empty array until they are first set, so the settings screen needs no read of the IP-throttled public profile. The raw image fields are `write_only` and never appear in any response. There is no `is_open_now` here. Hours are written through §2.1.
+**Response:** `data` = the admin profile: `id` (UUID), every public text/contact/location/social field, `pan_number`, `vat_registered`, `whatsapp_number`, `map_url`, `media` (same versioned path map as §1.1), `updated_at`, and **`hours`**: the 7 `BusinessHour` rows, or an empty array until they are first set, so the settings screen needs no read of the IP-throttled public profile. The raw image fields are `write_only` and never appear in any response. There is no `is_open_now` here. Hours are written through §2.1.
 **Error codes:** none beyond the auth codes.
 
 ### 1.3 Admin update — `PATCH /api/v1/company/admin/profile/`
@@ -73,8 +74,8 @@ Nothing here paginates — every JSON response is a single object or a small fix
 **Policy key(s):** `company.profile.update` (risk: medium)
 **Request:** partial — any writable subset of the §1.2 fields. Text/JSON fields as `application/json`; image uploads (`logo_light`, `logo_dark`, `hero_image`) as `multipart/form-data` file parts.
 **Response:** `data` = the updated admin profile (§1.2 shape — uploaded images appear only as their `media` paths).
-**Validation rules:** text fields normalized (§39.2); emails/URLs by field type; `latitude`/`longitude` decimal (9,6); each sent image content-validated by `inventory.validators.validate_image_upload` — decoded with **Pillow** (never trusted by extension), format must be JPEG/PNG/WEBP, `logo_light`/`logo_dark` ≤ **2 MB** (`LOGO_MAX_BYTES`), `hero_image` ≤ **5 MB** (`IMAGE_MAX_BYTES`).
-**Error codes:** `VALIDATION_ERROR` (400 — oversize/undecodable/unsupported image, bad email/URL/decimal; per-field messages in `error.details`); auth codes.
+**Validation rules:** text fields normalized (§39.2); emails/URLs by field type; `whatsapp_number` empty or `+` then 8–15 digits with no leading zero (spaces and dashes dropped first, e.g. `+977 980-1234567` → `+9779801234567`); `map_url` empty or an `https://` URL; `latitude`/`longitude` decimal (9,6); each sent image content-validated by `inventory.validators.validate_image_upload` — decoded with **Pillow** (never trusted by extension), format must be JPEG/PNG/WEBP, `logo_light`/`logo_dark` ≤ **2 MB** (`LOGO_MAX_BYTES`), `hero_image` ≤ **5 MB** (`IMAGE_MAX_BYTES`).
+**Error codes:** `VALIDATION_ERROR` (400 — oversize/undecodable/unsupported image, bad email/URL/decimal, a local or malformed `whatsapp_number`, a non-https `map_url`; per-field messages in `error.details`); auth codes.
 **Business rules:** runs in one transaction via `services.update_company`; emits one central audit event (`company_updated`, actor recorded) through the audit app's `record_event`. An image field sent as `null` (JSON body) **clears** that image; its `media` path becomes `null`. A cleared or replaced file is deleted from storage in `transaction.on_commit`, so a rolled-back update keeps both the reference and the file.
 
 **File uploads (§14 block — applies to `logo_light`, `logo_dark`, `hero_image`):**

@@ -172,3 +172,25 @@ for _decl in POLICY_ENDPOINTS:
     if _decl["permission_key"] in _SF1_REVISIONS:
         _version, _summary = _SF1_REVISIONS[_decl["permission_key"]]
         _decl.update(version=_version, change_summary=_summary, change_reason=_SF1_REASON)
+
+# Storefront requests Phase 7 (ROADMAP.md §18): the store's contact fields.
+_SF7_REASON = (
+    "Storefront requests Phase 7 (ROADMAP.md §18, requests 7.1, 7.3, 7.4): the storefront had no WhatsApp number, "
+    "map place link or VAT status, and the owner made the PAN public (§18.1). Additive (§22)."
+)
+_SF7_REVISIONS: dict[str, tuple[str, str]] = {
+    "company.profile.read_public": (
+        "1.3.0",
+        "Carries whatsapp_number (international form), map_url (https), vat_registered and pan_number; the PAN was admin-only before.",
+    ),
+    "company.profile.read": ("1.1.0", "Carries whatsapp_number, map_url and vat_registered."),
+    "company.profile.update": (
+        "1.2.0",
+        "Accepts whatsapp_number (+ then 8–15 digits; spaces and dashes are dropped), map_url (https only) and "
+        "vat_registered.",
+    ),
+}
+for _decl in POLICY_ENDPOINTS:
+    if _decl["permission_key"] in _SF7_REVISIONS:
+        _version, _summary = _SF7_REVISIONS[_decl["permission_key"]]
+        _decl.update(version=_version, change_summary=_summary, change_reason=_SF7_REASON)

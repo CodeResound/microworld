@@ -17,13 +17,18 @@ class Company(BaseModel):
     tagline = models.CharField(max_length=200, blank=True)
     description = models.TextField(blank=True)
     pan_number = models.CharField(max_length=20, blank=True)
+    vat_registered = models.BooleanField(default=False)
     contact_email = models.EmailField(blank=True)
     support_email = models.EmailField(blank=True)
     phone_primary = models.CharField(max_length=20, blank=True)
     phone_secondary = models.CharField(max_length=20, blank=True)
+    # International form, e.g. +9779801234567: the storefront's wa.me link needs it.
+    whatsapp_number = models.CharField(max_length=16, blank=True)
     address = models.CharField(max_length=255, blank=True)
     latitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
     longitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
+    # A map place page (reviews, photos, directions), not just a pin.
+    map_url = models.URLField(max_length=500, blank=True)
     logo_light = models.ImageField(upload_to="company/", null=True, blank=True)
     logo_dark = models.ImageField(upload_to="company/", null=True, blank=True)
     hero_image = models.ImageField(upload_to="company/", null=True, blank=True)

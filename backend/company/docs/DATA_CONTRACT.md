@@ -1,7 +1,7 @@
 # Data Contract — Company
 
 **Owner app:** `company`
-**Version:** 1.1.0
+**Version:** 1.2.0
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** Owns the store's own face: the enforced-singleton store profile (`Company`) and weekly business hours (`BusinessHour`). Public read for the storefront (about/contact/footer, "open now" derived in NPT); Admin write, audited. It does NOT own operational settings of other apps (the orders delivery fee stayed staff-entered per order) or any catalogue/customer data.
@@ -14,6 +14,7 @@
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial contract for the company rebuild (concepts/company.txt) |
 | 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | §1: a cleared (`null`) or replaced image file is deleted from storage after commit. No schema change |
+| 1.2.0 | 2026-09-27 | AI (Claude Opus 5.5) | §1 `whatsapp_number`, `map_url`, `vat_registered` (migration `0002_storefront_contact_fields`); `pan_number` is public. ROADMAP.md §18 Phase 7 |
 
 ---
 
@@ -35,13 +36,16 @@
 | name | CharField(150) | Yes | No | No | Store name (normalized, §39.2) |
 | tagline | CharField(200), blank | No | No | No | |
 | description | TextField, blank | No | No | No | About-page copy (plain text) |
-| pan_number | CharField(20), blank | No | No | No | PAN/registration; ASCII |
+| pan_number | CharField(20), blank | No | No | No | PAN/registration; ASCII. Public since 2026-09-26 (owner decision, ROADMAP.md §18.1) |
+| vat_registered | BooleanField, default False | No | No | No | Whether the store is VAT-registered; public |
 | contact_email | EmailField, blank | No | No | No | |
 | support_email | EmailField, blank | No | No | No | |
 | phone_primary | CharField(20), blank | No | No | No | |
 | phone_secondary | CharField(20), blank | No | No | No | |
+| whatsapp_number | CharField(16), blank | No | No | No | International (E.164) form, `+` then 8–15 digits, e.g. `+9779801234567`; spaces and dashes are dropped on write. For the storefront's WhatsApp button |
 | address | CharField(255), blank | No | No | No | |
 | latitude / longitude | DecimalField(9,6) | No | Yes | No | Map pin |
+| map_url | URLField(500), blank | No | No | No | `https://` link to the store's map place page (reviews, photos, directions) |
 | logo_light | ImageField | No | Yes | No | For dark backgrounds; ≤ 2 MB, Pillow-validated |
 | logo_dark | ImageField | No | Yes | No | For light backgrounds |
 | hero_image | ImageField | No | Yes | No | Storefront hero; ≤ 5 MB |
