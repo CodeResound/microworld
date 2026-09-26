@@ -21,6 +21,7 @@ from typing import Any
 
 from audit.services import record_event
 from django.conf import settings
+from django.core import signing
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.db import IntegrityError, transaction
@@ -31,11 +32,18 @@ from django.utils import timezone
 from notifications import handlers
 from notifications.clients import smtp
 from notifications.constants import (
+    ANNOUNCEMENT_CHUNK,
+    ANNOUNCEMENT_INTRO_MAX,
+    ANNOUNCEMENT_MAX_PRODUCTS,
+    ANNOUNCEMENT_SUBJECT_MAX,
+    ANNOUNCEMENT_TEMPLATE,
     DELETED_ADDRESS_SUFFIX,
     RETRY_BACKOFF,
     SECURITY_CAP_PER_HOUR,
     SECURITY_DEFAULT_TTL,
     STUCK_AFTER,
+    UNSUBSCRIBE_SALT,
+    AnnouncementStatus,
     AttemptOutcome,
     EmailCategory,
     EmailStatus,
@@ -44,11 +52,13 @@ from notifications.constants import (
 )
 from notifications.exceptions import DeliveryError, NotificationsError
 from notifications.handlers import RenderedEmail
-from notifications.models import DeliveryAttempt, OutboundEmail, RecoveryRequest
+from notifications.models import Announcement, DeliveryAttempt, OutboundEmail, RecoveryRequest
 
 logger = logging.getLogger(__name__)
 
 _TEMPLATE_DIR = "notifications/email"
+# entity_type of an announcement's outbox rows.
+_ANNOUNCEMENT = "announcement"
 
 
 # ---------------------------------------------------------------------------
@@ -124,11 +134,14 @@ def queue_email(
     account_id: str = "",
     entity_type: str = "",
     entity_id: str = "",
+    delivery: dict[str, Any] | None = None,
 ) -> OutboundEmail | None:
     """Queue a rendered transactional or marketing message; ``None`` if already queued.
 
     ``to_email`` must come from an account record, never from request input.
     Security mail must use ``queue_security_email``, which stores no body.
+    ``delivery`` holds non-secret parameters the worker needs when sending, such
+    as the one-click ``list_unsubscribe`` URL of a marketing message.
     """
     if category == EmailCategory.SECURITY:
         raise ValueError("Security mail stores no body; use queue_security_email.")
@@ -145,6 +158,7 @@ def queue_email(
         body_html=rendered.body_html,
         entity_type=entity_type,
         entity_id=entity_id,
+        context=delivery or {},
         idempotency_key=idempotency_key,
         next_attempt_at=timezone.now(),
     )
@@ -244,6 +258,19 @@ def _audit(actor: Any, action: str, email: OutboundEmail, summary: str) -> None:
     )
 
 
+def _marketing_still_wanted(email: OutboundEmail) -> bool:
+    """A failed announcement email may be resent only while its announcement is live
+    and the customer is still a newsletter recipient: consent is checked again."""
+    from customers.selectors import is_newsletter_recipient
+
+    if (
+        email.entity_type == _ANNOUNCEMENT
+        and Announcement.objects.filter(pk=email.entity_id, status=AnnouncementStatus.CANCELLED).exists()
+    ):
+        return False
+    return email.account_type == "customer" and is_newsletter_recipient(email.account_id)
+
+
 @transaction.atomic
 def retry_email(*, actor: Any, email: OutboundEmail) -> OutboundEmail:
     """Put a failed transactional or marketing message back in the queue.
@@ -255,6 +282,11 @@ def retry_email(*, actor: Any, email: OutboundEmail) -> OutboundEmail:
     if email.status != EmailStatus.FAILED or email.category == EmailCategory.SECURITY:
         raise NotificationsError(
             "Only a failed transactional or marketing email can be retried.",
+            code=ErrorCode.EMAIL_NOT_RETRYABLE,
+        )
+    if email.category == EmailCategory.MARKETING and not _marketing_still_wanted(email):
+        raise NotificationsError(
+            "The customer unsubscribed or the announcement was cancelled; this email cannot be resent.",
             code=ErrorCode.EMAIL_NOT_RETRYABLE,
         )
     email.status = EmailStatus.QUEUED
@@ -356,6 +388,12 @@ def _headers(email: OutboundEmail) -> dict[str, str]:
     headers = {"X-Microworld-Email": str(email.id)}
     if email.category in (EmailCategory.SECURITY, EmailCategory.TRANSACTIONAL):
         headers["Auto-Submitted"] = "auto-generated"
+    unsubscribe_url = email.context.get("list_unsubscribe") if email.category == EmailCategory.MARKETING else None
+    if unsubscribe_url:
+        # RFC 2369 + RFC 8058: mail providers show an unsubscribe button and POST
+        # "List-Unsubscribe=One-Click" to the URL, with no page in between.
+        headers["List-Unsubscribe"] = f"<{unsubscribe_url}>"
+        headers["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click"
     return headers
 
 
@@ -442,3 +480,196 @@ def prune_email_log(*, older_than_days: int) -> int:
     count, _ = OutboundEmail.objects.filter(status__in=finished, created_at__lt=cutoff).delete()
     RecoveryRequest.objects.filter(status=RecoveryStatus.RESOLVED, created_at__lt=cutoff).delete()
     return count
+
+
+# ---------------------------------------------------------------------------
+# Product announcements and one-click unsubscribe (ROADMAP.md §17, Phase 5)
+# ---------------------------------------------------------------------------
+#
+# The only marketing mail. Staff pick published products; the worker expands
+# the audience (verified, newsletter-opted-in customers, read through the
+# customers module) into outbox rows a chunk at a time. Every message carries a
+# signed unsubscribe link and the RFC 8058 one-click headers.
+
+
+def unsubscribe_token(customer_id: Any) -> str:
+    """A signed, non-expiring token naming the customer by id — never the email,
+    since the payload is readable. Verifies against ``SECRET_KEY_FALLBACKS`` too,
+    so rotating the key does not break links already sent."""
+    return signing.dumps({"c": str(customer_id)}, salt=UNSUBSCRIBE_SALT)
+
+
+def read_unsubscribe_token(token: str) -> str:
+    """The customer id a token names; ``UNSUBSCRIBE_INVALID`` when it was not signed here."""
+    try:
+        payload = signing.loads(token, salt=UNSUBSCRIBE_SALT)
+    except signing.BadSignature as exc:
+        raise NotificationsError("This unsubscribe link is not valid.", code=ErrorCode.UNSUBSCRIBE_INVALID) from exc
+    return str(payload.get("c", ""))
+
+
+def unsubscribe(*, token: str, ip_address: str | None) -> None:
+    """Turn the newsletter off for the customer a valid token names.
+
+    Answers the same way whether that customer still exists, was already
+    unsubscribed, or deleted the account; only a forged or damaged token fails.
+    """
+    from customers.services import unsubscribe_newsletter
+
+    unsubscribe_newsletter(customer_id=read_unsubscribe_token(token), ip_address=ip_address)
+
+
+@transaction.atomic
+def create_announcement(*, actor: Any, product_ids: list[Any], subject: str = "", intro: str = "") -> Announcement:
+    """Record an announcement of published products; the worker sends it.
+
+    Every product must be published (``ANNOUNCEMENT_PRODUCTS_INVALID`` names the
+    others). The products are snapshotted as storefront cards now.
+    """
+    from core.nepal.text import normalize_unicode
+    from customers.selectors import count_newsletter_recipients
+    from inventory.selectors import get_published_products_by_ids
+    from inventory.serializers import ProductCardSerializer
+
+    wanted = list(dict.fromkeys(str(pk) for pk in product_ids))
+    if not wanted or len(wanted) > ANNOUNCEMENT_MAX_PRODUCTS:
+        raise NotificationsError(
+            f"Choose between 1 and {ANNOUNCEMENT_MAX_PRODUCTS} products.",
+            code=ErrorCode.ANNOUNCEMENT_PRODUCTS_INVALID,
+        )
+    products = get_published_products_by_ids(wanted)
+    found = {str(product.pk) for product in products}
+    missing = [pk for pk in wanted if pk not in found]
+    if missing:
+        raise NotificationsError(
+            "Only published products can be announced.",
+            code=ErrorCode.ANNOUNCEMENT_PRODUCTS_INVALID,
+            details={"product_ids": missing},
+        )
+    subject = " ".join(normalize_unicode(subject).split())[:ANNOUNCEMENT_SUBJECT_MAX]
+    if not subject:
+        subject = f"New at {_base_context()['store_name']}"
+    announcement = Announcement.objects.create(
+        created_by=actor if getattr(actor, "pk", None) else None,
+        subject=subject,
+        intro=normalize_unicode(intro).strip()[:ANNOUNCEMENT_INTRO_MAX],
+        products=[dict(card) for card in ProductCardSerializer(products, many=True).data],
+        audience_size=count_newsletter_recipients(),
+    )
+    record_event(
+        app_label="notifications",
+        action="announcement_created",
+        entity_type=_ANNOUNCEMENT,
+        entity_id=str(announcement.id),
+        actor_type="admin",
+        actor_id=getattr(actor, "id", None),
+        actor_label=getattr(actor, "username", ""),
+        summary=f"Announcement of {len(products)} product(s) to {announcement.audience_size} subscriber(s).",
+    )
+    return announcement
+
+
+@transaction.atomic
+def cancel_announcement(*, actor: Any, announcement: Announcement) -> Announcement:
+    """Stop an announcement: no more recipients, and its unsent mail is cancelled."""
+    announcement = Announcement.objects.select_for_update().get(pk=announcement.pk)
+    unsent = OutboundEmail.objects.filter(
+        entity_type=_ANNOUNCEMENT, entity_id=str(announcement.id), status=EmailStatus.QUEUED
+    )
+    finished = announcement.status == AnnouncementStatus.CANCELLED or (
+        announcement.status == AnnouncementStatus.COMPLETED and not unsent.exists()
+    )
+    if finished:
+        raise NotificationsError(
+            "This announcement has already been sent or cancelled.",
+            code=ErrorCode.ANNOUNCEMENT_NOT_CANCELLABLE,
+        )
+    cancelled = unsent.update(status=EmailStatus.CANCELLED, last_error="announcement cancelled")
+    announcement.status = AnnouncementStatus.CANCELLED
+    announcement.cancelled_at = timezone.now()
+    announcement.save(update_fields=["status", "cancelled_at", "updated_at"])
+    record_event(
+        app_label="notifications",
+        action="announcement_cancelled",
+        entity_type=_ANNOUNCEMENT,
+        entity_id=str(announcement.id),
+        actor_type="admin",
+        actor_id=getattr(actor, "id", None),
+        actor_label=getattr(actor, "username", ""),
+        summary=f"Announcement cancelled; {cancelled} unsent email(s) stopped.",
+    )
+    return announcement
+
+
+def _announcement_context(announcement: Announcement, token: str) -> dict[str, Any]:
+    products = []
+    for card in announcement.products:
+        image = card.get("primary_image") or {}
+        products.append(
+            {
+                "name": card.get("name", ""),
+                "brand": card.get("brand_name", ""),
+                "price": card.get("price"),
+                "url": f"{settings.STOREFRONT_BASE_URL}/products/{card.get('slug', '')}",
+                "image_url": f"{settings.PUBLIC_API_BASE_URL}{image['url']}" if image.get("url") else "",
+                "image_alt": image.get("alt_text", ""),
+            }
+        )
+    return {
+        "subject": announcement.subject,
+        "intro": announcement.intro,
+        "products": products,
+        "unsubscribe_url": f"{settings.STOREFRONT_BASE_URL}/unsubscribe#token={token}",
+    }
+
+
+def _queue_announcement_email(announcement: Announcement, customer: Any) -> bool:
+    token = unsubscribe_token(customer.pk)
+    row = queue_email(
+        template_key=ANNOUNCEMENT_TEMPLATE,
+        category=EmailCategory.MARKETING,
+        to_email=customer.email,
+        context=_announcement_context(announcement, token),
+        idempotency_key=f"announce:{announcement.id}:{customer.pk}",
+        account_type="customer",
+        account_id=str(customer.pk),
+        entity_type=_ANNOUNCEMENT,
+        entity_id=str(announcement.id),
+        delivery={"list_unsubscribe": f"{settings.PUBLIC_API_BASE_URL}/api/v1/notifications/unsubscribe/{token}/"},
+    )
+    return row is not None
+
+
+def expand_announcements(*, chunk: int = ANNOUNCEMENT_CHUNK) -> int:
+    """Worker side: turn the next chunk of each live announcement's audience into outbox rows.
+
+    One chunk per announcement per call keeps a large audience from starving
+    other mail; the cursor makes it resumable after a crash, and the per-row
+    idempotency key makes a repeated chunk harmless. Returns the rows queued.
+    """
+    from customers.selectors import get_newsletter_recipients
+
+    queued = 0
+    live = [AnnouncementStatus.QUEUED, AnnouncementStatus.SENDING]
+    for announcement_id in Announcement.objects.filter(status__in=live).values_list("id", flat=True):
+        with transaction.atomic():
+            announcement = (
+                Announcement.objects.select_for_update(skip_locked=True)
+                .filter(pk=announcement_id, status__in=live)
+                .first()
+            )
+            if announcement is None:
+                continue
+            recipients = get_newsletter_recipients(after_pk=announcement.cursor or None, limit=chunk)
+            added = sum(_queue_announcement_email(announcement, customer) for customer in recipients)
+            if recipients:
+                announcement.cursor = str(recipients[-1].pk)
+            announcement.queued_count += added
+            if len(recipients) < chunk:
+                announcement.status = AnnouncementStatus.COMPLETED
+                announcement.completed_at = timezone.now()
+            else:
+                announcement.status = AnnouncementStatus.SENDING
+            announcement.save(update_fields=["cursor", "queued_count", "status", "completed_at", "updated_at"])
+            queued += added
+    return queued

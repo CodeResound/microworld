@@ -108,7 +108,12 @@ MAILERS = {
 DEFAULT_FROM_EMAIL = config("DEFAULT_FROM_EMAIL")
 STOREFRONT_BASE_URL = config("STOREFRONT_BASE_URL").rstrip("/")
 ADMIN_PORTAL_BASE_URL = config("ADMIN_PORTAL_BASE_URL").rstrip("/")
-for _name, _url in (("STOREFRONT_BASE_URL", STOREFRONT_BASE_URL), ("ADMIN_PORTAL_BASE_URL", ADMIN_PORTAL_BASE_URL)):
+PUBLIC_API_BASE_URL = config("PUBLIC_API_BASE_URL").rstrip("/")
+for _name, _url in (
+    ("STOREFRONT_BASE_URL", STOREFRONT_BASE_URL),
+    ("ADMIN_PORTAL_BASE_URL", ADMIN_PORTAL_BASE_URL),
+    ("PUBLIC_API_BASE_URL", PUBLIC_API_BASE_URL),
+):
     if not _url.startswith("https://"):
         from django.core.exceptions import ImproperlyConfigured
 

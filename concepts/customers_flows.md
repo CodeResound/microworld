@@ -83,7 +83,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 2. **Store / Account (profile + preferences form)** — save edits, including newsletter/marketing toggles and preferred channel →
    `PATCH /api/v1/customers/me/` (`customers.customer.update_me`)
    - **Requires state:** a valid customer access token (`email` is read-only here — it changes in the Account security flow).
-   - **Side effects:** each actually-changed consent field appends a `consent_changed` activity event with from/to values, the IP and the consent wording version (provable opt-in).
+   - **Side effects:** each actually-changed consent field appends a `consent_changed` activity event with from/to values, the IP and the consent wording version (provable opt-in). The newsletter toggle governs product announcements; turning it off also cancels any announcement email still queued **(cross-app: notifications)**, and each announcement's footer links to a one-click unsubscribe (Unsubscribe from product news, `concepts/notifications_flows.md`).
    - *Failure — `VALIDATION_ERROR`:* inline field errors from `error.details`.
 3. **Store / Account (address book)** — list, add, edit, set defaults, delete →
    `GET /api/v1/customers/me/addresses/` (`customers.address.list`),

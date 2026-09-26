@@ -7,21 +7,29 @@ returns an email body.
 
 from __future__ import annotations
 
+from core.network import client_ip
 from core.pagination import StandardPagination
 from core.permissions import require_superadmin
 from core.querying import parse_date_window
 from core.responses import error_response, success_response
 from rest_framework import status
 from rest_framework.exceptions import NotAuthenticated, NotFound, PermissionDenied
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
+from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
 from notifications import selectors, services
-from notifications.constants import EmailCategory, EmailStatus
+from notifications.constants import THROTTLE_SCOPE_UNSUBSCRIBE, EmailCategory, EmailStatus
 from notifications.exceptions import NotificationsError
-from notifications.serializers import OutboundEmailDetailSerializer, OutboundEmailRowSerializer
+from notifications.serializers import (
+    AnnouncementCreateSerializer,
+    AnnouncementSerializer,
+    OutboundEmailDetailSerializer,
+    OutboundEmailRowSerializer,
+)
 
 
 def _require_staff(request: Request) -> None:
@@ -110,3 +118,97 @@ class TestEmailView(APIView):
             message="Test email queued.",
             http_status=status.HTTP_202_ACCEPTED,
         )
+
+
+def _get_announcement_or_404(pk: str):
+    announcement = selectors.get_announcement(pk)
+    if announcement is None:
+        raise NotFound
+    return announcement
+
+
+class AnnouncementListCreateView(APIView):
+    """GET/POST /api/v1/notifications/admin/announcements/ — list, or announce products (staff)."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request: Request) -> Response:
+        _require_staff(request)
+        paginator = StandardPagination()
+        page = selectors.attach_delivery_counts(
+            list(paginator.paginate_queryset(selectors.list_announcements(), request))
+        )
+        return paginator.get_paginated_response(AnnouncementSerializer(page, many=True).data)
+
+    def post(self, request: Request) -> Response:
+        _require_staff(request)
+        serializer = AnnouncementCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            announcement = services.create_announcement(actor=request.user, **serializer.validated_data)
+        except NotificationsError as exc:
+            return error_response(exc.code, exc.message, details=exc.details or None)
+        return success_response(
+            AnnouncementSerializer(selectors.get_announcement(announcement.pk)).data,
+            message="Announcement queued.",
+            http_status=status.HTTP_201_CREATED,
+        )
+
+
+class AnnouncementDetailView(APIView):
+    """GET /api/v1/notifications/admin/announcements/<id>/ — one announcement and its progress (staff)."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request: Request, pk: str) -> Response:
+        _require_staff(request)
+        return success_response(AnnouncementSerializer(_get_announcement_or_404(pk)).data)
+
+
+class AnnouncementCancelView(APIView):
+    """POST /api/v1/notifications/admin/announcements/<id>/cancel/ — stop it (staff)."""
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request: Request, pk: str) -> Response:
+        _require_staff(request)
+        announcement = _get_announcement_or_404(pk)
+        try:
+            services.cancel_announcement(actor=request.user, announcement=announcement)
+        except NotificationsError as exc:
+            return error_response(exc.code, exc.message, http_status=status.HTTP_409_CONFLICT)
+        return success_response(AnnouncementSerializer(selectors.get_announcement(pk)).data, message="Cancelled.")
+
+
+class UnsubscribeView(APIView):
+    """GET/POST /api/v1/notifications/unsubscribe/<token>/ — PUBLIC one-click unsubscribe.
+
+    GET only describes (mail scanners prefetch links; opening one must change
+    nothing). POST unsubscribes: the storefront's confirm button, or a mail
+    provider's RFC 8058 one-click ``List-Unsubscribe=One-Click`` form post. The
+    answer is the same whether or not the token names a live, subscribed
+    customer; only a forged or damaged token is refused.
+    """
+
+    authentication_classes: list = []
+    permission_classes = [AllowAny]
+    parser_classes = [JSONParser, FormParser, MultiPartParser]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = THROTTLE_SCOPE_UNSUBSCRIBE
+
+    def get(self, request: Request, token: str) -> Response:
+        try:
+            services.read_unsubscribe_token(token)
+        except NotificationsError as exc:
+            return error_response(exc.code, exc.message)
+        return success_response(
+            {"list": "newsletter"},
+            message="Confirm to stop receiving product announcements. Order and account emails continue.",
+        )
+
+    def post(self, request: Request, token: str) -> Response:
+        try:
+            services.unsubscribe(token=token, ip_address=client_ip(request))
+        except NotificationsError as exc:
+            return error_response(exc.code, exc.message)
+        return success_response({"list": "newsletter"}, message="You will no longer receive product announcements.")

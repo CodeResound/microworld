@@ -6,10 +6,11 @@ from __future__ import annotations
 class NotificationsError(Exception):
     """A domain rule refused the request; carries a stable error code."""
 
-    def __init__(self, message: str, *, code: str) -> None:
+    def __init__(self, message: str, *, code: str, details: dict | None = None) -> None:
         super().__init__(message)
         self.message = message
         self.code = code
+        self.details = details or {}
 
 
 class DeliveryError(Exception):
