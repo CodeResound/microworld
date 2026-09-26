@@ -14,6 +14,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from audit.services import record_event
+from core.nepal.calendar import nepal_today
 from customers.constants import ActivityEventType
 from customers.models import Address, Customer
 from customers.services import log_activity
@@ -121,8 +122,13 @@ def remove_cart_item(*, item: CartItem) -> None:
 
 
 def _allocate_order_number() -> str:
-    """Next sequential number for the current year, under a row lock."""
-    year = timezone.now().year
+    """Next sequential number for the current year, under a row lock.
+
+    The year is the Gregorian year **in Nepal time** (§39.5). With the UTC
+    clock, an order placed between 00:00 and 05:45 NPT on 1 January carried
+    the previous year's number.
+    """
+    year = nepal_today().year
     counter, _created = OrderCounter.objects.get_or_create(year=year)
     counter = OrderCounter.objects.select_for_update().get(pk=counter.pk)
     counter.last_value += 1

@@ -92,6 +92,10 @@ class Order(BaseModel):
             models.Index(fields=["status", "created_at"], name="idx_order_status_time"),
             # "My orders", newest first.
             models.Index(fields=["customer", "created_at"], name="idx_order_customer_time"),
+            # Placement-date windows across every status: the sales reports and
+            # the queue's date_from/date_to/fiscal_year. idx_order_status_time
+            # cannot serve a range that spans all statuses.
+            models.Index(fields=["created_at"], name="idx_order_created"),
         ]
 
     def __str__(self) -> str:

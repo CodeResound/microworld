@@ -1,7 +1,7 @@
 # API Documentation — Orders
 
 **Owner app:** `orders`
-**Version:** 1.3.0
+**Version:** 1.3.1
 **Status:** Active
 **Created:** 2026-08-18
 **Base prefix:** `/api/v1/orders/`
@@ -18,6 +18,7 @@
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial API docs for the orders rebuild — 15 endpoints: cart, checkout with stock/price guards, my-orders tracking with cancel/return, staff fulfilment queue with the status machine, delivery fee, staff placement, and payment facts |
 | 1.1.0 | 2026-08-18 | AI (Claude Opus 5) | Checkout: the cart is now row-locked for the whole placement, so a duplicate submission returns `ORDERS_CART_EMPTY` instead of placing a second order; new scoped `orders_checkout` throttle (20/minute) makes 429 reachable on this endpoint |
 | 1.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | §5 Sales reports: seven staff read endpoints under `admin/reports/` (trading, top sellers, summary, product sales, product stats, brand sales, customer stats), with the owner's revenue rule |
+| 1.3.1 | 2026-09-26 | AI (Claude Opus 5.5) | Order-number year is taken in Nepal time; the report and queue date windows are index-backed (`idx_order_created`) |
 | 1.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | Admin order console (admin-portal requests):
 - §4.1 queue filters (`variant`, `product`, `date_from`/`date_to`, `fiscal_year`) and row money/delivery fields
 - §4.2 walk-in placement without a customer (migration `0002`)
@@ -86,7 +87,7 @@ Every transition writes one append-only `OrderStatusLog` row (`DATA_CONTRACT.md 
 
 ### Order number
 
-`MW-<year>-<6-digit sequence>` (e.g. `MW-2026-000042`) — allocated at placement from the per-year `OrderCounter` under a `select_for_update` row lock, so concurrent placements never collide (`DATA_CONTRACT.md §7`). It is the human-readable handle and the `order_reference` on every inventory stock-ledger row this order causes.
+`MW-<year>-<6-digit sequence>` (e.g. `MW-2026-000042`), where `year` is the Gregorian year in Nepal time. It is allocated at placement from the per-year `OrderCounter` under a `select_for_update` row lock, so concurrent placements never collide (`DATA_CONTRACT.md §7`). It is the human-readable handle and the `order_reference` on every inventory stock-ledger row this order causes.
 
 ### BS date twins (§39.4)
 
@@ -211,7 +212,7 @@ All §4 endpoints require a **staff** Bearer token (`is_staff` — interim §9 g
 - Status and payment filters ride `idx_order_status_time`.
 - Search is an `icontains` OR across `order_number`, `customer__email` and `customer__name`; the name leg rides the customers app's trigram index (§39.6).
 - The line filters are `Exists` subqueries over `OrderItem`, so an order is never duplicated.
-- The window uses `narrow_to_window` on `created_at`.
+- The window uses `narrow_to_window` on `created_at`, served by `idx_order_created`.
 - `amount_paid` is a correlated `SUM` subquery over `PaymentRecord` (served by `idx_payment_order_time`).
 - The query count is constant in the number of rows (asserted in `tests/test_admin_console.py`).
 
@@ -305,7 +306,7 @@ All seven are staff-only (`_require_staff`), read-only, unpaginated, and use the
 
 **Common params:** `days` 1–90 (default 14); `limit` 1–50 (default 10, top sellers only); `product` 1–100 UUIDs (product sales only; repeated or comma-separated). An out-of-range, non-numeric or malformed value is a `VALIDATION_ERROR` (400) with per-field `details`.
 **Common error codes:** `VALIDATION_ERROR` (400); `NOT_FOUND` (404, the two `<id>` reports); auth codes.
-**Query access pattern:** every report is a **fixed** number of aggregate queries (`values().annotate()` / `aggregate()` over `OrderItem` joined to `Order`); nothing runs per row. The window filter on `order__created_at` has no dedicated index. A scan of the orders table is fine at store scale. Add a `created_at` index if the table grows past ~100k orders.
+**Query access pattern:** every report is a **fixed** number of aggregate queries (`values().annotate()` / `aggregate()` over `OrderItem` joined to `Order`); nothing runs per row. The window filter on `order__created_at` is served by `idx_order_created` (migration `0003`).
 
 ### 5.1 Trading — `GET /api/v1/orders/admin/reports/trading/`
 
