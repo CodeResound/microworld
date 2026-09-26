@@ -17,6 +17,14 @@ tag (§41.2).
 
 ### Added
 
+- Storefront listing (`GET /api/v1/inventory/public/products/`):
+  `?department=<slug>`, `?on_sale=true`, `?release_year=` /
+  `?release_year_min=`, and `?ordering=rating` / `?ordering=popular` (page
+  views over the last 30 Nepal-time days). Numeric attribute facets carry
+  `min` / `max`, and a listing without `?category=` gets attribute facets when
+  every result shares a product type (ROADMAP §18 Phase 3, storefront 2.4–2.7,
+  2.9, 2.15).
+
 - Storefront product cards carry `default_variant` (add to cart from any
   grid, the wishlist or recently viewed), `price_min` / `price_max` across
   active variants (the figures the price sorts use), and `rating_average` /
@@ -215,6 +223,11 @@ tag (§41.2).
   default of 300 let counters be culled early.
 
 ### Changed
+
+- Listing facets are disjunctive: each group is counted under every filter
+  except its own, so a ticked brand or attribute value keeps its siblings and
+  the price bounds ignore the price filter. The facet shape is unchanged; the
+  counts now mean "if this option were added" (storefront 2.8).
 
 - Search autocomplete (`GET /api/v1/inventory/public/search/autocomplete/`)
   returns `data: { products, categories, brands }` instead of a list of

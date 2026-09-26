@@ -9,10 +9,11 @@ N+1-free — the access patterns are documented per endpoint in
 from __future__ import annotations
 
 import uuid
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
+from core.nepal.calendar import nepal_today
 from core.querying import narrow_to_window
 from django.contrib.postgres.search import TrigramWordSimilarity
 from django.db import connection
@@ -36,6 +37,7 @@ from django.db.models.functions import Coalesce, Greatest
 from inventory.constants import (
     AUTOCOMPLETE_LIMIT,
     AUTOCOMPLETE_TAXONOMY_LIMIT,
+    POPULARITY_WINDOW_DAYS,
     SEARCH_SIMILARITY_THRESHOLD,
     AttributeValueType,
     ProductStatus,
@@ -278,21 +280,25 @@ def _public_product_base() -> QuerySet[Product]:
     )
 
 
-def list_products_public(
+def _filter_public_products(
+    queryset: QuerySet[Product],
     *,
+    fuzzy: bool = False,
     category: Category | None = None,
+    department: Department | None = None,
     brand_slugs: list[str] | None = None,
     price_min: Decimal | None = None,
     price_max: Decimal | None = None,
     in_stock_only: bool = False,
+    on_sale_only: bool = False,
+    release_year: int | None = None,
+    release_year_min: int | None = None,
     attribute_filters: dict[Any, list[Any]] | None = None,
     attribute_ranges: list[tuple[list[Any], Decimal | None, Decimal | None]] | None = None,
     query: str = "",
-    ordering: str | None = None,
     featured_only: bool = False,
 ) -> QuerySet[Product]:
-    """The storefront listing engine: category tree + brand + price + availability +
-    typed attribute filters + trigram search, composable in one SQL query.
+    """Every storefront listing filter, AND-combined, on ``queryset``.
 
     ``attribute_filters`` maps an ``Attribute`` id to the list of accepted
     ``AttributeValue`` ids (multi-select facets OR within an attribute, AND
@@ -304,17 +310,23 @@ def list_products_public(
     matches when one of its product-level values or one active variant's
     coordinate for those attributes lies within the bounds; several ranges AND.
 
-    ``query`` is a substring match first. Only when that finds nothing does a
-    typo-tolerant trigram match on product and brand names run (PostgreSQL
-    only), ranked by similarity unless the caller chose an ``ordering``.
+    ``query`` is a substring match; with ``fuzzy`` it is instead a trigram
+    word-similarity match on product and brand names (``public_search_is_fuzzy``
+    decides which, once per request). Facets call this again with one group's
+    own filter left out, so every group counts disjunctively.
     """
-    queryset = _public_product_base()
     if category is not None:
         queryset = queryset.filter(category_id__in=get_category_descendant_ids(category))
+    if department is not None:
+        queryset = queryset.filter(category__department=department)
     if brand_slugs:
         queryset = queryset.filter(brand__slug__in=brand_slugs, brand__is_active=True)
     if featured_only:
         queryset = queryset.filter(is_featured=True)
+    if release_year is not None:
+        queryset = queryset.filter(release_year=release_year)
+    if release_year_min is not None:
+        queryset = queryset.filter(release_year__gte=release_year_min)
     # Price and availability must be satisfied by ONE variant, not by three
     # different ones. Chaining .filter() calls across a multi-valued relation
     # opens a separate JOIN per call, so a product with a 50,000 variant and a
@@ -331,6 +343,14 @@ def list_products_public(
         variant_match &= Q(stock_cached__gt=0)
     if price_min is not None or price_max is not None or in_stock_only:
         queryset = queryset.filter(Exists(ProductVariant.objects.filter(variant_match, product=OuterRef("pk"))))
+    if on_sale_only:
+        # Its own Exists(): "on sale" is a property of any active variant, not
+        # of the one that met the price bounds.
+        queryset = queryset.filter(
+            Exists(
+                ProductVariant.objects.filter(product=OuterRef("pk"), is_active=True, compare_at_price__gt=F("price"))
+            )
+        )
     for value_ids in (attribute_filters or {}).values():
         queryset = queryset.filter(
             Q(attribute_links__attribute_value_id__in=value_ids)
@@ -353,24 +373,55 @@ def list_products_public(
                 )
             )
         )
-    is_fuzzy = False
-    if query:
-        substring = queryset.filter(
+    if query and fuzzy:
+        queryset = queryset.annotate(
+            search_similarity=Greatest(
+                TrigramWordSimilarity(query, "name"), TrigramWordSimilarity(query, "brand__name")
+            )
+        ).filter(search_similarity__gte=SEARCH_SIMILARITY_THRESHOLD)
+    elif query:
+        queryset = queryset.filter(
             Q(name__icontains=query)
             | Q(brand__name__icontains=query)
             | Q(category__name__icontains=query)
             | Q(tags__icontains=query)
         )
-        if connection.vendor == "postgresql" and not substring.exists():
-            queryset = queryset.annotate(
-                search_similarity=Greatest(
-                    TrigramWordSimilarity(query, "name"), TrigramWordSimilarity(query, "brand__name")
-                )
-            ).filter(search_similarity__gte=SEARCH_SIMILARITY_THRESHOLD)
-            is_fuzzy = True
-        else:
-            queryset = substring
-    queryset = queryset.distinct()
+    return queryset
+
+
+def public_search_is_fuzzy(**filters: Any) -> bool:
+    """Whether a listing's ``query`` needs the typo-tolerant fallback: it does
+    when its substring match, under every other filter, finds nothing. Always
+    False without a query, and on a database without pg_trgm (SQLite)."""
+    if not filters.get("query") or connection.vendor != "postgresql":
+        return False
+    return not _filter_public_products(Product.objects.filter(publicly_visible_q()), **filters).exists()
+
+
+def list_products_public(*, ordering: str | None = None, fuzzy: bool = False, **filters: Any) -> QuerySet[Product]:
+    """The storefront listing engine: ``_filter_public_products`` over the
+    card-ready public base, sorted.
+
+    ``ordering`` absent means newest, except that a fuzzy search ranks by
+    similarity. ``rating`` puts rated products first by average, then by review
+    count; ``popular`` sorts by page views over the last 30 Nepal-time days.
+    """
+    queryset = _filter_public_products(_public_product_base(), fuzzy=fuzzy, **filters).distinct()
+    if fuzzy and ordering is None:
+        return queryset.order_by("-search_similarity", "-created_at")
+    if ordering == "rating":
+        return queryset.order_by(F("rating_average").desc(nulls_last=True), "-rating_count", "-created_at")
+    if ordering == "popular":
+        since = nepal_today() - timedelta(days=POPULARITY_WINDOW_DAYS - 1)
+        views = (
+            ProductViewDaily.objects.filter(product=OuterRef("pk"), day__gte=since)
+            .values("product")
+            .annotate(total=Sum("count"))
+            .values("total")
+        )
+        return queryset.annotate(popularity=Coalesce(Subquery(views, output_field=IntegerField()), 0)).order_by(
+            "-popularity", "-created_at"
+        )
     order_map = {
         "newest": "-published_at",
         "price_asc": "display_price",
@@ -378,8 +429,6 @@ def list_products_public(
         "featured": "-is_featured",
         "name": "name",
     }
-    if is_fuzzy and ordering is None:
-        return queryset.order_by("-search_similarity", "-created_at")
     return queryset.order_by(order_map.get(ordering or "newest", "-published_at"), "-created_at")
 
 
@@ -482,28 +531,69 @@ def search_autocomplete(query: str) -> dict[str, list[Any]]:
 # ---------------------------------------------------------------------------
 
 
-def get_listing_facets(products: QuerySet[Product], *, category: Category | None) -> dict[str, Any]:
-    """Facet payload for a listing: brand counts, price bounds, and (when the
-    listing is scoped to one leaf category) the filterable attribute values
-    with counts. Computed live on the already-filtered queryset (one query per
-    facet family; revisit caching only if measured slow — one-level rule).
+def get_department_by_slug_public(slug: str) -> Department | None:
+    return Department.objects.filter(slug=slug, is_active=True).first()
+
+
+def get_listing_facets(filters: dict[str, Any], *, fuzzy: bool = False) -> dict[str, Any]:
+    """Facet payload for a listing, counted **disjunctively**: each group is
+    computed over the listing's filters minus that group's own, so ticking one
+    brand keeps its siblings countable and the price bounds do not collapse
+    to the chosen range.
+
+    - ``brands``: counts without the ``brands`` filter.
+    - ``price``: min/max over active variants without the price bounds.
+    - ``attributes``: the filterable attributes of the listing's product type
+      (the category's, else the one type every result shares), each counted
+      without its own values and ranges; numeric ones add ``min``/``max`` over
+      the values present.
+
+    One query per group (brands, price, each attribute) plus, without a
+    category, one to find the shared product type. Live and uncached
+    (one-level rule; revisit only if measured slow — ROADMAP.md §3.6).
     """
-    product_ids = products.values_list("id", flat=True)
+    visible = Product.objects.filter(publicly_visible_q())
+
+    def ids_without(**overrides: Any) -> QuerySet[Any]:
+        scoped = {**filters, **overrides}
+        return _filter_public_products(visible, fuzzy=fuzzy, **scoped).values("id")
+
     brand_rows = (
-        Brand.objects.filter(products__id__in=product_ids)
+        Brand.objects.filter(products__id__in=ids_without(brand_slugs=None))
         .annotate(product_count=Count("products", distinct=True))
         .values("id", "name", "slug", "product_count")
         .order_by("name")
     )
-    price_bounds = ProductVariant.objects.filter(product_id__in=product_ids, is_active=True).aggregate(
-        min=Min("price"), max=Max("price")
-    )
+    price_bounds = ProductVariant.objects.filter(
+        product_id__in=ids_without(price_min=None, price_max=None), is_active=True
+    ).aggregate(min=Min("price"), max=Max("price"))
+
+    category = filters.get("category")
+    product_type_id = getattr(category, "product_type_id", None)
+    if product_type_id is None:
+        type_ids = list(
+            _filter_public_products(visible, fuzzy=fuzzy, **filters)
+            .values_list("product_type_id", flat=True)
+            .distinct()[:2]
+        )
+        product_type_id = type_ids[0] if len(type_ids) == 1 else None
+
     attribute_facets: list[dict[str, Any]] = []
-    if category is not None and category.product_type_id is not None:
-        filterable = Attribute.objects.filter(product_type_id=category.product_type_id, is_filterable=True).order_by(
+    if product_type_id is not None:
+        filterable = Attribute.objects.filter(product_type_id=product_type_id, is_filterable=True).order_by(
             "display_order"
         )
         for attribute in filterable:
+            product_ids = ids_without(
+                attribute_filters={
+                    key: value
+                    for key, value in (filters.get("attribute_filters") or {}).items()
+                    if key != attribute.id
+                },
+                attribute_ranges=[
+                    entry for entry in (filters.get("attribute_ranges") or []) if attribute.id not in entry[0]
+                ],
+            )
             value_rows = (
                 AttributeValue.objects.filter(attribute=attribute)
                 .annotate(
@@ -526,17 +616,21 @@ def get_listing_facets(products: QuerySet[Product], *, category: Category | None
                 .order_by("display_order", "value_text")
             )
             rows = list(value_rows)
-            if rows:
-                attribute_facets.append(
-                    {
-                        "attribute_id": attribute.id,
-                        "name": attribute.name,
-                        "code": attribute.code,
-                        "value_type": attribute.value_type,
-                        "unit": attribute.unit,
-                        "values": rows,
-                    }
-                )
+            if not rows:
+                continue
+            facet: dict[str, Any] = {
+                "attribute_id": attribute.id,
+                "name": attribute.name,
+                "code": attribute.code,
+                "value_type": attribute.value_type,
+                "unit": attribute.unit,
+                "values": rows,
+            }
+            if attribute.value_type in (AttributeValueType.INTEGER, AttributeValueType.DECIMAL):
+                numbers = [row["value_number"] for row in rows if row["value_number"] is not None]
+                facet["min"] = min(numbers) if numbers else None
+                facet["max"] = max(numbers) if numbers else None
+            attribute_facets.append(facet)
     return {
         "brands": list(brand_rows),
         "price": price_bounds,

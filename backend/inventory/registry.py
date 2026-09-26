@@ -825,3 +825,23 @@ for _decl in POLICY_ENDPOINTS:
     if _decl["permission_key"] in _SF2_REVISIONS:
         _version, _summary = _SF2_REVISIONS[_decl["permission_key"]]
         _decl.update(version=_version, change_summary=_summary, change_reason=_SF2_REASON)
+
+# Storefront requests Phase 3 (ROADMAP.md §18): listing filters, sorts and facets.
+_SF3_REASON = (
+    "Storefront requests Phase 3 (ROADMAP.md §18, requests 2.4–2.9, 2.15): the listing could not filter by "
+    "department, sale or release year, sort by rating or popularity, or keep sibling facet options; facets "
+    "needed a category. New optional params and facet keys; facet counts become disjunctive (§22: additive "
+    "in shape, counts change meaning, recorded in CHANGELOG)."
+)
+for _decl in POLICY_ENDPOINTS:
+    if _decl["permission_key"] == "inventory.storefront.browse":
+        _decl.update(
+            version="1.4.0",
+            change_summary=(
+                "New params ?department=<slug>, ?on_sale=true, ?release_year=, ?release_year_min=; ?ordering=rating "
+                "and ?ordering=popular (views over 30 Nepal-time days). Facets are disjunctive (each group counted "
+                "without its own filter; price bounds ignore the price filter), numeric attribute facets carry "
+                "min/max, and a listing without ?category= gets attribute facets when every result shares a type."
+            ),
+            change_reason=_SF3_REASON,
+        )

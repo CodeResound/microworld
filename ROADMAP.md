@@ -1,7 +1,7 @@
 # Roadmap — Microworld V2
 
 **Owner app:** `core`
-**Version:** 1.9.2
+**Version:** 1.9.3
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -11,6 +11,7 @@
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
+| 1.9.3 | 2026-09-26 | AI (Claude Opus 5.5) | §18.4: Phase 2 done (PR #33), Phase 3 in progress |
 | 1.9.2 | 2026-09-26 | AI (Claude Opus 5.5) | §18.4: Phase 1 done (PR #32), Phase 2 in progress |
 | 1.9.1 | 2026-09-26 | AI (Claude Opus 5.5) | §18.4: Phase 0 done (PR #31), Phase 1 in progress |
 | 1.9.0 | 2026-09-26 | AI (Claude Opus 5.5) | §18 added: the storefront's request list of 2026-09-19, triaged item by item, with the owner's decisions and the phase plan. §3.13 items 1 and 2 moved to §18. Concepts revised: inventory, customers, company |
@@ -762,8 +763,8 @@ Design choices recorded with the decisions:
 |---|---|---|
 | 0 — concepts | Concept revisions (inventory, customers, company) and this section | done (PR #31) |
 | 1 — contract fixes | 0.1, 0.2, 0.4, 0.5, 0.6, 0.7, 5.8 | done (PR #32) |
-| 2 — product cards and detail | 2.1, 2.2, 2.3, 2.10, 2.11, 2.12 (read side, brand detail) | in progress |
-| 3 — listing filters, sorts, facets | 2.4, 2.5, 2.6 (facet bounds), 2.7, 2.8, 2.9, 2.15 | pending |
+| 2 — product cards and detail | 2.1, 2.2, 2.3, 2.10, 2.11, 2.12 (read side, brand detail) | done (PR #33) |
+| 3 — listing filters, sorts, facets | 2.4, 2.5, 2.6 (facet bounds), 2.7, 2.8, 2.9, 2.15 | in progress |
 | 4 — cart and my orders | 4.3–4.7, 5.3 (fee change), 5.4, 5.5 (`status`), 5.7 | pending |
 | 5 — account, reviews, wishlist | 1.2, 1.6, 6.1–6.6 | pending |
 | 6 — back-in-stock alerts | 6.7 | pending |
