@@ -52,12 +52,17 @@ leaves it, or retires it with a reason. Silent deletion is forbidden.
   instantiated from (§41.7). The first `/release` must author both. Until then
   `staging.yml` and `production.yml` upload their release bundles without those
   paths. (MINOR)
-- `dev` does not contain `main`: pull requests #1 and #2 were merged on GitHub
-  on 2026-08-18, so `main` carries two merge commits (`a69be60`, `65916cc`) that
-  are not ancestors of `dev`. §41.5 step 1 preflights exactly this and will block
-  the first `/release` until a `main` → `dev` merge-back pull request lands
-  (§34's merge-back row). No content is at stake — `dev` already holds every
-  change those merges brought in, and carries `orders` and `company` on top —
-  only the ancestry. Do the merge-back before cutting anything. (PATCH)
+- ~~`dev` does not contain `main`~~ — **retired 2026-09-26:** the merge-back
+  landed in pull request #5 on 2026-09-14 (merge commit `c148d44`), and
+  `git rev-list --count dev..main` is now `0`.
+- Admin-portal request 1.1, self-service password reset: deferred because the
+  V1 concept rules it out and it needs an email integration that does not exist
+  (§28 items 1, 9, 10). See `ROADMAP.md` §16.3. (MINOR)
+- Admin-portal request 1.5, MFA backup codes: deferred because the V1 concept
+  rules them out. django-otp's bundled `otp_static` plugin can provide them
+  later without a new package. See `ROADMAP.md` §16.3. (MINOR)
+- The trading report's day-over-day "stock at risk" comparison: yesterday's
+  value needs a daily snapshot or a ledger replay, so only today's count ships.
+  See `ROADMAP.md` §16.3. (MINOR)
 
 [Unreleased]: https://github.com/CodeResound/microworld/compare/main...dev

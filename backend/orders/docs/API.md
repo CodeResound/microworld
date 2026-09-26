@@ -1,7 +1,7 @@
 # API Documentation — Orders
 
 **Owner app:** `orders`
-**Version:** 1.1.0
+**Version:** 1.1.1
 **Status:** Active
 **Created:** 2026-08-18
 **Base prefix:** `/api/v1/orders/`
@@ -17,6 +17,7 @@
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial API docs for the orders rebuild — 15 endpoints: cart, checkout with stock/price guards, my-orders tracking with cancel/return, staff fulfilment queue with the status machine, delivery fee, staff placement, and payment facts |
 | 1.1.0 | 2026-08-18 | AI (Claude Opus 5) | Checkout: the cart is now row-locked for the whole placement, so a duplicate submission returns `ORDERS_CART_EMPTY` instead of placing a second order; new scoped `orders_checkout` throttle (20/minute) makes 429 reachable on this endpoint |
+| 1.1.1 | 2026-09-26 | AI (Claude Opus 5.5) | Docs caught up with code (no behavior change): `closed_at`/`closed_at_bs` listed on OrderDetail and in the BS-twins note; the staff-only `return_requested → delivered` (return rejected) edge added to the status-machine table |
 
 ---
 
@@ -65,6 +66,7 @@
 | `shipped` | `delivered` | staff only | `delivered_at` set |
 | `delivered` | `return_requested` | customer or staff | — |
 | `return_requested` | `returned` | staff only | stock restored; `closed_at` set; `payment_status` re-derived |
+| `return_requested` | `delivered` | staff only | — (the return request is rejected; the order stands and `delivered_at` is unchanged) |
 
 Every transition writes one append-only `OrderStatusLog` row (`DATA_CONTRACT.md §5`) — the customer's tracking timeline. The transition runs under `select_for_update` on the order row, so concurrent transitions serialize. Stock restoration on `cancelled`/`returned` emits one `restore_stock` ledger row per order line, referenced by the order number.
 
@@ -80,7 +82,7 @@ Every transition writes one append-only `OrderStatusLog` row (`DATA_CONTRACT.md 
 
 ### BS date twins (§39.4)
 
-Placement and delivery times are user-facing, so they carry Bikram Sambat twins: `placed_at`/`placed_at_bs` (placement = `created_at`), `delivered_at`/`delivered_at_bs`, and each timeline row's `created_at`/`created_at_bs`. The BS object is `{ "year": 2083, "month": 5, "day": 2, "month_name": "Bhadra", "display": "2083 Bhadra 2" }`; the `_bs` twin is `null` when the Gregorian value is null.
+Placement and delivery times are user-facing, so they carry Bikram Sambat twins: `placed_at`/`placed_at_bs` (placement = `created_at`), `delivered_at`/`delivered_at_bs`, `closed_at`/`closed_at_bs` (set on `cancelled`/`returned`), and each timeline row's `created_at`/`created_at_bs`. The BS object is `{ "year": 2083, "month": 5, "day": 2, "month_name": "Bhadra", "display": "2083 Bhadra 2" }`; the `_bs` twin is `null` when the Gregorian value is null.
 
 ---
 
@@ -153,7 +155,7 @@ Placement and delivery times are user-facing, so they carry Bikram Sambat twins:
 ### 3.2 Detail — `GET /api/v1/orders/mine/<pk>/`
 
 **Policy key(s):** `orders.order.read_own` (risk: low)
-**Response:** `data` = OrderDetail: every §3.1 field plus `channel`, `shipping_address` (the placement snapshot), `billing_address` (null = same as shipping), `subtotal`, `vat_amount`, `delivery_fee`, `customer_note`, `delivered_at`, `delivered_at_bs`, `items` (frozen OrderItem snapshots — `DATA_CONTRACT.md §4`), `timeline` (the status log, oldest first: `from_status`, `to_status`, `actor_type`, `actor_label`, `note`, `created_at`, `created_at_bs`), and `amount_paid` (the net sum of payment facts, as a decimal string). **Never** `staff_note`, individual payment records, or `placed_by` — those are staff-only internals.
+**Response:** `data` = OrderDetail: every §3.1 field plus `channel`, `shipping_address` (the placement snapshot), `billing_address` (null = same as shipping), `subtotal`, `vat_amount`, `delivery_fee`, `customer_note`, `delivered_at`, `delivered_at_bs`, `closed_at`, `closed_at_bs`, `items` (frozen OrderItem snapshots — `DATA_CONTRACT.md §4`), `timeline` (the status log, oldest first: `from_status`, `to_status`, `actor_type`, `actor_label`, `note`, `created_at`, `created_at_bs`), and `amount_paid` (the net sum of payment facts, as a decimal string). **Never** `staff_note`, individual payment records, or `placed_by` — those are staff-only internals.
 **Error codes:** `NOT_FOUND` (404 — unknown id or another customer's order); global auth failures.
 **Query access pattern:** `selectors.get_own_order` — `_order_base`: customer `select_related`; items, status logs, and payments prefetched.
 

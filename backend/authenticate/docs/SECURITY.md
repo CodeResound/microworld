@@ -1,7 +1,7 @@
 # Security — Authenticate
 
 **Owner app:** `authenticate`
-**Version:** 1.3.0
+**Version:** 1.3.1
 **Status:** Active
 **Created:** 2026-07-22
 
@@ -15,6 +15,7 @@
 | 1.1.0 | 2026-07-22 | AI (Claude Opus 4.8) | Phase 2 MFA — TOTP section (§9), placement/secret/mandatory/recovery |
 | 1.2.0 | 2026-07-22 | AI (Claude Opus 4.8) | Phase 3 — inline authority-hierarchy authorization (§10), enumeration-safe targeting, session-invalidating admin actions |
 | 1.3.0 | 2026-08-17 | AI (Claude Fable 5) | §11: /admin/ OTP-gated via OTPAdminSite + OTPMiddleware; password hash excluded from the user form (was readonly-rendered). Security audit S3. Old §11 renumbered §12 |
+| 1.3.1 | 2026-09-26 | AI (Claude Opus 5.5) | §2 transport: stated the actual cookie attributes (`SameSite=Lax`, host-only, path-scoped) and why no CSRF token is required |
 
 ---
 
@@ -39,8 +40,11 @@ leak does not expose reusable credentials. Every refresh rotates the token: a ne
 session row is created in the same `family_id` with `previous_session` set, and the
 presented token's row is retired. Presenting a **retired** token (reuse) revokes the
 entire `family_id` — the standard mitigation for a stolen/copied refresh token.
-Transport: HttpOnly + Secure + SameSite cookie in production (never readable by JS,
-never in local storage); response body in development only.
+Transport: in staging and production, an `HttpOnly; Secure; SameSite=Lax` cookie scoped
+to `Path=/api/v1/auth/` with no `Domain` (host-only). It is never readable by JS and never in
+local storage. In development it travels in the response body instead. `Lax` is the CSRF defence for
+the refresh endpoint: a cross-site page cannot make the browser attach the cookie to a `POST`,
+so the endpoint needs no CSRF token. The cost is that the frontend must be same-site with the API.
 
 ## §3 Brute-force lockout — django-axes
 

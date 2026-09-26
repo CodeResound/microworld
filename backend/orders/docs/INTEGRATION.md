@@ -1,7 +1,7 @@
 # Integration — Orders
 
 **Owner app:** `orders`
-**Version:** 1.1.0
+**Version:** 1.1.1
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -14,6 +14,7 @@
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial integration contract — 15 endpoints: customer cart/checkout/tracking with cancel and return, staff fulfilment queue, status-machine transitions, delivery fee, staff placement, payment facts |
 | 1.0.1 | 2026-08-18 | AI (Claude Fable 5) | §19.5 review fixes: `closed_at`/`closed_at_bs` added to the detail shapes (was written but unreadable); the return-rejection edge `return_requested → delivered` (staff) added to the machine; `amount_paid` example corrected to two places; `details` payloads declared field→list-of-strings throughout; staff `actor_label` = username; `payments` oldest-first; `actor_type: system` reserved (no producer yet) |
 | 1.1.0 | 2026-08-18 | AI (Claude Opus 5) | Checkout §7: duplicate submissions can no longer create two orders (cart row lock) — the loser returns `ORDERS_CART_EMPTY`, which clients must treat as "probably succeeded"; checkout rate limited at 20/minute |
+| 1.1.1 | 2026-09-26 | AI (Claude Opus 5.5) | `closed_at`/`closed_at_bs` actually listed in the §4 OrderDetail shape, §3 Times and the worked example — 1.0.1 recorded the change but the field list never received it (served since 1.0.0) |
 
 ---
 
@@ -56,7 +57,7 @@
 - **Pagination:** exactly two endpoints paginate — "my orders" and the staff queue: `?page=` / `?page_size=` (default 20, max 100); paginated `data` is a **bare array** with `meta` carrying `count`, `page`, `page_size`, `next`, `previous`. Every other response is a single object (the cart is one object wrapping its items).
 - **Throttling:** project defaults only (100/hour anonymous — effectively unused here, 1000/hour authenticated). A trip returns `RATE_LIMIT_EXCEEDED` (429) with `Retry-After`.
 - **IDs:** UUID strings. The `order_number` (`MW-<year>-<six digits>`, e.g. `MW-2026-000042`) is a human-facing handle for display and search — endpoints are addressed by UUID, never by order number.
-- **Times:** ISO 8601 UTC. User-facing dates additionally carry a Bikram Sambat twin object `{ year, month, day, month_name, display }` (English month names): `placed_at_bs`, `delivered_at_bs`, and `created_at_bs` on each timeline entry. A `_bs` twin is `null` whenever its Gregorian source is null.
+- **Times:** ISO 8601 UTC. User-facing dates additionally carry a Bikram Sambat twin object `{ year, month, day, month_name, display }` (English month names): `placed_at_bs`, `delivered_at_bs`, `closed_at_bs`, and `created_at_bs` on each timeline entry. A `_bs` twin is `null` whenever its Gregorian source is null.
 - **Amounts:** decimal strings with 2 places (`"250000.00"`), NPR throughout (no currency field). Displayed prices are **VAT-inclusive**; `vat_amount` is the extracted 13/113 share of `subtotal` — an informational invoice line, not tax accounting. `grand_total = subtotal + delivery_fee`.
 - **List/search/filter/order params:**
   - My orders: `?page=`/`?page_size=` only. Newest first, fixed.
@@ -78,7 +79,7 @@
 
 **OrderRow** — `{ id, order_number, status:[enum], payment_status:[enum], grand_total, item_count, placed_at, placed_at_bs:json }`
 
-**OrderDetail** — OrderRow plus `{ channel:[enum], shipping_address:json, billing_address?:json, subtotal, vat_amount, delivery_fee, customer_note, delivered_at?, delivered_at_bs?:json, items:[OrderItem], timeline:[TimelineEntry], amount_paid }`
+**OrderDetail** — OrderRow plus `{ channel:[enum], shipping_address:json, billing_address?:json, subtotal, vat_amount, delivery_fee, customer_note, delivered_at?, delivered_at_bs?:json, closed_at?, closed_at_bs?:json, items:[OrderItem], timeline:[TimelineEntry], amount_paid }`
 - The customer's view. `shipping_address` is the placement-time snapshot `{ label, recipient_name, phone, street, city, district, landmark }`; `billing_address` null means "same as shipping". `amount_paid` is the net sum of payment facts (a decimal string) — individual payment records, `staff_note`, and the placing staff member are **never** exposed to customers.
 
 **OrderAdminRow** — OrderRow plus `{ customer, customer_email, customer_name, channel:[enum] }`
@@ -124,6 +125,8 @@
   "customer_note": "Ring the bell",
   "delivered_at": null,
   "delivered_at_bs": null,
+  "closed_at": null,
+  "closed_at_bs": null,
   "items": [
     { "id": "9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b", "variant": "3f8e2a10-6c1d-4b7a-9e52-8d4f0a1b2c3d", "product_name": "Zephyrus G14", "variant_suffix": "16GB / 1TB", "sku": "ZEP-G14-16", "unit_price": "250000.00", "quantity": 1, "line_total": "250000.00" }
   ],

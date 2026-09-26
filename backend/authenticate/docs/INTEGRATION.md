@@ -1,7 +1,7 @@
 # Integration — Authenticate
 
 **Owner app:** `authenticate`
-**Version:** 1.4.0
+**Version:** 1.4.1
 **Status:** Active
 **Created:** 2026-07-22
 
@@ -16,6 +16,7 @@
 | 1.2.0 | 2026-07-22 | AI (Claude Opus 4.8) | Phase 3 — account management (users CRUD, block/restore, admin password/MFA reset), own + admin session management, per-account auth-activity review |
 | 1.3.0 | 2026-07-25 | AI (Claude Opus 4.8) | **Breaking:** English-only names — dropped the `_np`/`_romanized` columns and renamed `_en` fields to bare (User `full_name`). Taken in place on `/api/v1/`; see the iterations log 20260725_0037 |
 | 1.4.0 | 2026-08-18 | AI (Claude Opus 5) | **Breaking:** the `staff` authority tier is removed. `authority_type` is now `superadmin` \| `admin`; an admin manages no one and gets 403 from every `users/*` endpoint; `authority_type: "staff"` on create is a 400, not a 403. Taken in place on `/api/v1/` (no consumer exists yet); `audit` events from before this date may still carry `actor_type: "staff"` |
+| 1.4.1 | 2026-09-26 | AI (Claude Opus 5.5) | §3 Refresh credential: the real cookie contract (`SameSite=Lax`, host-only, path, CORS allowlist), how a browser app calls `refresh/` (credentials included, empty body, no CSRF token) and the same-site requirement; §9 records that cross-site deployment is not supported |
 
 ---
 
@@ -53,7 +54,12 @@
 
 - **Auth failures:** `AUTHENTICATION_REQUIRED` (401) when no/invalid access token. `403` is used for authority failures via specific codes (`AUTH_INVALID_AUTHORITY`, `AUTH_MFA_MANDATORY`), not a bare `PERMISSION_DENIED`; an out-of-authority *target* returns `AUTH_USER_NOT_FOUND` (404, enumeration-safe) rather than 403. Session-revocation/expiry surface as `AUTHENTICATION_REQUIRED` (401) on the next protected call.
 - **Access token:** short-lived (15 min) Bearer JWT sent as `Authorization: Bearer <access>`. It carries a session id; the server re-validates the session on every request, so blocking/logout/password-change take effect immediately regardless of token lifetime.
-- **Refresh credential:** opaque, NOT a JWT. In development it is returned in the response body as `data.refresh`; in production it is set as a `Secure; HttpOnly; SameSite` cookie (`microworld_refresh`, path `/api/v1/auth/`) and must be sent back automatically by the browser — it is never readable by JavaScript.
+- **Refresh credential:** opaque, NOT a JWT. Where it travels depends on the environment:
+  - **Development:** returned in the response body as `data.refresh`, and sent back in the `refresh/` request body.
+  - **Staging and production:** set as a cookie, never placed in the body: `microworld_refresh`, with `Secure; HttpOnly; SameSite=Lax; Path=/api/v1/auth/`. No `Domain` attribute is set, so the cookie belongs to the API's exact host. JavaScript can never read it.
+  - **Calling `refresh/` from a browser app:** `POST /api/v1/auth/refresh/` with credentials included (`fetch(..., { credentials: "include" })` or axios `withCredentials: true`) and an empty body. The server reads the cookie and ignores any `refresh` field in the body. No CSRF token is needed: the auth endpoints use no cookie-session authentication, so Django's CSRF check does not apply to them.
+  - **Origin rules:** the app's origin must be listed in the deployment's `CORS_ALLOWED_ORIGINS` (credentials are allowed for listed origins only). Because of `SameSite=Lax`, the browser sends the cookie on these `fetch` calls **only when the app and the API are the same site**, meaning they share a registrable domain (e.g. `admin.example.com` and `api.example.com`). A cross-site app never gets its cookie sent back, and `refresh/` answers `AUTH_REFRESH_INVALID` (401, "No refresh credential supplied."). Serving the app from another site would need a deployment settings change that is not available today (§9 `Gaps`).
+  - A rejected refresh (reuse detected, expired, revoked) also clears the cookie. Treat any 401 from `refresh/` as "log in again".
 - **Device binding:** `login` requires a client-generated stable `device_id` — an opaque string up to 255 chars (a UUID is recommended but not server-validated; any stable non-empty string works). Persist one per browser/device. One active session per device; a user may hold at most 3 active devices concurrently. `device_name` is an optional free-text label up to 255 chars (returned in the Session read shape).
 - **HTTP status:** successes are `200` EXCEPT account creation (`POST /users/`), which returns `201`. `mfa/enroll` is `200` (not 201). Error statuses are given per endpoint below.
 - **MFA codes:** the authenticator code is a 6-digit numeric TOTP (30-second period, replay-protected — a code cannot be reused within its window). **Field-name split (by design):** `login` takes it as `otp_code`; `mfa/verify` and `mfa/disable` take it as `code`. Same value, different field name per endpoint — send the right key. `AUTH_MFA_INVALID` is `401` at `login` (an authentication failure) but `400` at `mfa/verify`/`mfa/disable` (bad input on an already-authenticated request) — branch on the code string, not the status alone.
@@ -390,11 +396,12 @@
 
 - **MFA is TOTP-only, no recovery/backup codes** (a deliberate concept decision). A user who loses their authenticator is reset by their manager (`POST /users/<id>/reset-mfa/`); a superadmin is recovered only by the `reset_superadmin_mfa` deployment command (shell access). There is no self-service MFA recovery.
 - **The management hierarchy is strictly one tier deep, and only one rung remains.** Superadmin manages admins; an admin manages no one. No one manages a superadmin (recovery is the deployment commands). This is by concept design, not a limitation to work around — the store owner holds superadmin and issues one admin login per person, so account management never becomes a shared responsibility the audit log cannot attribute.
-- **Central audit app not built.** Authentication activity is reviewable per-account via `GET /users/<id>/events/`, but a cross-app `audit` domain is deferred until its concept file exists. These events are this app's own `AuthEvent` rows only.
+- **Two event logs, different reach.** `GET /users/<id>/events/` returns this app's own `AuthEvent` rows for one account. Each event is also sent, best-effort, to the central `/api/v1/audit/` log (§2). That copy can be missing if the send fails, so the per-account endpoint is the authoritative one.
 - The first superadmin is still created only by the `bootstrap_superadmin` management command (no self-service signup).
 - **No self-profile-edit endpoint.** `me` is read-only and `users/<id>/*` is tier-below only, so a user cannot currently change their own `email`/`phone`/`display_name` via the API — only a superadmin can. This bites harder since the tier removal: an admin can change nothing about their own profile. A self-edit endpoint is a candidate for a later phase.
 - **Compromise remediation is not a single call.** `block`/`restore` alone do not rotate credentials — to fully secure a compromised account, chain `block` (or `reset-password` + `reset-mfa`, which both revoke sessions) rather than relying on block/restore alone.
 - **Single-tier recovery only.** An admin's only API recoverer is a superadmin. If no superadmin is available, there is no documented API escalation — recovery requires the deployment commands (`reset_superadmin_password`, `reset_superadmin_mfa`).
+- **Cross-site browser frontends are not supported in staging or production.** The refresh cookie is `SameSite=Lax` and host-only (§3), so the app and the API must share a registrable domain. Supporting a cross-site frontend would need a `SameSite=None` setting, which does not exist today and would be a deployment settings change.
 - **Token issuance for machine clients** is not provided; only the interactive username/password login exists. In production the refresh credential is a browser HttpOnly cookie — there is no documented refresh transport for a non-browser (native/mobile) production client.
 - The exact **password strength rules** are Django's configured validators (min length 12, common-password, numeric, similarity); the precise message text is returned in `error.details.new_password` rather than enumerated here.
 - **Base URL** is not published here — obtain it from whoever runs the backend (locally `http://localhost:8000`). And the **first account** must be created server-side via `bootstrap_superadmin` (no self-service signup), so a purely external client cannot obtain its very first credential without operator help.

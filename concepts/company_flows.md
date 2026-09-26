@@ -1,7 +1,7 @@
 # FLOWS — Company
 
 **Owner app:** `company`
-**Updated:** 2026-08-18
+**Updated:** 2026-09-26
 **Purpose:** The user-flow binding layer for the company app — connects the product intent in
 `concepts/company.txt` to the callable endpoints in `backend/company/docs/INTEGRATION.md`.
 Authored and updated by the backend author in the same commit as any endpoint change (CLAUDE.md §36).
@@ -64,7 +64,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
    - **Requires state:** an administrator token; the grid must carry all 7 weekdays exactly once; open rows need both times with close after open (no overnight spans in V1).
    - **Side effects:** the whole week is replaced wholesale; one central audit event **(cross-app: audit)**; the public profile's `hours` and `is_open_now` update immediately.
    - *Failure — `COMPANY_HOURS_INVALID`:* the message names the offending weekday — highlight that row in the grid.
-   - *Failure — `VALIDATION_ERROR`:* malformed time string — inline field error. **Known defect:** re-saving while hours already exist currently also lands here (`INTEGRATION.md` §9) — until fixed, treat the grid as save-once.
+   - *Failure — `VALIDATION_ERROR`:* malformed time string — inline field error. Re-saving the grid is supported: each save replaces the whole week.
 
 ---
 
