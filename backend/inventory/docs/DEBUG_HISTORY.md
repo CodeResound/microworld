@@ -1,5 +1,22 @@
 # Debug History — Inventory
 
+## 2026-09-26 — `rebuild_stock_cache` could overwrite the stock it was repairing
+
+**Endpoint/module:** `inventory.services.rebuild_stock_cache` (`python manage.py rebuild_stock_cache`)
+**Problem:** The repair tool read a variant's ledger sum, then wrote `stock_cached`, with no lock in between. A movement committed in that gap (a sale, a goods receipt) was overwritten, so running the tool during trading could create the drift it exists to fix. This was ROADMAP.md §3.7 (P1), recorded 2026-08-18. No occurrence has been observed.
+**Root cause:** The function was written as a batch job, as though nothing else writes stock while it runs. Every normal writer goes through `record_stock_movement`, which locks the variant row. The repair tool bypassed that lock.
+**Changed files:** `inventory/services.py`, `inventory/tests/test_transaction_safety.py` (new), `inventory/tests/test_balance_after.py` (new)
+**Fix summary:** Each variant is repaired in its own transaction, holding the same `select_for_update` row lock. A concurrent movement waits for the repair to commit, then applies on top of the corrected value. The same pass also repairs the new `balance_after` column, because extending the unlocked version would have widened the race.
+**Contract impact:** None to any endpoint. The command's output and flags are unchanged. It now also corrects `balance_after`.
+**Tests added/updated:** `inventory/tests/test_transaction_safety.py::RebuildVersusConcurrentMovementTests` (PostgreSQL only):
+- a movement started while the rebuild holds the lock must park on the lock (checked through `pg_stat_activity`) and survive it: final `stock_cached` 15, with the ledger reading `(10, 10), (5, 15)`;
+- it fails against the old service.
+
+`inventory/tests/test_balance_after.py::RebuildRepairsBalanceTests` covers the repair and that a second run corrects nothing.
+**Notes for future AI:** A maintenance command that writes to a table the request path also writes must take the request path's lock. A batch job that assumes nothing else is writing is wrong for any command an operator might run during business hours.
+
+---
+
 ## 2026-09-26 — A removed or replaced brand logo left its file in storage; the low-stock list was N+1
 
 **Endpoint/module:** `PATCH /api/v1/inventory/brands/<pk>/` (`inventory.services.update_taxonomy_record`); `GET /api/v1/inventory/variants/low-stock/` (`inventory.selectors.list_low_stock_variants`)

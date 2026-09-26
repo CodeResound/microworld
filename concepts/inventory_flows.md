@@ -224,7 +224,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 | `inventory.variant.update` | `PATCH /api/v1/inventory/variants/<id>/` | Build the catalogue | Price changes, deactivation, coordinate edits |
 | `inventory.variant.delete` | `DELETE /api/v1/inventory/variants/<id>/` | — | `admin utility — only while history-free; deactivate otherwise` |
 | `inventory.variant.low_stock` | `GET /api/v1/inventory/variants/low-stock/` | Receive stock | Low-stock dashboard |
-| `inventory.stock_movement.list` | `GET /api/v1/inventory/variants/<id>/stock-movements/` | Receive stock | Per-variant ledger, paginated; `?reason=`, `?date_from=`, `?date_to=` |
+| `inventory.stock_movement.list` | `GET /api/v1/inventory/variants/<id>/stock-movements/` | Receive stock | Per-variant ledger, paginated; `?reason=`, `?date_from=`, `?date_to=`; `balance_after` per row for the balance column |
 | `inventory.stock_movement.create` | `POST /api/v1/inventory/variants/<id>/stock-movements/` | Build the catalogue; Receive stock | Manual reasons only; `sale`/`cancellation_return` rejected |
 | `inventory.image.create` | `POST /api/v1/inventory/products/<id>/images/` | Build the catalogue | Multipart upload |
 | `inventory.image.update` | `PATCH /api/v1/inventory/images/<id>/` | Build the catalogue | Metadata only; file immutable |

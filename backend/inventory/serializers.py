@@ -325,7 +325,16 @@ class StockMovementReadSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = StockMovement
-        fields = ["id", "quantity", "reason", "reference", "note", "created_by_username", "created_at"]
+        fields = [
+            "id",
+            "quantity",
+            "balance_after",
+            "reason",
+            "reference",
+            "note",
+            "created_by_username",
+            "created_at",
+        ]
         read_only_fields = fields
 
 
