@@ -1,7 +1,7 @@
 # Roadmap — Microworld V2
 
 **Owner app:** `core`
-**Version:** 1.9.3
+**Version:** 1.9.4
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -11,6 +11,7 @@
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
+| 1.9.4 | 2026-09-27 | AI (Claude Opus 5.5) | §18.4: Phase 3 done (PR #34), Phase 4 in progress. §18.1: `available_quantity` on a cart line only when stock is short (owner, 2026-09-27) |
 | 1.9.3 | 2026-09-26 | AI (Claude Opus 5.5) | §18.4: Phase 2 done (PR #33), Phase 3 in progress |
 | 1.9.2 | 2026-09-26 | AI (Claude Opus 5.5) | §18.4: Phase 1 done (PR #32), Phase 2 in progress |
 | 1.9.1 | 2026-09-26 | AI (Claude Opus 5.5) | §18.4: Phase 0 done (PR #31), Phase 1 in progress |
@@ -730,6 +731,7 @@ theirs.
 | **The PAN is public** (7.3) and joins a new `vat_registered` flag on the public profile. This reverses "never public" in `company/docs/API.md` | §28 item 8 |
 | **New-app items are deferred** until their concepts are reviewed (§18.3) | §36 |
 | Public reads **ignore** a customer token instead of refusing it (0.1). The image and logo streamers keep an optional staff check for draft previews | §28 item 4 |
+| A cart line shows the stock count (`available_quantity`) **only** when it asks for more than is in stock (2026-09-27); stock stays hidden everywhere else | concepts/inventory.txt |
 | Nothing is released yet, so the autocomplete shape (2.10), the masked staff `actor_label` (5.8) and `locked_until` on the lockout error (1.6) change in place under CHANGELOG `### Changed` | §28 item 8, §22 |
 
 Design choices recorded with the decisions:
@@ -764,8 +766,8 @@ Design choices recorded with the decisions:
 | 0 — concepts | Concept revisions (inventory, customers, company) and this section | done (PR #31) |
 | 1 — contract fixes | 0.1, 0.2, 0.4, 0.5, 0.6, 0.7, 5.8 | done (PR #32) |
 | 2 — product cards and detail | 2.1, 2.2, 2.3, 2.10, 2.11, 2.12 (read side, brand detail) | done (PR #33) |
-| 3 — listing filters, sorts, facets | 2.4, 2.5, 2.6 (facet bounds), 2.7, 2.8, 2.9, 2.15 | in progress |
-| 4 — cart and my orders | 4.3–4.7, 5.3 (fee change), 5.4, 5.5 (`status`), 5.7 | pending |
+| 3 — listing filters, sorts, facets | 2.4, 2.5, 2.6 (facet bounds), 2.7, 2.8, 2.9, 2.15 | done (PR #34) |
+| 4 — cart and my orders | 4.3–4.7, 5.3 (fee change), 5.4, 5.5 (`status`), 5.7 | in progress |
 | 5 — account, reviews, wishlist | 1.2, 1.6, 6.1–6.6 | pending |
 | 6 — back-in-stock alerts | 6.7 | pending |
 | 7 — media and store profile | 2.12 (fields, category image), 2.13, 2.14, 7.1, 7.3, 7.4 | pending |

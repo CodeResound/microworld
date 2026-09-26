@@ -7898,6 +7898,47 @@
       }
     },
     "/api/v1/orders/cart/items/": {
+      "delete": {
+        "operationId": "orders.cart.clear",
+        "summary": "Clear My Cart",
+        "description": "Removes every line of the calling customer's cart; returns the empty cart.\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
+        "tags": [
+          "orders"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-permission-key": "orders.cart.clear",
+        "x-risk-level": "low",
+        "x-requires-superadmin": false,
+        "x-operation-type": "delete",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
       "post": {
         "operationId": "orders.cart_item.create",
         "summary": "Add to Cart",
@@ -8198,6 +8239,59 @@
         ],
         "x-permission-key": "orders.order.cancel",
         "x-risk-level": "medium",
+        "x-requires-superadmin": false,
+        "x-operation-type": "custom",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "parameters": [
+          {
+            "name": "pk",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/v1/orders/mine/{pk}/reorder/": {
+      "post": {
+        "operationId": "orders.order.reorder",
+        "summary": "Reorder",
+        "description": "Adds an own order's still-orderable lines to the cart (quantities added, capped at 20); reports the lines left out.\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
+        "tags": [
+          "orders"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-permission-key": "orders.order.reorder",
+        "x-risk-level": "low",
         "x-requires-superadmin": false,
         "x-operation-type": "custom",
         "responses": {

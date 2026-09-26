@@ -164,6 +164,9 @@ Constraints / Out of scope
   read is ignored, never refused, so a signed-in shopper's browser can call
   them unchanged. Only published products under active brands and active
   categories are listed.
+  REVISION 2026-09-27 (owner): the one place a shopper sees a stock count is
+  their own cart line when it asks for more than is in stock ("only 3
+  left"); everywhere else availability stays the three-state signal.
 - Money is NPR, DecimalField; prices live on variants only.
 - All names/slugs English + ASCII slugs (§39.1, §39.7); Unicode-normalized on
   write (§39.2); trigram GIN indexes on searchable names (§39.6).

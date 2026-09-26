@@ -8,13 +8,23 @@ placement/delivery times are user-facing dates, so they carry BS twins
 
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Any
 
 from core.nepal.calendar import to_bs
 from core.nepal.text import normalize_unicode
+from inventory.constants import ProductStatus
+from inventory.selectors import primary_image_ref
 from rest_framework import serializers
 
-from orders.constants import STAFF_ACTOR_PUBLIC_LABEL, LogActorType, OrderChannel, PaymentMethod
+from orders.constants import (
+    STAFF_ACTOR_PUBLIC_LABEL,
+    CartAddMode,
+    CartLineUnavailableReason,
+    LogActorType,
+    OrderChannel,
+    PaymentMethod,
+)
 from orders.models import CartItem, Order, OrderItem, OrderStatusLog, PaymentRecord
 
 
@@ -31,16 +41,32 @@ def _normalize(value: str | None) -> str | None:
 # ---------------------------------------------------------------------------
 
 
+def cart_line_unavailable_reason(item: CartItem) -> str | None:
+    """Why checkout would refuse this line now, or None when it can be ordered."""
+    variant = item.variant
+    if not variant.is_active:
+        return CartLineUnavailableReason.INACTIVE
+    if variant.product.status != ProductStatus.PUBLISHED:
+        return CartLineUnavailableReason.UNPUBLISHED
+    if variant.stock_cached < item.quantity:
+        return CartLineUnavailableReason.INSUFFICIENT_STOCK
+    return None
+
+
 class CartItemSerializer(serializers.ModelSerializer):
     """Cart line with LIVE price/availability (nothing is locked in a cart)."""
 
     product_name = serializers.CharField(source="variant.product.name", read_only=True)
     product_slug = serializers.CharField(source="variant.product.slug", read_only=True)
+    category_slug = serializers.CharField(source="variant.product.category.slug", read_only=True)
+    primary_image = serializers.SerializerMethodField()
     sku = serializers.CharField(source="variant.sku", read_only=True)
     variant_suffix = serializers.CharField(source="variant.name_suffix", read_only=True)
     unit_price = serializers.CharField(source="variant.price", read_only=True)
     line_total = serializers.SerializerMethodField()
     is_available = serializers.SerializerMethodField()
+    unavailable_reason = serializers.SerializerMethodField()
+    available_quantity = serializers.SerializerMethodField()
 
     class Meta:
         model = CartItem
@@ -49,26 +75,58 @@ class CartItemSerializer(serializers.ModelSerializer):
             "variant",
             "product_name",
             "product_slug",
+            "category_slug",
+            "primary_image",
             "sku",
             "variant_suffix",
             "unit_price",
             "quantity",
             "line_total",
             "is_available",
+            "unavailable_reason",
+            "available_quantity",
         ]
         read_only_fields = fields
+
+    def get_primary_image(self, obj: CartItem) -> dict[str, Any] | None:
+        return primary_image_ref(obj.variant.product)
 
     def get_line_total(self, obj: CartItem) -> str:
         return str(obj.variant.price * obj.quantity)
 
     def get_is_available(self, obj: CartItem) -> bool:
-        variant = obj.variant
-        return variant.is_active and variant.product.status == "published" and variant.stock_cached >= obj.quantity
+        return cart_line_unavailable_reason(obj) is None
+
+    def get_unavailable_reason(self, obj: CartItem) -> str | None:
+        return cart_line_unavailable_reason(obj)
+
+    def get_available_quantity(self, obj: CartItem) -> int | None:
+        """How many can be ordered — only on a line asking for more than is in
+        stock (owner decision 2026-09-27); stock counts stay hidden otherwise."""
+        if cart_line_unavailable_reason(obj) != CartLineUnavailableReason.INSUFFICIENT_STOCK:
+            return None
+        return max(obj.variant.stock_cached, 0)
+
+
+def cart_payload(items: list[CartItem]) -> dict[str, Any]:
+    """The cart response: lines, the live ``total`` over every line, and the
+    ``orderable_total`` over the lines checkout would accept now."""
+    total = sum((item.variant.price * item.quantity for item in items), Decimal("0.00"))
+    orderable = sum(
+        (item.variant.price * item.quantity for item in items if cart_line_unavailable_reason(item) is None),
+        Decimal("0.00"),
+    )
+    return {
+        "items": CartItemSerializer(items, many=True).data,
+        "total": str(total),
+        "orderable_total": str(orderable),
+    }
 
 
 class CartAddSerializer(serializers.Serializer):
     variant = serializers.UUIDField()
     quantity = serializers.IntegerField(min_value=1)
+    mode = serializers.ChoiceField(choices=CartAddMode.choices, required=False, default=CartAddMode.SET)
 
 
 class CartQuantitySerializer(serializers.Serializer):
@@ -111,7 +169,10 @@ class CheckoutSerializer(serializers.Serializer):
 
 class OrderItemSerializer(serializers.ModelSerializer):
     # A variant never moves to another product, so the line's product is stable.
+    # Its slug and image are read live: the name and price stay the snapshot.
     product = serializers.UUIDField(source="variant.product_id", read_only=True)
+    product_slug = serializers.CharField(source="variant.product.slug", read_only=True)
+    primary_image = serializers.SerializerMethodField()
 
     class Meta:
         model = OrderItem
@@ -119,6 +180,8 @@ class OrderItemSerializer(serializers.ModelSerializer):
             "id",
             "variant",
             "product",
+            "product_slug",
+            "primary_image",
             "product_name",
             "variant_suffix",
             "sku",
@@ -127,6 +190,9 @@ class OrderItemSerializer(serializers.ModelSerializer):
             "line_total",
         ]
         read_only_fields = fields
+
+    def get_primary_image(self, obj: OrderItem) -> dict[str, Any] | None:
+        return primary_image_ref(obj.variant.product)
 
 
 class StatusLogSerializer(serializers.ModelSerializer):

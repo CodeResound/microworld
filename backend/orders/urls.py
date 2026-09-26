@@ -16,6 +16,7 @@ urlpatterns = [
     path("mine/", views.MyOrdersView.as_view(), name="my-orders"),
     path("mine/<uuid:pk>/", views.MyOrderDetailView.as_view(), name="my-order-detail"),
     path("mine/<uuid:pk>/cancel/", views.MyOrderCancelView.as_view(), name="my-order-cancel"),
+    path("mine/<uuid:pk>/reorder/", views.MyOrderReorderView.as_view(), name="my-order-reorder"),
     path("mine/<uuid:pk>/return/", views.MyOrderReturnView.as_view(), name="my-order-return"),
     # Staff — fulfilment
     path("admin/", views.OrderAdminListView.as_view(), name="admin-list"),

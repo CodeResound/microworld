@@ -17,6 +17,17 @@ tag (§41.2).
 
 ### Added
 
+- Cart and my orders (ROADMAP §18 Phase 4, storefront 4.3–4.7, 5.3–5.5,
+  5.7): cart lines carry `category_slug`, `primary_image`,
+  `unavailable_reason` (`inactive` / `unpublished` / `insufficient_stock`) and
+  `available_quantity` (only when stock is short — owner decision 2026-09-27),
+  and the cart carries `orderable_total`; add-to-cart takes `mode: increment`
+  (row-locked, so two tabs both count); `DELETE /api/v1/orders/cart/items/`
+  empties the cart; `POST /api/v1/orders/mine/<id>/reorder/` puts an order's
+  still-orderable lines back in the cart; `?status=` filters my orders; order
+  lines carry `product_slug` and `primary_image`; a changed delivery fee emails
+  the customer the new total.
+
 - Storefront listing (`GET /api/v1/inventory/public/products/`):
   `?department=<slug>`, `?on_sale=true`, `?release_year=` /
   `?release_year_min=`, and `?ordering=rating` / `?ordering=popular` (page

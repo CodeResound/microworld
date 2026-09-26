@@ -247,3 +247,47 @@ class ConcurrentReversalTests(TransactionTestCase):
         self.assertIsInstance(second_result, TransitionError, repr(second_result))
         self.assertEqual(second_result.code, ErrorCode.PAYMENT_REVERSAL_INVALID)
         self.assertEqual(PaymentRecord.objects.filter(reverses=self.payment).count(), 1)
+
+
+@requires_postgres
+class ConcurrentCartIncrementTests(TransactionTestCase):
+    """Two tabs adding the same variant with ``mode=increment`` must both count
+    (ROADMAP.md §18 Phase 4, storefront 4.7). The carted row is locked before
+    its quantity is read; without the lock both read 1 and both write 2."""
+
+    def test_parallel_increments_both_count(self) -> None:
+        from orders.constants import CartAddMode
+        from orders.models import CartItem
+
+        customer = make_customer(email="tabs@example.com")
+        staff = make_staff_user("adm-cart-race", AuthorityType.ADMIN)
+        _product, variant = make_product(make_taxonomy(), staff, stock=10)
+        services.add_cart_item(customer=customer, variant=variant, quantity=1)
+
+        barrier = threading.Barrier(2, timeout=10)
+        real_get_or_create_cart = services.get_or_create_cart
+
+        def synchronized_get_or_create_cart(customer_arg: object) -> object:
+            cart = real_get_or_create_cart(customer_arg)
+            barrier.wait()  # both tabs hold the cart before either reads the line
+            return cart
+
+        errors: list[BaseException] = []
+
+        def add() -> None:
+            try:
+                services.add_cart_item(customer=customer, variant=variant, quantity=1, mode=CartAddMode.INCREMENT)
+            except BaseException as exc:  # surfaced below
+                errors.append(exc)
+            finally:
+                connections.close_all()
+
+        with mock.patch.object(services, "get_or_create_cart", synchronized_get_or_create_cart):
+            threads = [threading.Thread(target=add) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=15)
+
+        self.assertEqual(errors, [])
+        self.assertEqual(CartItem.objects.get(cart__customer=customer, variant=variant).quantity, 3)

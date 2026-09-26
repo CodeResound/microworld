@@ -36,16 +36,12 @@ from inventory.models import (
     RelatedProduct,
     StockMovement,
 )
+from inventory.selectors import image_file_url, primary_image_ref
 from inventory.validators import validate_image_upload
 
 
 def _normalize(value: str | None) -> str | None:
     return normalize_unicode(value) if value else value
-
-
-def image_file_url(image_id: Any) -> str:
-    """Public path of the image-streaming endpoint (inventory.productimage.file)."""
-    return f"/api/v1/inventory/images/{image_id}/file/"
 
 
 def display_rating(average: Decimal | None) -> float | None:
@@ -54,16 +50,6 @@ def display_rating(average: Decimal | None) -> float | None:
     if average is None:
         return None
     return float(Decimal(average).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
-
-
-def primary_image_ref(product: Product) -> dict[str, Any] | None:
-    """``{url, alt_text}`` of a product's primary image (else its first by
-    display order), read from prefetched ``images``; None when it has none."""
-    images = list(product.images.all())
-    if not images:
-        return None
-    primary = next((image for image in images if image.is_primary), images[0])
-    return {"url": image_file_url(primary.id), "alt_text": primary.alt_text}
 
 
 def brand_logo_url(brand: Brand) -> str | None:

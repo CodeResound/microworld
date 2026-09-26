@@ -355,6 +355,49 @@ POLICY_ENDPOINTS: list[dict[str, Any]] = [
         category=_FULFILMENT,
         requires="orders.order.read",
     ),
+    _entry(
+        model_key="cart",
+        model_display_name="Cart",
+        endpoint_key="cart-clear",
+        action="clear",
+        operation_type="delete",
+        display_name="Clear My Cart",
+        description="Removes every line of the calling customer's cart; returns the empty cart.",
+        http_method="DELETE",
+        route_pattern="/api/v1/orders/cart/items/",
+        view="CartItemsView",
+        risk_level="low",
+        category=_SHOPPING,
+        requires="orders.cart.read",
+        change_summary="Initial registration of clear-cart.",
+        change_reason=(
+            "Storefront requests Phase 4 (ROADMAP.md §18, request 4.6): only per-line delete existed. "
+            "Additive; no compatibility impact (§22)."
+        ),
+    ),
+    _entry(
+        model_key="order",
+        model_display_name="Order",
+        endpoint_key="my-order-reorder",
+        action="reorder",
+        operation_type="custom",
+        display_name="Reorder",
+        description=(
+            "Adds an own order's still-orderable lines to the cart (quantities added, capped at 20); "
+            "reports the lines left out."
+        ),
+        http_method="POST",
+        route_pattern="/api/v1/orders/mine/<pk>/reorder/",
+        view="MyOrderReorderView",
+        risk_level="low",
+        category=_SHOPPING,
+        requires="orders.order.read_own",
+        change_summary="Initial registration of reorder.",
+        change_reason=(
+            "Storefront requests Phase 4 (ROADMAP.md §18, request 5.7): rebuilding a cart needed a product lookup per line. "
+            "Additive; no compatibility impact (§22)."
+        ),
+    ),
 ]
 
 
@@ -504,3 +547,52 @@ for _decl in POLICY_ENDPOINTS:
     if _decl["permission_key"] in _SF1_REVISIONS:
         _version, _summary = _SF1_REVISIONS[_decl["permission_key"]]
         _decl.update(version=_version, change_summary=_summary, change_reason=_SF1_REASON)
+
+# Storefront requests Phase 4 (ROADMAP.md §18): cart and my orders.
+_SF4_REASON = (
+    "Storefront requests Phase 4 (ROADMAP.md §18, requests 4.3–4.7, 5.3, 5.4, 5.5): cart lines had no picture, "
+    "one availability flag for three causes and no orderable total; add-to-cart could only set; order lines could "
+    "not link to their product; a delivery-fee change sent no email. Additive (§22)."
+)
+_SF4_REVISIONS: dict[str, tuple[str, str]] = {
+    "orders.cart.read": (
+        "1.2.0",
+        "Lines gain category_slug, primary_image, unavailable_reason (inactive | unpublished | insufficient_stock) and "
+        "available_quantity (only on a line asking for more than is in stock); the cart gains orderable_total.",
+    ),
+    "orders.cart_item.create": (
+        "1.1.0",
+        "Optional mode: set (default) or increment; the line gains the new cart-line fields.",
+    ),
+    "orders.cart_item.update": ("1.1.0", "The line gains the new cart-line fields."),
+    "orders.order.list_own": ("1.2.0", "?status=<order status> narrows the list."),
+    "orders.order.read_own": ("1.2.0", "Items in the returned order gain product_slug and primary_image (read live)."),
+    "orders.order.read": ("1.1.0", "Items in the returned order gain product_slug and primary_image (read live)."),
+    "orders.order.read_by_number": (
+        "1.1.0",
+        "Items in the returned order gain product_slug and primary_image (read live).",
+    ),
+    "orders.order.checkout": ("1.3.0", "Items in the returned order gain product_slug and primary_image (read live)."),
+    "orders.order.cancel": ("1.2.0", "Items in the returned order gain product_slug and primary_image (read live)."),
+    "orders.order.request_return": (
+        "1.2.0",
+        "Items in the returned order gain product_slug and primary_image (read live).",
+    ),
+    "orders.order.place": ("1.2.0", "Items in the returned order gain product_slug and primary_image (read live)."),
+    "orders.order.set_staff_note": (
+        "1.1.0",
+        "Items in the returned order gain product_slug and primary_image (read live).",
+    ),
+    "orders.order.transition": (
+        "1.2.0",
+        "Items in the returned order gain product_slug and primary_image (read live).",
+    ),
+    "orders.order.set_fee": (
+        "1.1.0",
+        "A change of amount emails the customer the new total. Items in the returned order gain product_slug and primary_image (read live).",
+    ),
+}
+for _decl in POLICY_ENDPOINTS:
+    if _decl["permission_key"] in _SF4_REVISIONS:
+        _version, _summary = _SF4_REVISIONS[_decl["permission_key"]]
+        _decl.update(version=_version, change_summary=_summary, change_reason=_SF4_REASON)
