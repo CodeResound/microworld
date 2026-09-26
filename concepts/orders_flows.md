@@ -206,7 +206,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 2. **Admin / Today (trading chart and comparison)** →
    `GET /api/v1/orders/admin/reports/trading/?days=14` (`orders.report.trading`)
    - **Requires state:** an administrator token.
-   - **Side effects:** none. The stock-at-risk figure is read from the catalogue **(cross-app: inventory)**, and product views from customer activity **(cross-app: customers)**.
+   - **Side effects:** none. Stock at risk (today live, yesterday from the daily snapshot) and product views (the anonymous daily counter) are read from the catalogue **(cross-app: inventory)**.
    - *Failure — `VALIDATION_ERROR`:* `days` outside 1–90.
 3. **Admin / Today (top sellers)** →
    `GET /api/v1/orders/admin/reports/top-sellers/?days=14&limit=5` (`orders.report.top_sellers`); link each row to its product by `product`.
@@ -270,7 +270,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 | `orders.order.transition` | `POST /api/v1/orders/admin/<id>/transition/` | Fulfil an order to delivery; Cancel an order; Return a delivered order | Whitelist-enforced; `cancelled`/`returned` restore stock |
 | `orders.payment_record.create` | `POST /api/v1/orders/admin/<id>/payments/` | Record payments; Cancel an order; Return a delivered order | Append-only; negative = refund; `reverses` links a refund to its payment |
 | `orders.report.summary` | `GET /api/v1/orders/admin/reports/summary/` | Read the Today board | Status/payment counts, `owed_total` |
-| `orders.report.trading` | `GET /api/v1/orders/admin/reports/trading/` | Read the Today board | Daily series, today vs yesterday, by channel |
+| `orders.report.trading` | `GET /api/v1/orders/admin/reports/trading/` | Read the Today board | Daily series, today vs yesterday (stock at risk from the daily snapshot; anonymous product views), by channel |
 | `orders.report.top_sellers` | `GET /api/v1/orders/admin/reports/top-sellers/` | Read the Today board | By units, then revenue |
 | `orders.report.product_sales` | `GET /api/v1/orders/admin/reports/products/` | See catalogue and customer sales | 1–100 product ids; zero-filled |
 | `orders.report.product_stats` | `GET /api/v1/orders/admin/reports/products/<id>/` | See catalogue and customer sales | 14/30-day figures, last sold |

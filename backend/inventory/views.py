@@ -767,6 +767,22 @@ class ProductDetailPublicView(APIView):
         return success_response(ProductDetailPublicSerializer(product).data)
 
 
+class ProductViewBeaconView(APIView):
+    """Counts one product-page open. Public and identity-free: nothing about the
+    visitor is read or stored, only the product and the Nepal-time day."""
+
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "storefront_view"
+
+    def post(self, request: Request, slug: str) -> Response:
+        product_id = selectors.get_published_product_id_by_slug(slug)
+        if product_id is None:
+            raise NotFound
+        services.record_product_view(product_id=product_id)
+        return success_response(message="View recorded.")
+
+
 class SearchAutocompleteView(APIView):
     permission_classes = [AllowAny]
     throttle_classes = [ScopedRateThrottle]

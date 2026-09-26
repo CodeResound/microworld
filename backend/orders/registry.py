@@ -469,3 +469,21 @@ for _decl in POLICY_ENDPOINTS:
     if _decl["permission_key"] in _P4_REVISIONS:
         _version, _summary = _P4_REVISIONS[_decl["permission_key"]]
         _decl.update(version=_version, change_summary=_summary, change_reason=_P4_REASON)
+
+# Phase 6 of the email and recovery track (ROADMAP.md §17): the trading report's
+# two figures that had no history now read inventory's daily tables.
+_P6_REASON = (
+    "Email and recovery track Phase 6 (ROADMAP.md §17; closes the ROADMAP.md §16.3 deferrals): "
+    "yesterday's stock at risk had no history and product views counted signed-in shoppers only. "
+    "Same fields and types; yesterday.stock_at_risk is now a number whenever a snapshot exists."
+)
+for _decl in POLICY_ENDPOINTS:
+    if _decl["permission_key"] == "orders.report.trading":
+        _decl.update(
+            version="1.1.0",
+            change_summary=(
+                "yesterday.stock_at_risk reads inventory's daily closing snapshot (null only when none "
+                "was taken); product_views counts every product-page open, signed in or not."
+            ),
+            change_reason=_P6_REASON,
+        )

@@ -292,6 +292,9 @@ REST_FRAMEWORK = {
         # default anon/user throttles.
         "storefront_read": "120/minute",
         "storefront_search": "60/minute",
+        # The product-page view beacon: one count per page open, so a tighter
+        # per-IP rate than browsing keeps a refresh loop from inflating the figure.
+        "storefront_view": "30/minute",
         # customers app: public account endpoints (per-IP) and the logged-in
         # activity tracker (per-customer bursts from page views).
         "customer_register": "10/hour",

@@ -11,11 +11,9 @@ from datetime import date, datetime
 from decimal import Decimal
 from unittest import mock
 
-from customers.constants import ActivityEventType
-from customers.models import ActivityEvent
 from customers.tests.factories import make_customer
 from django.urls import reverse
-from inventory.models import Brand
+from inventory.models import Brand, ProductViewDaily, StockRiskSnapshot
 from inventory.tests.factories import make_product
 from rest_framework import status
 
@@ -76,8 +74,10 @@ class TradingReportTests(ReportBase):
         self._order(at=npt(yesterday, 23, 50), lines=[(self.mouse, 1)])
         # Cancelled today: excluded from every figure.
         self._order(at=npt(TODAY, 11), lines=[(self.variant, 1)], end=OrderStatus.CANCELLED)
-        ActivityEvent.objects.create(customer=self.customer, event_type=ActivityEventType.PRODUCT_VIEWED)
-        ActivityEvent.objects.filter(customer=self.customer).update(created_at=npt(TODAY, 10))
+        # Anonymous page opens, counted per product per Nepal day by inventory.
+        ProductViewDaily.objects.create(product=self.product, day=TODAY, count=3)
+        ProductViewDaily.objects.create(product=self.mouse_product, day=TODAY, count=2)
+        ProductViewDaily.objects.create(product=self.mouse_product, day=yesterday, count=7)
 
     def test_series_is_zero_filled_and_buckets_by_npt_day(self) -> None:
         data = self._get("report-trading", days=3).data["data"]
@@ -94,10 +94,16 @@ class TradingReportTests(ReportBase):
         data = self._get("report-trading", days=14).data["data"]
         today, yesterday = data["today"], data["yesterday"]
         self.assertEqual((today["revenue"], today["orders"], today["average_order"]), ("252000.00", 2, "126000.00"))
-        self.assertEqual(today["product_views"], 1)
+        self.assertEqual((today["product_views"], yesterday["product_views"]), (5, 7))
         self.assertIsInstance(today["stock_at_risk"], int)
         self.assertEqual((yesterday["revenue"], yesterday["orders"]), ("1000.00", 1))
+        # No snapshot was taken for yesterday, so there is nothing to compare with.
         self.assertIsNone(yesterday["stock_at_risk"])
+
+    def test_yesterday_stock_at_risk_reads_the_closing_snapshot(self) -> None:
+        StockRiskSnapshot.objects.create(day=date(2026, 9, 19), count=4)
+        StockRiskSnapshot.objects.create(day=date(2026, 9, 18), count=9)
+        self.assertEqual(self._get("report-trading", days=7).data["data"]["yesterday"]["stock_at_risk"], 4)
 
     def test_by_channel_lists_every_channel(self) -> None:
         rows = {r["channel"]: r for r in self._get("report-trading").data["data"]["by_channel"]}

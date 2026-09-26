@@ -1,7 +1,7 @@
 # API Documentation — Orders
 
 **Owner app:** `orders`
-**Version:** 1.5.0
+**Version:** 1.6.0
 **Status:** Active
 **Created:** 2026-08-18
 **Base prefix:** `/api/v1/orders/`
@@ -17,6 +17,7 @@
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial API docs for the orders rebuild — 15 endpoints: cart, checkout with stock/price guards, my-orders tracking with cancel/return, staff fulfilment queue with the status machine, delivery fee, staff placement, and payment facts |
 | 1.1.0 | 2026-08-18 | AI (Claude Opus 5) | Checkout: the cart is now row-locked for the whole placement, so a duplicate submission returns `ORDERS_CART_EMPTY` instead of placing a second order; new scoped `orders_checkout` throttle (20/minute) makes 429 reachable on this endpoint |
+| 1.6.0 | 2026-09-26 | AI (Claude Opus 5.5) | Trading report (`orders.report.trading` 1.1.0, ROADMAP.md §17 Phase 6): yesterday's `stock_at_risk` from inventory's daily snapshot; `product_views` from inventory's anonymous daily counter instead of customer activity |
 | 1.5.0 | 2026-09-26 | AI (Claude Opus 5.5) | Order lifecycle email (`orders/mail.py`, ROADMAP.md §17 Phase 4) from §2.1, §3.3, §3.4, §4.2, §4.5, §4.6; §2.1 optional `billing_address`; §3.1 date filters |
 | 1.4.0 | 2026-09-26 | AI (Claude Opus 5.5) | §2.1 checkout refuses an unverified email (`ORDERS_CHECKOUT_EMAIL_UNVERIFIED`, 403); `selectors.open_order_numbers_for_customer` backs the customers deletion guard (ROADMAP.md §17 Phase 3) |
 | 1.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | §5 Sales reports: seven staff read endpoints under `admin/reports/` (trading, top sellers, summary, product sales, product stats, brand sales, customer stats), with the owner's revenue rule |
@@ -337,8 +338,8 @@ All seven are staff-only (`_require_staff`), read-only, unpaginated, and use the
 - `series`: `days` zero-filled points `{ date, date_bs, revenue, orders, units }`, oldest first. `orders` counts distinct orders.
 - `today`/`yesterday`: `{ revenue, orders, units, average_order, stock_at_risk, product_views }`.
   - `average_order` = revenue/orders, 2 places, null when there are no orders.
-  - `stock_at_risk` = `inventory.selectors.list_low_stock_variants().count()`, today only. It is null for yesterday: no history is kept (`CHANGELOG.md` Deferred).
-  - `product_views` = `customers.selectors.count_activity_events(product_viewed)`, which covers signed-in customers only.
+  - `stock_at_risk`: today = `inventory.selectors.count_stock_at_risk()` (live); yesterday = `inventory.selectors.get_stock_risk_snapshot(day)`, the closing count `snapshot_stock_at_risk` stored for that day, or null when none was taken.
+  - `product_views` = `inventory.selectors.count_product_views(day, day)`, the anonymous per-day counter fed by the storefront view beacon (signed in or not). Customer `product_viewed` activity events are no longer read here.
 - `by_channel`: all three channels with `orders` and `revenue`.
 
 ### 5.2 Top sellers — `GET /api/v1/orders/admin/reports/top-sellers/`

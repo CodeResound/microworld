@@ -54,5 +54,6 @@ REST_FRAMEWORK = {
         "customer_code": None,
         "customer_email_resend": None,
         "notifications_unsubscribe": None,
+        "storefront_view": None,
     },
 }

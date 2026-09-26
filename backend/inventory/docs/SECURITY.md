@@ -1,7 +1,7 @@
 # Security — Inventory
 
 **Owner app:** `inventory`
-**Version:** 1.0.0
+**Version:** 1.1.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -12,6 +12,7 @@
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial security decisions for the inventory rebuild |
+| 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | §3 the `storefront_view` scope; §6 the public product-view beacon, the only unauthenticated write in the app |
 
 ---
 
@@ -32,7 +33,7 @@ The legacy system validated uploads by filename extension (accepted PDFs on Imag
 
 ## §3 Public throttling
 
-Storefront endpoints replace the default anon throttle (100/hour would break a shopper mid-browse) with scoped per-IP rates: `storefront_read` 120/minute (navigation, listing, detail, media) and `storefront_search` 60/minute (autocomplete — debounce the search box). Rates live in `core/settings/base.py` `DEFAULT_THROTTLE_RATES`. The throttle identity honors `NUM_PROXIES` like every other limit in the project.
+Storefront endpoints replace the default anon throttle (100/hour would break a shopper mid-browse) with scoped per-IP rates: `storefront_read` 120/minute (navigation, listing, detail, media) `storefront_search` 60/minute (autocomplete — debounce the search box) and `storefront_view` 30/minute (the product-view beacon, §6). Rates live in `core/settings/base.py` `DEFAULT_THROTTLE_RATES`. The throttle identity honors `NUM_PROXIES` like every other limit in the project.
 
 ## §4 Stock integrity
 
@@ -41,3 +42,13 @@ Stock is an append-only ledger; the mutation path takes a row lock on the varian
 ## §5 Enumeration posture
 
 Public product lookups are by slug and return 404 for anything not published — a draft, an archived product, and a nonexistent slug are indistinguishable to the storefront. Admin lookups are UUID-based; malformed UUIDs 404 rather than 500. Sequential integer ids are never exposed (legacy exposed them for every entity).
+
+## §6 The product-view beacon
+
+`POST public/products/<slug>/view/` is the app's only unauthenticated **write**. Its design keeps both the privacy and the abuse surface small:
+
+- **Identity-free (owner decision, 2026-09-26).** The count row holds the product, the Nepal-time day and a number, nothing else. The view never reads `request.user`, cookies, the IP (beyond the throttle's cache key, which is never persisted) or the user agent. Adding any visitor field is a change of that decision, not an implementation detail.
+- **Bounded inflation.** A caller can only add to a published product's count, one per request, within 30/minute per IP. The figure is an operational signal on the admin Today board, never money, stock or anything a decision is automated on, so the residual risk of an inflated count is accepted.
+- **No enumeration gain.** It answers 404 for exactly the slugs the public detail endpoint already 404s (§5), and a 404 or 429 writes nothing.
+- **Concurrency.** The increment is one `UPDATE … SET count = count + 1`; the day's first views race on the `(product, day)` unique constraint and the loser falls back to the update, so no view is lost or double-counted (PostgreSQL race test).
+

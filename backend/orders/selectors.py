@@ -9,12 +9,10 @@ from typing import Any
 from core.nepal.calendar import nepal_today
 from core.nepal.constants import NEPAL_TZ
 from core.querying import narrow_to_window
-from customers.constants import ActivityEventType
 from customers.models import Customer
-from customers.selectors import count_activity_events
 from django.db.models import Count, DecimalField, Exists, F, Max, OuterRef, Q, QuerySet, Subquery, Sum, Value
 from django.db.models.functions import Coalesce, TruncDate
-from inventory.selectors import list_low_stock_variants
+from inventory.selectors import count_product_views, count_stock_at_risk, get_stock_risk_snapshot
 
 from orders.constants import PRODUCT_STATS_WINDOWS, STOCK_RESTORING_STATUSES, OrderChannel, OrderStatus, PaymentStatus
 from orders.models import Cart, CartItem, Order, OrderItem, PaymentRecord
@@ -197,20 +195,20 @@ def _day_figures(day: date, *, stock_at_risk: int | None) -> dict[str, Any]:
     figures = _totals(_sales_lines(day, day))
     figures["average_order"] = (figures["revenue"] / figures["orders"]).quantize(_CENT) if figures["orders"] else None
     figures["stock_at_risk"] = stock_at_risk
-    figures["product_views"] = count_activity_events(
-        event_type=ActivityEventType.PRODUCT_VIEWED, date_from=day, date_to=day
-    )
+    figures["product_views"] = count_product_views(date_from=day, date_to=day)
     return figures
 
 
 def trading_report(*, days: int) -> dict[str, Any]:
     """Per-day series, today against yesterday, and orders by channel for the window.
 
-    ``stock_at_risk`` is today's count of low-stock variants (inventory). There
-    is no history for it, so yesterday's value is None. ``product_views``
-    counts signed-in customers' product views (customers).
+    ``stock_at_risk`` is today's live count of low-stock variants; yesterday's
+    is the closing count inventory recorded for that day, or None when no
+    snapshot was taken. ``product_views`` is inventory's anonymous per-day
+    count of product-page opens, signed in or not.
     """
     date_from, date_to = report_window(days)
+    yesterday = date_to - timedelta(days=1)
     lines = _sales_lines(date_from, date_to)
     per_day = {
         row["day"]: row
@@ -249,8 +247,8 @@ def trading_report(*, days: int) -> dict[str, Any]:
         "date_to": date_to,
         "days": days,
         "series": series,
-        "today": _day_figures(date_to, stock_at_risk=list_low_stock_variants().count()),
-        "yesterday": _day_figures(date_to - timedelta(days=1), stock_at_risk=None),
+        "today": _day_figures(date_to, stock_at_risk=count_stock_at_risk()),
+        "yesterday": _day_figures(yesterday, stock_at_risk=get_stock_risk_snapshot(yesterday)),
         "by_channel": by_channel,
     }
 

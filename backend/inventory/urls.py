@@ -54,6 +54,7 @@ urlpatterns = [
     path("public/brands/", views.BrandListPublicView.as_view(), name="public-brand-list"),
     path("public/products/", views.ProductListPublicView.as_view(), name="public-product-list"),
     path("public/products/<slug:slug>/", views.ProductDetailPublicView.as_view(), name="public-product-detail"),
+    path("public/products/<slug:slug>/view/", views.ProductViewBeaconView.as_view(), name="public-product-view"),
     path("public/search/autocomplete/", views.SearchAutocompleteView.as_view(), name="public-autocomplete"),
     # Public media streaming (product imagery is public data; the volume is not web-served)
     path("images/<uuid:pk>/file/", views.ProductImageFileView.as_view(), name="image-file"),

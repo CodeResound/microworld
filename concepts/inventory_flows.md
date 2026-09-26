@@ -115,7 +115,12 @@ Authored and updated by the backend author in the same commit as any endpoint ch
    - **Requires state:** the product is published.
    - **Side effects:** none. Variant picker chips come from `variants[].coordinates`; spec accordion from `specifications`; related strip from `related`.
    - *Failure — `NOT_FOUND`:* the product was unpublished/archived since the listing loaded — show not-found with a back-to-category link.
-4. **Store / Product detail** — render imagery →
+4. **Store / Product detail** — count the view, once per page open, without waiting →
+   `POST /api/v1/inventory/public/products/<slug>/view/` (`inventory.storefront.record_view`)
+   - **Requires state:** the detail GET in step 3 succeeded (the product is published).
+   - **Side effects:** the product's view count for today (Nepal time) goes up by one. It feeds the admin Today board's product views **(read by: orders, `orders.report.trading`)**. Nothing about the visitor is stored.
+   - *Failure — any error, including `RATE_LIMIT_EXCEEDED` (429):* ignore it; never retry and never block the page.
+5. **Store / Product detail** — render imagery →
    `GET /api/v1/inventory/images/<id>/file/` (`inventory.image.file`) per gallery entry,
    `GET /api/v1/inventory/brands/<id>/logo/` (`inventory.brand.logo`) for the brand mark.
    - **Requires state:** owning product published / brand active.
@@ -233,6 +238,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 | `inventory.storefront.brands` | `GET /api/v1/inventory/public/brands/` | Shop the catalogue | PUBLIC |
 | `inventory.storefront.browse` | `GET /api/v1/inventory/public/products/` | Shop the catalogue; Search | PUBLIC; paginated; facets under `meta.facets` |
 | `inventory.storefront.detail` | `GET /api/v1/inventory/public/products/<slug>/` | Shop the catalogue | PUBLIC; slug-addressed |
+| `inventory.storefront.record_view` | `POST /api/v1/inventory/public/products/<slug>/view/` | Shop the catalogue | PUBLIC; fire and forget; `storefront_view` throttle; identity-free |
 | `inventory.storefront.autocomplete` | `GET /api/v1/inventory/public/search/autocomplete/` | Search | PUBLIC; `storefront_search` throttle |
 | `inventory.image.file` | `GET /api/v1/inventory/images/<id>/file/` | Shop the catalogue | PUBLIC; raw bytes |
 | `inventory.brand.logo` | `GET /api/v1/inventory/brands/<id>/logo/` | Shop the catalogue | PUBLIC; raw bytes |

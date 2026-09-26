@@ -23,7 +23,7 @@ from django.test import TransactionTestCase
 
 from inventory import services
 from inventory.constants import StockMovementReason
-from inventory.models import ProductVariant, StockMovement
+from inventory.models import ProductVariant, ProductViewDaily, StockMovement
 from inventory.tests.factories import make_product, make_taxonomy, make_user
 
 requires_postgres = skipUnless(
@@ -110,3 +110,34 @@ class RebuildVersusConcurrentMovementTests(TransactionTestCase):
         )
         self.assertEqual(ledger, [(10, 10), (5, 15)])
         self.assertEqual(self.variant.stock_cached, 15, "the rebuild overwrote a concurrent movement")
+
+
+@requires_postgres
+class ConcurrentFirstViewTests(TransactionTestCase):
+    """The day's first views race to insert the counter row; every one must still count."""
+
+    def setUp(self) -> None:
+        self.admin = make_user("adm-views", AuthorityType.ADMIN)
+        self.product, _ = make_product(make_taxonomy(), self.admin)
+
+    def test_parallel_first_views_all_count(self) -> None:
+        workers = 8
+        barrier = threading.Barrier(workers)
+        errors: list[BaseException] = []
+
+        def view() -> None:
+            try:
+                barrier.wait(timeout=10)
+                services.record_product_view(product_id=self.product.id)
+            except BaseException as exc:  # noqa: BLE001 — asserted below
+                errors.append(exc)
+            finally:
+                connections.close_all()
+
+        threads = [threading.Thread(target=view) for _ in range(workers)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=20)
+        self.assertEqual(errors, [])
+        self.assertEqual(ProductViewDaily.objects.get(product=self.product).count, workers)

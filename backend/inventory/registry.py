@@ -680,4 +680,27 @@ POLICY_ENDPOINTS: list[dict[str, Any]] = [
         category=_STOREFRONT,
         is_dependency_root=True,
     ),
+    _entry(
+        model_key="storefront",
+        model_display_name="Storefront",
+        endpoint_key="public-product-view",
+        action="record_view",
+        operation_type="custom",
+        display_name="Record Product View",
+        description=(
+            "PUBLIC. Counts one open of a published product's page toward today's (Nepal time) "
+            "per-product total. Identity-free: no visitor, session or device is stored."
+        ),
+        http_method="POST",
+        route_pattern="/api/v1/inventory/public/products/<slug>/view/",
+        view="ProductViewBeaconView",
+        risk_level="low",
+        category=_STOREFRONT,
+        requires="inventory.storefront.detail",
+        change_summary="Initial registration of the anonymous product-view counter.",
+        change_reason=(
+            "The trading report's product views counted only signed-in shoppers (ROADMAP.md §16.3); "
+            "the owner chose an identity-free daily count. Additive; no compatibility impact (§22)."
+        ),
+    ),
 ]

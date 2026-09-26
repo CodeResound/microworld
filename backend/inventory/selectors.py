@@ -8,12 +8,27 @@ N+1-free — the access patterns are documented per endpoint in
 
 from __future__ import annotations
 
+import uuid
 from datetime import date
 from decimal import Decimal
 from typing import Any
 
 from core.querying import narrow_to_window
-from django.db.models import Count, Exists, F, IntegerField, Max, Min, OuterRef, Prefetch, Q, QuerySet, Subquery, Value
+from django.db.models import (
+    Count,
+    Exists,
+    F,
+    IntegerField,
+    Max,
+    Min,
+    OuterRef,
+    Prefetch,
+    Q,
+    QuerySet,
+    Subquery,
+    Sum,
+    Value,
+)
 from django.db.models.functions import Coalesce
 
 from inventory.constants import AUTOCOMPLETE_LIMIT, ProductStatus
@@ -26,8 +41,10 @@ from inventory.models import (
     Product,
     ProductType,
     ProductVariant,
+    ProductViewDaily,
     RelatedProduct,
     StockMovement,
+    StockRiskSnapshot,
 )
 
 
@@ -311,6 +328,11 @@ def get_published_products_by_ids(product_ids: list[Any]) -> list[Product]:
     return [found[str(pk)] for pk in product_ids if str(pk) in found]
 
 
+def get_published_product_id_by_slug(slug: str) -> uuid.UUID | None:
+    """The id of a published product, or None: a bare lookup for the view beacon."""
+    return Product.objects.filter(slug=slug, status=ProductStatus.PUBLISHED).values_list("id", flat=True).first()
+
+
 def get_published_product_by_slug(slug: str) -> Product | None:
     """Product detail: everything the page needs in one prefetched read."""
     return (
@@ -477,15 +499,37 @@ def list_stock_movements(
     return queryset.order_by("-created_at")
 
 
+def _at_risk() -> Q:
+    """Active, published variants at or below their low-stock threshold."""
+    return Q(is_active=True, product__status=ProductStatus.PUBLISHED, stock_cached__lte=F("low_stock_threshold"))
+
+
 def list_low_stock_variants() -> QuerySet[ProductVariant]:
     """Active variants at/below their low-stock threshold (admin dashboard)."""
     return (
-        ProductVariant.objects.filter(
-            is_active=True,
-            product__status=ProductStatus.PUBLISHED,
-            stock_cached__lte=F("low_stock_threshold"),
-        )
+        ProductVariant.objects.filter(_at_risk())
         .select_related("product")
         .prefetch_related("coordinates__attribute_value__attribute")
         .order_by("stock_cached")
     )
+
+
+def count_stock_at_risk() -> int:
+    """How many variants ``list_low_stock_variants`` would list, without loading them."""
+    return ProductVariant.objects.filter(_at_risk()).count()
+
+
+def get_stock_risk_snapshot(day: date) -> int | None:
+    """The closing stock-at-risk count recorded for a Nepal-time ``day``, or None if none was taken."""
+    return StockRiskSnapshot.objects.filter(day=day).values_list("count", flat=True).first()
+
+
+def count_product_views(*, date_from: date, date_to: date) -> int:
+    """Product-page opens across every product between two Nepal-time days, inclusive.
+
+    One indexed sum over ``ProductViewDaily`` (``idx_product_view_day``).
+    """
+    total = ProductViewDaily.objects.filter(day__gte=date_from, day__lte=date_to).aggregate(total=Sum("count"))[
+        "total"
+    ]
+    return total or 0
