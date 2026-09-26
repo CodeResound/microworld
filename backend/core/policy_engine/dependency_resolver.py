@@ -6,8 +6,9 @@ places:
 
 * **A query per node.** Asking the database for one endpoint's edges inside the
   walk issues one round trip per node visited (§6, N+1 prevention). Both
-  functions instead expand a whole *frontier* at a time — one query per BFS
-  level, so a graph of depth 3 costs three queries however wide it is.
+  functions instead load the endpoint key map once and expand a whole
+  *frontier* at a time — one join-free query per BFS level, so a graph of depth
+  3 costs four queries however wide it is.
 * **``list.pop(0)`` and ``in`` against a list.** Popping the head of a Python
   list is O(n), and membership on a list is O(n) per test, so a walk over n
   nodes with e edges degrades to O(n·e). A ``deque`` and a ``set`` make both
@@ -21,33 +22,54 @@ with the square of a number that only ever grows.
 
 from collections import deque
 
-from core.policy_engine.models import PolicyDependency
+from core.policy_engine.models import PolicyDependency, PolicyEndpoint
 
 #: Edge directions that count as "this endpoint points at that one".
 _FORWARD_DIRECTIONS = ["forward", "bidirectional"]
 
 
-def _targets_of(source_keys: list[str], **extra_filters: object) -> dict[str, list[str]]:
-    """Every outgoing edge from ``source_keys``, as ``{source: [target, ...]}``.
+def _endpoint_keys() -> tuple[dict[str, object], dict[object, str]]:
+    """``(id by permission_key, permission_key by id)`` for every endpoint, in
+    one small query; a traversal loads it once and then walks ids only."""
+    rows = list(PolicyEndpoint.objects.order_by().values_list("permission_key", "id"))
+    return {key: pk for key, pk in rows}, {pk: key for key, pk in rows}
 
-    One query for the whole frontier. Returning a mapping rather than a flat
-    list keeps the caller free to attribute an edge to the node it came from,
-    which ``detect_circular_dependencies`` does not need and a future caller
-    reporting *where* a cycle closes would.
+
+def _targets_of(
+    source_keys: list[str], keys: tuple[dict[str, object], dict[object, str]], **extra_filters: object
+) -> dict[str, list[str]]:
+    """Every outgoing edge from ``source_keys``, as ``{source: [target, ...]}``,
+    targets in key order (the model's ``(source, target)`` ordering).
+
+    One flat query on the dependency table for the whole frontier, through its
+    ``source_endpoint`` index — no join, and ``order_by()`` drops the default
+    ordering that would add two. ``keys`` is ``_endpoint_keys()``. The earlier
+    query joined the endpoint table twice; with no planner statistics (tables
+    filled inside a transaction, as every test and a first sync are)
+    PostgreSQL chose nested loops that rescanned the endpoint table per edge,
+    and one test sync took minutes (core/policy_engine/docs/DEBUG_HISTORY.md,
+    2026-09-27).
     """
-    if not source_keys:
+    ids_by_key, keys_by_id = keys
+    source_ids = [ids_by_key[key] for key in source_keys if key in ids_by_key]
+    if not source_ids:
         return {}
-
-    edges = PolicyDependency.objects.filter(
-        source_endpoint__permission_key__in=source_keys,
-        direction__in=_FORWARD_DIRECTIONS,
-        is_active=True,
-        **extra_filters,
-    ).values_list("source_endpoint__permission_key", "target_endpoint__permission_key")
+    edges = (
+        PolicyDependency.objects.filter(
+            source_endpoint_id__in=source_ids,
+            direction__in=_FORWARD_DIRECTIONS,
+            is_active=True,
+            **extra_filters,
+        )
+        .order_by()
+        .values_list("source_endpoint_id", "target_endpoint_id")
+    )
 
     grouped: dict[str, list[str]] = {}
     for source, target in edges:
-        grouped.setdefault(source, []).append(target)
+        grouped.setdefault(keys_by_id[source], []).append(keys_by_id[target])
+    for targets in grouped.values():
+        targets.sort()
     return grouped
 
 
@@ -66,13 +88,14 @@ def detect_circular_dependencies(
 
     visited: set[str] = set()
     frontier: list[str] = [target_key]
+    keys = _endpoint_keys()
 
     while frontier:
         if source_key in frontier:
             return True
 
         visited.update(frontier)
-        grouped = _targets_of(frontier)
+        grouped = _targets_of(frontier, keys)
         next_frontier = {target for targets in grouped.values() for target in targets} - visited
         frontier = list(next_frontier)
 
@@ -117,7 +140,7 @@ def resolve_required_permissions(
     all required permission keys.
 
     Order is breadth-first from ``permission_key`` and stable within a level
-    (the database's row order for that level's edges) — the same order the
+    (each node's targets in key order, the edges' model ordering) — the same order the
     previous queue-driven implementation produced, which callers that render
     this list to a human rely on.
     """
@@ -125,6 +148,7 @@ def resolve_required_permissions(
     required_seen: set[str] = set()
     visited: set[str] = set()
     frontier: deque[str] = deque([permission_key])
+    keys = _endpoint_keys()
 
     while frontier:
         # Order-preserving dedup: one key can be reached twice within a level,
@@ -133,7 +157,7 @@ def resolve_required_permissions(
         visited.update(level)
         frontier.clear()
 
-        grouped = _targets_of(level, dependency_type="requires", enforcement_mode__in=enforcement_modes)
+        grouped = _targets_of(level, keys, dependency_type="requires", enforcement_mode__in=enforcement_modes)
         for key in level:
             for dep_key in grouped.get(key, []):
                 if dep_key not in required_seen:

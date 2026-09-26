@@ -342,6 +342,11 @@ tag (§41.2).
 
 ### Fixed
 
+- `sync_policy_registry` no longer slows to minutes on a database without
+  planner statistics (a test run or a first sync): the dependency walk uses
+  flat, join-free queries. The PostgreSQL CI job returns from 27 minutes to
+  about 5.
+
 - The public listing, product detail, related products, view beacon and
   autocomplete showed products under an inactive brand or category. The
   customer wishlist and recently-viewed reads now also hide products the
