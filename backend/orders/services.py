@@ -26,6 +26,7 @@ from inventory.exceptions import StockError
 from inventory.models import ProductVariant
 from inventory.services import consume_stock_for_sale, restore_stock
 
+from orders import mail as order_mail
 from orders.constants import (
     CART_ITEM_MAX_QUANTITY,
     ORDER_NUMBER_PREFIX,
@@ -58,8 +59,10 @@ def _staff_audit(actor: Any, action: str, order: Order, summary: str, **extra: A
     )
 
 
-def _log(order: Order, *, from_status: str, to_status: str, actor_type: str, actor_label: str, note: str = "") -> None:
-    OrderStatusLog.objects.create(
+def _log(
+    order: Order, *, from_status: str, to_status: str, actor_type: str, actor_label: str, note: str = ""
+) -> OrderStatusLog:
+    return OrderStatusLog.objects.create(
         order=order,
         from_status=from_status,
         to_status=to_status,
@@ -214,6 +217,7 @@ def _build_order(
                 "grand_total": str(order.grand_total),
             },
         )
+        order_mail.order_placed(order)
     return order
 
 
@@ -224,8 +228,13 @@ def checkout(
     address: Address,
     customer_note: str = "",
     expected_total: Decimal | None = None,
+    billing_address: Address | None = None,
 ) -> Order:
     """Turn the customer's cart into an order.
+
+    ``billing_address`` is an optional second address from the same book; it is
+    snapshotted like the shipping address. None, or the shipping address itself,
+    is stored as null ("same as shipping").
 
     ``expected_total`` is the cart total the client last showed the shopper;
     if live prices have drifted, placement is refused with the current total
@@ -251,6 +260,15 @@ def checkout(
         raise CheckoutError("The cart is empty.", code=ErrorCode.CART_EMPTY)
     if address.customer_id != customer.id:
         raise CheckoutError("Address does not belong to this customer.", code=ErrorCode.CHECKOUT_ADDRESS_INVALID)
+    if billing_address is not None and billing_address.customer_id != customer.id:
+        raise CheckoutError(
+            "Billing address does not belong to this customer.",
+            code=ErrorCode.CHECKOUT_ADDRESS_INVALID,
+            details={"billing_address": ["Choose an address from your address book."]},
+        )
+    billing_snapshot = (
+        snapshot_address(billing_address) if billing_address is not None and billing_address.pk != address.pk else None
+    )
     lines: list[tuple[ProductVariant, int]] = []
     for item in items:
         _require_orderable_checkout(item.variant)
@@ -267,7 +285,7 @@ def checkout(
         customer=customer,
         lines=lines,
         shipping_address=snapshot_address(address),
-        billing_address=None,
+        billing_address=billing_snapshot,
         channel=OrderChannel.ONLINE,
         customer_note=customer_note,
         placed_by=None,
@@ -371,7 +389,7 @@ def transition_order(
         for item in order.items.select_related("variant"):
             restore_stock(variant=item.variant, quantity=item.quantity, order_reference=order.order_number)
         _derive_payment_status(order)
-    _log(
+    log = _log(
         order,
         from_status=from_status,
         to_status=to_status,
@@ -379,6 +397,8 @@ def transition_order(
         actor_label=actor_label,
         note=note,
     )
+    # Queued in this transaction: no email for a change that rolls back.
+    order_mail.order_transitioned(order, from_status=from_status, to_status=to_status, log_id=log.id, note=note)
     if actor_type == LogActorType.STAFF and actor is not None:
         _staff_audit(
             actor,
@@ -519,6 +539,7 @@ def record_payment(
         recorded_by=actor,
     )
     _derive_payment_status(order)
+    order_mail.payment_recorded(order, payment)
     _staff_audit(
         actor,
         "payment_recorded",

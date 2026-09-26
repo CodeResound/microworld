@@ -1,7 +1,7 @@
 # API Documentation — Orders
 
 **Owner app:** `orders`
-**Version:** 1.4.0
+**Version:** 1.5.0
 **Status:** Active
 **Created:** 2026-08-18
 **Base prefix:** `/api/v1/orders/`
@@ -17,6 +17,7 @@
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial API docs for the orders rebuild — 15 endpoints: cart, checkout with stock/price guards, my-orders tracking with cancel/return, staff fulfilment queue with the status machine, delivery fee, staff placement, and payment facts |
 | 1.1.0 | 2026-08-18 | AI (Claude Opus 5) | Checkout: the cart is now row-locked for the whole placement, so a duplicate submission returns `ORDERS_CART_EMPTY` instead of placing a second order; new scoped `orders_checkout` throttle (20/minute) makes 429 reachable on this endpoint |
+| 1.5.0 | 2026-09-26 | AI (Claude Opus 5.5) | Order lifecycle email (`orders/mail.py`, ROADMAP.md §17 Phase 4) from §2.1, §3.3, §3.4, §4.2, §4.5, §4.6; §2.1 optional `billing_address`; §3.1 date filters |
 | 1.4.0 | 2026-09-26 | AI (Claude Opus 5.5) | §2.1 checkout refuses an unverified email (`ORDERS_CHECKOUT_EMAIL_UNVERIFIED`, 403); `selectors.open_order_numbers_for_customer` backs the customers deletion guard (ROADMAP.md §17 Phase 3) |
 | 1.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | §5 Sales reports: seven staff read endpoints under `admin/reports/` (trading, top sellers, summary, product sales, product stats, brand sales, customer stats), with the owner's revenue rule |
 | 1.3.1 | 2026-09-26 | AI (Claude Opus 5.5) | Order-number year is taken in Nepal time; the report and queue date windows are index-backed (`idx_order_created`) |
@@ -97,6 +98,24 @@ Placement and delivery times are user-facing, so they carry Bikram Sambat twins:
 
 ---
 
+## Order email
+
+`orders/mail.py` queues one transactional email per customer-facing event through `notifications.services.queue_email`, **inside the transaction that caused it** (the outbox pattern: no email for a change that rolls back), rendered from the `order_update` template (store name, order number, placement date in Nepal time with its BS date, lines, totals, the timeline note, a payment block for receipts, and a link to `STOREFRONT_BASE_URL/account/orders/<id>`). The notifications worker sends it.
+
+| Trigger | Event | Idempotency key |
+|---|---|---|
+| `_build_order` with a customer (checkout, staff placement) | `placed` | `order:<id>:placed` |
+| → `confirmed` | `confirmed` | `order:<id>:confirmed:<status-log id>` |
+| → `shipped` | `shipped` | `order:<id>:shipped:<log id>` |
+| `shipped` → `delivered` | `delivered` | `order:<id>:delivered:<log id>` |
+| → `cancelled` | `cancelled` | `order:<id>:cancelled:<log id>` |
+| → `return_requested` | `return_requested` | `order:<id>:return_requested:<log id>` |
+| → `returned` | `return_approved` | `order:<id>:return_approved:<log id>` |
+| `return_requested` → `delivered` | `return_rejected` | `order:<id>:return_rejected:<log id>` |
+| `record_payment`, amount > 0 / < 0 | `payment_received` / `refund_issued` | `order:<id>:<event>:<payment id>` |
+
+`→ processing` sends nothing. Mail goes only to a customer with `email_verified_at` set and `deleted_at` null; walk-in sales without a customer send nothing. The customer's name (cut to 40 characters, autoescaped) and the timeline note (cut to 300) are the only user-entered text; subjects are fixed per event. `order_mail.suppressed()` turns queueing off inside a block — used only by the development demo seed.
+
 ## 1. Cart (customer)
 
 ### 1.1 View cart — `GET /api/v1/orders/cart/`
@@ -139,13 +158,13 @@ Placement and delivery times are user-facing, so they carry Bikram Sambat twins:
 
 **Policy key(s):** `orders.order.checkout` (risk: high)
 **Throttle:** `orders_checkout` — 20/minute, scoped per authenticated customer. Exceeding it returns `RATE_LIMIT_EXCEEDED` (429) with `Retry-After`.
-**Request:** `{ "address": "<address uuid>", "customer_note": "Ring the bell", "expected_total": "250000.00" }` — `address` (an id from the customer's own address book, `customers.address.list`) required; `customer_note` (≤ 500, normalized) and `expected_total` optional.
+**Request:** `{ "address": "<address uuid>", "billing_address": "<address uuid>", "customer_note": "Ring the bell", "expected_total": "250000.00" }` — `address` (an id from the customer's own address book, `customers.address.list`) required; `billing_address` (another id from the same book), `customer_note` (≤ 500, normalized) and `expected_total` optional.
 **Response:** 201, `data` = the full customer OrderDetail (§3.2 shape) at `status: "pending"`, message `"Order MW-2026-000042 placed."`.
 **Validation rules:** the cart must be non-empty; the address must belong to the caller; every line's variant must still be active on a published product.
 **Error codes:** `ORDERS_CHECKOUT_EMAIL_UNVERIFIED` (**403** — `customer.email_verified_at` is null; checked before the cart is locked); `ORDERS_CART_EMPTY` (400); `ORDERS_CHECKOUT_ADDRESS_INVALID` (400 — address not in the caller's book, or not a valid choice); `ORDERS_CART_ITEM_UNAVAILABLE` (400 — a line's variant left the catalogue; `details.sku` names it); `ORDERS_CHECKOUT_STOCK_INSUFFICIENT` (**409** — oversell; `details.sku` names the losing line); `ORDERS_CHECKOUT_PRICE_CHANGED` (**409** — see below; `details.current_total` carries the live total); `VALIDATION_ERROR` (400); global auth failures.
 **Business rules:**
 - **The `expected_total` price-drift guard:** the client sends the cart total it last showed the shopper. If any live price drifted so the totals no longer match (compared at 2 decimal places), placement is refused with 409 `ORDERS_CHECKOUT_PRICE_CHANGED` and the current total in `details.current_total` — the client re-renders the cart and the shopper re-confirms. Omitting `expected_total` skips the guard.
-- One transaction: allocate the order number (row-locked counter) → snapshot prices and the chosen address into the order (`shipping_address` JSON; `billing_address` stays null = same as shipping) → consume stock per line via `inventory.services.consume_stock_for_sale` with the order number as ledger reference (lines processed in stable variant-id order to prevent deadlock between concurrent placements; **any** insufficient line aborts everything, 409) → create order items + the opening timeline row (`"" → pending`, actor customer) → log the `order_placed` activity event → **clear the cart**.
+- One transaction: allocate the order number (row-locked counter) → snapshot prices and the chosen address into the order (`shipping_address` JSON; `billing_address` is a snapshot of the billing address when one different from the shipping address was sent, else null = same as shipping) → consume stock per line via `inventory.services.consume_stock_for_sale` with the order number as ledger reference (lines processed in stable variant-id order to prevent deadlock between concurrent placements; **any** insufficient line aborts everything, 409) → create order items + the opening timeline row (`"" → pending`, actor customer) → log the `order_placed` activity event → queue the `placed` email (§ "Order email") → **clear the cart**.
 - **Duplicate submissions are refused, not duplicated.** The cart row is held under `SELECT … FOR UPDATE` for the whole placement, so two concurrent checkouts of the same cart serialize: the first places the order, the second wakes to an emptied cart and gets 400 `ORDERS_CART_EMPTY`. A client that double-submits therefore sees one `201` and one `400`, never two orders. Clients should still disable the button on submit — the guarantee here is correctness, not a substitute for UI state.
 - Channel is `online`; `placed_by` stays null. VAT, totals, and the order number behave per "The order model" above.
 **Query access pattern:** the response re-reads through `selectors.get_own_order` (order + items + timeline + payments prefetched).
@@ -160,8 +179,9 @@ Placement and delivery times are user-facing, so they carry Bikram Sambat twins:
 **Policy key(s):** `orders.order.list_own` (risk: low)
 **Access:** customer. **Paginated.**
 **Response:** paginated `data` = OrderRow rows, newest first: `id`, `order_number`, `status`, `payment_status`, `grand_total`, `item_count`, `placed_at`, `placed_at_bs`.
-**Error codes:** none beyond the global auth failures.
-**Query access pattern:** `selectors.get_own_orders` — the caller's rows off `idx_order_customer_time`, items prefetched for `item_count`.
+**Request:** optional `?date_from=`, `?date_to=` (`YYYY-MM-DD`, Nepal-time days of placement, `date_to` inclusive) and `?fiscal_year=` (`2082/83`), parsed by `core.querying.parse_date_window`.
+**Error codes:** `VALIDATION_ERROR` (400 — a malformed date or fiscal year, or `date_to` before `date_from`); global auth failures.
+**Query access pattern:** `selectors.get_own_orders` — the caller's rows off `idx_order_customer_time`, narrowed on `created_at` by `core.querying.narrow_to_window`, items prefetched for `item_count`.
 
 ### 3.2 Detail — `GET /api/v1/orders/mine/<pk>/`
 
@@ -258,7 +278,7 @@ All §4 endpoints require a **staff** Bearer token (`is_staff` — interim §9 g
 **Request:** `{ "to_status": "confirmed", "note": "" }` — `to_status` required (validated against the machine, not the serializer); `note` (≤ 255, normalized) optional, lands in the customer-visible timeline.
 **Response:** the updated OrderAdminDetail (§4.3).
 **Error codes:** `ORDERS_ORDER_TRANSITION_INVALID` (400 — the edge is not in the whitelist from the order's current status, including unknown `to_status` values); `VALIDATION_ERROR` (400 — missing `to_status`); `NOT_FOUND` (404); auth codes.
-**Business rules:** drives every staff edge of the status machine (§ "Status machine") — confirm, process, ship, deliver, cancel, and completing a return (`return_requested → returned`). Staff may also drive the customer edges (cancel while cancellable, `delivered → return_requested` on a phone request). Side effects per the machine table: `delivered` stamps `delivered_at`; `cancelled`/`returned` restore stock line-by-line (ledger reference = order number), stamp `closed_at`, and re-derive `payment_status`. Every transition writes one timeline row and one `order_transitioned` audit event (the note as reason). `ORDERS_ORDER_TRANSITION_FORBIDDEN` cannot occur on this endpoint (the actor is always staff); it belongs to §3.3/§3.4.
+**Business rules:** drives every staff edge of the status machine (§ "Status machine") — confirm, process, ship, deliver, cancel, and completing a return (`return_requested → returned`). Staff may also drive the customer edges (cancel while cancellable, `delivered → return_requested` on a phone request). Side effects per the machine table: `delivered` stamps `delivered_at`; `cancelled`/`returned` restore stock line-by-line (ledger reference = order number), stamp `closed_at`, and re-derive `payment_status`. Every transition writes one timeline row and one `order_transitioned` audit event (the note as reason), and queues the customer email for that edge, if any (§ "Order email"). `ORDERS_ORDER_TRANSITION_FORBIDDEN` cannot occur on this endpoint (the actor is always staff); it belongs to §3.3/§3.4.
 **AI debugging notes:** the order row is `select_for_update`-locked and its status re-read inside the transaction — a stale queue screen posting an already-applied transition gets `ORDERS_ORDER_TRANSITION_INVALID`, not a double apply.
 
 ### 4.6 Record payment — `POST /api/v1/orders/admin/<pk>/payments/`
@@ -277,7 +297,7 @@ All §4 endpoints require a **staff** Bearer token (`is_staff` — interim §9 g
 - all reversals linked to one payment together are at most its amount.
 
 An unlinked negative amount remains a valid general refund or correction.
-**Business rules:** append-only facts — there is no update or delete; a mistake is corrected by a compensating record (`DATA_CONTRACT.md §6`). Partial payments accumulate: `payment_status` re-derives from the net sum after every record (§ "Money"), so two half payments read `partial` then `paid`, and a full negative refund on a cancelled/returned order reads `refunded`. No gateway, no webhooks, no idempotency key — a human types what happened. Emits a `payment_recorded` audit event (the reference in metadata). Any order status accepts payment facts (COD is recorded after delivery).
+**Business rules:** append-only facts — there is no update or delete; a mistake is corrected by a compensating record (`DATA_CONTRACT.md §6`). Partial payments accumulate: `payment_status` re-derives from the net sum after every record (§ "Money"), so two half payments read `partial` then `paid`, and a full negative refund on a cancelled/returned order reads `refunded`. No gateway, no webhooks, no idempotency key — a human types what happened. Emits a `payment_recorded` audit event (the reference in metadata) and queues a `payment_received` (positive) or `refund_issued` (negative) email. Any order status accepts payment facts (COD is recorded after delivery).
 
 ### 4.7 Order by number — `GET /api/v1/orders/admin/by-number/<order_number>/`
 

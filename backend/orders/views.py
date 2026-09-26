@@ -167,10 +167,20 @@ class CheckoutView(APIView):
         address = get_address(customer, serializer.validated_data["address"])
         if address is None:
             return error_response(ErrorCode.CHECKOUT_ADDRESS_INVALID, "Choose a valid address from your address book.")
+        billing = None
+        if serializer.validated_data.get("billing_address"):
+            billing = get_address(customer, serializer.validated_data["billing_address"])
+            if billing is None:
+                return error_response(
+                    ErrorCode.CHECKOUT_ADDRESS_INVALID,
+                    "Choose a valid billing address from your address book.",
+                    details={"billing_address": ["Not in your address book."]},
+                )
         try:
             order = services.checkout(
                 customer=customer,
                 address=address,
+                billing_address=billing,
                 customer_note=serializer.validated_data.get("customer_note", ""),
                 expected_total=serializer.validated_data.get("expected_total"),
             )
@@ -194,8 +204,11 @@ class MyOrdersView(APIView):
 
     def get(self, request: Request) -> Response:
         customer = _require_customer(request)
+        window, errors = parse_date_window(request.query_params)
+        if errors:
+            return error_response("VALIDATION_ERROR", "Invalid input.", details=errors)
         paginator = StandardPagination()
-        page = paginator.paginate_queryset(selectors.get_own_orders(customer), request)
+        page = paginator.paginate_queryset(selectors.get_own_orders(customer, **window), request)
         return paginator.get_paginated_response(OrderRowSerializer(page, many=True).data)
 
 

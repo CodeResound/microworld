@@ -34,6 +34,7 @@ from django.utils import timezone
 from inventory.selectors import get_variant_by_sku
 from inventory.services import restore_stock
 
+from orders import mail as order_mail
 from orders import services
 from orders.constants import STOCK_RESTORING_STATUSES, LogActorType, OrderChannel, OrderStatus, PaymentMethod
 from orders.models import Order, OrderStatusLog, PaymentRecord
@@ -214,7 +215,9 @@ class Command(BaseCommand):
                 "staff_note", flat=True
             )
         }
-        created = sum(self._seed_order(spec) for spec in ORDERS if spec["key"] not in seeded)
+        # Replaying a made-up history must not email the demo shoppers.
+        with order_mail.suppressed():
+            created = sum(self._seed_order(spec) for spec in ORDERS if spec["key"] not in seeded)
         carts = sum(self._seed_cart(email, lines) for email, lines in CARTS)
         self.stdout.write(f"  orders: {created} order(s) created ({len(ORDERS)} total), {carts} open cart(s) filled.")
 

@@ -1,7 +1,7 @@
 # Data Contract — Orders
 
 **Owner app:** `orders`
-**Version:** 1.3.0
+**Version:** 1.4.0
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** Owns the order lifecycle: the pre-order cart (`Cart`, `CartItem`), the order of record (`Order`, `OrderItem` — snapshots of price and address at placement), the enforced status machine with its append-only customer-visible log (`OrderStatusLog`), staff-entered payment facts (`PaymentRecord` — **no gateway, no accounting**), and the per-year order-number counter (`OrderCounter`, internal). It does NOT own products or stock (`inventory` — stock moves only through inventory's `consume_stock_for_sale`/`restore_stock` services), customer identity or addresses (`customers` — orders snapshot addresses, never reference them), or payment processing (out of scope by design; project overview Non-goals).
@@ -14,6 +14,7 @@
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial contract for the orders rebuild (concepts/orders.txt) |
 | 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | Migration `0002_walk_in_and_payment_reversal`: `Order.customer` nullable only for `walk_in` (`chk_order_customer_or_walk_in`); `PaymentRecord.reverses` + `note`; `staff_note` gains an API write path. Rollback notes added |
+| 1.4.0 | 2026-09-26 | AI (Claude Opus 5.5) | No schema change: `billing_address` is now written by checkout when a different address-book entry is chosen; order and payment events queue customer email through notifications (ROADMAP.md §17 Phase 4) |
 | 1.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | No schema change: checkout reads `customers.Customer.email_verified_at`; the deletion guard reads open orders per customer (ROADMAP.md §17 Phase 3) |
 | 1.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | `idx_order_created` on `Order.created_at` (migration `0003`); the order-number year is taken in Nepal time |
 | 1.0.1 | 2026-09-26 | AI (Claude Opus 5.5) | Status machine: added the staff-only `return_requested → delivered` (return rejected) edge that `constants.STATUS_MACHINE` has always allowed |
@@ -98,7 +99,7 @@ Deviations from the legacy `orders` models (`LEGACY_ANALYSIS.md` §6), all delib
 | payment_status | CharField(10), choices, default `unpaid` | — | No | Auto | **Choices above.** Derived from `PaymentRecord` sums; never client-set |
 | channel | CharField(10), choices, default `online` | No | No | No | **Choices above.** `phone`/`walk_in` are staff-placed |
 | shipping_address | JSONField | Yes | No | Auto | Snapshot of the chosen address (label, recipient_name, phone, street, city, district, landmark) |
-| billing_address | JSONField | No | Yes | Auto | Snapshot; null = same as shipping |
+| billing_address | JSONField | No | Yes | Auto | Snapshot (same shape as `shipping_address`) of a billing address chosen at checkout; null = same as shipping (always null for staff placements) |
 | subtotal | DecimalField(12,2) | — | No | Auto | Sum of line totals at placement (VAT-inclusive prices) |
 | vat_amount | DecimalField(12,2) | — | No | Auto | The 13/113 share of `subtotal`, presented as an invoice line |
 | delivery_fee | DecimalField(12,2), default 0 | — | No | No | Staff-entered while `pending`/`confirmed` |

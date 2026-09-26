@@ -92,6 +92,9 @@ class ReasonSerializer(serializers.Serializer):
 
 class CheckoutSerializer(serializers.Serializer):
     address = serializers.UUIDField()
+    # Optional second address from the same book; omitted or equal to `address`
+    # means "same as shipping" (stored as null).
+    billing_address = serializers.UUIDField(required=False, allow_null=True, default=None)
     customer_note = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
     expected_total = serializers.DecimalField(
         max_digits=12, decimal_places=2, required=False, allow_null=True, default=None
