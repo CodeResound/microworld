@@ -206,6 +206,20 @@ tag (§41.2).
 
 ### Changed
 
+- The customer's order timeline (`GET /api/v1/orders/mine/<id>/`) shows
+  `"Store"` as the `actor_label` of a staff step, not the staff username. The
+  staff order detail still shows the username. Taken in place on `/api/v1/`:
+  nothing is released, and the storefront already displayed "Store"
+  (ROADMAP §18, storefront 5.8).
+- Public storefront reads ignore any token they are sent. A signed-in
+  shopper's customer token used to get `401 AUTHENTICATION_FAILED` from the
+  inventory storefront, company profile and public review routes. The product
+  image and brand logo streams still recognise a staff session for previews
+  (owner-approved, §28 item 4; storefront 0.1).
+- Storefront search is typo-tolerant: when `?q=` matches no substring, product
+  and brand names within trigram similarity 0.5 match instead, best match
+  first unless `ordering` is given. Autocomplete does the same (storefront 0.7).
+
 - **Staging and production log to stdout only** (the systemd journal), not to
   `logs/app.log`: a rotating file shared by several gunicorn workers and the
   email worker loses lines. `/health/` and `/ready/` are exempt from the HTTPS
@@ -275,6 +289,16 @@ tag (§41.2).
   routes, and only the error code changed.
 
 ### Fixed
+
+- The public listing, product detail, related products, view beacon and
+  autocomplete showed products under an inactive brand or category. The
+  customer wishlist and recently-viewed reads now also hide products the
+  storefront no longer shows; hidden wishlist items are kept and return with
+  the product (storefront 0.2, 0.4).
+- Before the store profile is first saved, the public profile returns every
+  field with its default; it used to return only `hours` and `is_open_now`
+  (storefront 0.5).
+- An empty cart's `total` is `"0.00"`, not `"0"` (storefront 0.6).
 
 - A cleared or replaced company logo or hero image is now deleted from
   storage after the change commits; it used to stay behind for good.

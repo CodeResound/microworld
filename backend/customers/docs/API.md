@@ -1,7 +1,7 @@
 # API Documentation — Customers
 
 **Owner app:** `customers`
-**Version:** 2.1.0
+**Version:** 2.2.0
 **Status:** Active
 **Created:** 2026-08-18
 **Base prefix:** `/api/v1/customers/`
@@ -19,6 +19,7 @@
 | 2.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §17 Phase 7: §7.1 a successful public review list carries `Cache-Control: public, max-age=60` |
 | 2.0.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §17 Phase 3, migration `0003_customer_email_security`. **Contract changes:** §1.1 register always 202 (no `CUSTOMERS_EMAIL_TAKEN`); §1.2 login on an untrusted device → 401 `CUSTOMERS_OTP_REQUIRED`; refresh and trust secret in cookies in staging/production, `Origin` checked on §1.3/§1.4. New §1.5–§1.6 (codes), §10 (links and recovery), §11 (email change, devices, the always-ask setting, deletion), §8.6 (staff wishlist read). §6.2/§7.1 hide unpublished products; §8.1 `?status=` validated; consent provenance; `error.details.reason` on 401s |
 | 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | §9.1 moderation queue: `?customer=<uuid>` and `?status=all`; rows carry `edited_at` (migration `0002_review_edited_at`) |
+| 2.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 1 (storefront 0.1, 0.4): §7.1 public reviews run no authentication, so a customer token is ignored instead of refused with 401; §4.1 the wishlist and §6.2 recently viewed list only products the storefront still shows (published, active brand, active category) — hidden items are kept; the staff read (§8.6) still lists every item |
 
 ---
 
@@ -200,7 +201,8 @@ The refresh credential is an **opaque** 48-byte token (never a JWT); only its SH
 **Policy key(s):** `customers.wishlist_item.list` (risk: low)
 **Response:** unpaginated `data` = WishlistItem rows, newest first: `{ "id", "product": { …inventory ProductCard… }, "created_at" }` — the embedded `product` is inventory's public **ProductCard** shape (`inventory/docs/INTEGRATION.md` §4): `id`, `name`, `slug`, `brand_name`, `category_slug`, `short_description`, `is_featured`, `price`, `compare_at_price`, `availability`, `primary_image`.
 **Error codes:** none beyond the global auth failures.
-**Query access pattern:** `selectors.get_wishlist` — `select_related` product/brand/category, `prefetch_related` images + variants so the card serializes without N+1.
+**Business rules:** only items whose product the storefront still shows are listed — published, under an active brand and an active category (`inventory.selectors.publicly_visible_q`). Other items are hidden, not deleted, and reappear if the product returns.
+**Query access pattern:** `selectors.get_wishlist` — filtered by `inventory.selectors.publicly_visible_q("product__")`, `select_related` product/brand/category, `prefetch_related` images + variants so the card serializes without N+1.
 
 ### 4.2 Add — `POST /api/v1/customers/me/wishlist/`
 
@@ -208,7 +210,7 @@ The refresh credential is an **opaque** 48-byte token (never a JWT); only its SH
 **Request:** `{ "product": "<product uuid>" }`
 **Response:** 201, the created WishlistItem row (§4.1 shape).
 **Error codes:** `CUSTOMERS_WISHLIST_PRODUCT_UNAVAILABLE` (400 — the product exists but is not `published`); `CUSTOMERS_WISHLIST_DUPLICATE` (400 — already on the wishlist); `VALIDATION_ERROR` (400 — `product` is not a UUID); `NOT_FOUND` (404 — no such product); global auth failures.
-**Business rules:** only **published** inventory products can be added; a product archived later stays on the wishlist but renders unavailable (its card's `availability` degrades). Logs a `wishlist_added` activity event.
+**Business rules:** only **published** inventory products can be added; a product archived later (or whose brand or category is deactivated) stays on the wishlist but drops out of §4.1 until it is back on the storefront. Logs a `wishlist_added` activity event.
 
 ### 4.3 Remove — `DELETE /api/v1/customers/me/wishlist/<pk>/`
 
@@ -270,7 +272,7 @@ The refresh credential is an **opaque** 48-byte token (never a JWT); only its SH
 **Policy key(s):** `customers.activity_event.recently_viewed` (risk: low)
 **Response:** unpaginated `data` = up to 20 rows, newest first: `{ "product": { …inventory ProductCard… }, "created_at" }` — `created_at` is the **most recent** view of that product; each product appears once.
 **Error codes:** none beyond the global auth failures.
-**Business rules:** the one slice of the activity log the customer themself can read (the concept's "recently viewed" answer) — the full timeline is admin-only (§8.5). Only products still `published` are listed (a product archived after the view drops out).
+**Business rules:** the one slice of the activity log the customer themself can read (the concept's "recently viewed" answer) — the full timeline is admin-only (§8.5). Only products the storefront still shows are listed: published, under an active brand and an active category (`inventory.selectors.publicly_visible_q`). A product archived or hidden after the view drops out.
 **Query access pattern:** `selectors.get_recently_viewed` — reads the customer's `product_viewed` events off the `idx_activity_recent_viewed` index (over-fetching 3× the limit, deduplicating by product in Python, stopping at 20).
 
 ---
@@ -280,7 +282,7 @@ The refresh credential is an **opaque** 48-byte token (never a JWT); only its SH
 ### 7.1 List published reviews — `GET /api/v1/customers/public/reviews/?product=<uuid>`
 
 **Policy key(s):** `customers.review.list_public` (risk: low)
-**Access:** **public** (no auth). Throttle scope `storefront_read` — 120/minute/IP (shared with inventory's storefront: this list renders inside the product detail page). A 200 carries `Cache-Control: public, max-age=60` (`core.responses.PublicCacheMixin`); a newly published review can take up to a minute to show through a cache.
+**Access:** **public** (no auth; the view declares no authentication class, so a sent Bearer token is ignored, never refused). Throttle scope `storefront_read` — 120/minute/IP (shared with inventory's storefront: this list renders inside the product detail page). A 200 carries `Cache-Control: public, max-age=60` (`core.responses.PublicCacheMixin`); a newly published review can take up to a minute to show through a cache.
 **Request:** `?product=<uuid>` **required**; standard `?page=`/`?page_size=`.
 **Response:** **paginated** `data` = ReviewPublic rows, newest first: `{ "id", "reviewer", "rating", "title", "body", "is_edited", "created_at" }` — `reviewer` is the customer's display **name only**; no customer id, email, or moderation internals ever appear (`SECURITY.md` §5). `meta` additionally carries the derived rating aggregate:
 ```json
@@ -341,7 +343,7 @@ All §8 endpoints require a **staff** Bearer token (`is_staff` — interim §9 g
 
 **Policy key(s):** `customers.wishlist_item.list_admin` (risk: low). **Access:** staff.
 **Response:** unpaginated list of WishlistItem (§4.1 shape). **Error codes:** `NOT_FOUND` (404); auth codes.
-**Query access pattern:** `selectors.get_wishlist` — the same prefetch as the customer's own list (no N+1).
+**Query access pattern:** `selectors.get_wishlist(include_hidden=True)` — the same prefetch as the customer's own list (no N+1), but staff see every item, including products no longer on the storefront.
 
 ---
 

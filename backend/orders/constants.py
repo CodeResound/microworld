@@ -42,6 +42,11 @@ class LogActorType(models.TextChoices):
     SYSTEM = "system", "System"
 
 
+# What a customer sees as the actor of a staff step on their own order's
+# timeline. The stored label is the staff username, which stays staff-only.
+STAFF_ACTOR_PUBLIC_LABEL = "Store"
+
+
 # The transition whitelist (DATA_CONTRACT §3). Key: from-status; value: map of
 # to-status → who may drive it ("customer" implies staff may too; "staff" is
 # staff-only). Placement itself creates the order at PENDING.

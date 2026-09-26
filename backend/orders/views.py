@@ -9,6 +9,7 @@ and staff fulfilment (interim §9 `is_staff` gate). Business logic lives in
 from __future__ import annotations
 
 import uuid
+from decimal import Decimal
 
 from core.pagination import StandardPagination
 from core.querying import parse_date_window
@@ -104,7 +105,7 @@ class CartView(APIView):
         cart = selectors.get_cart_with_items(customer)
         items = list(cart.items.all()) if cart else []
         data = CartItemSerializer(items, many=True).data
-        total = sum(item.variant.price * item.quantity for item in items)
+        total = sum((item.variant.price * item.quantity for item in items), Decimal("0.00"))
         return success_response({"items": data, "total": str(total)})
 
 

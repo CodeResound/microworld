@@ -102,7 +102,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 1. **Store / Category listing** — render the header navigation and brand strip →
    `GET /api/v1/inventory/public/navigation/` (`inventory.storefront.navigation`),
    `GET /api/v1/inventory/public/brands/` (`inventory.storefront.brands`)
-   - **Requires state:** none (public; throttled per IP).
+   - **Requires state:** none (public; throttled per IP). Every storefront call may carry the shopper's token — public routes ignore it, never 401.
    - **Side effects:** none.
 2. **Store / Category listing** — load the listing with the facet panel →
    `GET /api/v1/inventory/public/products/?category=<slug>&include_facets=true` (`inventory.storefront.browse`)
@@ -112,9 +112,9 @@ Authored and updated by the backend author in the same commit as any endpoint ch
    - *Failure — `RATE_LIMIT_EXCEEDED` (429):* back off for `Retry-After` seconds.
 3. **Store / Product detail** — open a card →
    `GET /api/v1/inventory/public/products/<slug>/` (`inventory.storefront.detail`)
-   - **Requires state:** the product is published.
+   - **Requires state:** the product is published, under an active brand and an active category.
    - **Side effects:** none. Variant picker chips come from `variants[].coordinates`; spec accordion from `specifications`; related strip from `related`.
-   - *Failure — `NOT_FOUND`:* the product was unpublished/archived since the listing loaded — show not-found with a back-to-category link.
+   - *Failure — `NOT_FOUND`:* the product was unpublished/archived (or its brand or category deactivated) since the listing loaded — show not-found with a back-to-category link.
 4. **Store / Product detail** — count the view, once per page open, without waiting →
    `POST /api/v1/inventory/public/products/<slug>/view/` (`inventory.storefront.record_view`)
    - **Requires state:** the detail GET in step 3 succeeded (the product is published).
@@ -137,11 +137,11 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 1. **Store / Search results (search box)** — suggest while typing (debounced, ≥ 2 chars) →
    `GET /api/v1/inventory/public/search/autocomplete/?q=<term>` (`inventory.storefront.autocomplete`)
    - **Requires state:** none.
-   - **Side effects:** none. Returns up to 10 name strings; a picked suggestion feeds step 2's `q`.
+   - **Side effects:** none. Returns up to 10 name strings (the closest names when nothing contains the term); a picked suggestion feeds step 2's `q`.
    - *Failure — `RATE_LIMIT_EXCEEDED` (429):* increase the debounce; the scope is 60/minute/IP.
 2. **Store / Search results** — run the search into the listing shell →
    `GET /api/v1/inventory/public/products/?q=<term>&include_facets=true` (`inventory.storefront.browse`)
-   - **Requires state:** none. Matches name/brand/category/tags, typo-tolerant (trigram-backed).
+   - **Requires state:** none. Substring match on name/brand/category/tags; when that finds nothing, a typo-tolerant match on product and brand names (`thinkpda` → ThinkPad), best match first unless the shopper picked a sort.
    - **Side effects:** none. Same facets, sorting, and pagination as category browsing.
 
 ## Flow: Publish lifecycle

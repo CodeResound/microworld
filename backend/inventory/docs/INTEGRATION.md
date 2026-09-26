@@ -1,7 +1,7 @@
 # Integration — Inventory
 
 **Owner app:** `inventory`
-**Version:** 1.7.0
+**Version:** 1.8.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -19,6 +19,7 @@
 | 1.4.1 | 2026-09-26 | AI (Claude Opus 5.5) | §2 inbound note: orders is live and reads catalogue selectors for its sales reports. §9 now points sales figures at the orders report endpoints. No endpoint change |
 | 1.5.2 | 2026-09-26 | AI (Claude Opus 5.5) | §2 inbound note: notifications reads published products for announcements. No endpoint change |
 | 1.7.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §17 Phase 7: numeric attribute ranges `?attr.<code>_min=`/`_max=` on the public listing; successful public JSON reads carry `Cache-Control: public, max-age=60`; the stale staff-tier note and the stale "declared codes never fire" gap removed; §9 gaps say why each stays open. Additive |
+| 1.8.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 1 (storefront 0.1, 0.2, 0.7): a Bearer token sent to a public route is ignored, never refused (it used to 401 a customer token); only products under an active brand and an active category are listed, shown, counted or suggested; `?q=` falls back to a typo-tolerant trigram match when its substring match finds nothing, ranked best match first unless `ordering` is given. No field renamed or removed |
 | 1.6.0 | 2026-09-26 | AI (Claude Opus 5.5) | The product-view beacon `POST public/products/<slug>/view/` (`inventory.storefront.record_view`, throttle `storefront_view` 30/min): an identity-free daily count of product-page opens for the trading report. §2 inbound note: orders reads the view count and the daily stock-at-risk snapshot. Additive |
 | 1.4.0 | 2026-09-26 | AI (Claude Opus 5.5) | StockMovement gains `balance_after`, the stock on hand right after the row, so a ledger page can show a balance column without a full walk (admin-portal request 3.7). Additive |
 | 1.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | Admin-portal reads (ROADMAP.md §16, items 2.4 and 3.1–3.11), all additive: catalogue-wide variant list `GET variants/` and `GET variants/<id>/`; single-record GET on all six taxonomy resources; `product_count`(`_total`) on Category, `product_count` on Brand, `usage_count` on AttributeValue; `product_id`/`product_name` on VariantAdmin; `primary_image_url`/`price_min`/`price_max`/`stock_total` on ProductAdminRow; `?ordering=` on the admin product list; `?reason=`/`?date_from=`/`?date_to=` on stock movements; `logo: null` documented as removing a brand logo (the file is now purged) |
@@ -30,7 +31,7 @@
 
 - **Name:** Inventory — Microworld's catalogue and stock backbone: classification (departments, category tree, brands, product types), the typed attribute system, products with SKU-bearing variants, images, structured specifications, cross-sell links, and the append-only stock ledger. Serves both the admin catalogue tooling and the public storefront browse/search/filter surface.
 - **Base path:** `/api/v1/inventory/`
-- **Auth:** Admin endpoints require a Bearer access token AND administrator authority (`is_staff`). The eight storefront endpoints (§7, marked **PUBLIC**) require no auth at all — they are anonymous, throttled per IP.
+- **Auth:** Admin endpoints require a Bearer access token AND administrator authority (`is_staff`). The eight storefront endpoints (§7, marked **PUBLIC**) require no auth at all — they are anonymous, throttled per IP. A Bearer token sent to them (a signed-in shopper's, or an expired one) is **ignored, never refused**, so a client may attach its token to every call. The two media routes still honour a valid staff session (§7 Media files).
 - **Status:** active
 
 ## 2. Requires
@@ -38,7 +39,7 @@
 | Depends on | Kind | Why | What breaks without it |
 |------------|------|-----|------------------------|
 | `core` | framework | Response envelope, pagination, global exception handler, throttle scopes (`storefront_read` 120/min, `storefront_search` 60/min, `storefront_view` 30/min), Unicode normalization of user-entered text | Responses lose the `{ success, message, data, meta }` shape; pagination meta and the 401/403/404/429 error codes disappear; public endpoints lose their rate limits |
-| `authenticate` | framework | Supplies the request user for the staff gate (`is_authenticated` + `is_staff`); FK target for `Product.created_by` and `StockMovement.created_by` | Every admin endpoint returns 401/403 for everyone; catalogue and ledger writes lose their author attribution |
+| `authenticate` | framework | Supplies the request user for the staff gate (`is_authenticated` + `is_staff`), and an optional staff authenticator on the two media routes (a staff session previews unpublished images; any other token is ignored); FK target for `Product.created_by` and `StockMovement.created_by` | Every admin endpoint returns 401/403 for everyone; catalogue and ledger writes lose their author attribution |
 | `audit` | service call | Every consequential staff mutation (taxonomy, product, variant, image, stock) emits one central audit event through the audit `record_event` service | Admin mutations fail (the emit is called synchronously inside the write path); the catalogue loses its change history |
 | `Pillow` | framework | Content-validates image/logo uploads by decoding (never by filename extension) | Image and logo uploads cannot be validated or accepted |
 
@@ -57,7 +58,7 @@
 { "success": false, "error": { "code": "INVENTORY_STOCK_INSUFFICIENT", "message": "Insufficient stock: 3 on hand, 5 requested.", "details": {} }, "meta": {} }
 ```
 
-- **Auth failures:** `AUTHENTICATION_REQUIRED` (401) — no/invalid token; `PERMISSION_DENIED` (403) — authenticated but not an administrator. Public endpoints never return these.
+- **Auth failures:** `AUTHENTICATION_REQUIRED` (401) — no/invalid token; `PERMISSION_DENIED` (403) — authenticated but not an administrator. Public endpoints never return these, whatever token is sent.
 - **Throttling:** the public endpoints **and both media routes** are governed by their per-IP scopes alone (`storefront_read` 120/minute; autocomplete `storefront_search` 60/minute; the view beacon `storefront_view` 30/minute) — the scoped throttle **replaces** the project's 100/hour anonymous default, which does not stack. A trip returns `RATE_LIMIT_EXCEEDED` (429) with a `Retry-After` header (seconds). Admin endpoints use the project default (1000/hour authenticated).
 - **Who can call the admin surface:** every admin endpoint is gated on the Django `is_staff` flag, which both staff tiers (`superadmin` and `admin`) carry. Where this contract says "staff" it means either tier.
 - **Write statuses:** every create returns **201** with the created resource in `data`; updates and the lifecycle/bulk-set actions return **200**; deletes return **200** with an empty `data` and a confirmation `message` (never 204). Slugs are client-supplied (never auto-generated from the name); a duplicate slug or SKU returns `VALIDATION_ERROR` (400) from the uniqueness validator, not a domain code.
@@ -79,7 +80,7 @@
   - Stock movements: `?reason=` (one StockMovement reason), `?date_from=`/`?date_to=` (`YYYY-MM-DD`, inclusive, read as Nepal-time days).
   - A malformed admin filter (unknown `ordering`/`reason`/`product_status`, a non-boolean flag, an unparseable or inverted date) returns `VALIDATION_ERROR` (400) with per-field messages.
   - Admin attribute list: `?product_type=<uuid>`. Admin attribute-value list: `?attribute=<uuid>`.
-  - Public product listing: `?category=<slug>` (includes descendants), `?brands=<slug,slug>`, `?price_min=` / `?price_max=` (non-negative decimals), `?in_stock=` (`true`/`1`), `?featured=` (`true`/`1`), `?values=<uuid,uuid>` (attribute-value multiselect — OR within one attribute, AND across attributes), `?attr.<code>_min=` / `?attr.<code>_max=` (inclusive bounds on a numeric attribute, e.g. `?attr.ram_min=16`; met by one product-level value or one active variant's value; several codes AND; at most 10; `category` bound to a product type narrows the code to that type), `?q=` (name/brand/category/tags, typo-tolerant), `?ordering=` (`newest` default / `price_asc` / `price_desc` / `featured` / `name`), `?include_facets=` (`true`/`1`).
+  - Public product listing: `?category=<slug>` (includes descendants), `?brands=<slug,slug>`, `?price_min=` / `?price_max=` (non-negative decimals), `?in_stock=` (`true`/`1`), `?featured=` (`true`/`1`), `?values=<uuid,uuid>` (attribute-value multiselect — OR within one attribute, AND across attributes), `?attr.<code>_min=` / `?attr.<code>_max=` (inclusive bounds on a numeric attribute, e.g. `?attr.ram_min=16`; met by one product-level value or one active variant's value; several codes AND; at most 10; `category` bound to a product type narrows the code to that type), `?q=` (a substring of the product, brand or category name or a tag; when that matches nothing, a typo-tolerant match on product and brand names, so `thinkpda` finds ThinkPad), `?ordering=` (`newest` / `price_asc` / `price_desc` / `featured` / `name`; absent means `newest`, except that typo-tolerant results come best match first), `?include_facets=` (`true`/`1`).
   - Autocomplete: `?q=` (minimum 2 characters; shorter returns an empty list, not an error).
   - A malformed public filter (unknown category slug, negative price, bad UUID in `values`, unknown `ordering`) returns `VALIDATION_ERROR` (400) with per-field messages — it does not 500. For ranges the keys are `attr.<code>_min`/`attr.<code>_max` (not a number; min above max is reported on `_min`), `attr.<code>` (no numeric, filterable attribute has that code) and `attr` (more than 10 codes). A parameter that does not match `attr.<lowercase code>_min|_max` is ignored.
 
@@ -532,7 +533,7 @@
 - `GET /api/v1/inventory/public/products/` — no auth; throttle `storefront_read`; paginated (permission: `inventory.storefront.browse`, risk: low)
 **Send (create/update):** none — filters are the query params in §3 (`category`, `brands`, `price_min`/`price_max`, `in_stock`, `featured`, `values`, `q`, `ordering`, `include_facets`).
 **Returns:** paginated list[ProductCard]; with `include_facets=true`, **Facets** under `meta.facets`.
-**Requires state:** none — published products only; an empty result is valid.
+**Requires state:** none — published products under an active brand and an active category only; an empty result is valid.
 **Side effects:** none.
 **Notes:**
 - Attribute facets appear only when scoped by `?category=` to a type-bound category; brand and price facets always compute.
@@ -548,10 +549,10 @@
 - `GET /api/v1/inventory/public/products/<slug>/` — no auth; throttle `storefront_read` (permission: `inventory.storefront.detail`, risk: low)
 **Send (create/update):** none.
 **Returns:** ProductDetailPublic.
-**Requires state:** a **published** product with that slug — drafts and archived products 404 here.
+**Requires state:** a **published** product with that slug, under an active brand and an active category — drafts, archived products and products under an inactive brand or category 404 here. `related` lists only products that meet the same rule.
 **Side effects:** none.
 **Errors:**
-- `NOT_FOUND` (404) — no published product with that slug.
+- `NOT_FOUND` (404) — no such product on the storefront.
 
 ### Product view beacon — `/api/v1/inventory/public/products/<slug>/view/` — **PUBLIC**
 
@@ -560,13 +561,13 @@
 - `POST /api/v1/inventory/public/products/<slug>/view/` — no auth; throttle `storefront_view` (permission: `inventory.storefront.record_view`, risk: low)
 **Send (create/update):** no body.
 **Returns:** the standard envelope, 200, `data: {}`, `message: "View recorded."`.
-**Requires state:** a **published** product with that slug.
+**Requires state:** a **published** product with that slug, under an active brand and an active category.
 **Side effects:** adds one to that product's count for the current Nepal-time day. Nothing about the caller is read or stored — no customer, session, IP or device — and a token, if sent, changes nothing. Consumed by the orders trading report (`orders.report.trading`, `product_views`).
 **Notes:**
 - Fire and forget: do not block rendering on it, do not retry it, and ignore its failures.
 - Do not call it from server-side prefetching, link previews or back/forward cache restores; each call is counted as a view.
 **Errors:**
-- `NOT_FOUND` (404) — no published product with that slug; nothing is counted.
+- `NOT_FOUND` (404) — no such product on the storefront; nothing is counted.
 - `RATE_LIMIT_EXCEEDED` (429) — the caller's IP passed 30 per minute; that view is not counted.
 
 ### Search autocomplete — `/api/v1/inventory/public/search/autocomplete/` — **PUBLIC**
@@ -575,7 +576,7 @@
 **Methods:**
 - `GET /api/v1/inventory/public/search/autocomplete/?q=<term>` — no auth; throttle `storefront_search` (permission: `inventory.storefront.autocomplete`, risk: low)
 **Send (create/update):** none.
-**Returns:** the standard envelope with `data` as a bare array of up to 10 published product name strings; `q` under 2 characters returns `data: []` (200).
+**Returns:** the standard envelope with `data` as a bare array of up to 10 product name strings (the same products the listing shows), alphabetical; when no name contains `q`, the closest names by typo-tolerant match instead, best first. `q` under 2 characters returns `data: []` (200).
 **Requires state:** none.
 **Side effects:** none.
 **Errors:** none beyond `RATE_LIMIT_EXCEEDED` (429).
@@ -584,7 +585,7 @@
 
 **Use it when:** rendering any image the JSON referenced — every `url`/`logo_url`/`primary_image.url` points here.
 **Methods:**
-- `GET /api/v1/inventory/images/<id>/file/` — product image bytes (permission: `inventory.image.file`, risk: low). Public for published products; **an `is_staff` Bearer token may additionally fetch draft/archived products' images** (admin editor preview) — the public cannot distinguish those from absent.
+- `GET /api/v1/inventory/images/<id>/file/` — product image bytes (permission: `inventory.image.file`, risk: low). Public for published products; **an `is_staff` Bearer token may additionally fetch draft/archived products' images** (admin editor preview) — the public cannot distinguish those from absent. Any other token (a customer's, an expired one) is ignored, not refused.
 - `GET /api/v1/inventory/brands/<id>/logo/` — brand logo bytes (permission: `inventory.brand.logo`, risk: low)
 **Send (create/update):** none.
 **Returns:** raw file bytes with `Cache-Control: public, max-age=86400` — **not** the JSON envelope.

@@ -487,3 +487,20 @@ for _decl in POLICY_ENDPOINTS:
             ),
             change_reason=_P6_REASON,
         )
+
+# Storefront requests Phase 1 (ROADMAP.md §18): contract fixes the storefront reported.
+_SF1_REASON = 'Storefront requests Phase 1 (ROADMAP.md §18): the empty cart total was "0" instead of a two-place decimal, and the customer timeline exposed staff usernames. actor_label changes value for staff steps only (documented under CHANGELOG Changed; nothing is released yet).'
+_SF1_REVISIONS: dict[str, tuple[str, str]] = {
+    "orders.cart.read": (
+        "1.1.0",
+        'An empty cart\'s total is "0.00", like every other money field.',
+    ),
+    "orders.order.read_own": (
+        "1.1.0",
+        'A staff step\'s actor_label in the timeline reads "Store" instead of the staff username; customer and system steps are unchanged. The staff order detail still shows the username.',
+    ),
+}
+for _decl in POLICY_ENDPOINTS:
+    if _decl["permission_key"] in _SF1_REVISIONS:
+        _version, _summary = _SF1_REVISIONS[_decl["permission_key"]]
+        _decl.update(version=_version, change_summary=_summary, change_reason=_SF1_REASON)

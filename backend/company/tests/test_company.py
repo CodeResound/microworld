@@ -43,6 +43,18 @@ class CompanyTests(APITestCase):
         self.assertIsNone(data["is_open_now"])  # no hours set yet
         self.assertNotIn("pan_number", data)
 
+    def test_public_profile_has_its_full_shape_before_the_first_save(self) -> None:
+        response = self.client.get(reverse("v1:company:public-profile"))
+        data = response.data["data"]
+        self.assertEqual(Company.objects.count(), 0)  # a public read never writes
+        self.assertEqual(data["name"], "Microworld")
+        for field in ("tagline", "contact_email", "phone_primary", "address", "facebook_url"):
+            self.assertEqual(data[field], "", field)
+        self.assertIsNone(data["latitude"])
+        self.assertEqual(data["media"], {"logo_light": None, "logo_dark": None, "hero_image": None})
+        self.assertEqual(data["hours"], [])
+        self.assertIsNone(data["is_open_now"])
+
     def test_admin_update_profile(self) -> None:
         response = self.client_s.patch(
             reverse("v1:company:admin-profile"),

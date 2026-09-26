@@ -194,6 +194,22 @@ class PublicStorefrontTests(APITestCase):
         response = self.client.get(reverse("v1:inventory:public-product-detail", args=["zephyrus-g14"]))
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
+    def test_inactive_brand_or_category_hides_its_products(self) -> None:
+        brand, category = self.taxonomy["brand"], self.taxonomy["category"]
+        for record in (brand, category):
+            with self.subTest(hidden=type(record).__name__):
+                type(record).objects.filter(pk=record.pk).update(is_active=False)
+                listing = self.client.get(reverse("v1:inventory:public-product-list"), {"include_facets": "1"})
+                self.assertEqual(listing.data["data"], [])
+                self.assertEqual(listing.data["meta"]["facets"]["brands"], [])
+                detail = self.client.get(reverse("v1:inventory:public-product-detail", args=["zephyrus-g14"]))
+                self.assertEqual(detail.status_code, status.HTTP_404_NOT_FOUND)
+                beacon = self.client.post(reverse("v1:inventory:public-product-view", args=["zephyrus-g14"]))
+                self.assertEqual(beacon.status_code, status.HTTP_404_NOT_FOUND)
+                suggestions = self.client.get(reverse("v1:inventory:public-autocomplete"), {"q": "zeph"})
+                self.assertEqual(suggestions.data["data"], [])
+                type(record).objects.filter(pk=record.pk).update(is_active=True)
+
 
 class MultiVariantFilterTests(APITestCase):
     """Price and availability must be satisfied by a single variant.

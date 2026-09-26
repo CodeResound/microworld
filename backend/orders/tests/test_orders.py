@@ -68,6 +68,10 @@ class CartTests(OrdersBase):
         removed = self.client_c.delete(reverse("v1:orders:cart-item-detail", args=[item_id]))
         self.assertEqual(removed.status_code, status.HTTP_200_OK)
 
+    def test_empty_cart_total_has_two_places(self) -> None:
+        cart = self.client_c.get(reverse("v1:orders:cart"))
+        self.assertEqual(cart.data["data"], {"items": [], "total": "0.00"})
+
     def test_quantity_cap(self) -> None:
         response = self._fill_cart(quantity=21)
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
@@ -170,6 +174,15 @@ class StatusMachineTests(OrdersBase):
         self.assertEqual(data["status"], OrderStatus.DELIVERED)
         self.assertIsNotNone(data["delivered_at"])
         self.assertEqual(len(data["timeline"]), 5)  # placement + 4 transitions
+
+    def test_customer_timeline_names_the_store_not_the_staff_user(self) -> None:
+        self._transition("confirmed")
+        mine = self.client_c.get(reverse("v1:orders:my-order-detail", args=[self.order_id]))
+        confirmed = mine.data["data"]["timeline"][-1]
+        self.assertEqual((confirmed["actor_type"], confirmed["actor_label"]), (LogActorType.STAFF, "Store"))
+        self.assertNotEqual(mine.data["data"]["timeline"][0]["actor_label"], "Store")  # the customer's own step
+        admin = self.client_s.get(reverse("v1:orders:admin-detail", args=[self.order_id]))
+        self.assertEqual(admin.data["data"]["timeline"][-1]["actor_label"], self.staff.username)
 
     def test_illegal_edge_rejected(self) -> None:
         response = self._transition("shipped")  # pending → shipped is not an edge

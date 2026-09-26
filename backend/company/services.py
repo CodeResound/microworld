@@ -13,7 +13,7 @@ from audit.services import record_event
 from core.nepal.text import normalize_unicode
 from django.db import transaction
 
-from company.constants import ErrorCode
+from company.constants import DEFAULT_COMPANY_NAME, ErrorCode
 from company.exceptions import CompanyError
 from company.models import BusinessHour, Company
 
@@ -37,7 +37,7 @@ def get_or_create_company() -> Company:
     """The singleton accessor — the only way any code obtains the row."""
     company = Company.objects.first()
     if company is None:
-        company = Company.objects.create(name="Microworld")
+        company = Company.objects.create(name=DEFAULT_COMPANY_NAME)
     return company
 
 

@@ -1,5 +1,22 @@
 # Debug History — Company
 
+## 2026-09-26 — The public profile refused a shopper's token and returned a partial shape before the first save
+
+**Endpoint/module:** `GET /api/v1/company/public/profile/`, `GET /api/v1/company/media/<field>/` (`company.views.CompanyPublicView`, `CompanyMediaView`)
+**Problem:** The storefront reported two defects (ROADMAP.md §18, requests 0.1 and 0.5).
+1. A signed-in shopper's customer token got 401 `AUTHENTICATION_FAILED` from both public routes.
+2. With no profile row yet, the public profile returned only `{ "hours": [], "is_open_now": null }`. Every other documented field was missing, so the storefront filled the gaps itself (`normaliseCompany`). `INTEGRATION.md` also claimed the first public read created the row, which the view deliberately never does.
+**Root cause:**
+1. Both views set `AllowAny` but no `authentication_classes`, so the project's staff authenticator ran first and rejected a token it could not read (the inventory entry of the same date has the details).
+2. The no-row branch returned a hand-written stub instead of the serializer's shape. The contract text dated from an earlier draft that used `get_or_create_company` on the read path.
+**Changed files:** `company/views.py`, `company/services.py`, `company/constants.py`, `company/registry.py`, `company/tests/test_company.py`, `core/tests/test_public_routes_ignore_tokens.py`
+**Fix summary:** Both views declare `authentication_classes: list = []`. With no row, the view serializes an **unsaved** `Company(name=DEFAULT_COMPANY_NAME)` through `CompanyPublicSerializer`, so the empty response is the same shape as the real one and nothing is written. The default name moved to `company.constants.DEFAULT_COMPANY_NAME`, which the service also uses when it creates the row.
+**Contract impact:** Additive: the empty response gains every documented field. `API.md` §1.1 and `INTEGRATION.md` §7 describe the defaults, and the false "lazily creates the row" note is removed.
+**Tests added/updated:** `company/tests/test_company.py::test_public_profile_has_its_full_shape_before_the_first_save`; the public routes in `core/tests/test_public_routes_ignore_tokens.py`.
+**Notes for future AI:** An "empty" response should come from the same serializer as the full one, fed an unsaved default instance. A hand-built stub drifts the moment the serializer gains a field.
+
+---
+
 ## 2026-09-26 — Cleared and replaced store images stayed on disk, and the contract said they could not be cleared
 
 **Endpoint/module:** `PATCH /api/v1/company/admin/profile/` (`company.services.update_company`)

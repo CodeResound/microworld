@@ -1,5 +1,25 @@
 # Debug History — Customers
 
+## 2026-09-26 — Public reviews refused a shopper's token; the wishlist showed products the storefront no longer sells
+
+**Endpoint/module:** `GET /api/v1/customers/public/reviews/` (`ProductReviewsPublicView`); `GET /api/v1/customers/me/wishlist/` and `GET /api/v1/customers/me/recently-viewed/` (`selectors.get_wishlist`, `get_recently_viewed`)
+**Problem:** The storefront reported two defects (ROADMAP.md §18, requests 0.1 and 0.4).
+1. The public review list answered a signed-in shopper's customer token with 401 `AUTHENTICATION_FAILED`, although `INTEGRATION.md` §3 said public endpoints ignore any `Authorization` header.
+2. The wishlist listed archived products, so the storefront warned "some products may no longer be available".
+Recently viewed filtered on `status` only, so a product under a deactivated brand stayed listed, and after inventory's fix of the same date its link would 404.
+**Root cause:**
+1. The view set `AllowAny` and no `authentication_classes`, so the project's staff authenticator ran and rejected the token. The app's other public views all declare `authentication_classes = []`; this one was missed.
+2. `get_wishlist` had no visibility filter by design ("stays on the list but its card degrades"), and nothing else defined "on the storefront" in one place.
+**Changed files:** `customers/views.py`, `customers/selectors.py`, `customers/registry.py`, `customers/tests/test_selfservice.py`, `core/tests/test_public_routes_ignore_tokens.py`
+**Fix summary:**
+1. `ProductReviewsPublicView` declares `authentication_classes: list = []`.
+2. Both reads filter with inventory's `publicly_visible_q("product__")` (published, active brand, active category). Hidden wishlist rows are kept and reappear when the product returns. The staff read passes `include_hidden=True` and still sees every row.
+**Contract impact:** Narrower results on two customer reads, and public reviews honour the documented token rule. Endpoint versions bumped; `INTEGRATION.md` §2 records the new inventory selector call.
+**Tests added/updated:** `customers/tests/test_selfservice.py::test_hidden_products_leave_the_wishlist_read_until_republished`; public reviews in `core/tests/test_public_routes_ignore_tokens.py`.
+**Notes for future AI:** When another app owns the definition of "visible", import its selector rather than restating the condition. A second copy is how the wishlist and recently viewed drifted from the storefront.
+
+---
+
 ## 2026-08-18 — The login lockout counter was defeatable by sending guesses in parallel
 
 **Endpoint/module:** `POST /api/v1/customers/login/` (`customers.services.login_customer`)

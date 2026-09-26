@@ -14,6 +14,7 @@ import uuid
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from authenticate.authentication import OptionalStaffJWTAuthentication
 from core.pagination import StandardPagination
 from core.permissions import require_superadmin
 from core.querying import parse_date_window
@@ -651,6 +652,7 @@ class LowStockView(APIView):
 class StorefrontNavView(PublicCacheMixin, APIView):
     """Public navigation: active departments with their active category trees."""
 
+    authentication_classes: list = []  # public: a sent token is ignored, never refused
     permission_classes = [AllowAny]
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "storefront_read"
@@ -661,6 +663,7 @@ class StorefrontNavView(PublicCacheMixin, APIView):
 
 
 class BrandListPublicView(PublicCacheMixin, APIView):
+    authentication_classes: list = []  # public: a sent token is ignored, never refused
     permission_classes = [AllowAny]
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "storefront_read"
@@ -697,8 +700,8 @@ def _parse_public_filters(request: Request) -> tuple[dict[str, Any], dict[str, l
     kwargs["in_stock_only"] = params.get("in_stock", "").lower() in ("true", "1")
     kwargs["featured_only"] = params.get("featured", "").lower() in ("true", "1")
     kwargs["query"] = params.get("q", "").strip()
-    ordering = params.get("ordering", "newest")
-    if ordering not in ("newest", "price_asc", "price_desc", "featured", "name"):
+    ordering = params.get("ordering") or None  # absent: newest, or relevance for a typo-tolerant match
+    if ordering is not None and ordering not in ("newest", "price_asc", "price_desc", "featured", "name"):
         errors["ordering"] = ["Must be one of: newest, price_asc, price_desc, featured, name."]
     kwargs["ordering"] = ordering
     raw_values = params.get("values", "")
@@ -765,6 +768,7 @@ def _parse_attribute_ranges(
 class ProductListPublicView(PublicCacheMixin, APIView):
     """The storefront listing/search engine (published products only)."""
 
+    authentication_classes: list = []  # public: a sent token is ignored, never refused
     permission_classes = [AllowAny]
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "storefront_read"
@@ -797,6 +801,7 @@ class ProductListPublicView(PublicCacheMixin, APIView):
 
 
 class ProductDetailPublicView(PublicCacheMixin, APIView):
+    authentication_classes: list = []  # public: a sent token is ignored, never refused
     permission_classes = [AllowAny]
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "storefront_read"
@@ -812,6 +817,7 @@ class ProductViewBeaconView(APIView):
     """Counts one product-page open. Public and identity-free: nothing about the
     visitor is read or stored, only the product and the Nepal-time day."""
 
+    authentication_classes: list = []  # public: a sent token is ignored, never refused
     permission_classes = [AllowAny]
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "storefront_view"
@@ -825,6 +831,7 @@ class ProductViewBeaconView(APIView):
 
 
 class SearchAutocompleteView(PublicCacheMixin, APIView):
+    authentication_classes: list = []  # public: a sent token is ignored, never refused
     permission_classes = [AllowAny]
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "storefront_search"
@@ -840,6 +847,8 @@ class ProductImageFileView(APIView):
     """Streams one product image. Public by design — product imagery is public
     data; the storage volume itself is never web-served (core settings NOTE)."""
 
+    # Public, but staff may preview a draft's image; any other token is ignored.
+    authentication_classes = [OptionalStaffJWTAuthentication]
     permission_classes = [AllowAny]
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "storefront_read"
@@ -857,6 +866,8 @@ class ProductImageFileView(APIView):
 
 
 class BrandLogoFileView(APIView):
+    # Public, but staff may preview a draft's image; any other token is ignored.
+    authentication_classes = [OptionalStaffJWTAuthentication]
     permission_classes = [AllowAny]
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "storefront_read"

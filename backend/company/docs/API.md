@@ -1,11 +1,11 @@
 # API Documentation — Company
 
 **Owner app:** `company`
-**Version:** 1.2.0
+**Version:** 1.3.0
 **Status:** Active
 **Created:** 2026-08-18
 **Base prefix:** `/api/v1/company/`
-**Auth:** Two surfaces. (1) **Public storefront** (`public/profile/`, `media/<field>/`): no auth (`AllowAny`), explicitly public — this is the fix for the legacy version's biggest defect (a JWT was required to read the one thing the public site needed, `DATA_CONTRACT.md` Deliberate Deviations). (2) **Admin** (`admin/…`): Bearer staff access token AND `is_staff` — interim access pattern (`CLAUDE.md` §9).
+**Auth:** Two surfaces. (1) **Public storefront** (`public/profile/`, `media/<field>/`): no auth (`AllowAny` with no authentication class, so a sent Bearer token is ignored, never refused), explicitly public — this is the fix for the legacy version's biggest defect (a JWT was required to read the one thing the public site needed, `DATA_CONTRACT.md` Deliberate Deviations). (2) **Admin** (`admin/…`): Bearer staff access token AND `is_staff` — interim access pattern (`CLAUDE.md` §9).
 **Throttle:** Public endpoints use the scoped per-IP `storefront_read` throttle (120/minute — same scope as the inventory storefront; the scoped throttle **replaces** the 100/hour anonymous default). Admin endpoints use the project default (`UserRateThrottle` 1000/hour).
 **Access level:** Mixed — public read surface, staff-only write surface.
 
@@ -18,6 +18,7 @@
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial API docs for the company rebuild — 5 endpoints: public profile with hours + `is_open_now`, admin profile read/update with image uploads, bulk hours set, public media streaming |
 | 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | §1.2/§1.3: the admin profile response includes `hours`. Media paths carry `?v=<version>` so replaced images are never served stale from the day-long cache (admin-portal requests 5.2, 5.3) |
 | 1.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §17 Phase 7: §1.3 an image field sent as `null` clears it, and a cleared or replaced file is deleted after commit (the doc wrongly said `null` was rejected; clearing already worked but left the file); §1.1 successful public reads carry `Cache-Control: public, max-age=60` |
+| 1.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 1 (storefront 0.1, 0.5): the public routes run no authentication, so a sent token is ignored instead of refused with 401; before the first save the public profile returns every field with its default instead of only `hours` and `is_open_now` |
 
 ---
 
@@ -55,6 +56,7 @@ Nothing here paginates — every JSON response is a single object or a small fix
 - `media` — `{ "logo_light": <path|null>, "logo_dark": <path|null>, "hero_image": <path|null> }`, each a **relative** streaming path (`/api/v1/company/media/<field>/?v=<version>`) when set, `null` when unset. `v` is the company row's `updated_at` in microseconds (`core.media.versioned_media_url`), so a replaced image gets a new URL and the day-long cache is never stale. The stream ignores the query string.
 - `hours` — the 7 `BusinessHour` rows (`DATA_CONTRACT.md §2` shape), ordered by `weekday` (0=Monday); an **empty array** until hours are first set.
 - `is_open_now` — `true`/`false` derived at request time, **`null`** when today's hours row is unset.
+**Before the first save:** the view never creates the row (a public GET must not write), so until staff first save the profile it serializes an unsaved default instance: the full shape above with `name: "Microworld"` (`DEFAULT_COMPANY_NAME`, the name the row is created with), every other text field `""`, `latitude`/`longitude` null, every `media` path null, `hours: []`, `is_open_now: null`. Before 2026-09-26 it returned only `hours` and `is_open_now` (`DEBUG_HISTORY.md`).
 **Error codes:** none beyond `RATE_LIMIT_EXCEEDED` (429).
 **Business rules:** `is_open_now` is computed in **NPT** (`Asia/Kathmandu`, §39.5): stored-UTC now → localize → Python `weekday()` (0=Monday, matching the model) → today's row; `false` when the row is `is_closed` or has null times, else `opens_at <= now.time() < closes_at` (open-inclusive, close-exclusive). It is never stored.
 **Query access pattern:** `selectors.get_business_hours` (all 7 rows, `Meta.ordering` by weekday) + `selectors.is_open_now` (single-row filter on today's weekday). No N+1 possible — the tables are 1 and 7 rows.

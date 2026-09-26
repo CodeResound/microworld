@@ -146,7 +146,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 2. **Store / Account (wishlist grid)** — load →
    `GET /api/v1/customers/me/wishlist/` (`customers.wishlist_item.list`)
    - **Requires state:** logged-in customer.
-   - **Side effects:** none. Each row embeds an inventory ProductCard; tap-through navigates by the card's `slug` to `inventory.storefront.detail` **(cross-app: inventory)**.
+   - **Side effects:** none. Each row embeds an inventory ProductCard; tap-through navigates by the card's `slug` to `inventory.storefront.detail` **(cross-app: inventory)**. Only products still on the storefront are listed; a hidden one is kept and comes back if the product returns, so no "may be unavailable" warning is needed.
 3. **Store / Account (wishlist grid)** — remove an item →
    `DELETE /api/v1/customers/me/wishlist/<id>/` (`customers.wishlist_item.delete`)
    - **Requires state:** the item belongs to the caller.
@@ -207,7 +207,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 3. **Store / Account** (and the storefront home) — render the recently-viewed strip →
    `GET /api/v1/customers/me/recently-viewed/` (`customers.activity_event.recently_viewed`)
    - **Requires state:** logged-in customer with prior `product_viewed` events.
-   - **Side effects:** none. Up to 20 distinct products, newest first, as inventory ProductCards — tap-through by `slug` **(cross-app: inventory)**; render defensively (a card may reference a product no longer published).
+   - **Side effects:** none. Up to 20 distinct products, newest first, as inventory ProductCards — tap-through by `slug` **(cross-app: inventory)**; only products still on the storefront are listed, so every card links to a live detail page.
 
 ## Flow: Admin oversight
 

@@ -13,6 +13,8 @@ from typing import Any
 
 from django.conf import settings
 from django.utils import timezone
+from rest_framework import exceptions as drf_exceptions
+from rest_framework.request import Request
 from rest_framework_simplejwt.authentication import JWTAuthentication
 from rest_framework_simplejwt.exceptions import AuthenticationFailed, InvalidToken
 
@@ -87,3 +89,19 @@ def _touch_last_used(session: AuthSession, now: datetime) -> None:
         return
     AuthSession.objects.filter(pk=session.pk).update(last_used_at=now)
     session.last_used_at = now
+
+
+class OptionalStaffJWTAuthentication(SessionBoundJWTAuthentication):
+    """For a public read that shows staff a little more (a draft's image).
+
+    A valid staff session authenticates exactly as above. Any token this class
+    cannot accept (a customer's, an expired one, garbage) makes the request
+    anonymous instead of failing it: a public read must never answer 401 to a
+    shopper whose browser happens to send its own bearer token.
+    """
+
+    def authenticate(self, request: Request) -> tuple[User, Any] | None:
+        try:
+            return super().authenticate(request)
+        except drf_exceptions.AuthenticationFailed:  # SimpleJWT's errors subclass it
+            return None

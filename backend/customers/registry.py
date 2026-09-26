@@ -794,3 +794,24 @@ for _entry_dict in POLICY_ENDPOINTS:
     if _entry_dict["permission_key"] in _P7_REVISIONS:
         _version, _summary = _P7_REVISIONS[_entry_dict["permission_key"]]
         _entry_dict.update(version=_version, change_summary=_summary, change_reason=_P7_REASON)
+
+# Storefront requests Phase 1 (ROADMAP.md §18): contract fixes the storefront reported.
+_SF1_REASON = "Storefront requests Phase 1 (ROADMAP.md §18): the public review list refused a customer token with 401, and the wishlist and recently-viewed reads showed products the storefront no longer lists. Relaxes auth and narrows results; no field removed or renamed (§22)."
+_SF1_REVISIONS: dict[str, tuple[str, str]] = {
+    "customers.review.list_public": (
+        "1.3.0",
+        "A bearer token sent to this public route is ignored instead of refused with 401.",
+    ),
+    "customers.wishlist_item.list": (
+        "1.1.0",
+        "Hides items whose product is no longer on the storefront (unpublished, or under an inactive brand or category); they are kept and reappear if it returns. The staff read still lists every item.",
+    ),
+    "customers.activity_event.recently_viewed": (
+        "1.2.0",
+        "Shows only products under an active brand and an active category.",
+    ),
+}
+for _entry_dict in POLICY_ENDPOINTS:
+    if _entry_dict["permission_key"] in _SF1_REVISIONS:
+        _version, _summary = _SF1_REVISIONS[_entry_dict["permission_key"]]
+        _entry_dict.update(version=_version, change_summary=_summary, change_reason=_SF1_REASON)
