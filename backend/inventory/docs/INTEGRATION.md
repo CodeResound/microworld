@@ -1,7 +1,7 @@
 # Integration — Inventory
 
 **Owner app:** `inventory`
-**Version:** 1.10.1
+**Version:** 1.11.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -19,6 +19,7 @@
 | 1.4.1 | 2026-09-26 | AI (Claude Opus 5.5) | §2 inbound note: orders is live and reads catalogue selectors for its sales reports. §9 now points sales figures at the orders report endpoints. No endpoint change |
 | 1.5.2 | 2026-09-26 | AI (Claude Opus 5.5) | §2 inbound note: notifications reads published products for announcements. No endpoint change |
 | 1.7.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §17 Phase 7: numeric attribute ranges `?attr.<code>_min=`/`_max=` on the public listing; successful public JSON reads carry `Cache-Control: public, max-age=60`; the stale staff-tier note and the stale "declared codes never fire" gap removed; §9 gaps say why each stays open. Additive |
+| 1.11.0 | 2026-09-27 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 7 (storefront 2.12–2.14): categories gain `image` / `image_url`, `meta_title`, `meta_description` and a public image stream; brands gain `meta_title`, `meta_description`; products gain `video_url`; product images take `?w=320|640|1024` for WebP copies. §9 image-derivatives gap retired |
 | 1.10.1 | 2026-09-26 | AI (Claude Opus 5.5) | §2 inbound note: orders reads `selectors.primary_image_ref` for cart and order line pictures. No endpoint change |
 | 1.10.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 3 (storefront 2.4–2.9, 2.15): listing params `department`, `on_sale`, `release_year`, `release_year_min`; `ordering=rating`/`popular`; disjunctive facet counts; `min`/`max` on numeric attribute facets; attribute facets without `category` when results share a type. §9 facet gaps retired |
 | 1.9.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 2 (storefront 2.1–2.3, 2.10–2.12): ProductCard gains `default_variant`, `price_min`, `price_max`, `rating_average`, `rating_count`; VariantPublic gains `is_default`; `related` entries are full cards; categories and brands carry `description`; new `GET public/brands/<slug>/`; autocomplete `data` is `{ products, categories, brands }` (was a list of names — changed in place, nothing released). §2 inbound note: customers writes the rating copy. §9 autocomplete gap retired |
@@ -91,11 +92,12 @@
 
 **Department (admin)** — `{ id, name, slug, description, display_order, is_active, created_at, updated_at }`
 
-**Category (admin)** — `{ id, department, parent?, product_type?, name, slug, description, display_order, is_active, product_count, product_count_total, created_at, updated_at }`
+**Category (admin)** — `{ id, department, parent?, product_type?, name, slug, description, image?, image_url?, meta_title, meta_description, display_order, is_active, product_count, product_count_total, created_at, updated_at }`
+- `image` is the upload field (a bare storage path on read); render `image_url`, the versioned streaming path, or null. `image: null` on update removes it.
 - `product_count` counts products placed directly in this category. `product_count_total` also counts every descendant's products, and equals the `meta.count` of `GET products/?category=<id>`. Both count every product status. Read-only.
 - `parent` null on roots; `product_type` null on structural parents — only categories with a `product_type` ("leaves") can hold products.
 
-**Brand (admin)** — `{ id, name, slug, logo?, logo_url?, description, is_active, product_count, created_at, updated_at }`
+**Brand (admin)** — `{ id, name, slug, logo?, logo_url?, description, meta_title, meta_description, is_active, product_count, created_at, updated_at }`
 - `logo` is the upload field, and a bare storage path on read. Render `logo_url` instead: the versioned streaming path, or null when there is no logo. Sending `logo: null` on update removes it.
 - `product_count`: products of this brand in any status. Read-only.
 
@@ -113,7 +115,7 @@
 - `stock_total`: the sum of `stock_cached` over **all** variants, inactive included, because their units are still on hand.
 - Also present on ProductAdminDetail.
 
-**ProductAdminDetail** — ProductAdminRow plus `{ product_type, short_description, description, tags:json, warranty_months?, warranty_note, release_year?, published_at?, meta_title, meta_description, variants:[VariantAdmin], images:[Image], specifications:[SpecificationRow], attribute_links:json, related:json }`
+**ProductAdminDetail** — ProductAdminRow plus `{ product_type, short_description, description, tags:json, warranty_months?, warranty_note, release_year?, published_at?, meta_title, meta_description, video_url, variants:[VariantAdmin], images:[Image], specifications:[SpecificationRow], attribute_links:json, related:json }`
 - `attribute_links` items: `{ attribute_id, attribute_name, value_id, value }`. `related` items: `{ link_id, product_id, name, slug, relation:[enum] }`.
 
 **VariantAdmin** — `{ id, product_id, product_name, sku, name_suffix, price, compare_at_price?, cost_price?, stock_cached, low_stock_threshold, availability:[enum], is_default, is_active, barcode, weight_grams?, coordinates:json, created_at, updated_at }`
@@ -132,9 +134,9 @@
 **RelatedLink (admin)** — `{ id, from_product, to_product, relation:[enum] }`
 
 **NavDepartment (public)** — `{ id, name, slug, display_order, categories:json }`
-- `categories` is the department's **flat** active-category list `{ id, name, slug, parent?, display_order, description }`; rebuild the tree from `parent`. `description` is `""` when unset (a filtered listing's header text).
+- `categories` is the department's **flat** active-category list `{ id, name, slug, parent?, display_order, description, image_url?, meta_title, meta_description }`; rebuild the tree from `parent`. `description`, `meta_title` and `meta_description` are `""` when unset; `image_url` (the listing header image) is null without one. Together they are a filtered listing's header and page metadata.
 
-**BrandPublic** — `{ id, name, slug, logo_url?, description }`
+**BrandPublic** — `{ id, name, slug, logo_url?, description, meta_title, meta_description }`
 - `logo_url` is `/api/v1/inventory/brands/<id>/logo/?v=<version>`. The version changes whenever the brand is saved, so a replaced logo never comes back stale from the one-day cache. Keep `?v=` when requesting it.
 
 **ProductCard (public)** — `{ id, name, slug, brand_name, category_slug, short_description, is_featured, default_variant?, price?, compare_at_price?, price_min?, price_max?, availability:[enum], primary_image?:json, rating_average?:number, rating_count }`
@@ -143,7 +145,7 @@
 - `availability` is the best across active variants; `primary_image` is `{ url, alt_text }` or null.
 - `rating_average` is a JSON number to one decimal place (halves round up; null with no published review) and `rating_count` an integer — the same figures as the review list's `meta.rating` in the customers module.
 
-**ProductDetailPublic** — ProductCard plus `{ brand:BrandPublic, description, tags:json, warranty_months?, warranty_note, release_year?, meta_title, meta_description, variants:[VariantPublic], images:[Image], specifications:[SpecificationRow], attributes:json, related:json }`
+**ProductDetailPublic** — ProductCard plus `{ brand:BrandPublic, description, tags:json, warranty_months?, warranty_note, release_year?, meta_title, meta_description, video_url, variants:[VariantPublic], images:[Image], specifications:[SpecificationRow], attributes:json, related:json }`
 - `attributes` items: `{ attribute, code, unit, value }`. `related` items (targets still on the storefront only): a full ProductCard plus `product_id` (equal to `id`, kept for older clients) and `relation:[enum]`.
 - Never contains `cost_price`, `stock_cached`, or draft/archived data.
 
@@ -210,7 +212,7 @@
 ```json
 {
   "…card fields…": "",
-  "brand": { "id": "b1c2d3e4-f5a6-4b70-8c1d-2e3f4a5b6c7d", "name": "Apple", "slug": "apple", "logo_url": "/api/v1/inventory/brands/b1c2d3e4-f5a6-4b70-8c1d-2e3f4a5b6c7d/logo/?v=1787045400000000", "description": "" },
+  "brand": { "id": "b1c2d3e4-f5a6-4b70-8c1d-2e3f4a5b6c7d", "name": "Apple", "slug": "apple", "logo_url": "/api/v1/inventory/brands/b1c2d3e4-f5a6-4b70-8c1d-2e3f4a5b6c7d/logo/?v=1787045400000000", "description": "", "meta_title": "", "meta_description": "" },
   "description": "The lightest Air yet.",
   "tags": ["apple", "ultrabook"],
   "warranty_months": 12,
@@ -298,7 +300,7 @@
 - `PATCH /api/v1/inventory/categories/<id>/` — update (permission: `inventory.category.update`, risk: medium)
 - `DELETE /api/v1/inventory/categories/<id>/` — delete while unreferenced (permission: `inventory.category.delete`, risk: high) — **superadmin only**
 **Send (create/update):**
-- `department`, `parent`, `product_type`, `name`, `slug`, `description`, `display_order`, `is_active`
+- `department`, `parent`, `product_type`, `name`, `slug`, `description`, `image` (file: JPEG/PNG/WEBP, ≤ 5 MB, content-validated — send multipart; `null` removes it), `meta_title` (≤ 70), `meta_description` (≤ 160), `display_order`, `is_active`
 **Returns:** list[Category (admin)] (unpaginated) | Category (admin).
 **Requires state:** an administrator token; the `department` (and `parent`, `product_type` when given) must exist; a child's department must equal its parent's.
 **Side effects:** audit event per write; deactivation hides the category (and products' browse path) publicly.
@@ -319,7 +321,7 @@
 - `PATCH /api/v1/inventory/brands/<id>/` — update (permission: `inventory.brand.update`, risk: medium)
 - `DELETE /api/v1/inventory/brands/<id>/` — delete while unreferenced (permission: `inventory.brand.delete`, risk: high) — **superadmin only**
 **Send (create/update):**
-- `name`, `slug`, `logo` (file: JPEG/PNG/WEBP, ≤ 2 MB, content-validated), `description`, `is_active`
+- `name`, `slug`, `logo` (file: JPEG/PNG/WEBP, ≤ 2 MB, content-validated), `description`, `meta_title` (≤ 70), `meta_description` (≤ 160), `is_active`
 **Returns:** list[Brand (admin)] (unpaginated) | Brand (admin).
 **Requires state:** an administrator token; delete additionally requires no product references the brand.
 **Side effects:** audit event per write; deactivating a brand also 404s its public logo endpoint. Replacing a logo, or removing it with `logo: null`, deletes the previous file from storage once the update commits. Deleting the brand deletes its logo file too; a refused delete keeps it.
@@ -394,7 +396,7 @@
 - `PATCH /api/v1/inventory/products/<id>/` — update basics/SEO/tags (permission: `inventory.product.update`, risk: medium)
 - `DELETE /api/v1/inventory/products/<id>/` — hard-delete a never-published draft (permission: `inventory.product.delete`, risk: high) — **superadmin only**
 **Send (create/update):**
-- create/update: `name`, `slug`, `brand`, `category`, `short_description`, `description`, `tags` (≤ 20 strings, each ≤ 30 chars, lowercased), `warranty_months`, `warranty_note`, `release_year` (1990–2100), `is_featured`, `meta_title`, `meta_description`
+- create/update: `name`, `slug`, `brand`, `category`, `short_description`, `description`, `tags` (≤ 20 strings, each ≤ 30 chars, lowercased), `warranty_months`, `warranty_note`, `release_year` (1990–2100), `is_featured`, `meta_title`, `meta_description`, `video_url` (empty or an `https://` link, ≤ 500)
 **Returns:** paginated list[ProductAdminRow] | ProductAdminDetail (create, read, update); delete returns a message-only envelope.
 **Requires state:** an administrator token; the `category` must be a leaf (bound to a product type); delete requires `status=draft`, never published, and no stock movements anywhere on its variants.
 **Side effects:** audit event per write; `product_type` is auto-copied from the category; `created_by` auto-set; draft delete removes the product's image files from storage.
@@ -622,18 +624,22 @@
 **Side effects:** none.
 **Errors:** none beyond `RATE_LIMIT_EXCEEDED` (429).
 
-### Media files — `/api/v1/inventory/images/<id>/file/`, `/api/v1/inventory/brands/<id>/logo/` — **PUBLIC**
+### Media files — `/api/v1/inventory/images/<id>/file/`, `/api/v1/inventory/brands/<id>/logo/`, `/api/v1/inventory/categories/<id>/image/` — **PUBLIC**
 
-**Use it when:** rendering any image the JSON referenced — every `url`/`logo_url`/`primary_image.url` points here.
+**Use it when:** rendering any image the JSON referenced — every `url`/`logo_url`/`image_url`/`primary_image.url` points here.
 **Methods:**
 - `GET /api/v1/inventory/images/<id>/file/` — product image bytes (permission: `inventory.image.file`, risk: low). Public for published products; **an `is_staff` Bearer token may additionally fetch draft/archived products' images** (admin editor preview) — the public cannot distinguish those from absent. Any other token (a customer's, an expired one) is ignored, not refused.
 - `GET /api/v1/inventory/brands/<id>/logo/` — brand logo bytes (permission: `inventory.brand.logo`, risk: low)
-**Send (create/update):** none.
+- `GET /api/v1/inventory/categories/<id>/image/` — category header image bytes (permission: `inventory.category.image`, risk: low); a staff session may preview an inactive category's
+**Send (create/update):** none — product images only: optional `?w=320|640|1024`.
 **Returns:** raw file bytes with `Cache-Control: public, max-age=86400` — **not** the JSON envelope.
-**Requires state:** image: the owning product must be published; logo: the brand must be active and have a logo.
+**Requires state:** image: the owning product must be published; logo: the brand must be active and have a logo; category image: the category must be active and have an image.
 **Side effects:** none.
 **Errors:**
-- `NOT_FOUND` (404) — unknown id, unpublished product, inactive brand, or no logo.
+- `NOT_FOUND` (404) — unknown id, unpublished product, inactive brand or category, or no logo or image.
+- `VALIDATION_ERROR` (400, JSON envelope) — product image `w` other than 320, 640 or 1024.
+**Notes:**
+- `?w=320|640|1024` returns a WebP copy that wide (`Content-Type: image/webp`), or the original when it is not wider than that. Use it for grids (`srcset` with the three widths); keep the bare URL for the zoomable gallery.
 
 ## 8. Flows
 
@@ -675,7 +681,6 @@
 - **Some failures use generic codes.** Missing products and variants return `NOT_FOUND` (404), and a taken SKU or slug and a rejected image file return `VALIDATION_ERROR` (400) with the field in `error.details`. There is no `INVENTORY_*` code for these cases; every `INVENTORY_*` code listed in §7 is raised.
 - **Facets need one product type.** A listing whose results span several product types (a broad search such as "usb") gets brand and price facets only: attributes of different types are not comparable.
 - **CORS and the base URL are deployment configuration**, not part of this contract — obtain allowed origins and the host from whoever runs the backend.
-- **No image derivatives.** The stream serves the uploaded original (≤ 5 MB); there are no thumbnail/resize params. A grid-heavy storefront should cache aggressively (the endpoints send `Cache-Control: public, max-age=86400`) or front the API with a resizing proxy. Thumbnails are a feature for a later track, not a defect.
 - **An out-of-range `?page=` returns the generic `NOT_FOUND` (404)** (DRF paginator behaviour), not an empty page. Every paginated endpoint in the project behaves this way; changing it would break clients that rely on it (`CLAUDE.md` §29).
 - **Money input** is accepted as a decimal string or JSON number; responses always serialize strings. Send strings to avoid client float damage.
 - **Variant-axis coverage is not enforced on create** — a variant may omit an axis (its `coordinates_key` simply reflects the values given); duplicate combinations are what is rejected. Complete coordinates are a client-side authoring concern for now.

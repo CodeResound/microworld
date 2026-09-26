@@ -16,6 +16,7 @@ from core.nepal.text import normalize_unicode
 from rest_framework import serializers
 
 from inventory.constants import (
+    CATEGORY_IMAGE_MAX_BYTES,
     IMAGE_MAX_BYTES,
     LOGO_MAX_BYTES,
     TAG_MAX_LENGTH,
@@ -50,6 +51,20 @@ def display_rating(average: Decimal | None) -> float | None:
     if average is None:
         return None
     return float(Decimal(average).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
+
+
+def category_image_url(category: Category) -> str | None:
+    """Public category-image path (inventory.category.image), versioned like a logo."""
+    if not category.image:
+        return None
+    return versioned_media_url(f"/api/v1/inventory/categories/{category.id}/image/", category.updated_at)
+
+
+def _validate_https_url(value: str) -> str:
+    """An empty string (no link) or an https URL."""
+    if value and not value.lower().startswith("https://"):
+        raise serializers.ValidationError("Must be an https:// link.")
+    return value
 
 
 def brand_logo_url(brand: Brand) -> str | None:
@@ -94,11 +109,16 @@ class DepartmentSerializer(NormalizedTextMixin, serializers.ModelSerializer):
 
 
 class CategorySerializer(NormalizedTextMixin, serializers.ModelSerializer):
-    """``product_count``/``product_count_total`` come from ``selectors.get_categories_admin``."""
+    """``product_count``/``product_count_total`` come from ``selectors.get_categories_admin``.
 
-    normalized_fields = ("name", "description")
+    ``image`` is the write field (the stored path on read); ``image_url`` is the
+    versioned streaming URL a client should render, like a brand's logo.
+    """
+
+    normalized_fields = ("name", "description", "meta_title", "meta_description")
     product_count = serializers.IntegerField(read_only=True)
     product_count_total = serializers.IntegerField(read_only=True)
+    image_url = serializers.SerializerMethodField()
 
     class Meta:
         model = Category
@@ -110,6 +130,10 @@ class CategorySerializer(NormalizedTextMixin, serializers.ModelSerializer):
             "name",
             "slug",
             "description",
+            "image",
+            "image_url",
+            "meta_title",
+            "meta_description",
             "display_order",
             "is_active",
             "product_count",
@@ -117,7 +141,15 @@ class CategorySerializer(NormalizedTextMixin, serializers.ModelSerializer):
             "created_at",
             "updated_at",
         ]
-        read_only_fields = ["id", "product_count", "product_count_total", "created_at", "updated_at"]
+        read_only_fields = ["id", "image_url", "product_count", "product_count_total", "created_at", "updated_at"]
+
+    def get_image_url(self, obj: Category) -> str | None:
+        return category_image_url(obj)
+
+    def validate_image(self, value: Any) -> Any:
+        if value is not None:
+            validate_image_upload(value, max_bytes=CATEGORY_IMAGE_MAX_BYTES)
+        return value
 
 
 class BrandSerializer(NormalizedTextMixin, serializers.ModelSerializer):
@@ -127,7 +159,7 @@ class BrandSerializer(NormalizedTextMixin, serializers.ModelSerializer):
     versioned streaming URL a client should render.
     """
 
-    normalized_fields = ("name", "description")
+    normalized_fields = ("name", "description", "meta_title", "meta_description")
     product_count = serializers.IntegerField(read_only=True)
     logo_url = serializers.SerializerMethodField()
 
@@ -140,6 +172,8 @@ class BrandSerializer(NormalizedTextMixin, serializers.ModelSerializer):
             "logo",
             "logo_url",
             "description",
+            "meta_title",
+            "meta_description",
             "is_active",
             "product_count",
             "created_at",
@@ -232,8 +266,12 @@ class ProductWriteSerializer(NormalizedTextMixin, serializers.ModelSerializer):
             "is_featured",
             "meta_title",
             "meta_description",
+            "video_url",
         ]
         read_only_fields = ["id"]
+
+    def validate_video_url(self, value: str) -> str:
+        return _validate_https_url(value)
 
     def validate_tags(self, value: list[Any]) -> list[str]:
         if not isinstance(value, list) or len(value) > TAGS_MAX_COUNT:
@@ -506,6 +544,7 @@ class ProductAdminDetailSerializer(ProductAdminListSerializer):
             "published_at",
             "meta_title",
             "meta_description",
+            "video_url",
             "variants",
             "images",
             "specifications",
@@ -544,10 +583,25 @@ class ProductAdminDetailSerializer(ProductAdminListSerializer):
 
 
 class CategoryNavSerializer(serializers.ModelSerializer):
+    image_url = serializers.SerializerMethodField()
+
     class Meta:
         model = Category
-        fields = ["id", "name", "slug", "parent", "display_order", "description"]
+        fields = [
+            "id",
+            "name",
+            "slug",
+            "parent",
+            "display_order",
+            "description",
+            "image_url",
+            "meta_title",
+            "meta_description",
+        ]
         read_only_fields = fields
+
+    def get_image_url(self, obj: Category) -> str | None:
+        return category_image_url(obj)
 
 
 class DepartmentNavSerializer(serializers.ModelSerializer):
@@ -568,7 +622,7 @@ class BrandPublicSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Brand
-        fields = ["id", "name", "slug", "logo_url", "description"]
+        fields = ["id", "name", "slug", "logo_url", "description", "meta_title", "meta_description"]
         read_only_fields = fields
 
     def get_logo_url(self, obj: Brand) -> str | None:
@@ -711,6 +765,7 @@ class ProductDetailPublicSerializer(ProductCardSerializer):
             "release_year",
             "meta_title",
             "meta_description",
+            "video_url",
             "variants",
             "images",
             "specifications",

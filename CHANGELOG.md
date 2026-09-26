@@ -17,6 +17,16 @@ tag (§41.2).
 
 ### Added
 
+- Landing content, video and image widths (ROADMAP §18 Phase 7, storefront
+  2.12–2.14): categories take an `image` (streamed at
+  `GET /api/v1/inventory/categories/<id>/image/`) and `meta_title` /
+  `meta_description`, brands take `meta_title` / `meta_description`, products
+  take `video_url` (https only); all appear on the storefront reads. Product
+  images take `?w=320|640|1024` for WebP copies written at upload. Migration
+  `inventory.0005`. **Operators:** run `python manage.py
+  build_image_derivatives` once after upgrading, to write copies for existing
+  images.
+
 - Back-in-stock alerts (ROADMAP §18 Phase 6, storefront 6.7):
   `GET/POST /api/v1/customers/me/stock-alerts/` and `DELETE …/<id>/` (verified
   email, out-of-stock variants only), the `send_stock_alerts` command and its

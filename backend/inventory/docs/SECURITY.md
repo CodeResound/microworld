@@ -1,7 +1,7 @@
 # Security — Inventory
 
 **Owner app:** `inventory`
-**Version:** 1.3.0
+**Version:** 1.4.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -15,12 +15,13 @@
 | 1.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | §1 stale `staff`-tier note replaced; §3 public JSON caching |
 | 1.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | §1 public views run no authentication (a sent token is ignored, never refused); the media routes' optional staff authenticator |
 | 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | §3 the `storefront_view` scope; §6 the public product-view beacon, the only unauthenticated write in the app |
+| 1.4.0 | 2026-09-27 | AI (Claude Opus 5.5) | §2 the category image stream, the WebP copies behind `?w=`, and `video_url` (https only, never fetched) |
 
 ---
 
 ## §1 Two surfaces, one app
 
-Inventory deliberately carries both portals: staff admin endpoints and the public storefront. The split is per-endpoint, not per-app. Admin surfaces use the interim §9 gate (`is_authenticated` + `is_staff`); public surfaces are explicitly `AllowAny` and are the **only** unauthenticated API surface in the project. They also declare `authentication_classes = []`: a header is never read, so a shopper's customer token (or garbage) cannot turn a public read into a 401, and no public response depends on who asked. The two media routes are the exception: they use `authenticate.authentication.OptionalStaffJWTAuthentication`, which recognises a valid staff session (to preview unpublished images) and treats every other token as anonymous. A token that fails there gets the public answer, never an error that would reveal why it failed. A public endpoint never serializes: `cost_price`, raw `stock_cached` (only the derived `in_stock`/`low_stock`/`out_of_stock` signal), draft/archived products, inactive variants/brands/departments, `created_by`, or the admin-only coordinates internals. The public serializers are separate classes, not filtered admin serializers — a field added to an admin serializer cannot leak into the storefront by default.
+Inventory deliberately carries both portals: staff admin endpoints and the public storefront. The split is per-endpoint, not per-app. Admin surfaces use the interim §9 gate (`is_authenticated` + `is_staff`); public surfaces are explicitly `AllowAny` and are the **only** unauthenticated API surface in the project. They also declare `authentication_classes = []`: a header is never read, so a shopper's customer token (or garbage) cannot turn a public read into a 401, and no public response depends on who asked. The three media routes are the exception: they use `authenticate.authentication.OptionalStaffJWTAuthentication`, which recognises a valid staff session (to preview unpublished images) and treats every other token as anonymous. A token that fails there gets the public answer, never an error that would reveal why it failed. A public endpoint never serializes: `cost_price`, raw `stock_cached` (only the derived `in_stock`/`low_stock`/`out_of_stock` signal), draft/archived products, inactive variants/brands/departments, `created_by`, or the admin-only coordinates internals. The public serializers are separate classes, not filtered admin serializers — a field added to an admin serializer cannot leak into the storefront by default.
 
 Both staff tiers (`superadmin`, `admin`) carry Django `is_staff` and pass the interim gate; the eight structural deletes are additionally superadmin-only. (A third `staff` tier, which lacked `is_staff`, was removed on 2026-08-18.) Finer per-key access is an authorization change (§28 item 5) awaiting the owner's authority design.
 
@@ -28,10 +29,12 @@ Both staff tiers (`superadmin`, `admin`) carry Django `is_staff` and pass the in
 
 The legacy system validated uploads by filename extension (accepted PDFs on ImageFields) and stored raw HTML spec sheets that rendered unsanitized on the public product page (stored XSS). The rebuild:
 
-- validates every upload by **decoding it with Pillow** (`validators.validate_image_upload`) — format allowlist JPEG/PNG/WEBP, size caps (5 MB product images, 2 MB logos) enforced before decode;
+- validates every upload by **decoding it with Pillow** (`validators.validate_image_upload`) — format allowlist JPEG/PNG/WEBP, size caps (5 MB product and category images, 2 MB logos) enforced before decode;
 - stores files under server-generated UUID names (`product_image_path`) — the client's filename never touches the filesystem;
 - keeps specifications as structured plain-text rows; no HTML is accepted or emitted anywhere in this app;
-- never web-serves `MEDIA_ROOT`. Public image bytes leave only through the two registered streaming endpoints (`inventory.productimage.file`, `inventory.brand.logo`), which refuse unpublished products' images and inactive brands' logos with 404. The volume itself stays unmapped (guarded by `core/tests/test_media_is_not_served.py`).
+- never web-serves `MEDIA_ROOT`. Public image bytes leave only through the three registered streaming endpoints (`inventory.image.file`, `inventory.brand.logo`, `inventory.category.image`), which refuse unpublished products' images and inactive brands' logos and categories' images with 404. `?w=` selects one of three server-written WebP copies by a fixed width list; no client value ever reaches a file path or a resize size.
+- decodes a product image a second time to write its WebP copies (after commit, from staff uploads only). Pillow's decompression-bomb limit (`Image.MAX_IMAGE_PIXELS`) stays at its default, and a decode or resize failure is logged and ends the attempt without affecting the upload.
+- accepts `Product.video_url` only as an `https://` link and never fetches it. The storefront must still embed it safely (an allow-listed player domain, or a plain link), since the URL is staff-entered text. The volume itself stays unmapped (guarded by `core/tests/test_media_is_not_served.py`).
 
 ## §3 Public throttling
 

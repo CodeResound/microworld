@@ -1,5 +1,18 @@
 # Debug History — Core
 
+## 2026-09-27 — Listing tests failed with 429 when the whole suite ran fast
+
+**Endpoint/module:** `core/settings/testing.py` (`REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"]`)
+**Problem:** Two `inventory/tests/test_public.py::NumericRangeFilterTests` tests failed in a full run with 429 `RATE_LIMIT_EXCEEDED`, and passed on their own.
+**Root cause:** The storefront scopes `storefront_read` (120/minute/IP) and `storefront_search` (60/minute/IP) were still live in tests. Every test client shares one IP, and the throttle history lives in the process cache, which no test rolls back. The storefront test count grew in ROADMAP.md §18, so a fast full run passed 120 public reads within a minute.
+**Changed files:** `core/settings/testing.py`
+**Fix summary:** Both scopes are `None` in the test settings, like the auth and beacon scopes already were. The throttle mechanism keeps its own test with patched rates (`inventory/tests/test_report_history.py::test_the_beacon_is_throttled_per_ip`).
+**Contract impact:** None: test settings only.
+**Tests added/updated:** none. The two tests pass again in the full run.
+**Notes for future AI:** A test that fails only in a full run is often shared process state, and the cache is the usual suspect. Adding a public endpoint's tests adds to one shared per-IP budget; keep that scope disabled in the test settings and test throttling with patched rates.
+
+---
+
 ## 2026-09-26 — Fiscal-year ranges ended a day or two early
 
 **Endpoint/module:** `core.nepal.calendar.fiscal_year_gregorian_range`, `core.querying.resolve_window`/`narrow_to_window`

@@ -723,6 +723,26 @@ POLICY_ENDPOINTS: list[dict[str, Any]] = [
             "brand's name for its header. Additive; no compatibility impact (§22)."
         ),
     ),
+    _entry(
+        model_key="category",
+        model_display_name="Category",
+        endpoint_key="category-image",
+        action="image",
+        operation_type="custom",
+        display_name="Category Image File",
+        description="PUBLIC. Streams an active category's header image bytes (cacheable, 1 day).",
+        http_method="GET",
+        route_pattern="/api/v1/inventory/categories/<pk>/image/",
+        view="CategoryImageFileView",
+        risk_level="low",
+        category=_STOREFRONT,
+        is_dependency_root=True,
+        change_summary="Initial registration of the category image stream.",
+        change_reason=(
+            "Storefront requests Phase 7 (ROADMAP.md §18, request 2.12): a filtered listing's header had no image. "
+            "Additive; no compatibility impact (§22)."
+        ),
+    ),
 ]
 
 # Phase 7 of the email and recovery track (ROADMAP.md §17): documented gaps closed.
@@ -845,3 +865,47 @@ for _decl in POLICY_ENDPOINTS:
             ),
             change_reason=_SF3_REASON,
         )
+
+# Storefront requests Phase 7 (ROADMAP.md §18): landing content, video, image widths.
+_SF7_REASON = (
+    "Storefront requests Phase 7 (ROADMAP.md §18, requests 2.12, 2.13, 2.14): listing headers had no image or "
+    "SEO text, the product page had no video, and every image was served full size. Additive (§22)."
+)
+_SF7_REVISIONS: dict[str, tuple[str, str]] = {
+    "inventory.category.create": (
+        "1.1.0",
+        "Categories carry image (multipart upload, JPEG/PNG/WEBP up to 5 MB; null removes it and the replaced or removed file is purged) with a versioned image_url, and meta_title / meta_description.",
+    ),
+    "inventory.category.update": (
+        "1.1.0",
+        "Categories carry image (multipart upload, JPEG/PNG/WEBP up to 5 MB; null removes it and the replaced or removed file is purged) with a versioned image_url, and meta_title / meta_description.",
+    ),
+    "inventory.category.list": (
+        "1.1.0",
+        "Categories carry image (multipart upload, JPEG/PNG/WEBP up to 5 MB; null removes it and the replaced or removed file is purged) with a versioned image_url, and meta_title / meta_description.",
+    ),
+    "inventory.category.read": (
+        "1.1.0",
+        "Categories carry image (multipart upload, JPEG/PNG/WEBP up to 5 MB; null removes it and the replaced or removed file is purged) with a versioned image_url, and meta_title / meta_description.",
+    ),
+    "inventory.brand.create": ("1.1.0", "Brands carry meta_title / meta_description."),
+    "inventory.brand.update": ("1.1.0", "Brands carry meta_title / meta_description."),
+    "inventory.brand.list": ("1.1.0", "Brands carry meta_title / meta_description."),
+    "inventory.brand.read": ("1.1.0", "Brands carry meta_title / meta_description."),
+    "inventory.product.create": ("1.1.0", "Products carry video_url (an https:// link, or empty)."),
+    "inventory.product.update": ("1.1.0", "Products carry video_url (an https:// link, or empty)."),
+    "inventory.product.read": ("1.1.0", "Products carry video_url (an https:// link, or empty)."),
+    "inventory.storefront.navigation": ("1.4.0", "Each category carries image_url, meta_title and meta_description."),
+    "inventory.storefront.brands": ("1.4.0", "Brands carry meta_title / meta_description."),
+    "inventory.storefront.brand_detail": ("1.1.0", "Brands carry meta_title / meta_description."),
+    "inventory.storefront.detail": ("1.4.0", "Products carry video_url (an https:// link, or empty)."),
+    "inventory.image.file": (
+        "1.2.0",
+        "?w=320|640|1024 serves a WebP copy of that width (the original when it is narrower or the copy is not "
+        "built yet); any other w is VALIDATION_ERROR.",
+    ),
+}
+for _decl in POLICY_ENDPOINTS:
+    if _decl["permission_key"] in _SF7_REVISIONS:
+        _version, _summary = _SF7_REVISIONS[_decl["permission_key"]]
+        _decl.update(version=_version, change_summary=_summary, change_reason=_SF7_REASON)

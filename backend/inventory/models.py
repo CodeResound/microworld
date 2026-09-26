@@ -67,6 +67,10 @@ class Category(BaseModel):
     name = models.CharField(max_length=100)
     slug = models.SlugField(max_length=120, unique=True, validators=[validate_slug_format])
     description = models.TextField(blank=True)
+    # Landing content for the storefront's filtered listing (ROADMAP.md §18).
+    image = models.ImageField(upload_to="inventory/categories/", blank=True, null=True)
+    meta_title = models.CharField(max_length=70, blank=True)
+    meta_description = models.CharField(max_length=160, blank=True)
     display_order = models.PositiveSmallIntegerField(default=0)
     is_active = models.BooleanField(default=True)
 
@@ -91,6 +95,8 @@ class Brand(BaseModel):
     slug = models.SlugField(max_length=120, unique=True, validators=[validate_slug_format])
     logo = models.ImageField(upload_to="inventory/brands/", blank=True, null=True)
     description = models.TextField(blank=True)
+    meta_title = models.CharField(max_length=70, blank=True)
+    meta_description = models.CharField(max_length=160, blank=True)
     is_active = models.BooleanField(default=True)
 
     class Meta:
@@ -173,6 +179,9 @@ class Product(BaseModel):
     published_at = models.DateTimeField(null=True, blank=True)
     meta_title = models.CharField(max_length=70, blank=True)
     meta_description = models.CharField(max_length=160, blank=True)
+    # An https link to a product video (an unboxing, a review); the storefront
+    # decides how to show it.
+    video_url = models.URLField(max_length=500, blank=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,

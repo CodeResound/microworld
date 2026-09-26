@@ -69,6 +69,11 @@ class ErrorCode:
 # Upload limits (§14; enforced in validators.validate_image_upload).
 IMAGE_MAX_BYTES = 5 * 1024 * 1024
 LOGO_MAX_BYTES = 2 * 1024 * 1024
+CATEGORY_IMAGE_MAX_BYTES = 5 * 1024 * 1024
+# Widths of the WebP copies written beside each product image (?w= on the
+# image stream). Only widths narrower than the original are written.
+IMAGE_DERIVATIVE_WIDTHS = (320, 640, 1024)
+IMAGE_DERIVATIVE_QUALITY = 80
 IMAGE_ALLOWED_FORMATS = ("JPEG", "PNG", "WEBP")
 
 # Structural limits.

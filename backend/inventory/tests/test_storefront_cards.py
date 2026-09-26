@@ -145,6 +145,8 @@ class LandingContentTests(APITestCase):
                 "slug": "asus",
                 "logo_url": None,
                 "description": "Taiwanese hardware maker.",
+                "meta_title": "",
+                "meta_description": "",
             },
         )
         self.assertEqual(response["Cache-Control"], "public, max-age=60")

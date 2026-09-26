@@ -60,4 +60,5 @@ urlpatterns = [
     # Public media streaming (product imagery is public data; the volume is not web-served)
     path("images/<uuid:pk>/file/", views.ProductImageFileView.as_view(), name="image-file"),
     path("brands/<uuid:pk>/logo/", views.BrandLogoFileView.as_view(), name="brand-logo"),
+    path("categories/<uuid:pk>/image/", views.CategoryImageFileView.as_view(), name="category-image"),
 ]
