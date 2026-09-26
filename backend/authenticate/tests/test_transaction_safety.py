@@ -256,3 +256,59 @@ class ConcurrentRefreshRotationTests(TransactionTestCase):
         # inserted a second one, which is what tripped the unique constraint.
         self.assertEqual(AuthSession.objects.filter(user=user).count(), 2)
         self.assertEqual(AuthSession.objects.filter(user=user, is_active=True).count(), 0)
+
+
+@requires_postgres
+class ConcurrentOneTimeCredentialTests(TransactionTestCase):
+    """An emailed link or a backup code presented twice at once works exactly once.
+
+    Both are consumed by ``UPDATE ... WHERE used_at IS NULL``; the reset link is
+    also read under ``SELECT ... FOR UPDATE``. On SQLite neither is observable.
+    """
+
+    def _race(self, action) -> list[str]:
+        outcomes: list[str] = []
+        barrier = threading.Barrier(2)
+
+        def run() -> None:
+            try:
+                barrier.wait(timeout=10)
+                action()
+                outcomes.append("ok")
+            except Exception as exc:  # noqa: BLE001 — the losing side's error is the point
+                outcomes.append(type(exc).__name__)
+            finally:
+                connections.close_all()
+
+        threads = [threading.Thread(target=run) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=20)
+        return sorted(outcomes)
+
+    def test_a_reset_link_confirmed_twice_at_once_succeeds_once(self) -> None:
+        from django.utils import timezone
+        from django_otp.plugins.otp_totp.models import TOTPDevice
+
+        from authenticate.constants import PASSWORD_RESET_TTL, TokenPurpose
+
+        user = make("racer", AuthorityType.ADMIN)
+        User.objects.filter(pk=user.pk).update(email="racer@example.com", email_verified_at=timezone.now())
+        user.refresh_from_db()
+        TOTPDevice.objects.create(user=user, name="default", confirmed=True)
+        raw = services.mint_email_token(
+            user=user, purpose=TokenPurpose.PASSWORD_RESET, target_email=user.email, ttl=PASSWORD_RESET_TTL
+        )
+        outcomes = self._race(
+            lambda: services.confirm_password_reset(raw_token=raw, new_password="Race-Winner-Phrase-58")
+        )
+        self.assertEqual(outcomes, ["TokenInvalidError", "ok"])
+
+    def test_a_backup_code_spent_twice_at_once_succeeds_once(self) -> None:
+        user = make("spender", AuthorityType.ADMIN)
+        code = services.issue_backup_codes(user)[0]
+        results: list[bool] = []
+        outcomes = self._race(lambda: results.append(services.use_backup_code(user, code)))
+        self.assertEqual(outcomes, ["ok", "ok"])
+        self.assertEqual(sorted(results), [False, True])

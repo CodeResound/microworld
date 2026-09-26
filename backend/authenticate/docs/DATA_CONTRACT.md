@@ -1,7 +1,7 @@
 # Data Contract — Authenticate
 
 **Owner app:** `authenticate`
-**Version:** 1.4.0
+**Version:** 1.5.0
 **Status:** Active
 **Created:** 2026-07-22
 **Purpose:** Owns platform identity: the login account (`User`), its non-identity security state (`UserSecurityState`), revocable device-bound refresh sessions (`AuthSession`), and an append-only authentication audit log (`AuthEvent`). It establishes *who* is calling and *which authority level* applies. It does NOT own authorization decisions (which products/orders/customer records a user may touch — those stay with operational apps), the failed-login counter (owned by `django-axes`), or MFA device secrets (owned by `django-otp`, MFA phase).
@@ -16,6 +16,7 @@
 | 1.1.0 | 2026-07-22 | AI (Claude Opus 4.8) | Phase 2 MFA — external `TOTPDevice`, `mfa_change` revocation reason, 4 MFA event types, derived MFA state |
 | 1.2.0 | 2026-07-22 | AI (Claude Opus 4.8) | Phase 3 — account/session management: 3 new event types, block metadata usage, account create/reset payloads (no new tables) |
 | 1.3.0 | 2026-07-25 | AI (Claude Opus 4.8) | **Breaking:** English-only names — dropped the `_np`/`_romanized` columns and renamed `_en` fields to bare (User `full_name`). Taken in place on `/api/v1/`; see the iterations log 20260725_0037 |
+| 1.5.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §17 Phase 2, migration `0007_staff_email_recovery_backup_codes`: User `email` lowercased and unique (case-insensitive, when set), `email_verified_at`, `pending_email`; UserSecurityState second-factor limit (`mfa_failures`, `mfa_failures_since`, `mfa_locked_until`); AuthSession `auth_time`; new `UserToken` (§6) and `MfaBackupCode` (§7); 8 new event types; derived `email_verified` on the User read shape |
 | 1.4.0 | 2026-09-26 | AI (Claude Opus 5.5) | Two payload contracts, no schema change: **AccountAdmin** (the `users/*` read shape, User + block metadata) and **Own profile update** (`PATCH /me/` input) |
 
 ---
@@ -46,7 +47,9 @@ A third value, `staff`, existed until 2026-08-18 and was removed: the store owne
 | authority_type | CharField(20) | Yes | No | No | Platform authority level (choices above) |
 | display_name | CharField(255) | Yes | No | No | Required human-facing label |
 | full_name | CharField(255) | No | No | No | Roman-script name (blank allowed) |
-| email | EmailField | No | No | No | Optional contact email (blank allowed); not a login field |
+| email | EmailField | No | No | No | Optional; lowercased; unique when set (case-insensitive). The address security mail goes to, once verified. Not a login field, but accepted as a reset identifier |
+| email_verified_at | DateTime | No | Yes | No | When the current `email` was proven by a link; null = unverified (every address existing before 2026-09-26 starts null) |
+| pending_email | EmailField | No | No | No | A proposed new address awaiting verification (blank when none). Never receives anything but its verification link |
 | phone | CharField(32) | No | No | No | Optional contact phone (blank allowed) |
 | is_active | Boolean | — | No | No | `False` == blocked; blocking never deletes |
 | is_staff | Boolean | — | No | No | Django-admin access; `True` for every account since 2026-08-18. Carries only its Django meaning — it is **not** an authority level |
@@ -59,9 +62,10 @@ A third value, `staff`, existed until 2026-08-18 and was removed: the store owne
 - `username`: ASCII-only (no Devanagari), normalized (case-folded, trimmed) before uniqueness check; immutable — write serializers reject changes.
 - `full_name` / `full_name` / `display_name`: `normalize_unicode` applied on write (§39.2).
 - `full_name`: a single optional English field, Unicode-normalized on write (§39.2).
+- `email` / `pending_email`: lowercased on write. Set only through `services.request_email_change`, never directly by the API. `email` is unique when non-empty: DB `UniqueConstraint(Lower("email"), condition=~Q(email=""), name="uniq_user_email_ci")`; the service checks first and answers `AUTH_EMAIL_TAKEN`. `pending_email` is not unique; the check is repeated at verification.
 - `authority_type`: must be one of the two choices. Only a higher authority may create a lower one, and the ladder is one rung deep — superadmin creates admins, an admin creates no one.
 
-**Indexes:** `username` (unique); `authority_type` (filtering); trigram GIN on `full_name` deferred to the search phase.
+**Indexes:** `username` (unique); `authority_type` (filtering); `uniq_user_email_ci` — a partial unique index on `lower(email)` where `email <> ''`, supporting the uniqueness check and the reset lookup by email; trigram GIN on `full_name` deferred to the search phase.
 
 **Soft Delete:** N/A — accounts are never deleted; blocking sets `is_active=False` (see `UserSecurityState` block metadata). Historical attribution is preserved.
 
@@ -74,6 +78,8 @@ A third value, `staff`, existed until 2026-08-18 and was removed: the store owne
   "display_name": "Ramesh Shrestha",
   "full_name": "Ramesh Shrestha",
   "email": "ramesh@example.com",
+  "email_verified": true,
+  "pending_email": "",
   "is_active": true,
   "created_at": "2026-07-22T09:15:00Z"
 }
@@ -99,6 +105,9 @@ A third value, `staff`, existed until 2026-08-18 and was removed: the store owne
 | blocked_at | DateTime | No | Yes | No | When the account was blocked (`is_active=False`) |
 | blocked_by | FK(User) | No | Yes | No | Actor who blocked (`on_delete=SET_NULL`, `related_name="blocks_performed"`) |
 | blocked_reason | TextField | No | No | No | Reason for block (blank when active); normalized on write |
+| mfa_failures | PositiveSmallInteger | — | No | No | Wrong second-factor codes (authenticator or backup) in the current window; default 0 |
+| mfa_failures_since | DateTime | No | Yes | No | Start of the current 15-minute failure window |
+| mfa_locked_until | DateTime | No | Yes | No | Second-factor step locked until then (set by the fifth failure in a window, for 15 minutes) |
 | created_at | DateTime | — | No | Yes | Creation timestamp |
 | updated_at | DateTime | — | No | Yes | Last update timestamp |
 
@@ -106,6 +115,7 @@ A third value, `staff`, existed until 2026-08-18 and was removed: the store owne
 - Exactly one row per `User` (OneToOne). Created together with the `User` in the same `atomic()` block by the account-creation service.
 - `password_changed_at` is set by the password-change service, never by clients.
 - `blocked_reason` normalized via `normalize_unicode` (§39.2).
+- The `mfa_*` fields are written only by `services.check_second_factor`, under `select_for_update`. A password reset does not clear them.
 
 **Indexes:** `user` (unique via OneToOne).
 
@@ -147,6 +157,7 @@ A third value, `staff`, existed until 2026-08-18 and was removed: the store owne
 | revoked_at | DateTime | No | Yes | No | When revoked |
 | revoked_reason | CharField(30) | No | No | No | Why revoked (choices above; blank while active) |
 | last_used_at | DateTime | — | No | Yes | Last successful use (login/refresh) |
+| auth_time | DateTime | No | Yes | Yes | When the credentials behind the session were proven (login). Copied unchanged through rotation. A session whose `auth_time` (or, for rows before 2026-09-26, `created_at`) precedes `password_changed_at` is refused by the authenticator and by refresh |
 | idle_expires_at | DateTime | — | No | No | Sliding idle expiry (extended on refresh) |
 | expires_at | DateTime | — | No | No | Absolute expiry (fixed at issue) |
 | created_at | DateTime | — | No | Yes | Issue timestamp |
@@ -179,7 +190,7 @@ A third value, `staff`, existed until 2026-08-18 and was removed: the store owne
 
 **Purpose:** Immutable, append-only authentication audit trail. One row per security-relevant event, carrying actor, subject, outcome, and source — never any secret.
 **Table:** `authenticate_authevent`
-**`event_type` choices:** `superadmin_bootstrap`, `login_success`, `login_failure`, `forced_password_change`, `password_change`, `logout`, `session_refreshed`, `session_revoked`, `account_created`, `account_updated`, `account_blocked`, `account_restored`, `admin_password_reset`, `mfa_enabled`, `mfa_disabled`, `mfa_verification_failure`, `mfa_reset`
+**`event_type` choices:** `superadmin_bootstrap`, `login_success`, `login_failure`, `forced_password_change`, `password_change`, `logout`, `session_refreshed`, `session_revoked`, `account_created`, `account_updated`, `account_blocked`, `account_restored`, `admin_password_reset`, `mfa_enabled`, `mfa_disabled`, `mfa_verification_failure`, `mfa_reset`, `password_reset_requested`, `password_reset`, `email_change_requested`, `email_verified`, `email_change_reverted`, `backup_codes_issued`, `backup_code_used`, `mfa_locked`
 
 | Field | Type | Required | Nullable | Generated | Description |
 |-------|------|----------|----------|-----------|--------------|
@@ -198,7 +209,8 @@ A third value, `staff`, existed until 2026-08-18 and was removed: the store owne
 
 **Validation Rules:**
 - Append-only: `AuthEvent.objects.delete()` and instance `delete()` raise `ImmutabilityError`; rows are never updated.
-- `metadata`, `reason`, `subject_username` must never contain passwords, hashes, tokens, or MFA secrets (§17).
+- `metadata`, `reason`, `subject_username` must never contain passwords, hashes, tokens, backup codes, or MFA secrets (§17).
+- `password_reset_requested` has a blank `subject_username` and carries only `metadata.identifier_hmac` (HMAC-SHA256 of the normalized identifier under `SECRET_KEY`), identical in shape for known and unknown identifiers. `backup_code_used` carries `metadata.remaining`.
 
 **Indexes:** `event_type`; `subject_username`; `created_at`.
 
@@ -228,11 +240,79 @@ A third value, `staff`, existed until 2026-08-18 and was removed: the store owne
   - `mfa_enrollment_required` = user is `superadmin` AND `mfa_enabled` is false (MFA is mandatory for superadmins).
   Both are computed live in selectors/serializers to avoid drift.
 - **Secret at rest:** stored by django-otp (DB-level protection); no app-level field encryption. Returned to the client exactly once at `mfa/enroll` (base32 secret + otpauth URL) and never again — never logged, never in `AuthEvent`.
-- **No recovery/backup codes** (concept-locked): `otp_static` is not installed. MFA loss → reset hierarchy (admin reset in Phase 3; superadmin via the `reset_superadmin_mfa` command).
+- **Backup codes live in this app's `MfaBackupCode` (§7), not in django-otp:** `otp_static` is not installed, because it stores codes in plain text and its device would open the OTP-protected Django admin. MFA loss → a backup code, else the reset hierarchy (superadmin resets an admin; a superadmin uses the `reset_superadmin_mfa` command).
 
 **Soft Delete:** N/A — a disabled/reset device is hard-deleted from django-otp's table; the action is captured by an `AuthEvent` (`mfa_disabled`/`mfa_reset`).
 
 **Cross-App Dependencies:** `django-otp` (`otp_totp.TOTPDevice`) — see Cross-App Dependencies below.
+
+## 6. UserToken
+
+**Purpose:** A one-time emailed link: password reset, email verification, or email-change revert. Created by the notifications worker at the moment the email is sent (through this app's renderers); only its hash is stored.
+**Table:** `authenticate_usertoken`
+**`purpose` choices:** `password_reset`, `email_verify`, `email_revert`
+
+| Field | Type | Required | Nullable | Generated | Description |
+|-------|------|----------|----------|-----------|-------------|
+| id | UUID | — | No | Yes | Primary key |
+| user | FK(User) | Yes | No | No | `on_delete=CASCADE`, `related_name="email_tokens"` |
+| purpose | CharField(20) | Yes | No | No | Choices above |
+| token_hash | CharField(64) | Yes | No | Yes | SHA-256 hex of the 32-byte URL-safe token; unique |
+| target_email | EmailField | Yes | No | No | reset: the verified `email`; verify: the address being proven; revert: the address to restore |
+| credential_epoch | DateTime | No | Yes | Yes | Copy of `password_changed_at` at mint time (reset and verify; null for revert) |
+| expires_at | DateTime | Yes | No | Yes | Mint time + 30 min (reset), 24 h (verify), 7 days (revert) |
+| used_at | DateTime | No | Yes | No | Set when consumed |
+| created_at / updated_at | DateTime | — | No | Yes | |
+
+**Validation Rules:**
+- Valid only while unused, unexpired, and matching the account: active, `credential_epoch == password_changed_at`, and `target_email` equal to the current verified `email` (reset) or to `pending_email` / an unverified `email` (verify). Revert tokens check none of these.
+- Consumed by `UPDATE … SET used_at WHERE used_at IS NULL` — works once under a race.
+- Minting a reset or verify token deletes the unused one of the same purpose. Credential events (password change or reset, admin reset, email change, block, MFA change) delete every reset and verify token; revert tokens survive them and die only on use, expiry, or a revert.
+
+**Indexes:** `token_hash` (unique); `idx_usertoken_user_purpose` (`user`, `purpose`) for the replace-on-mint and wipe deletes.
+
+**Soft Delete:** N/A — rows are deleted when superseded or wiped; used and expired rows are inert. The events that created and used them are in `AuthEvent`.
+
+**Example:**
+```json
+{ "purpose": "password_reset", "target_email": "ramesh@example.com", "expires_at": "2026-09-26T11:30:00Z", "used_at": null }
+```
+
+**Security Notes:** The raw token exists only in the email and the POST that presents it. It is never logged, audited, or stored.
+
+---
+
+## 7. MfaBackupCode
+
+**Purpose:** One of the ten single-use backup codes that stand in for the authenticator at login.
+**Table:** `authenticate_mfabackupcode`
+
+| Field | Type | Required | Nullable | Generated | Description |
+|-------|------|----------|----------|-----------|-------------|
+| id | UUID | — | No | Yes | Primary key |
+| user | FK(User) | Yes | No | No | `on_delete=CASCADE`, `related_name="mfa_backup_codes"` |
+| code_hash | CharField(64) | Yes | No | Yes | HMAC-SHA256 hex of the normalized code (lowercase, no dash or spaces) under `settings.MFA_BACKUP_CODE_KEY` |
+| key_id | CharField(16) | Yes | No | Yes | `settings.MFA_BACKUP_CODE_KEY_ID` at issue; codes under another key id do not work |
+| used_at | DateTime | No | Yes | No | Set when spent |
+| created_at / updated_at | DateTime | — | No | Yes | |
+
+**Validation Rules:**
+- Issued as a set of ten when enrollment is confirmed, and replaced as a set by the regenerate endpoint (password + live authenticator code). Deleted when MFA is disabled or reset.
+- Each code is 10 characters from the base32 alphabet (50 bits), shown once as `xxxxx-xxxxx`.
+- Spent by a conditional update, so a code works once under a race. Not accepted to disable MFA or to regenerate the set.
+
+**Indexes:** `user` (FK index).
+
+**Soft Delete:** N/A — spent codes keep `used_at`; the set is hard-deleted on regenerate, disable, or reset.
+
+**Example:**
+```json
+{ "key_id": "1", "used_at": null }
+```
+
+**Security Notes:** Keyed with a dedicated secret so that rotating `SECRET_KEY` does not silently void every set, and so a database read alone cannot brute-force the 50-bit space offline without the key.
+
+---
 
 ## Request/Response Payload Contracts
 
@@ -276,6 +356,7 @@ A third value, `staff`, existed until 2026-08-18 and was removed: the store owne
 - **Depends on `django-axes`** (framework): the sole failed-login counter; the login service routes credential checks through `django.contrib.auth.authenticate()` so axes observes them. Axes' own tables (`AccessAttempt`/`AccessLog`/`AccessFailureLog`) are owned by axes, not modeled here.
 - **Depends on `django-otp`** (framework): `otp_totp.TOTPDevice` stores the TOTP secret and verifies codes for the MFA endpoints and the login MFA step. No custom MFA model is defined; MFA state is derived from `TOTPDevice.confirmed`.
 - **Depends on `audit`** (service call): `record_auth_event` also calls `audit.services.record_event` to federate each auth event into the central audit log. Best-effort — a failure is logged, never raised; `AuthEvent` remains this app's authoritative log. No model coupling (actor/subject are passed to audit as UUID values). Documented in `audit/docs/DATA_CONTRACT.md` and `INTEGRATION.md` §2.
+- **Depends on `notifications`** (service call): security mail is queued through `notifications.services` (`queue_security_email`, `record_recovery_request`, `cancel_queued_for_account`, `render_email`) and this app registers its renderers and its reset resolver in `notifications.handlers` at start-up (`email_handlers.py`). No model coupling: messages name the account by `account_type="staff"` and the user id as a string. Documented in both apps' `INTEGRATION.md` §2.
 - **Depends on `core`** (framework): `core.models.BaseModel` (UUID+timestamps) for `UserSecurityState`/`AuthSession`/`AuthEvent`; `core.nepal.text` for name normalization.
 - **Referenced by:** no other app yet. Future apps reference `authenticate.User` by FK for ownership/attribution and call `authenticate.selectors`/`services` (to be documented in both apps' contracts and this app's `INTEGRATION.md` §2 when that coupling is added).
 

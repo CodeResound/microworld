@@ -29,6 +29,7 @@ _BASE_ENV = {
     "DEFAULT_FROM_EMAIL": "Shop <no-reply@example.com>",
     "STOREFRONT_BASE_URL": "https://shop.example.com",
     "ADMIN_PORTAL_BASE_URL": "https://admin.example.com",
+    "MFA_BACKUP_CODE_KEY": "test-only-backup-code-key",
 }
 
 

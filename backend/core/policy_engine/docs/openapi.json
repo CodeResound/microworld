@@ -155,6 +155,92 @@
         ]
       }
     },
+    "/api/v1/auth/email/revert/": {
+      "post": {
+        "operationId": "authenticate.email.revert",
+        "summary": "Revert Email Change",
+        "description": "PUBLIC. 'This wasn't me' from the previous address: restores it and blocks the account until the Superadmin reviews it.\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
+        "tags": [
+          "authenticate"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-permission-key": "authenticate.email.revert",
+        "x-risk-level": "high",
+        "x-requires-superadmin": false,
+        "x-operation-type": "custom",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/v1/auth/email/verify/": {
+      "post": {
+        "operationId": "authenticate.email.verify",
+        "summary": "Verify Email",
+        "description": "PUBLIC. Confirm a staff email address from its emailed link; a pending address becomes current.\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
+        "tags": [
+          "authenticate"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-permission-key": "authenticate.email.verify",
+        "x-risk-level": "medium",
+        "x-requires-superadmin": false,
+        "x-operation-type": "custom",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/api/v1/auth/login/": {
       "post": {
         "operationId": "authenticate.session.login",
@@ -325,6 +411,133 @@
         }
       }
     },
+    "/api/v1/auth/me/email/verify/resend/": {
+      "post": {
+        "operationId": "authenticate.email.resend_verification",
+        "summary": "Resend Email Verification",
+        "description": "Send another verification link to the caller's pending or unverified address.\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
+        "tags": [
+          "authenticate"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-permission-key": "authenticate.email.resend_verification",
+        "x-risk-level": "low",
+        "x-requires-superadmin": false,
+        "x-operation-type": "custom",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/v1/auth/mfa/backup-codes/": {
+      "get": {
+        "operationId": "authenticate.mfa.backup_codes_status",
+        "summary": "Backup Codes Remaining",
+        "description": "How many unused backup codes the caller has. Never the codes themselves.\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
+        "tags": [
+          "authenticate"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-permission-key": "authenticate.mfa.backup_codes_status",
+        "x-risk-level": "low",
+        "x-requires-superadmin": false,
+        "x-operation-type": "read",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "post": {
+        "operationId": "authenticate.mfa.backup_codes_regenerate",
+        "summary": "Regenerate Backup Codes",
+        "description": "Replace the caller's backup codes after the password and a live authenticator code.\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
+        "tags": [
+          "authenticate"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-permission-key": "authenticate.mfa.backup_codes_regenerate",
+        "x-risk-level": "high",
+        "x-requires-superadmin": false,
+        "x-operation-type": "custom",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/api/v1/auth/mfa/disable/": {
       "post": {
         "operationId": "authenticate.mfa.disable",
@@ -468,6 +681,92 @@
           }
         ],
         "x-permission-key": "authenticate.user.change_password",
+        "x-risk-level": "high",
+        "x-requires-superadmin": false,
+        "x-operation-type": "custom",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/v1/auth/password/reset/": {
+      "post": {
+        "operationId": "authenticate.password.reset_request",
+        "summary": "Request Password Reset",
+        "description": "PUBLIC. Ask for a reset link by username or email. Always 202; a link is emailed only to an active account with a verified email and a confirmed authenticator.\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
+        "tags": [
+          "authenticate"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-permission-key": "authenticate.password.reset_request",
+        "x-risk-level": "medium",
+        "x-requires-superadmin": false,
+        "x-operation-type": "custom",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/v1/auth/password/reset/confirm/": {
+      "post": {
+        "operationId": "authenticate.password.reset_confirm",
+        "summary": "Confirm Password Reset",
+        "description": "PUBLIC. Set a new password from an emailed link. Revokes every session and every other link; the next sign-in still needs the authenticator or a backup code.\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
+        "tags": [
+          "authenticate"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-permission-key": "authenticate.password.reset_confirm",
         "x-risk-level": "high",
         "x-requires-superadmin": false,
         "x-operation-type": "custom",

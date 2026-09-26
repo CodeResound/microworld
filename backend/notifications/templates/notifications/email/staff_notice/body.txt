@@ -1,0 +1,5 @@
+{% extends "notifications/email/layout.txt" %}{% block content %}{{ headline }} for the admin account "{{ username }}".
+
+{{ detail }}
+
+If this was not you, contact the store owner straight away.{% endblock %}

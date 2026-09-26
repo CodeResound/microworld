@@ -10,12 +10,14 @@ import uuid
 from core.models import BaseModel
 from django.contrib.auth.models import AbstractBaseUser, PermissionsMixin
 from django.db import models
+from django.db.models.functions import Lower
 
 from authenticate.constants import (
     AuthEventType,
     AuthorityType,
     ProvisionedVia,
     SessionRevocationReason,
+    TokenPurpose,
 )
 from authenticate.exceptions import ImmutabilityError
 from authenticate.managers import AuthEventQuerySet, UserManager
@@ -32,7 +34,11 @@ class User(AbstractBaseUser, PermissionsMixin):
     display_name = models.CharField(max_length=255)
     full_name = models.CharField(max_length=255, blank=True)
 
+    # Lowercased, unique when set. Only a verified address receives security
+    # mail; a new or changed address waits in ``pending_email`` until verified.
     email = models.EmailField(blank=True)
+    email_verified_at = models.DateTimeField(null=True, blank=True)
+    pending_email = models.EmailField(blank=True)
     phone = models.CharField(max_length=32, blank=True)
 
     is_active = models.BooleanField(default=True)
@@ -50,6 +56,13 @@ class User(AbstractBaseUser, PermissionsMixin):
         db_table = "authenticate_user"
         verbose_name = "User"
         verbose_name_plural = "Users"
+        constraints = [
+            models.UniqueConstraint(
+                Lower("email"),
+                condition=~models.Q(email=""),
+                name="uniq_user_email_ci",
+            )
+        ]
 
     def __str__(self) -> str:
         return f"{self.username} ({self.authority_type})"
@@ -57,6 +70,10 @@ class User(AbstractBaseUser, PermissionsMixin):
     @property
     def is_blocked(self) -> bool:
         return not self.is_active
+
+    @property
+    def has_verified_email(self) -> bool:
+        return bool(self.email) and self.email_verified_at is not None
 
 
 class UserSecurityState(BaseModel):
@@ -76,6 +93,12 @@ class UserSecurityState(BaseModel):
         related_name="blocks_performed",
     )
     blocked_reason = models.TextField(blank=True)
+
+    # Second-factor attempt limit, shared by authenticator and backup codes.
+    # Database-backed so it holds across processes, unlike the cache throttles.
+    mfa_failures = models.PositiveSmallIntegerField(default=0)
+    mfa_failures_since = models.DateTimeField(null=True, blank=True)
+    mfa_locked_until = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         db_table = "authenticate_usersecuritystate"
@@ -114,6 +137,11 @@ class AuthSession(BaseModel):
     revoked_reason = models.CharField(max_length=30, choices=SessionRevocationReason.choices, blank=True)
 
     last_used_at = models.DateTimeField(auto_now_add=True)
+    # When the user last proved their credentials. Carried unchanged through
+    # refresh rotation, so a session rotated from a login made before a password
+    # change is still rejected. Null on rows from before 2026-09-26: created_at
+    # stands in for it.
+    auth_time = models.DateTimeField(null=True, blank=True)
     idle_expires_at = models.DateTimeField()
     expires_at = models.DateTimeField()
 
@@ -133,6 +161,54 @@ class AuthSession(BaseModel):
     def __str__(self) -> str:
         state = "active" if self.is_active else "revoked"
         return f"session<{self.user.username}/{self.device_id}:{state}>"
+
+
+class UserToken(BaseModel):
+    """A one-time emailed link (reset, verify, revert). Only its hash is stored.
+
+    Created by the notifications worker at the moment the email is sent. It is
+    bound to ``target_email`` and, for reset and verify, to the password epoch,
+    so a change of either kills it. It is consumed by a conditional update, so it
+    works once even under a race.
+    """
+
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="email_tokens")
+    purpose = models.CharField(max_length=20, choices=TokenPurpose.choices)
+    token_hash = models.CharField(max_length=64, unique=True)
+    target_email = models.EmailField()
+    credential_epoch = models.DateTimeField(null=True, blank=True)
+    expires_at = models.DateTimeField()
+    used_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = "authenticate_usertoken"
+        verbose_name = "User Token"
+        verbose_name_plural = "User Tokens"
+        indexes = [models.Index(fields=["user", "purpose"], name="idx_usertoken_user_purpose")]
+
+    def __str__(self) -> str:
+        return f"{self.purpose}<{self.user.username}>"
+
+
+class MfaBackupCode(BaseModel):
+    """One single-use backup code, stored as HMAC-SHA256 under MFA_BACKUP_CODE_KEY.
+
+    Deliberately not django-otp's static device: that stores codes in plain text
+    and would open the OTP-protected Django admin.
+    """
+
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="mfa_backup_codes")
+    code_hash = models.CharField(max_length=64)
+    key_id = models.CharField(max_length=16)
+    used_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = "authenticate_mfabackupcode"
+        verbose_name = "MFA Backup Code"
+        verbose_name_plural = "MFA Backup Codes"
+
+    def __str__(self) -> str:
+        return f"backup_code<{self.user.username}:{'used' if self.used_at else 'unused'}>"
 
 
 class AuthEvent(BaseModel):

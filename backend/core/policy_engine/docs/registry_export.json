@@ -41,6 +41,10 @@
       "display_name": "Account Management"
     },
     {
+      "category_key": "account_recovery",
+      "display_name": "Account Recovery"
+    },
+    {
       "category_key": "audit_review",
       "display_name": "Audit Review"
     },
@@ -97,7 +101,7 @@
       "display_name": "Public Storefront"
     }
   ],
-  "endpoint_count": 152,
+  "endpoint_count": 159,
   "endpoints": [
     {
       "permission_key": "audit.event.facets",
@@ -167,6 +171,115 @@
       ]
     },
     {
+      "permission_key": "authenticate.email.resend_verification",
+      "app_key": "authenticate",
+      "model_key": "user",
+      "endpoint_key": "email-verify-resend",
+      "display_name": "Resend Email Verification",
+      "description": "Send another verification link to the caller's pending or unverified address.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/auth/me/email/verify/resend/",
+      "operation_type": "custom",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "account_recovery",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "authenticate.session.login",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "A session must be established by login before this endpoint is usable."
+        }
+      ]
+    },
+    {
+      "permission_key": "authenticate.email.revert",
+      "app_key": "authenticate",
+      "model_key": "user",
+      "endpoint_key": "email-revert",
+      "display_name": "Revert Email Change",
+      "description": "PUBLIC. 'This wasn't me' from the previous address: restores it and blocks the account until the Superadmin reviews it.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/auth/email/revert/",
+      "operation_type": "custom",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "account_recovery",
+      "is_dependency_root": true,
+      "requires_superadmin": false,
+      "dependencies": []
+    },
+    {
+      "permission_key": "authenticate.email.verify",
+      "app_key": "authenticate",
+      "model_key": "user",
+      "endpoint_key": "email-verify",
+      "display_name": "Verify Email",
+      "description": "PUBLIC. Confirm a staff email address from its emailed link; a pending address becomes current.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/auth/email/verify/",
+      "operation_type": "custom",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "account_recovery",
+      "is_dependency_root": true,
+      "requires_superadmin": false,
+      "dependencies": []
+    },
+    {
+      "permission_key": "authenticate.mfa.backup_codes_regenerate",
+      "app_key": "authenticate",
+      "model_key": "mfa",
+      "endpoint_key": "mfa-backup-codes-regenerate",
+      "display_name": "Regenerate Backup Codes",
+      "description": "Replace the caller's backup codes after the password and a live authenticator code.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/auth/mfa/backup-codes/",
+      "operation_type": "custom",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "authentication",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "authenticate.mfa.backup_codes_status",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Regenerating presupposes seeing the current set's state."
+        }
+      ]
+    },
+    {
+      "permission_key": "authenticate.mfa.backup_codes_status",
+      "app_key": "authenticate",
+      "model_key": "mfa",
+      "endpoint_key": "mfa-backup-codes-status",
+      "display_name": "Backup Codes Remaining",
+      "description": "How many unused backup codes the caller has. Never the codes themselves.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/auth/mfa/backup-codes/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "authentication",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "authenticate.mfa.verify",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Backup codes exist only once MFA is enabled."
+        }
+      ]
+    },
+    {
       "permission_key": "authenticate.mfa.disable",
       "app_key": "authenticate",
       "model_key": "mfa",
@@ -177,7 +290,7 @@
       "route_pattern": "/api/v1/auth/mfa/disable/",
       "operation_type": "custom",
       "risk_level": "high",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "authentication",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -227,7 +340,7 @@
       "route_pattern": "/api/v1/auth/mfa/verify/",
       "operation_type": "custom",
       "risk_level": "medium",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "authentication",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -240,6 +353,48 @@
           "reason": "Enrollment must be started before it can be confirmed."
         }
       ]
+    },
+    {
+      "permission_key": "authenticate.password.reset_confirm",
+      "app_key": "authenticate",
+      "model_key": "user",
+      "endpoint_key": "password-reset-confirm",
+      "display_name": "Confirm Password Reset",
+      "description": "PUBLIC. Set a new password from an emailed link. Revokes every session and every other link; the next sign-in still needs the authenticator or a backup code.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/auth/password/reset/confirm/",
+      "operation_type": "custom",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "account_recovery",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "authenticate.password.reset_request",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "A reset link exists only after a reset request."
+        }
+      ]
+    },
+    {
+      "permission_key": "authenticate.password.reset_request",
+      "app_key": "authenticate",
+      "model_key": "user",
+      "endpoint_key": "password-reset-request",
+      "display_name": "Request Password Reset",
+      "description": "PUBLIC. Ask for a reset link by username or email. Always 202; a link is emailed only to an active account with a verified email and a confirmed authenticator.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/auth/password/reset/",
+      "operation_type": "custom",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "account_recovery",
+      "is_dependency_root": true,
+      "requires_superadmin": false,
+      "dependencies": []
     },
     {
       "permission_key": "authenticate.session.list",
@@ -277,7 +432,7 @@
       "route_pattern": "/api/v1/auth/login/",
       "operation_type": "custom",
       "risk_level": "high",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "authentication",
       "is_dependency_root": true,
       "requires_superadmin": false,
@@ -419,7 +574,7 @@
       "route_pattern": "/api/v1/auth/users/",
       "operation_type": "create",
       "risk_level": "high",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "category_key": "account_management",
       "is_dependency_root": false,
       "requires_superadmin": true,
@@ -444,7 +599,7 @@
       "route_pattern": "/api/v1/auth/users/",
       "operation_type": "list",
       "risk_level": "low",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "category_key": "account_management",
       "is_dependency_root": false,
       "requires_superadmin": true,
@@ -519,7 +674,7 @@
       "route_pattern": "/api/v1/auth/me/",
       "operation_type": "read",
       "risk_level": "low",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "authentication",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -544,7 +699,7 @@
       "route_pattern": "/api/v1/auth/users/<user_id>/",
       "operation_type": "read",
       "risk_level": "low",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "category_key": "account_management",
       "is_dependency_root": false,
       "requires_superadmin": true,
@@ -669,7 +824,7 @@
       "route_pattern": "/api/v1/auth/users/<user_id>/",
       "operation_type": "update",
       "risk_level": "medium",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "category_key": "account_management",
       "is_dependency_root": false,
       "requires_superadmin": true,
@@ -694,7 +849,7 @@
       "route_pattern": "/api/v1/auth/me/",
       "operation_type": "update",
       "risk_level": "medium",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "authentication",
       "is_dependency_root": false,
       "requires_superadmin": false,

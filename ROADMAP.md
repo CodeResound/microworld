@@ -1,7 +1,7 @@
 # Roadmap — Microworld V2
 
 **Owner app:** `core`
-**Version:** 1.8.1
+**Version:** 1.8.2
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -11,6 +11,7 @@
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
+| 1.8.2 | 2026-09-26 | AI (Claude Opus 5.5) | §17.2: Phase 1 done (PR #23), Phase 2 in progress; §16.3 items 1.1 and 1.5 closed |
 | 1.8.1 | 2026-09-26 | AI (Claude Opus 5.5) | §17.2: Phase 0 done (PR #22), Phase 1 in progress |
 | 1.8.0 | 2026-09-26 | AI (Claude Opus 5.5) | §17 added: the email channel, account recovery and backup-codes track, with the owner's decisions and the phase plan. §5 points to it. Concepts revised: authenticate, customers, notifications, orders, project overview |
 | 1.7.0 | 2026-09-26 | AI (Claude Opus 5.5) | §16 complete: all nine phases shipped (PRs #6–#16); only the §16.3 deferrals remain |
@@ -653,11 +654,10 @@ item was checked against the code on 2026-09-26. Item numbers below are theirs.
 
 ### 16.3 Deferred
 
-- **1.1 Self-service password reset.** `concepts/authenticate.txt` rules this out for V1, and it
-  would need an email integration that does not exist (§28 items 1, 9, 10). The concept file must
-  be revised first.
-- **1.5 MFA backup codes.** `concepts/authenticate.txt` also rules this out. When it is revisited,
-  django-otp's bundled `otp_static` plugin provides it without a new package.
+- ~~**1.1 Self-service password reset.**~~ **DONE 2026-09-26** for staff, in §17 Phase 2 (the
+  concept was revised in Phase 0 and the email channel built in Phase 1).
+- ~~**1.5 MFA backup codes.**~~ **DONE 2026-09-26** in §17 Phase 2, in the app's own model rather
+  than `otp_static`, which stores codes in plain text and would open the OTP-gated Django admin.
 - **2.1 Yesterday's "stock at risk".** The trading report can give today's low-stock count only.
   A day-over-day comparison needs a daily snapshot or a replay of the stock ledger.
 - **Product views from anonymous visitors.** Only logged-in customers' `product_viewed` events are
@@ -693,8 +693,8 @@ concept files were revised first: `concepts/authenticate.txt`, `customers.txt`,
 | Phase | Scope | Status |
 |---|---|---|
 | 0 — concepts | Concept revisions, this section | done (PR #22) |
-| 1 — notifications outbox | New app, settings, worker, delivery log | in progress |
-| 2 — staff recovery | Verified unique staff email, email reset, backup codes, second-factor limit | planned |
+| 1 — notifications outbox | New app, settings, worker, delivery log | done (PR #23) |
+| 2 — staff recovery | Verified unique staff email, email reset, backup codes, second-factor limit | in progress |
 | 3 — customer email security | Verification and checkout gate, reset, email change, login codes, trusted devices, deletion, refresh cookie, account gaps | planned |
 | 4 — order emails | Lifecycle emails, my-orders date filters, billing address | planned |
 | 5 — announcements | Announce and unsubscribe | planned |

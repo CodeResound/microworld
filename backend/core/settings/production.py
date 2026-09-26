@@ -113,3 +113,6 @@ for _name, _url in (("STOREFRONT_BASE_URL", STOREFRONT_BASE_URL), ("ADMIN_PORTAL
         from django.core.exceptions import ImproperlyConfigured
 
         raise ImproperlyConfigured(f"{_name} must be an https:// URL; email links are built from it.")
+
+# A dedicated, required key for MFA backup codes (see base.py).
+MFA_BACKUP_CODE_KEY = config("MFA_BACKUP_CODE_KEY")  # noqa: F405 — required, no default

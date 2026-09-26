@@ -90,7 +90,43 @@ tag (§41.2).
   package. Migration `notifications.0001`. Rotate the legacy SMTP password
   (`LEGACY_ANALYSIS.md` §1) before configuring live credentials.
 
+- Staff account recovery and backup codes (ROADMAP §17, Phase 2):
+  - "Forgot password" for staff: `POST /api/v1/auth/password/reset/` always
+    answers 202, and a 30-minute single-use link is emailed only to an active
+    account with a verified email and an authenticator. The next sign-in
+    still needs the authenticator or a backup code. Confirm with
+    `POST /api/v1/auth/password/reset/confirm/`.
+  - Staff email verification: `POST /api/v1/auth/email/verify/`,
+    `POST /api/v1/auth/me/email/verify/resend/`, and "this wasn't me"
+    (`POST /api/v1/auth/email/revert/`), which restores the previous address
+    and blocks the account for review.
+  - Ten single-use MFA backup codes, returned once by `mfa/verify/` and by
+    `POST /api/v1/auth/mfa/backup-codes/`; `GET` shows how many remain.
+    `login` accepts `backup_code`.
+  - Security notices by email: password changed, authenticator added or
+    removed, backup code used, new backup codes, account blocked.
+
+  New environment variables `MFA_BACKUP_CODE_KEY` (required in staging and
+  production) and `MFA_BACKUP_CODE_KEY_ID`. Migration `authenticate.0007`.
+
 ### Changed
+
+- **Staff email changes are confirmed before they apply.** An email set
+  through `PATCH /api/v1/auth/me/`, `POST /api/v1/auth/users/` or
+  `PATCH /api/v1/auth/users/<id>/` is held in the new `pending_email` field
+  and sent a verification link; `email` changes only when it is opened. Staff
+  emails are lowercased and unique (`AUTH_EMAIL_TAKEN`, 409). The User
+  object gains `email_verified` and `pending_email`. **Rollout:** every
+  existing staff address starts unverified. The migration stops if two
+  accounts share an address in any case. After deploying, the superadmin
+  verifies their own address first (`me/email/verify/resend/`), then each
+  admin does. Until then nobody can reset by email.
+- Wrong authenticator or backup codes share one limit: five within 15
+  minutes lock the second-factor step for 15 minutes (`AUTH_MFA_LOCKED`,
+  429).
+- The superadmin test email (`notifications`) needs a verified address.
+- `reset_superadmin_password` also restores a blocked superadmin, and
+  `reset_superadmin_mfa` also removes backup codes.
 
 - **Breaking for admin sessions:** every `/api/v1/auth/users/*` endpoint now
   answers an admin with `403 PERMISSION_DENIED` before any lookup. It used to
@@ -102,6 +138,10 @@ tag (§41.2).
 
 ### Fixed
 
+- A refresh that raced a password change could produce a session that
+  survived it. Sessions now carry the time of the login behind them
+  (`auth_time`) through every refresh. See
+  `backend/authenticate/docs/DEBUG_HISTORY.md` (2026-09-26).
 - `sync_policy_registry` adds a dependency on a later-declared endpoint in the
   same run. It used to take a second sync, which wrote changelog rows for an
   unchanged registry.
@@ -151,12 +191,13 @@ leaves it, or retires it with a reason. Silent deletion is forbidden.
 - ~~`dev` does not contain `main`~~ — **retired 2026-09-26:** the merge-back
   landed in pull request #5 on 2026-09-14 (merge commit `c148d44`), and
   `git rev-list --count dev..main` is now `0`.
-- Admin-portal request 1.1, self-service password reset: deferred because the
-  V1 concept rules it out and it needs an email integration that does not exist
-  (§28 items 1, 9, 10). See `ROADMAP.md` §16.3. (MINOR)
-- Admin-portal request 1.5, MFA backup codes: deferred because the V1 concept
-  rules them out. django-otp's bundled `otp_static` plugin can provide them
-  later without a new package. See `ROADMAP.md` §16.3. (MINOR)
+- ~~Admin-portal request 1.1, self-service password reset~~ — **retired
+  2026-09-26:** shipped for staff (ROADMAP §17, Phase 2). The customer reset
+  follows in Phase 3.
+- ~~Admin-portal request 1.5, MFA backup codes~~ — **retired 2026-09-26:**
+  shipped (ROADMAP §17, Phase 2), in the app's own model rather than
+  `otp_static`, which stores codes in plain text and would open the Django
+  admin.
 - The trading report's day-over-day "stock at risk" comparison: yesterday's
   value needs a daily snapshot or a ledger replay, so only today's count ships.
   See `ROADMAP.md` §16.3. (MINOR)

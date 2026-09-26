@@ -1,7 +1,7 @@
 # Security — Authenticate
 
 **Owner app:** `authenticate`
-**Version:** 1.4.0
+**Version:** 1.5.0
 **Status:** Active
 **Created:** 2026-07-22
 
@@ -16,6 +16,7 @@
 | 1.2.0 | 2026-07-22 | AI (Claude Opus 4.8) | Phase 3 — inline authority-hierarchy authorization (§10), enumeration-safe targeting, session-invalidating admin actions |
 | 1.3.0 | 2026-08-17 | AI (Claude Fable 5) | §11: /admin/ OTP-gated via OTPAdminSite + OTPMiddleware; password hash excluded from the user form (was readonly-rendered). Security audit S3. Old §11 renumbered §12 |
 | 1.3.1 | 2026-09-26 | AI (Claude Opus 5.5) | §2 transport: stated the actual cookie attributes (`SameSite=Lax`, host-only, path-scoped) and why no CSRF token is required |
+| 1.5.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §17 Phase 2: §1 session age by `auth_time`; §9 backup codes and the shared second-factor limit; new §13 (email recovery), §14 (verified staff email and the revert link), §15 (credential events) |
 | 1.4.0 | 2026-09-26 | AI (Claude Opus 5.5) | §10: account management gated by `require_superadmin` before any lookup (uniform 403 for an admin; the 404 rule now applies to a superadmin's out-of-tier targets only); self-profile edit via `PATCH /me/` with a password check on email change; block reason visible to administrators only |
 
 ---
@@ -27,7 +28,7 @@ Access tokens are short-lived (15 min) signed JWTs carrying a session id (`sid`)
 sufficient: `SessionBoundJWTAuthentication` re-loads the `AuthSession` on every
 request and rejects it (401) if the session is revoked/expired, the account is
 inactive (blocked), the token's authority no longer matches the user, or the
-password was changed after the session began (`password_changed_at > session.created_at`).
+password was changed after the session's credentials were proven (`password_changed_at > session.auth_time`). `auth_time` is set at login and copied unchanged through refresh rotation, and refresh applies the same test. Comparing against the rotated row's `created_at` instead would let a refresh that committed just after a reset (whose `revoke_all_user_sessions` could not see the new row) mint a session that outlives the reset; `auth_time` makes such a session dead on arrival. Rows from before 2026-09-26 have no `auth_time` and fall back to `created_at`.
 This makes blocking, logout, session revocation, and password change take effect
 immediately regardless of the token's remaining lifetime. The signing algorithm is
 pinned server-side (`HS256`); an incoming token's `alg` header is never trusted, and
@@ -118,10 +119,28 @@ codes directly (no `OTPMiddleware`). Key properties:
 - **Mandatory for superadmin:** `mfa_enrollment_required` is derived (`superadmin` AND not
   enrolled) and surfaced on login/`me`; superadmins cannot self-disable MFA
   (`AUTH_MFA_MANDATORY`). Frontends force enrollment after the first password change.
-- **No recovery codes** (concept-locked). Loss of an authenticator is resolved by the reset
-  hierarchy: a non-superadmin via admin reset (Phase 3), a superadmin via the
-  `reset_superadmin_mfa` deployment command. Disabling or resetting MFA revokes all sessions
-  (`revoked_reason=mfa_change`).
+- **Backup codes** (revision 2026-09-26). Ten per set, 10 base32 characters (50 bits),
+  shown once at enrollment or regeneration. Stored in this app's `MfaBackupCode` as
+  HMAC-SHA256 under a **dedicated** `MFA_BACKUP_CODE_KEY` (required in staging and
+  production) with a `key_id`: rotating `SECRET_KEY` for JWT reasons never silently voids
+  every set, and a database dump alone cannot brute-force 50 bits offline. Changing
+  `MFA_BACKUP_CODE_KEY_ID` retires every set explicitly. django-otp's `otp_static` was
+  rejected: it stores codes in plain text and its device would satisfy `OTPAdminSite`, so a
+  backup code would open `/admin/`. A code is spent by a conditional update (single use under
+  a race), audited with the count left, and announced to the verified address. Codes are
+  accepted **only at login** — never to disable MFA or to regenerate the set, so losing the
+  authenticator cannot become a self-renewing bypass.
+- **One second-factor limit.** Authenticator and backup-code failures (login, disable,
+  regenerate) share a database counter on `UserSecurityState`, incremented under
+  `select_for_update`: five in a 15-minute window lock the step for 15 minutes
+  (`AUTH_MFA_LOCKED`, `mfa_locked` event). The per-username login throttle lives in the
+  cache, which is per-process unless shared, so it cannot be the only guard on a 6-digit
+  space. A password reset deliberately does not clear this lock: an inbox would otherwise
+  buy fresh guesses.
+- **Recovery.** A lost authenticator is covered by a backup code; with neither, a
+  non-superadmin is reset by the superadmin, and a superadmin by the `reset_superadmin_mfa`
+  deployment command. Disabling or resetting MFA deletes the backup codes and revokes all
+  sessions (`revoked_reason=mfa_change`).
 - **Replay protection:** django-otp's `verify_token` enforces the TOTP step counter, so a
   code cannot be reused within its window.
 
@@ -177,7 +196,10 @@ the API's MFA endpoints first. This narrows the earlier posture (§13 field hard
 where any `is_staff` password login was admitted.
 
 The admin remains a read surface: accounts cannot be created, authority/staff/active
-flags are read-only, and the password hash is **excluded** from the user form outright —
+flags are read-only, `email`/`email_verified_at`/`pending_email` and the second-factor
+limit fields are read-only (2026-09-26 — an address set or "verified" here would own the
+account's reset path with no link, notice or audit), backup codes and email tokens are
+not registered at all, and the password hash is **excluded** from the user form outright —
 it earlier sat in `readonly_fields`, which still renders the value. Admin sessions are
 still Django sessions, not `AuthSession` rows — they remain outside the API's server-side
 revocation model, which is why the OTP gate and the read-only surface both matter.
@@ -189,3 +211,57 @@ The permission-key request-path engine (a `permissions` app + `RequiresPermissio
 class) is not built — authorization is the inline hierarchy above. A standalone central
 `audit` app is deferred until its concept file exists; authentication activity is
 reviewable per-account via `GET /users/<id>/events/` over this app's own `AuthEvent` rows.
+
+## §13 Password reset by email (revision 2026-09-26)
+
+- **Only for accounts where an inbox alone is not enough.** A link is emailed only to an
+  active account whose current `email` is verified and that has a confirmed authenticator.
+  The next login still needs the authenticator or a backup code, so control of the mailbox
+  never takes over a staff account by itself. Accounts without MFA are reset by the
+  superadmin or the deployment commands.
+- **No enumeration.** `password/reset/` inserts a `RecoveryRequest` (notifications) and an
+  `AuthEvent` holding only an HMAC of the identifier, then answers 202 — the same work and
+  body for a known username, a known email, and nonsense. The notifications worker resolves
+  the request later. Throttles (20/hour per IP, 5/hour per identifier) run before any lookup
+  and count unknown identifiers exactly like known ones. The worker's per-recipient cap (5
+  security mails an hour) drops excess silently; it never becomes a per-account 429.
+- **No stored secret.** The link token is created by the renderer when the worker sends the
+  email; only its SHA-256 is kept (`UserToken`). The outbox row holds no body. Neither a
+  database read nor a backup yields a usable link.
+- **Binding.** A reset token is bound to the account's verified `email` and to
+  `password_changed_at`; a new link replaces the old one; it is consumed by a conditional
+  update, once. It is presented only in a POST body taken from the URL fragment, so
+  prefetching scanners and server logs never see or spend it.
+- **Effects.** New password (strength rules), `password_changed_at`, `must_change_password`
+  cleared, every session revoked, every other link killed, axes cleared **for the username
+  only** (never the IP, which other users share), a notice to the address, an audit event.
+- **Links are built from `ADMIN_PORTAL_BASE_URL`**, never the request's `Host`, and
+  production refuses a non-https value.
+
+## §14 Verified, unique staff email (revision 2026-09-26)
+
+- `email` is lowercased and unique when set (`uniq_user_email_ci`, a partial unique index on
+  `lower(email)`); the migration refuses to run over case-insensitive duplicates.
+- A new or changed address never overwrites the current one. It waits in `pending_email`,
+  which receives only its verification link, and becomes `email` when that link is opened.
+  The superadmin can propose an address for an admin but cannot mark it verified.
+- When the current address is verified, it gets a notice with a 7-day **revert link**.
+  Reverting restores the address and blocks the account for superadmin review. Revert
+  tokens are not bound to the password epoch and survive credential events: an attacker
+  who changed the address and then reset the password must not be able to cancel the
+  owner's way back. A blocked superadmin is restored by `reset_superadmin_password`.
+- Changing email through `PATCH /me/` still requires the current password (a stolen access
+  token alone cannot redirect the account).
+- Staff can learn through `AUTH_EMAIL_TAKEN` that another staff account uses an address.
+  Accepted: only signed-in staff and the superadmin can ask, and the staff population is
+  small and known to each other.
+
+## §15 Credential events
+
+A password change or reset, an administrative reset, a verified email change, a block, and
+an MFA disable or reset each delete every reset and verification token of the account and
+cancel any such email still queued (so the worker cannot mint a fresh link after the
+event). Revert tokens and plain notices are kept. Notices ("password changed",
+"authenticator added/removed", "backup code used", "new backup codes", "account blocked")
+go only to a verified address, carry fixed subjects with no user-supplied text, and contain
+no link.

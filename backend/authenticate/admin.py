@@ -65,6 +65,13 @@ class UserAdmin(admin.ModelAdmin):
         # (§28 item 5), not a row edit.
         "groups",
         "user_permissions",
+        # Email changes go through request_email_change: pending until the owner
+        # opens the verification link, with a revert link to the old address.
+        # Editing or "verifying" an address here would hand an account's reset
+        # path to whoever typed it, with no link, no notice and no audit.
+        "email",
+        "email_verified_at",
+        "pending_email",
     )
     ordering = ("username",)
 
@@ -102,6 +109,11 @@ class UserSecurityStateAdmin(admin.ModelAdmin):
         # alone would retire a forced password change that never happened.
         "must_change_password",
         "provisioned_via",
+        # The second-factor limit (check_second_factor). Clearing it here would
+        # hand out fresh guesses at a 6-digit code without a trace.
+        "mfa_failures",
+        "mfa_failures_since",
+        "mfa_locked_until",
     )
 
     def has_add_permission(self, request: object) -> bool:
@@ -130,6 +142,7 @@ class AuthSessionAdmin(admin.ModelAdmin):
         "ip_address",
         "user_agent",
         "last_used_at",
+        "auth_time",
         "idle_expires_at",
         "expires_at",
         "created_at",

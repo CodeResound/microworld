@@ -85,11 +85,18 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 2. **Security settings screen** — render `otpauth_url` as a QR, user scans, submits a code →
    `POST /api/v1/auth/mfa/verify/` (`authenticate.mfa.verify`)
    - **Requires state:** a pending enrollment from step 1.
-   - **Side effects:** activates MFA; all future logins require `otp_code`.
+   - **Side effects:** activates MFA; returns ten `backup_codes` once — show a "save these" step before leaving the screen; emails an "authenticator added" notice to a verified address **(cross-app: notifications)**. All future logins require `otp_code` or a `backup_code`.
    - *Failure — `AUTH_MFA_INVALID`:* wrong/expired code — prompt to re-enter.
 3. **Login screen (next sign-in)** — submit username/password/`device_id` →
-   `POST /api/v1/auth/login/` (`authenticate.session.login`) returns `AUTH_MFA_REQUIRED`; resubmit with `otp_code`.
-   - *Failure — `AUTH_MFA_INVALID`:* wrong/expired code — prompt again.
+   `POST /api/v1/auth/login/` (`authenticate.session.login`) returns `AUTH_MFA_REQUIRED`; resubmit with `otp_code`, or — via "Use a backup code" — with `backup_code`.
+   - **Side effects:** a backup code is spent; the verified address is told how many remain **(cross-app: notifications)**.
+   - *Failure — `AUTH_MFA_INVALID`:* wrong/expired code, or a used backup code — prompt again.
+   - *Failure — `AUTH_MFA_LOCKED` (429):* five wrong codes in 15 minutes — stop prompting; "try again in 15 minutes".
+4. **Security settings screen** — show how many backup codes are left →
+   `GET /api/v1/auth/mfa/backup-codes/` (`authenticate.mfa.backup_codes_status`); "Create new codes" asks for the password and a live authenticator code →
+   `POST /api/v1/auth/mfa/backup-codes/` (`authenticate.mfa.backup_codes_regenerate`)
+   - **Side effects:** the old set stops working; the new ten are shown once; a notice is emailed **(cross-app: notifications)**.
+   - *Failure — `AUTH_MFA_INVALID`:* wrong code (a backup code is refused here). *`AUTH_PASSWORD_INCORRECT`*, *`AUTH_MFA_LOCKED`*: as named.
 
 ## Flow: Superadmin mandatory MFA
 
@@ -105,7 +112,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 2. **Forced MFA enrollment screen** — enroll then confirm →
    `POST /api/v1/auth/mfa/enroll/` (`authenticate.mfa.enroll`) then `POST /api/v1/auth/mfa/verify/` (`authenticate.mfa.verify`).
    - **Side effects:** `mfa_enrollment_required` becomes false; the account is now fully usable.
-   - Note: `POST /api/v1/auth/mfa/disable/` (`authenticate.mfa.disable`) is refused for superadmins (`AUTH_MFA_MANDATORY`). Lost-authenticator recovery is the `reset_superadmin_mfa` deployment command (cross-app: operator/CLI, not an API).
+   - Note: `POST /api/v1/auth/mfa/disable/` (`authenticate.mfa.disable`) is refused for superadmins (`AUTH_MFA_MANDATORY`). A lost authenticator is covered by a backup code at login; with none left, recovery is the `reset_superadmin_mfa` deployment command (operator/CLI, not an API).
 
 ## Flow: Provision a subordinate account
 
@@ -120,9 +127,10 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 2. **Create account form** — submit username + one-tier-below `authority_type` →
    `POST /api/v1/auth/users/` (`authenticate.user.create`)
    - **Requires state:** a superadmin session; `authority_type` is `admin`.
-   - **Side effects:** account created `must_change_password`; `temporary_password` returned once.
+   - **Side effects:** account created `must_change_password`; `temporary_password` returned once. An `email` is held as `pending_email` and its owner is sent a verification link **(cross-app: notifications)**; show it as "unverified" until then.
    - *Failure — `AUTH_INVALID_AUTHORITY`:* the chosen tier isn't creatable by you.
    - *Failure — `AUTH_USERNAME_TAKEN`:* choose another username.
+   - *Failure — `AUTH_EMAIL_TAKEN`:* another account uses that email.
 3. Deliver the temp password out-of-band; the user then follows the **First login — forced password change** flow.
 
 ## Flow: Recover or secure a subordinate
@@ -138,7 +146,9 @@ Authored and updated by the backend author in the same commit as any endpoint ch
    - *Failure — `PERMISSION_DENIED` (403):* the session is not the superadmin. Hide the screen.
    - *Failure — `AUTH_USER_NOT_FOUND` (404):* the id is not an admin account (another superadmin, yourself, or deleted). Show not-found.
 2. **Account detail screen** — pick a remedy:
-   - Lost password → `POST /api/v1/auth/users/<id>/reset-password/` (`authenticate.user.reset_password`) → `temporary_password` once; sessions revoked.
+   - Lost password → the admin can use **Forgot password** themselves if their email is verified and they have an authenticator; otherwise `POST /api/v1/auth/users/<id>/reset-password/` (`authenticate.user.reset_password`) → `temporary_password` once; sessions revoked.
+   - Change their email → `PATCH /api/v1/auth/users/<id>/` (`authenticate.user.update`) with `email` → held as pending until the admin opens the verification link; `AUTH_EMAIL_TAKEN` (409) if in use.
+   - Restore after a "this wasn't me" block → `POST /api/v1/auth/users/<id>/restore/` once satisfied (the block reason says so).
    - Lost authenticator → `POST /api/v1/auth/users/<id>/reset-mfa/` (`authenticate.user.reset_mfa`) → MFA removed; sessions revoked.
    - Compromise → `POST /api/v1/auth/users/<id>/block/` (`authenticate.user.block`); later `POST /api/v1/auth/users/<id>/restore/` (`authenticate.user.restore`).
 3. **Optional review** — `GET /api/v1/auth/users/<id>/events/` (`authenticate.user.list_events`) and `GET /api/v1/auth/users/<id>/sessions/` (`authenticate.user.list_sessions`); force sign-out via `POST /api/v1/auth/users/<id>/sessions/revoke/` (`authenticate.user.revoke_sessions`).
@@ -156,10 +166,64 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 2. **My details** — save the changed fields →
    `PATCH /api/v1/auth/me/` (`authenticate.user.update_self`). Include `current_password` only when the email changed.
    - **Requires state:** a valid session.
-   - **Side effects:** an `account_updated` event with you as actor and subject **(cross-app: audit)**. Sessions are not affected.
+   - **Side effects:** an `account_updated` event with you as actor and subject **(cross-app: audit)**. Sessions are not affected. A new email is **not applied yet**: it shows as `pending_email` with a "check your inbox" note, a verification link goes to it, and a verified old address gets a "this wasn't me" notice **(cross-app: notifications)**.
    - *Failure — `AUTH_PASSWORD_INCORRECT` (400):* the email changed and the password was missing or wrong. Show a password field and resubmit.
+   - *Failure — `AUTH_EMAIL_TAKEN` (409):* another account uses that address.
    - *Failure — `VALIDATION_ERROR` (400):* show `error.details` inline.
-3. **My details** — re-render from the returned User.
+3. **My details** — re-render from the returned User. When `email_verified` is false or `pending_email` is set, offer "Resend verification email" →
+   `POST /api/v1/auth/me/email/verify/resend/` (`authenticate.email.resend_verification`) → 202.
+   - *Failure — `AUTH_EMAIL_NOTHING_TO_VERIFY`:* hide the button.
+
+## Flow: Forgot password
+
+- **Actor:** A signed-out staff user whose email is verified and who has an authenticator
+- **Goal:** Choose a new password without the superadmin.
+- **Entry point:** Login screen → "Forgot password?"
+
+**Steps:**
+
+1. **Forgot password screen** — submit a username or email →
+   `POST /api/v1/auth/password/reset/` (`authenticate.password.reset_request`)
+   - **Requires state:** none.
+   - **Side effects:** always 202 with the same message; an eligible account is emailed a link within seconds **(cross-app: notifications)**. Show "If that account can be recovered by email, a link is on its way" and nothing else.
+   - *Failure — `RATE_LIMIT_EXCEEDED`:* "Too many requests; try again later".
+2. **Reset password screen** (`/reset-password#token=…`) — read and clear the fragment, then submit a new password →
+   `POST /api/v1/auth/password/reset/confirm/` (`authenticate.password.reset_confirm`)
+   - **Requires state:** a live link (30 minutes, single use).
+   - **Side effects:** password set; every device signed out; a "password changed" notice emailed **(cross-app: notifications)**.
+   - *Failure — `AUTH_PASSWORD_WEAK`:* inline errors; the same link can be retried.
+   - *Failure — `AUTH_TOKEN_INVALID`:* "This link no longer works" with a button back to step 1.
+3. **Login screen** — sign in with the new password and the authenticator or a backup code (see Enroll and use MFA, step 3).
+   - No email ever arrives: the account has no verified email or no authenticator — ask the superadmin (Recover or secure a subordinate).
+
+## Flow: Verify an email address
+
+- **Actor:** The owner of a new or unverified staff email
+- **Goal:** Prove the address, so it can receive security mail and be used to reset.
+- **Entry point:** The verification email → Verify email screen (`/verify-email#token=…`)
+
+**Steps:**
+
+1. **Verify email screen** — read and clear the fragment, then confirm →
+   `POST /api/v1/auth/email/verify/` (`authenticate.email.verify`)
+   - **Requires state:** a live link (24 hours) for the account's pending or unverified address. Works signed in or out.
+   - **Side effects:** a pending address becomes the account's email, verified.
+   - *Failure — `AUTH_TOKEN_INVALID`:* expired or superseded — sign in and use "Resend verification email".
+   - *Failure — `AUTH_EMAIL_TAKEN`:* another account took the address meanwhile — pick another.
+
+## Flow: "This wasn't me"
+
+- **Actor:** The holder of a staff account's previous, verified address
+- **Goal:** Undo an email change they did not make.
+- **Entry point:** The change notice → Revert email screen (`/revert-email#token=…`)
+
+**Steps:**
+
+1. **Revert email screen** — explain the effect ("puts this address back and blocks the account until the store owner reviews it"), then on confirm →
+   `POST /api/v1/auth/email/revert/` (`authenticate.email.revert`)
+   - **Requires state:** a live revert link (7 days); it still works after a password change.
+   - **Side effects:** previous address restored; account blocked; every device signed out. The superadmin restores it from Recover or secure a subordinate.
+   - *Failure — `AUTH_TOKEN_INVALID`:* already used or expired — contact the store owner.
 
 ## Flow: Manage my own devices
 
@@ -182,19 +246,26 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 
 | `permission_key` | `METHOD /path` | Used by flow(s) | Notes |
 |------------------|----------------|-----------------|-------|
-| `authenticate.session.login` | `POST /api/v1/auth/login/` | Sign in; First login; Stay signed in | Public |
+| `authenticate.session.login` | `POST /api/v1/auth/login/` | Sign in; First login; Stay signed in; Enroll and use MFA; Forgot password | Public; `otp_code` or `backup_code`; `AUTH_MFA_LOCKED` |
 | `authenticate.session.refresh` | `POST /api/v1/auth/refresh/` | Stay signed in and sign out | Public (credential is the refresh token) |
 | `authenticate.session.logout` | `POST /api/v1/auth/logout/` | Stay signed in and sign out | |
 | `authenticate.user.me` | `GET /api/v1/auth/me/` | Sign in and load the current user; Edit my own details | |
-| `authenticate.user.update_self` | `PATCH /api/v1/auth/me/` | Edit my own details | Email change needs `current_password` |
+| `authenticate.user.update_self` | `PATCH /api/v1/auth/me/` | Edit my own details | Email change needs `current_password`; new email waits as `pending_email` |
 | `authenticate.user.change_password` | `POST /api/v1/auth/password/change/` | First login — forced password change | Also used for voluntary change; revokes all sessions |
 | `authenticate.mfa.enroll` | `POST /api/v1/auth/mfa/enroll/` | Enroll MFA; Superadmin mandatory MFA | Returns secret + otpauth URL once |
-| `authenticate.mfa.verify` | `POST /api/v1/auth/mfa/verify/` | Enroll MFA; Superadmin mandatory MFA | Activates MFA |
-| `authenticate.mfa.disable` | `POST /api/v1/auth/mfa/disable/` | Disable MFA | Not permitted for superadmin; revokes all sessions |
+| `authenticate.mfa.verify` | `POST /api/v1/auth/mfa/verify/` | Enroll MFA; Superadmin mandatory MFA | Activates MFA; returns ten backup codes once |
+| `authenticate.mfa.disable` | `POST /api/v1/auth/mfa/disable/` | Disable MFA | Not permitted for superadmin; deletes backup codes; revokes all sessions |
+| `authenticate.mfa.backup_codes_status` | `GET /api/v1/auth/mfa/backup-codes/` | Enroll and use MFA | `{ remaining }` only |
+| `authenticate.mfa.backup_codes_regenerate` | `POST /api/v1/auth/mfa/backup-codes/` | Enroll and use MFA | Password + live authenticator code |
+| `authenticate.password.reset_request` | `POST /api/v1/auth/password/reset/` | Forgot password | Public; always 202 |
+| `authenticate.password.reset_confirm` | `POST /api/v1/auth/password/reset/confirm/` | Forgot password | Public; token from the link fragment |
+| `authenticate.email.verify` | `POST /api/v1/auth/email/verify/` | Verify an email address | Public |
+| `authenticate.email.revert` | `POST /api/v1/auth/email/revert/` | "This wasn't me" | Public; blocks the account |
+| `authenticate.email.resend_verification` | `POST /api/v1/auth/me/email/verify/resend/` | Edit my own details | 202 |
 | `authenticate.user.list` | `GET /api/v1/auth/users/` | Provision a subordinate; Manage a subordinate | Paginated; superadmin only (all `users/*` rows are) |
-| `authenticate.user.create` | `POST /api/v1/auth/users/` | Provision a subordinate | Returns temp password once |
+| `authenticate.user.create` | `POST /api/v1/auth/users/` | Provision a subordinate | Returns temp password once; email held as pending |
 | `authenticate.user.read` | `GET /api/v1/auth/users/<id>/` | Manage a subordinate | |
-| `authenticate.user.update` | `PATCH /api/v1/auth/users/<id>/` | Manage a subordinate | Profile fields only |
+| `authenticate.user.update` | `PATCH /api/v1/auth/users/<id>/` | Manage a subordinate | Profile fields only; email held as pending |
 | `authenticate.user.block` | `POST /api/v1/auth/users/<id>/block/` | Recover/secure a subordinate | Revokes all sessions |
 | `authenticate.user.restore` | `POST /api/v1/auth/users/<id>/restore/` | Recover/secure a subordinate | |
 | `authenticate.user.reset_password` | `POST /api/v1/auth/users/<id>/reset-password/` | Recover/secure a subordinate | Temp password once; revokes sessions |
@@ -207,7 +278,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 
 ## Cross-app dependencies
 
-- **This app references (outbound):** none
+- **This app references (outbound):** **notifications** — every email named above (reset and verification links, the "this wasn't me" notice, security notices) is queued in its outbox and sent by its worker; no notifications endpoint is called from these flows.
 - **Referenced by other apps (inbound):** none yet — future apps will depend on a valid session (access token) issued here, but no other app's flow file references these endpoints today.
 
 When an endpoint here is added, changed, or deprecated, grep `concepts/*_flows.md` for its
@@ -216,6 +287,6 @@ not just this file.
 
 ## Open questions
 
-- **MFA shipped in Phase 2** (TOTP enroll/verify/disable + login `otp_code` + superadmin-mandatory). No recovery/backup codes (concept-locked); cross-user admin MFA reset is Phase 3.
+- MFA with backup codes, email recovery and verified email shipped 2026-09-26 (ROADMAP.md §17 Phase 2).
 - **Session management screen** (list active devices, revoke a specific device, revoke all) is referenced by the device-limit dialog but its endpoints are not built yet (later phase).
 - Whether a voluntary password change should keep the current session alive instead of revoking all sessions is unresolved; Phase 1 revokes all. The same open question applies to MFA disable.

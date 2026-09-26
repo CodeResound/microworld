@@ -12,7 +12,11 @@ from authenticate.views import (
     AccountRestoreView,
     AccountSessionListView,
     AccountSessionRevokeView,
+    BackupCodesView,
     CurrentUserView,
+    EmailRevertView,
+    EmailVerifyResendView,
+    EmailVerifyView,
     LoginView,
     LogoutView,
     MfaDisableView,
@@ -21,6 +25,8 @@ from authenticate.views import (
     OwnSessionListView,
     OwnSessionRevokeView,
     PasswordChangeView,
+    PasswordResetConfirmView,
+    PasswordResetRequestView,
     RefreshView,
 )
 
@@ -31,10 +37,17 @@ urlpatterns = [
     path("refresh/", RefreshView.as_view(), name="refresh"),
     path("logout/", LogoutView.as_view(), name="logout"),
     path("me/", CurrentUserView.as_view(), name="me"),
+    path("me/email/verify/resend/", EmailVerifyResendView.as_view(), name="email-verify-resend"),
     path("password/change/", PasswordChangeView.as_view(), name="password-change"),
+    # Recovery and verification by emailed link (public; ROADMAP.md §17)
+    path("password/reset/", PasswordResetRequestView.as_view(), name="password-reset"),
+    path("password/reset/confirm/", PasswordResetConfirmView.as_view(), name="password-reset-confirm"),
+    path("email/verify/", EmailVerifyView.as_view(), name="email-verify"),
+    path("email/revert/", EmailRevertView.as_view(), name="email-revert"),
     path("mfa/enroll/", MfaEnrollView.as_view(), name="mfa-enroll"),
     path("mfa/verify/", MfaVerifyView.as_view(), name="mfa-verify"),
     path("mfa/disable/", MfaDisableView.as_view(), name="mfa-disable"),
+    path("mfa/backup-codes/", BackupCodesView.as_view(), name="mfa-backup-codes"),
     # Own session management
     path("sessions/", OwnSessionListView.as_view(), name="session-list"),
     path("sessions/revoke/", OwnSessionRevokeView.as_view(), name="session-revoke"),

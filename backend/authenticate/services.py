@@ -8,48 +8,72 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import logging
 import secrets
+from datetime import datetime, timedelta
 from typing import Any
 
 from core.nepal.text import normalize_unicode
 from django.conf import settings
 from django.contrib.auth import authenticate as django_authenticate
 from django.core.exceptions import PermissionDenied
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.utils import timezone
 from django_otp.plugins.otp_totp.models import TOTPDevice
+from notifications import services as mail
 
 from authenticate.constants import (
+    BACKUP_CODE_ALPHABET,
+    BACKUP_CODE_COUNT,
+    BACKUP_CODE_LENGTH,
     CLAIM_AUTHORITY_TYPE,
     CLAIM_MUST_CHANGE_PASSWORD,
     CLAIM_SESSION_ID,
+    EMAIL_TOKEN_BYTES,
+    MAIL_EMAIL_CHANGE_NOTICE,
+    MAIL_EMAIL_VERIFY,
+    MAIL_LINK_PURPOSES,
+    MAIL_NOTICE,
+    MAIL_PASSWORD_RESET,
+    MFA_FAILURE_LIMIT,
+    MFA_FAILURE_WINDOW,
+    MFA_LOCK_PERIOD,
+    RECOVERY_PASSWORD_RESET,
     REFRESH_TOKEN_BYTES,
     AuthEventType,
     AuthorityType,
+    NoticeKind,
     ProvisionedVia,
     SessionRevocationReason,
+    TokenPurpose,
 )
 from authenticate.exceptions import (
     DeviceLimitError,
+    EmailTakenError,
     InvalidAuthorityError,
     InvalidCredentialsError,
     InvalidRefreshTokenError,
     MfaAlreadyEnrolledError,
     MfaInvalidError,
+    MfaLockedError,
     MfaMandatoryError,
     MfaNotEnrolledError,
     MfaRequiredError,
+    NothingToVerifyError,
     NotManageableError,
     PasswordIncorrectError,
     RefreshTokenReuseError,
     SessionNotFoundError,
+    TokenInvalidError,
     UsernameTakenError,
 )
 from authenticate.managers import UserManager
-from authenticate.models import AuthEvent, AuthSession, User, UserSecurityState
+from authenticate.models import AuthEvent, AuthSession, MfaBackupCode, User, UserSecurityState, UserToken
 from authenticate.selectors import (
     TOTP_DEVICE_NAME,
+    count_unused_backup_codes,
+    email_in_use,
     get_active_session_by_refresh_hash_for_update,
     get_active_sessions_for_user,
     get_confirmed_totp_device,
@@ -57,6 +81,7 @@ from authenticate.selectors import (
     get_manageable_user,
     get_session_by_refresh_hash,
     get_unconfirmed_totp_device,
+    get_user_by_login_identifier,
     get_user_session_by_id,
     has_confirmed_mfa,
     managed_tier_for,
@@ -205,6 +230,10 @@ def create_account(
     Shared by the bootstrap command and (future) admin account-creation flows.
     """
     profile = _apply_name_fields(profile)
+    if profile.get("email"):
+        # Set directly only by the shell commands and demo seeding; it starts
+        # unverified. The API sets addresses through ``request_email_change``.
+        profile["email"] = profile["email"].strip().lower()
     user = User.objects.create_user(
         username=username,
         password=password,
@@ -315,10 +344,24 @@ def issue_session(
         refresh_token_hash=hash_refresh_token(raw_token),
         ip_address=ip_address,
         user_agent=user_agent,
+        auth_time=timezone.now(),
         idle_expires_at=idle_expires_at,
         expires_at=expires_at,
     )
     return session, raw_token
+
+
+def session_predates_password_change(session: AuthSession, state: UserSecurityState | None) -> bool:
+    """True when the credentials behind ``session`` were proven before the last password change.
+
+    Uses ``auth_time``, which refresh rotation carries forward, so a session
+    rotated after a reset from a login made before it is still refused. That
+    closes the race where a refresh commits just after a reset revoked every
+    session it could see.
+    """
+    if state is None or state.password_changed_at is None:
+        return False
+    return (session.auth_time or session.created_at) < state.password_changed_at
 
 
 def login(
@@ -329,13 +372,15 @@ def login(
     device_id: str,
     device_name: str = "",
     otp_code: str = "",
+    backup_code: str = "",
     ip_address: str | None = None,
     user_agent: str = "",
 ) -> dict[str, Any]:
     """Full login: verify credentials (+ MFA), issue a session, return tokens + user.
 
-    Raises ``InvalidCredentialsError`` (uniform), ``MfaRequiredError``,
-    ``MfaInvalidError``, or ``DeviceLimitError``.
+    The second factor is an authenticator code or, in its place, a single-use
+    backup code. Raises ``InvalidCredentialsError`` (uniform), ``MfaRequiredError``,
+    ``MfaInvalidError``, ``MfaLockedError``, or ``DeviceLimitError``.
     """
     user = authenticate_user(request, username, password)
     if user is None:
@@ -353,21 +398,19 @@ def login(
     # MFA step — only reachable AFTER a correct password, so it never leaks MFA
     # status to an attacker who does not already hold valid credentials.
     if has_confirmed_mfa(user):
-        if not otp_code:
+        if not otp_code and not backup_code:
             raise MfaRequiredError
-        if not verify_totp_code(user, otp_code):
-            record_auth_event(
-                event_type=AuthEventType.MFA_VERIFICATION_FAILURE,
-                actor=user,
-                subject=user,
-                subject_username=user.username,
-                success=False,
-                reason="invalid_totp_code",
-                ip_address=ip_address,
-                user_agent=user_agent,
-                device_id=device_id,
-            )
-            raise MfaInvalidError
+        method = check_second_factor(
+            user,
+            otp_code=otp_code,
+            backup_code=backup_code,
+            allow_backup=True,
+            ip_address=ip_address,
+            user_agent=user_agent,
+            device_id=device_id,
+        )
+        if method == "backup":
+            _after_backup_code_used(user, ip_address=ip_address, user_agent=user_agent, device_id=device_id)
 
     security_state = _get_or_create_security_state(user)
     must_change = security_state.must_change_password
@@ -511,6 +554,9 @@ def _rotate_locked_session(
     if now >= session.expires_at or now >= session.idle_expires_at or not session.user.is_active:
         revoke_session(session, SessionRevocationReason.ADMIN_REVOKED)
         raise InvalidRefreshTokenError
+    if session_predates_password_change(session, getattr(session.user, "security_state", None)):
+        revoke_session(session, SessionRevocationReason.PASSWORD_CHANGE)
+        raise InvalidRefreshTokenError
 
     # Retire the old session FIRST so the one-active-session-per-device unique
     # constraint is never momentarily violated by two active rows.
@@ -529,6 +575,7 @@ def _rotate_locked_session(
         previous_session=session,
         ip_address=ip_address,
         user_agent=user_agent,
+        auth_time=session.auth_time or session.created_at,
         idle_expires_at=now + settings.AUTH_SESSION_IDLE_LIFETIME,
         expires_at=session.expires_at,
     )
@@ -595,6 +642,8 @@ def change_own_password(
         security_state.password_changed_at = timezone.now()
         security_state.save(update_fields=["must_change_password", "password_changed_at", "updated_at"])
         revoke_all_user_sessions(user, SessionRevocationReason.PASSWORD_CHANGE)
+        _after_credential_event(user)
+        queue_security_notice(user, NoticeKind.PASSWORD_CHANGED)
 
     record_auth_event(
         event_type=AuthEventType.FORCED_PASSWORD_CHANGE if was_forced else AuthEventType.PASSWORD_CHANGE,
@@ -659,9 +708,10 @@ def confirm_mfa_enrollment(
     *,
     ip_address: str | None = None,
     user_agent: str = "",
-) -> None:
+) -> list[str]:
     """Confirm a pending TOTP enrollment with a current code, activating MFA.
 
+    Returns the ten backup codes, in plain text, this one time only.
     Raises ``MfaAlreadyEnrolledError``, ``MfaNotEnrolledError``, or ``MfaInvalidError``.
     """
     if has_confirmed_mfa(user):
@@ -681,8 +731,11 @@ def confirm_mfa_enrollment(
             user_agent=user_agent,
         )
         raise MfaInvalidError
-    device.confirmed = True
-    device.save(update_fields=["confirmed"])
+    with transaction.atomic():
+        device.confirmed = True
+        device.save(update_fields=["confirmed"])
+        codes = issue_backup_codes(user)
+        queue_security_notice(user, NoticeKind.MFA_ENABLED)
     record_auth_event(
         event_type=AuthEventType.MFA_ENABLED,
         actor=user,
@@ -692,6 +745,17 @@ def confirm_mfa_enrollment(
         ip_address=ip_address,
         user_agent=user_agent,
     )
+    record_auth_event(
+        event_type=AuthEventType.BACKUP_CODES_ISSUED,
+        actor=user,
+        subject=user,
+        subject_username=user.username,
+        success=True,
+        reason="enrollment",
+        ip_address=ip_address,
+        user_agent=user_agent,
+    )
+    return codes
 
 
 def disable_mfa(
@@ -702,11 +766,12 @@ def disable_mfa(
     ip_address: str | None = None,
     user_agent: str = "",
 ) -> None:
-    """Disable the user's own MFA after confirming password + a current code.
+    """Disable the user's own MFA after confirming password + a live authenticator code.
 
-    Superadmin MFA is mandatory and cannot be self-disabled (``MfaMandatoryError``).
-    Revokes all sessions on success. Raises ``MfaNotEnrolledError``,
-    ``PasswordIncorrectError``, or ``MfaInvalidError``.
+    A backup code is not accepted here. Superadmin MFA is mandatory and cannot be
+    self-disabled (``MfaMandatoryError``). Deletes the backup codes and revokes
+    all sessions on success. Raises ``MfaNotEnrolledError``,
+    ``PasswordIncorrectError``, ``MfaLockedError``, or ``MfaInvalidError``.
     """
     if is_mfa_mandatory(user):
         raise MfaMandatoryError
@@ -715,21 +780,19 @@ def disable_mfa(
         raise MfaNotEnrolledError
     if not user.check_password(current_password):
         raise PasswordIncorrectError
-    if not verify_totp_code(user, code):
-        record_auth_event(
-            event_type=AuthEventType.MFA_VERIFICATION_FAILURE,
-            actor=user,
-            subject=user,
-            subject_username=user.username,
-            success=False,
-            reason="invalid_totp_code_disable",
-            ip_address=ip_address,
-            user_agent=user_agent,
-        )
-        raise MfaInvalidError
+    check_second_factor(
+        user,
+        otp_code=code,
+        failure_reason="invalid_totp_code_disable",
+        ip_address=ip_address,
+        user_agent=user_agent,
+    )
     with transaction.atomic():
         TOTPDevice.objects.filter(user=user).delete()
+        MfaBackupCode.objects.filter(user=user).delete()
         revoke_all_user_sessions(user, SessionRevocationReason.MFA_CHANGE)
+        _after_credential_event(user)
+        queue_security_notice(user, NoticeKind.MFA_DISABLED)
     record_auth_event(
         event_type=AuthEventType.MFA_DISABLED,
         actor=user,
@@ -756,7 +819,10 @@ def reset_mfa(
     """
     with transaction.atomic():
         removed, _ = TOTPDevice.objects.filter(user=user).delete()
+        MfaBackupCode.objects.filter(user=user).delete()
         revoke_all_user_sessions(user, SessionRevocationReason.MFA_CHANGE)
+        _after_credential_event(user)
+        queue_security_notice(user, NoticeKind.MFA_DISABLED)
     record_auth_event(
         event_type=AuthEventType.MFA_RESET,
         actor=actor,
@@ -818,6 +884,9 @@ def create_managed_account(
     normalized = UserManager.normalize_username(username)
     if User.objects.filter(username=normalized).exists():
         raise UsernameTakenError
+    email = (profile.pop("email", "") or "").strip().lower()
+    if email and email_in_use(email):
+        raise EmailTakenError
 
     generated = password is None
     if generated:
@@ -830,6 +899,9 @@ def create_managed_account(
         must_change_password=True,
         **profile,
     )
+    if email:
+        # The address waits as pending until its owner opens the verification link.
+        request_email_change(actor=actor, target=user, new_email=email, ip_address=ip_address, user_agent=user_agent)
     record_auth_event(
         event_type=AuthEventType.ACCOUNT_CREATED,
         actor=actor,
@@ -854,12 +926,24 @@ def update_managed_account(
     ip_address: str | None = None,
     user_agent: str = "",
 ) -> User:
-    """Update permitted profile fields of a managed account (never username/authority/status)."""
+    """Update permitted profile fields of a managed account (never username/authority/status).
+
+    A new ``email`` never overwrites the current one: it goes through
+    ``request_email_change``, which holds it as pending until verified. Raises
+    ``EmailTakenError`` when another account already has that address.
+    """
     clean = {k: v for k, v in fields.items() if k in _EDITABLE_ACCOUNT_FIELDS}
     clean = _apply_name_fields(clean)
+    new_email = clean.pop("email", None)
+    if new_email is not None and new_email.strip().lower() != target.email:
+        request_email_change(
+            actor=actor, target=target, new_email=new_email, ip_address=ip_address, user_agent=user_agent
+        )
     for key, value in clean.items():
         setattr(target, key, value)
     target.save(update_fields=[*clean.keys(), "updated_at"])
+    if new_email is not None:
+        clean["email"] = new_email
     record_auth_event(
         event_type=AuthEventType.ACCOUNT_UPDATED,
         actor=actor,
@@ -894,7 +978,7 @@ def update_own_profile(
     the raise that follows it. The write itself is atomic inside
     ``update_managed_account``.
     """
-    email_changes = "email" in fields and fields["email"] != user.email
+    email_changes = "email" in fields and fields["email"].strip().lower() != user.email
     if email_changes and not (current_password and user.check_password(current_password)):
         record_auth_event(
             event_type=AuthEventType.ACCOUNT_UPDATED,
@@ -934,6 +1018,8 @@ def block_account(
     state.blocked_reason = normalize_unicode(reason) if reason else ""
     state.save(update_fields=["blocked_at", "blocked_by", "blocked_reason", "updated_at"])
     revoke_all_user_sessions(target, SessionRevocationReason.BLOCKED)
+    _after_credential_event(target)
+    queue_security_notice(target, NoticeKind.ACCOUNT_BLOCKED)
     record_auth_event(
         event_type=AuthEventType.ACCOUNT_BLOCKED,
         actor=actor,
@@ -949,7 +1035,7 @@ def block_account(
 @transaction.atomic
 def restore_account(
     *,
-    actor: User,
+    actor: User | None,
     target: User,
     ip_address: str | None = None,
     user_agent: str = "",
@@ -1000,6 +1086,8 @@ def admin_reset_password(
     state.password_changed_at = timezone.now()
     state.save(update_fields=["must_change_password", "password_changed_at", "updated_at"])
     revoke_all_user_sessions(target, SessionRevocationReason.PASSWORD_CHANGE)
+    _after_credential_event(target)
+    queue_security_notice(target, NoticeKind.PASSWORD_CHANGED)
     record_auth_event(
         event_type=AuthEventType.ADMIN_PASSWORD_RESET,
         actor=actor,
@@ -1136,3 +1224,532 @@ def _get_or_create_security_state(user: User) -> UserSecurityState:
         defaults={"provisioned_via": ProvisionedVia.ADMIN_CREATED},
     )
     return state
+
+
+# ---------------------------------------------------------------------------
+# Security mail, credential events (ROADMAP.md §17, Phase 2)
+# ---------------------------------------------------------------------------
+#
+# Mail goes through the notifications outbox. A security message stores no
+# body: the renderers in ``email_handlers`` build it, and mint any link, when
+# the worker sends it. Nothing here sends mail inside the request.
+
+_STAFF = "staff"
+
+
+def queue_security_notice(user: User, kind: str, **extra: Any) -> None:
+    """Queue a notice (no link) to the user's verified address, if they have one."""
+    if not user.has_verified_email:
+        return
+    mail.queue_security_email(
+        purpose=MAIL_NOTICE,
+        account_type=_STAFF,
+        account_id=str(user.id),
+        context={"kind": kind, **extra},
+        ttl=timedelta(hours=24),
+    )
+
+
+def _after_credential_event(user: User) -> None:
+    """Kill every outstanding reset or verification link, sent or still queued.
+
+    Called on a password change or reset, an email change, a block, and an MFA
+    change. Revert links survive by design (``TokenPurpose.EMAIL_REVERT``).
+    """
+    UserToken.objects.filter(user=user).exclude(purpose=TokenPurpose.EMAIL_REVERT).delete()
+    mail.cancel_queued_for_account(account_type=_STAFF, account_id=str(user.id), purposes=MAIL_LINK_PURPOSES)
+
+
+def _clear_login_lockout(user: User) -> None:
+    """Clear django-axes failures for this username only, never the IP (shared by others)."""
+    from axes.utils import reset as axes_reset
+
+    axes_reset(username=user.username)
+
+
+# ---------------------------------------------------------------------------
+# Second factor: one attempt limit shared by authenticator and backup codes
+# ---------------------------------------------------------------------------
+
+
+def check_second_factor(
+    user: User,
+    *,
+    otp_code: str = "",
+    backup_code: str = "",
+    allow_backup: bool = False,
+    failure_reason: str = "",
+    ip_address: str | None = None,
+    user_agent: str = "",
+    device_id: str = "",
+) -> str:
+    """Verify an authenticator code, or a backup code where allowed; return which.
+
+    Five wrong codes within 15 minutes lock the step for 15 minutes. The count is
+    kept in the database, so it holds across worker processes, unlike the
+    cache-backed login throttles. Raises ``MfaLockedError`` or ``MfaInvalidError``.
+    """
+    state = _get_or_create_security_state(user)
+    now = timezone.now()
+    if state.mfa_locked_until is not None and state.mfa_locked_until > now:
+        raise MfaLockedError
+    if backup_code and allow_backup:
+        method, ok = "backup", use_backup_code(user, backup_code)
+    else:
+        method, ok = "totp", bool(otp_code) and verify_totp_code(user, otp_code)
+    if ok:
+        if state.mfa_failures:
+            UserSecurityState.objects.filter(pk=state.pk).update(mfa_failures=0, mfa_failures_since=None)
+        return method
+    locked = _record_second_factor_failure(state.pk, now)
+    record_auth_event(
+        event_type=AuthEventType.MFA_VERIFICATION_FAILURE,
+        actor=user,
+        subject=user,
+        subject_username=user.username,
+        success=False,
+        reason=failure_reason or f"invalid_{method}_code",
+        ip_address=ip_address,
+        user_agent=user_agent,
+        device_id=device_id,
+    )
+    if locked:
+        record_auth_event(
+            event_type=AuthEventType.MFA_LOCKED,
+            subject=user,
+            subject_username=user.username,
+            success=False,
+            reason="too_many_second_factor_failures",
+            ip_address=ip_address,
+            user_agent=user_agent,
+            device_id=device_id,
+        )
+    raise MfaInvalidError
+
+
+def _record_second_factor_failure(state_pk: Any, now: datetime) -> bool:
+    """Count one wrong code under a row lock; return True if it locked the step."""
+    with transaction.atomic():
+        state = UserSecurityState.objects.select_for_update().get(pk=state_pk)
+        if state.mfa_failures_since is None or now - state.mfa_failures_since > MFA_FAILURE_WINDOW:
+            state.mfa_failures = 0
+            state.mfa_failures_since = now
+        state.mfa_failures += 1
+        locked = state.mfa_failures >= MFA_FAILURE_LIMIT
+        if locked:
+            state.mfa_locked_until = now + MFA_LOCK_PERIOD
+            state.mfa_failures = 0
+            state.mfa_failures_since = None
+        state.save(update_fields=["mfa_failures", "mfa_failures_since", "mfa_locked_until", "updated_at"])
+    return locked
+
+
+# ---------------------------------------------------------------------------
+# Backup codes
+# ---------------------------------------------------------------------------
+
+
+def _backup_code_hash(code: str) -> str:
+    normalized = "".join(code.split()).replace("-", "").lower()
+    key = settings.MFA_BACKUP_CODE_KEY.encode()
+    return hmac.new(key, normalized.encode(), hashlib.sha256).hexdigest()
+
+
+def _new_backup_code() -> str:
+    raw = "".join(secrets.choice(BACKUP_CODE_ALPHABET) for _ in range(BACKUP_CODE_LENGTH))
+    half = BACKUP_CODE_LENGTH // 2
+    return f"{raw[:half]}-{raw[half:]}"
+
+
+def issue_backup_codes(user: User) -> list[str]:
+    """Replace the user's backup codes with ten new ones; return them in plain text once."""
+    codes = [_new_backup_code() for _ in range(BACKUP_CODE_COUNT)]
+    key_id = settings.MFA_BACKUP_CODE_KEY_ID
+    MfaBackupCode.objects.filter(user=user).delete()
+    MfaBackupCode.objects.bulk_create(
+        [MfaBackupCode(user=user, code_hash=_backup_code_hash(code), key_id=key_id) for code in codes]
+    )
+    return codes
+
+
+def use_backup_code(user: User, code: str) -> bool:
+    """Spend one backup code. A conditional update makes each code work exactly once."""
+    if not code.strip():
+        return False
+    candidate = (
+        MfaBackupCode.objects.filter(
+            user=user,
+            code_hash=_backup_code_hash(code),
+            key_id=settings.MFA_BACKUP_CODE_KEY_ID,
+            used_at__isnull=True,
+        )
+        .values_list("pk", flat=True)
+        .first()
+    )
+    if candidate is None:
+        return False
+    return MfaBackupCode.objects.filter(pk=candidate, used_at__isnull=True).update(used_at=timezone.now()) == 1
+
+
+def backup_codes_remaining(user: User) -> int:
+    return count_unused_backup_codes(user, settings.MFA_BACKUP_CODE_KEY_ID)
+
+
+def _after_backup_code_used(user: User, *, ip_address: str | None, user_agent: str, device_id: str) -> None:
+    remaining = backup_codes_remaining(user)
+    record_auth_event(
+        event_type=AuthEventType.BACKUP_CODE_USED,
+        actor=user,
+        subject=user,
+        subject_username=user.username,
+        success=True,
+        ip_address=ip_address,
+        user_agent=user_agent,
+        device_id=device_id,
+        metadata={"remaining": remaining},
+    )
+    queue_security_notice(user, NoticeKind.BACKUP_CODE_USED, remaining=remaining)
+
+
+def regenerate_backup_codes(
+    user: User,
+    *,
+    current_password: str,
+    otp_code: str,
+    ip_address: str | None = None,
+    user_agent: str = "",
+) -> list[str]:
+    """Replace the backup codes after the password and a live authenticator code.
+
+    A backup code is not accepted: losing the authenticator and then minting a
+    fresh set from one leftover code would make the codes self-renewing. Raises
+    ``MfaNotEnrolledError``, ``PasswordIncorrectError``, ``MfaLockedError`` or
+    ``MfaInvalidError``.
+    """
+    if not has_confirmed_mfa(user):
+        raise MfaNotEnrolledError
+    if not user.check_password(current_password):
+        raise PasswordIncorrectError
+    check_second_factor(
+        user,
+        otp_code=otp_code,
+        failure_reason="invalid_totp_code_backup_regenerate",
+        ip_address=ip_address,
+        user_agent=user_agent,
+    )
+    with transaction.atomic():
+        codes = issue_backup_codes(user)
+        queue_security_notice(user, NoticeKind.BACKUP_CODES_REGENERATED)
+    record_auth_event(
+        event_type=AuthEventType.BACKUP_CODES_ISSUED,
+        actor=user,
+        subject=user,
+        subject_username=user.username,
+        success=True,
+        reason="regenerated",
+        ip_address=ip_address,
+        user_agent=user_agent,
+    )
+    return codes
+
+
+# ---------------------------------------------------------------------------
+# Emailed links (reset, verify, revert)
+# ---------------------------------------------------------------------------
+
+
+def hash_email_token(raw_token: str) -> str:
+    return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+
+def mint_email_token(*, user: User, purpose: str, target_email: str, ttl: timedelta) -> str:
+    """Create a one-time link token and store only its hash. Called at send time.
+
+    A new reset or verification link replaces any unused one of the same kind.
+    Revert links are never replaced: after two changes in a row, the first
+    owner's link must still work. Reset and verify links are bound to the
+    password epoch, so a password change kills them.
+    """
+    if purpose != TokenPurpose.EMAIL_REVERT:
+        UserToken.objects.filter(user=user, purpose=purpose, used_at__isnull=True).delete()
+    raw = secrets.token_urlsafe(EMAIL_TOKEN_BYTES)
+    epoch = None
+    if purpose != TokenPurpose.EMAIL_REVERT:
+        epoch = _get_or_create_security_state(user).password_changed_at
+    UserToken.objects.create(
+        user=user,
+        purpose=purpose,
+        token_hash=hash_email_token(raw),
+        target_email=target_email,
+        credential_epoch=epoch,
+        expires_at=timezone.now() + ttl,
+    )
+    return raw
+
+
+def _token_matches_account(token: UserToken) -> bool:
+    """Whether the account still looks the way it did when the link was sent."""
+    user = token.user
+    if token.purpose == TokenPurpose.EMAIL_REVERT:
+        return True
+    if not user.is_active:
+        return False
+    if token.credential_epoch != _get_or_create_security_state(user).password_changed_at:
+        return False
+    if token.purpose == TokenPurpose.PASSWORD_RESET:
+        return user.has_verified_email and token.target_email == user.email
+    return token.target_email == user.pending_email or (
+        token.target_email == user.email and user.email_verified_at is None
+    )
+
+
+def _current_token(raw_token: str, purpose: str) -> UserToken:
+    """Lock and return a live, matching token, or raise ``TokenInvalidError``. Call inside atomic."""
+    token = (
+        UserToken.objects.select_for_update()
+        .select_related("user")
+        .filter(token_hash=hash_email_token(raw_token), purpose=purpose)
+        .first()
+    )
+    if token is None or token.used_at is not None or token.expires_at <= timezone.now():
+        raise TokenInvalidError
+    if not _token_matches_account(token):
+        raise TokenInvalidError
+    return token
+
+
+def _consume(token: UserToken) -> None:
+    """Mark the token used; a second consumer of the same token gets ``TokenInvalidError``."""
+    if UserToken.objects.filter(pk=token.pk, used_at__isnull=True).update(used_at=timezone.now()) != 1:
+        raise TokenInvalidError
+
+
+# ---------------------------------------------------------------------------
+# Password reset by email
+# ---------------------------------------------------------------------------
+
+
+def is_email_reset_eligible(user: User) -> bool:
+    """Email reset is only for active accounts with a verified email and a confirmed authenticator."""
+    return user.is_active and user.has_verified_email and has_confirmed_mfa(user)
+
+
+def request_password_reset(*, identifier: str, ip_address: str | None = None, user_agent: str = "") -> None:
+    """Record a reset request. Identical work and answer whether or not the account exists.
+
+    The notifications worker resolves it later (``resolve_password_reset_request``).
+    Only a keyed hash of the identifier is audited, since people sometimes type a
+    password into that field.
+    """
+    request = mail.record_recovery_request(kind=RECOVERY_PASSWORD_RESET, identifier=identifier, ip_address=ip_address)
+    record_auth_event(
+        event_type=AuthEventType.PASSWORD_RESET_REQUESTED,
+        subject_username="",
+        success=True,
+        ip_address=ip_address,
+        user_agent=user_agent,
+        metadata={"identifier_hmac": request.identifier_hmac},
+    )
+
+
+def resolve_password_reset_request(request: Any) -> None:
+    """Worker side: queue a reset link if the identifier names an eligible account."""
+    user = get_user_by_login_identifier(request.identifier)
+    if user is None or not is_email_reset_eligible(user):
+        return
+    mail.queue_security_email(purpose=MAIL_PASSWORD_RESET, account_type=_STAFF, account_id=str(user.id))
+
+
+def confirm_password_reset(
+    *,
+    raw_token: str,
+    new_password: str,
+    ip_address: str | None = None,
+    user_agent: str = "",
+) -> User:
+    """Set a new password from a reset link.
+
+    Revokes every session, clears the login lockout, kills every other link,
+    and emails a notice. The second-factor lock is deliberately left alone, so a
+    reset cannot be used to reset the code-guessing limit. Raises
+    ``TokenInvalidError``; strength errors propagate as Django's ``ValidationError``
+    and leave the link unused.
+    """
+    with transaction.atomic():
+        token = _current_token(raw_token, TokenPurpose.PASSWORD_RESET)
+        user = token.user
+        validate_password_strength(new_password, user=user)
+        _consume(token)
+        user.set_password(new_password)
+        user.save(update_fields=["password"])
+        state = UserSecurityState.objects.select_for_update().get(user=user)
+        state.must_change_password = False
+        state.password_changed_at = timezone.now()
+        state.save(update_fields=["must_change_password", "password_changed_at", "updated_at"])
+        revoke_all_user_sessions(user, SessionRevocationReason.PASSWORD_CHANGE)
+        _after_credential_event(user)
+        queue_security_notice(user, NoticeKind.PASSWORD_CHANGED)
+    _clear_login_lockout(user)
+    record_auth_event(
+        event_type=AuthEventType.PASSWORD_RESET,
+        actor=user,
+        subject=user,
+        subject_username=user.username,
+        success=True,
+        ip_address=ip_address,
+        user_agent=user_agent,
+    )
+    return user
+
+
+# ---------------------------------------------------------------------------
+# Email verification and change
+# ---------------------------------------------------------------------------
+
+
+def request_email_change(
+    *,
+    actor: User,
+    target: User,
+    new_email: str,
+    ip_address: str | None = None,
+    user_agent: str = "",
+) -> User:
+    """Propose a new address for ``target``; it becomes current only when verified.
+
+    The new address gets a verification link. When the old address was verified,
+    it gets a notice with a 7-day revert link. An empty ``new_email`` removes the
+    address at once (the old verified address is still told). Raises
+    ``EmailTakenError`` when another account holds the address.
+    """
+    new = new_email.strip().lower()
+    old_email, old_verified = target.email, target.has_verified_email
+    if new == old_email:
+        if target.pending_email:
+            target.pending_email = ""
+            target.save(update_fields=["pending_email", "updated_at"])
+        return target
+    if new and email_in_use(new, exclude_user_id=target.pk):
+        raise EmailTakenError
+    with transaction.atomic():
+        if new:
+            target.pending_email = new
+        else:
+            target.email, target.email_verified_at, target.pending_email = "", None, ""
+        target.save(update_fields=["email", "email_verified_at", "pending_email", "updated_at"])
+        UserToken.objects.filter(user=target, purpose=TokenPurpose.EMAIL_VERIFY, used_at__isnull=True).delete()
+        mail.cancel_queued_for_account(account_type=_STAFF, account_id=str(target.id), purposes=[MAIL_EMAIL_VERIFY])
+        if new:
+            mail.queue_security_email(
+                purpose=MAIL_EMAIL_VERIFY,
+                account_type=_STAFF,
+                account_id=str(target.id),
+                context={"email": new},
+            )
+        if old_verified:
+            mail.queue_security_email(
+                purpose=MAIL_EMAIL_CHANGE_NOTICE,
+                account_type=_STAFF,
+                account_id=str(target.id),
+                context={"old_email": old_email, "new_email": new},
+                ttl=timedelta(hours=24),
+            )
+    record_auth_event(
+        event_type=AuthEventType.EMAIL_CHANGE_REQUESTED,
+        actor=actor,
+        subject=target,
+        subject_username=target.username,
+        success=True,
+        reason="removed" if not new else "",
+        ip_address=ip_address,
+        user_agent=user_agent,
+    )
+    return target
+
+
+def resend_email_verification(user: User) -> str:
+    """Send a fresh verification link to the pending address, or to an unverified current one."""
+    address = user.pending_email or (user.email if user.email and user.email_verified_at is None else "")
+    if not address:
+        raise NothingToVerifyError
+    mail.queue_security_email(
+        purpose=MAIL_EMAIL_VERIFY,
+        account_type=_STAFF,
+        account_id=str(user.id),
+        context={"email": address},
+    )
+    return address
+
+
+def confirm_email_verification(*, raw_token: str, ip_address: str | None = None, user_agent: str = "") -> User:
+    """Verify an address from its link. A pending address becomes the current one.
+
+    Raises ``TokenInvalidError``, or ``EmailTakenError`` if another account
+    claimed the address in the meantime (the link stays usable).
+    """
+    with transaction.atomic():
+        token = _current_token(raw_token, TokenPurpose.EMAIL_VERIFY)
+        user = token.user
+        changed = token.target_email == user.pending_email
+        if changed and email_in_use(token.target_email, exclude_user_id=user.pk):
+            raise EmailTakenError
+        _consume(token)
+        if changed:
+            user.email, user.pending_email = token.target_email, ""
+        user.email_verified_at = timezone.now()
+        try:
+            with transaction.atomic():
+                user.save(update_fields=["email", "pending_email", "email_verified_at", "updated_at"])
+        except IntegrityError as exc:
+            raise EmailTakenError from exc
+        if changed:
+            _after_credential_event(user)
+    record_auth_event(
+        event_type=AuthEventType.EMAIL_VERIFIED,
+        actor=user,
+        subject=user,
+        subject_username=user.username,
+        success=True,
+        reason="changed" if changed else "confirmed",
+        ip_address=ip_address,
+        user_agent=user_agent,
+    )
+    return user
+
+
+_REVERT_BLOCK_REASON = "Email change reverted from the previous address. Awaiting Superadmin review."
+
+
+def revert_email_change(*, raw_token: str, ip_address: str | None = None, user_agent: str = "") -> User:
+    """ "This wasn't me": restore the previous address and block the account for review.
+
+    Works for 7 days and survives a password change, so an attacker who changed
+    the address and then reset the password cannot shut the owner out. Raises
+    ``TokenInvalidError``.
+    """
+    with transaction.atomic():
+        token = _current_token(raw_token, TokenPurpose.EMAIL_REVERT)
+        _consume(token)
+        user = User.objects.select_for_update().get(pk=token.user_id)
+        if not email_in_use(token.target_email, exclude_user_id=user.pk):
+            user.email, user.email_verified_at = token.target_email, timezone.now()
+        user.pending_email = ""
+        user.is_active = False
+        user.save(update_fields=["email", "email_verified_at", "pending_email", "is_active", "updated_at"])
+        state = _get_or_create_security_state(user)
+        state.blocked_at, state.blocked_by, state.blocked_reason = timezone.now(), None, _REVERT_BLOCK_REASON
+        state.save(update_fields=["blocked_at", "blocked_by", "blocked_reason", "updated_at"])
+        revoke_all_user_sessions(user, SessionRevocationReason.BLOCKED)
+        UserToken.objects.filter(user=user).delete()
+        mail.cancel_queued_for_account(account_type=_STAFF, account_id=str(user.id), purposes=MAIL_LINK_PURPOSES)
+    for event_type in (AuthEventType.EMAIL_CHANGE_REVERTED, AuthEventType.ACCOUNT_BLOCKED):
+        record_auth_event(
+            event_type=event_type,
+            subject=user,
+            subject_username=user.username,
+            success=True,
+            reason="email_change_reverted",
+            ip_address=ip_address,
+            user_agent=user_agent,
+        )
+    return user

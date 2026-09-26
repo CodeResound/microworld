@@ -305,9 +305,13 @@ class TestEditOwnProfile(APITestCase):
         self.assertEqual(resp.data["error"]["code"], ErrorCode.PASSWORD_INCORRECT)
 
     def test_email_change_with_correct_password_succeeds(self) -> None:
-        resp = self.client.patch(self.url, {"email": "new@example.com", "current_password": STRONG_PW}, format="json")
+        # Since ROADMAP.md §17 Phase 2 a new address waits as pending until its
+        # owner opens the verification link; the current one is not replaced.
+        resp = self.client.patch(self.url, {"email": "New@Example.com", "current_password": STRONG_PW}, format="json")
         self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
-        self.assertEqual(resp.data["data"]["email"], "new@example.com")
+        self.assertEqual(resp.data["data"]["email"], "old@example.com")
+        self.assertEqual(resp.data["data"]["pending_email"], "new@example.com")
+        self.assertFalse(resp.data["data"]["email_verified"])
 
     def test_resending_the_same_email_needs_no_password(self) -> None:
         resp = self.client.patch(self.url, {"email": "old@example.com", "display_name": "Same"}, format="json")

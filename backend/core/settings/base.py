@@ -277,6 +277,14 @@ REST_FRAMEWORK = {
         "auth_login_ip": "20/minute",
         "auth_login_user": "10/minute",
         "auth_refresh": "60/minute",
+        # Staff email recovery (ROADMAP.md §17). Reset requests are limited per IP
+        # and per submitted identifier before any lookup, so a 429 says nothing
+        # about whether an account exists. Token confirmation (reset, verify,
+        # revert) is per IP; a resend of one's own verification is per user.
+        "auth_password_reset_ip": "20/hour",
+        "auth_password_reset_identifier": "5/hour",
+        "auth_token_confirm": "20/minute",
+        "auth_email_resend": "5/hour",
         # Public storefront (inventory): browsing is bursty and unauthenticated —
         # the global anon 100/hour would break a shopper mid-page. Scoped per-IP
         # rates sized for page navigation (read) and search-as-you-type (search);
@@ -368,6 +376,14 @@ STOREFRONT_BASE_URL = config("STOREFRONT_BASE_URL", default="http://localhost:30
 ADMIN_PORTAL_BASE_URL = config("ADMIN_PORTAL_BASE_URL", default="http://localhost:3001").rstrip("/")
 # Worker-wide ceiling, sized for a typical relay's rate limit.
 EMAIL_SEND_RATE_PER_MINUTE = config("EMAIL_SEND_RATE_PER_MINUTE", default=60, cast=int)
+
+# MFA backup codes are stored as HMAC-SHA256 under this key, never under
+# SECRET_KEY, so rotating the signing key does not silently void every set.
+# Rotating this key is explicit: bump MFA_BACKUP_CODE_KEY_ID and every user
+# regenerates. Development falls back to a fixed throwaway; staging and
+# production require a real value.
+MFA_BACKUP_CODE_KEY = config("MFA_BACKUP_CODE_KEY", default="dev-only-backup-code-key-not-secret")
+MFA_BACKUP_CODE_KEY_ID = config("MFA_BACKUP_CODE_KEY_ID", default="1")
 
 # Refresh-cookie transport. Development returns the refresh token in the response
 # body (cookie disabled); production overrides AUTH_REFRESH_COOKIE_ENABLED=True with
