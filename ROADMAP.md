@@ -1,7 +1,7 @@
 # Roadmap — Microworld V2
 
 **Owner app:** `core`
-**Version:** 1.9.7
+**Version:** 1.10.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -11,6 +11,7 @@
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
+| 1.10.0 | 2026-09-27 | AI (Claude Opus 5.5) | §18 complete: Phase 7 done (PRs #39, #40); §18.5 hand-back to the storefront |
 | 1.9.7 | 2026-09-27 | AI (Claude Opus 5.5) | §18.4: Phase 6 done (PR #38), Phase 7 in progress |
 | 1.9.6 | 2026-09-27 | AI (Claude Opus 5.5) | §18.4: Phase 5 done (PR #36, with the CI fix PR #37), Phase 6 in progress |
 | 1.9.5 | 2026-09-27 | AI (Claude Opus 5.5) | §18.4: Phase 4 done (PR #35), Phase 5 in progress |
@@ -773,4 +774,37 @@ Design choices recorded with the decisions:
 | 4 — cart and my orders | 4.3–4.7, 5.3 (fee change), 5.4, 5.5 (`status`), 5.7 | done (PR #35) |
 | 5 — account, reviews, wishlist | 1.2, 1.6, 6.1–6.6 | done (PR #36; CI regression fixed in PR #37) |
 | 6 — back-in-stock alerts | 6.7 | done (PR #38) |
-| 7 — media and store profile | 2.12 (fields, category image), 2.13, 2.14, 7.1, 7.3, 7.4 | in progress (inventory media first, then the company profile) |
+| 7 — media and store profile | 2.12 (fields, category image), 2.13, 2.14, 7.1, 7.3, 7.4 | done (PRs #39, #40) |
+
+**Track status: complete (2026-09-27).** Every build item shipped, in PRs #31–#40. Along the way, PR #37 fixed a CI slowdown that Phase 5 exposed: the policy engine's dependency walk had no planner statistics in test transactions. Operators upgrading past this track run `build_image_derivatives` once, and get the new `microworld-send-stock-alerts` timer with the email worker (`deploy.md` §11 step 11, §13).
+
+### 18.5 Hand-back to the storefront
+
+What the storefront team should do with `shop_front.md`: delete each shipped row, remove its workaround, and update `docs/COVERAGE.md`. The contracts to read are each app's `INTEGRATION.md`. Where the API differs from the proposal in `shop_front.md`, the shipped form is:
+
+| Item | Shipped as |
+|---|---|
+| 0.1 | Public reads ignore any token. Drop the `PUBLIC` header stripping in `lib/api.ts` |
+| 1.1 | `POST customers/password/reset/` and `…/password/reset/confirm/` (Track 11) |
+| 1.2 | `GET customers/me/sessions/` returns `{ id, device_name, signed_in_at, last_used_at, is_current }`; `DELETE …/me/sessions/<id>/`; `POST …/me/sessions/revoke-others/` returns `{ revoked }`. Ids change on refresh, so re-read the list |
+| 1.6 | `error.details.locked_until` on `CUSTOMERS_ACCOUNT_LOCKED`; no `Retry-After` (it is a lock, not a rate limit) |
+| 1.8 | Declined: registration stays non-revealing |
+| 2.1 / 2.2 / 2.3 | Cards carry `default_variant`, `price_min`, `price_max`, `rating_average` (one decimal), `rating_count`; variants carry `is_default` |
+| 2.4 | `ordering=rating`, `ordering=popular` (page views, 30 days) |
+| 2.6 | Range params are `attr.<code>_min` / `attr.<code>_max` (a dot); numeric facets carry `min` / `max` |
+| 2.8 | Facets are disjunctive: remove the second sibling-list request |
+| 2.10 | Autocomplete `data` is `{ products, categories, brands }` |
+| 2.11 | Each `related` entry is a full ProductCard plus `product_id` and `relation` |
+| 2.12 | Categories and brands carry `description`, `meta_title`, `meta_description`; categories carry `image_url`; `GET inventory/public/brands/<slug>/` |
+| 2.14 | `?w=320|640|1024` on `inventory/images/<id>/file/` |
+| 4.4 | `unavailable_reason` on every line; `available_quantity` only on an `insufficient_stock` line (owner decision) |
+| 4.7 | `mode: "increment"` on `POST orders/cart/items/`. Drop `quantityToSend` |
+| 5.4 | `product_slug` and `primary_image` on order lines, read live |
+| 5.5 | `date_from` / `date_to` / `fiscal_year` / `status`, not `placed_from` / `placed_to` |
+| 6.3 | `is_verified_purchase`: the reviewer holds a **delivered** order with the product |
+| 6.5 | `GET customers/me/wishlist/?product=<id>`; there is no `is_wishlisted` on the product |
+| 6.6 | `variant` on the wishlist entry (optional on `POST`) |
+| 6.7 | `customers/me/stock-alerts/`: a verified email and an out-of-stock variant are required; one email within about 30 minutes of a restock |
+| 7.1 / 7.3 / 7.4 | `whatsapp_number` (international form: `wa.me` link, digits without the `+`), `pan_number`, `vat_registered`, `map_url` on the public profile |
+| Declined, deferred, gated | As listed in §18.2 and §18.3; those rows stay in `shop_front.md` |
+
