@@ -1,21 +1,23 @@
 CONCEPT — Notifications
 =======================
 
-Status note (2026-08-18): drafted from the owner's V2 scope decision plus the
-gaps recorded in customers/docs/INTEGRATION.md §9 and orders' §9. Pending the
-owner's review (§36). Not authorization to build — see ROADMAP.md §5 and the
-§25/§26 gates.
+Status note: drafted 2026-08-18. REVIEWED AND DECIDED by the owner 2026-09-26
+(the decisions are folded in below and summarised in ROADMAP.md §17). This is
+now the requirement document for building the app (§26 item 2), subject to
+the new-app compatibility review and the §25/§26 gates.
 
 
 Purpose
 -------
 Microworld has never been able to send anything. There is no EMAIL_BACKEND, no
-send_mail, no SMS channel and no queue anywhere in the project. That single
-absence is the most load-bearing gap in the system: it is why there is no order
-confirmation, no shipment notice, no email verification, no return update, no
-payment receipt, and — most visibly to a shopper — no password reset for either
-customers or staff. The forgot-password screen cannot be built against the
-current API, and customers/docs/INTEGRATION.md §9 says so outright.
+send_mail, no SMS channel and no queue anywhere in the project. That gap is why
+there is:
+
+- no order confirmation or shipment notice;
+- no email verification, return update or payment receipt;
+- no password reset, for customers or staff.
+
+The forgot-password screen cannot be built against the current API.
 
 This app is the one outbound channel. Every other app asks it to deliver a
 message; none of them talk to a mail server, and none of them own a template.
@@ -23,109 +25,143 @@ message; none of them talk to a mail server, and none of them own a template.
 
 Actors / Users
 --------------
-- Customer: receives account, order, payment and return messages. Controls
-  what they get through the consent fields customers already owns
-  (newsletter_opt_in, marketing_opt_in, preferred_channel).
-- Staff / Admin: receives operational messages (a new order landed, stock is
-  low). Also reads the delivery log when a customer says "I never got it".
-- Superadmin: manages templates and reads the full delivery log.
-- Other apps (system): the real callers. orders, payments, customers, service
-  and inventory each request a send; none of them know how it is sent.
+- Customer: receives account, security, order, payment and return messages,
+  and newsletter announcements if opted in. Controls marketing through the
+  consent fields the customers app owns (newsletter_opt_in, marketing_opt_in).
+- Admin: announces new products to opted-in customers, and reads the delivery
+  log when a customer says "I never got it".
+- Superadmin: everything an Admin does, plus sending a test email to prove the
+  mail configuration.
+- Other apps (system), the real callers:
+  - authenticate and customers ask for security mail (verify, reset, codes,
+    notices);
+  - orders asks for lifecycle mail;
+  - inventory supplies the products for an announcement.
+
+
+Decisions (owner, 2026-09-26)
+-----------------------------
+- Delivery is a database outbox plus a worker, not Celery or Redis.
+  - Callers insert an outbox row inside their own transaction, so the email
+    exists if and only if the business change committed.
+  - A long-running management command (run_email_worker, a systemd service
+    next to gunicorn) claims due rows, sends them through SMTP, and retries
+    with backoff.
+  - No new package, no new database. PostgreSQL stays the only store, and
+    Django's built-in SMTP backend is the transport.
+- Templates are versioned with the code, not edited in the database. Copy
+  changes go through review like any other change. Editable templates are a
+  later option.
+- Three categories:
+  - security: verification, reset, login codes, "your password changed",
+    "backup code used", email-change notices, deletion codes;
+  - transactional: order lifecycle and payment receipts;
+  - marketing: new-product announcements.
+
+  Security and transactional mail ignore marketing consent. Marketing goes only
+  to customers with a verified email and newsletter_opt_in, and carries
+  one-click unsubscribe (RFC 8058).
+- Order mail is the customer lifecycle only:
+  - placed, confirmed, shipped, delivered, cancelled;
+  - return requested, return approved, return rejected;
+  - a receipt for each payment or refund recorded.
+
+  No staff alerts in this round. Walk-in sales without a customer send nothing.
+- Announcements are staff-triggered ("Announce" on one or more published
+  products), never automatic on publish, so a bulk catalogue import never
+  mails everyone.
+- The delivery log is kept 12 months.
+- SMS is out of scope. SMTP credentials are supplied by the owner at
+  deployment. The leaked legacy SMTP password (LEGACY_ANALYSIS.md §1) must be
+  rotated before any live credentials are configured.
 
 
 Core entities
 -------------
-- NotificationTemplate: the message itself — a stable key
-  ("order.confirmed", "customer.password_reset"), a channel, a subject and a
-  body with named placeholders, and a version. Editable by superadmin without
-  a deploy, because message copy changes far more often than code does.
-- NotificationRequest: one app's request to notify one recipient, carrying the
-  template key, the resolved context, the recipient, and an idempotency key.
-  This is the thing other apps create. It is a request, not a send.
-- DeliveryAttempt: append-only — which channel, which provider, when, the
-  provider's response, success or failure, and the retry number. A message
-  that took four attempts leaves four rows; nothing is overwritten. This is
-  what answers "did we actually send it".
-- NotificationPreference: the resolved answer to "may we send this to this
-  recipient right now" — derived from the customer's consent fields plus a
-  per-category opt-out. Transactional messages (order confirmed, password
-  reset) ignore marketing consent; marketing messages never do.
-- ChannelAdapter (code, not a table): one class per transport, behind an
-  integration boundary per §16. SMTP first. SMS is a later addition and must
-  not require touching any calling app.
+- OutboundEmail: one message to one recipient.
+  - Fields: category, template key, recipient, subject and bodies,
+    idempotency key, status (queued / sending / sent / failed / cancelled),
+    attempt count, next attempt time.
+  - A duplicate idempotency key is a no-op, never a second message.
+  - SECURITY rows carry NO body and NO token. They name only the purpose and
+    the account. The worker creates the token or code at the moment of
+    sending, stores only its hash, renders in memory and sends. A database
+    read or backup therefore never contains a usable link or code.
+- DeliveryAttempt: append-only, one row per try: when, the outcome, and the
+  sanitized provider response. It answers "did we actually send it".
+- RecoveryRequest: records every reset, resend or registration request, known
+  or unknown, as a keyed hash of the identifier plus IP and time.
+  - The request path answers the same way every time.
+  - The worker decides whether a real account should get mail.
+  - This keeps timing and responses from revealing which addresses exist.
+- Announcement: a staff request to mail a set of published products to
+  opted-in customers. The worker expands it into one outbox row per recipient,
+  in chunks. It can be cancelled before it finishes.
+- SMTP adapter (code, not a table): the transport behind a §16 boundary. It
+  sets Message-ID and Auto-Submitted, and the List-Unsubscribe headers for
+  marketing.
 
 
 Key user flows
 --------------
-1. Transactional send (system): orders confirms an order -> creates a
-   NotificationRequest with an idempotency key derived from the order and
-   template -> worker picks it up -> renders the template -> adapter sends ->
-   DeliveryAttempt row written.
-   - Failure branches: a duplicate idempotency key is a no-op, not a second
-     message (§15 requires this for email). A provider failure retries with
-     backoff and a bounded attempt count, then rests as permanently failed and
-     visible in the log — never silently dropped.
-2. Password reset (customer): requests reset by email -> a single-use,
-   short-lived token is issued -> reset message sent -> customer sets a new
-   password -> all their sessions are revoked.
-   - Failure branches: an unknown email produces the same response and the
-     same timing as a known one (no enumeration — the customer login path
-     already equalizes timing this way and this must match it).
-3. Email verification (customer): registers -> verification message sent ->
-   confirms -> the account is marked verified.
-   - Open question below: whether an unverified account may order at all.
-4. Operational alert (staff): stock drops below a variant's threshold, or an
-   order lands -> staff notification -> visible in the admin.
-5. Investigate a non-delivery (staff): look up the recipient -> read the
-   DeliveryAttempt history -> see the provider's actual response.
+1. Transactional send (system): orders confirms an order -> the outbox row is
+   written in the same transaction -> the worker sends -> a DeliveryAttempt is
+   written.
+   - Failure branches: a duplicate key is a no-op. A provider failure retries
+     at 1 min, 5 min, 30 min, 2 h and 6 h, then rests as failed and visible in
+     the log. It is never silently dropped.
+2. Security send (system): a reset, verification or code request -> a body-less
+   security row -> the worker re-checks at send time (account active, address
+   unchanged) -> mints the secret -> sends.
+   - Failure branches: an expired or failed security message is never retried
+     later with a stale secret; the user asks again. The worker drops mail
+     beyond 5 security messages per recipient per hour, which prevents mail
+     bombing, and the requester sees no difference.
+3. Announce (Admin): pick published products -> Announce -> count shown ->
+   recipients receive it.
+   - Failure branches: products that are not published are refused.
+     Cancelling stops the remaining sends.
+4. Unsubscribe (customer): one click in the email -> newsletter off, with the
+   provenance recorded. Opening the link (GET) never changes anything, so mail
+   scanners cannot unsubscribe people.
+5. Investigate a non-delivery (Admin): filter the delivery log by recipient,
+   template or status -> read the attempt history -> retry a failed
+   transactional or marketing message. Security messages are not retried: the
+   user asks again.
 
 
 UI screens & wireframe notes
 ----------------------------
-- Store / Forgot password: email field, always-succeeds confirmation copy,
-  then a reset form reached from the emailed link. Serves flow 2.
-- Store / Verify email: a landing page for the emailed link, plus a "resend"
-  action rate-limited per account. Serves flow 3.
-- Store / Notification preferences (inside the existing account area): per
-  category toggles, with transactional categories shown as always-on and
-  explained rather than hidden. Serves flow 1.
-- Admin / Templates: list by key, edit subject and body with the available
-  placeholders shown alongside, preview with sample context, version history.
-- Admin / Delivery log: filterable by recipient, template, channel, status
-  and date; a row expands to the full attempt history including the provider
-  response. Serves flow 5.
+- Admin / Delivery log: filter by recipient, template, category, status and
+  date. A row expands to its attempts. Security rows never show content.
+- Admin / Announce: from the product list or product profile, select published
+  products, write an optional intro line, see the recipient count, send.
+  Shows progress and a cancel action.
+- Admin / Mail settings (Superadmin): "send a test email to me".
+- Store / Unsubscribe landing page: confirm button, which POSTs.
+- Customer-facing security and account screens live in the customers concept;
+  staff ones in the authenticate concept.
 
 
 Constraints / Out of scope
 --------------------------
-- Per CLAUDE.md §1 this crosses the Celery threshold on all three counts —
-  external I/O, retry required, outside the request cycle. This app introduces
-  the project's first background worker, which is a §28 item 15 approval.
-- Local-first (§37): a self-hosted SMTP relay is the default posture. A hosted
-  transactional-email API is not the default recommendation and would need its
-  own §28 approval.
-- Idempotency is mandatory, not optional — §15 names email sending explicitly.
-- Never log message bodies containing tokens, reset links or OTPs (§17). The
-  delivery log records that a message was sent and what the provider said; it
-  does not record the rendered secret.
-- Templates are English-only, consistent with §39.1. Dates rendered inside a
-  customer-facing message follow §39.4 (BS alongside Gregorian where the date
-  is user-facing).
-- No inbound email parsing, no ticketing, no campaign scheduling — marketing
-  campaigns are the promotions app's concern, and this app only delivers.
+- A new worker process is a §28 item 15 approval, given 2026-09-26. No Celery
+  and no Redis (local-first, §37).
+- Idempotency is mandatory (§15).
+- Never log message bodies, tokens, codes or links (§17).
+- Recipients always come from the account record, never from request input.
+  Subjects are fixed strings, never containing user names. User-supplied
+  text is escaped and truncated.
+- Links are built only from the configured storefront and admin-portal base
+  URLs, never from the request's Host. Tokens ride in the URL fragment.
+- English-only templates (§39.1). Customer-facing dates show BS alongside
+  Gregorian (§39.4). The store name and logo come from the company app.
+- No inbound email, ticketing, segments, scheduling of campaigns, or SMS.
+  Richer campaigns belong to the promotions app when it is built.
 
 
 Open questions
 --------------
-- Which SMTP relay, and self-hosted or provider-backed? This decides the §28
-  and §24 shape. Note the leaked SMTP password in LEGACY_ANALYSIS.md §1 is
-  still unrotated — rotate before wiring live credentials, not after.
-- Does an unverified customer account get to place an order, or only to
-  browse? V1 has no verification at all, so today the answer is implicitly
-  "yes"; making it "no" is a behaviour change for existing accounts.
-- SMS in scope for V2, or email only? Nepal ordering flows often lean on SMS,
-  and customers already carries a preferred_channel field that anticipates it.
-- Password reset for staff as well as customers, or staff resets stay with the
-  existing superadmin-driven reset_superadmin_password command?
-- Retention on the delivery log — indefinite, or a rolling window like the one
-  customers already applies to ActivityEvent?
+- None blocking. Later options: database-editable templates, staff
+  operational alerts (new order, low stock), SMS via an adapter, and review
+  decision emails.

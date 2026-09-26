@@ -1,7 +1,7 @@
 # Roadmap — Microworld V2
 
 **Owner app:** `core`
-**Version:** 1.7.0
+**Version:** 1.8.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -11,6 +11,7 @@
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
+| 1.8.0 | 2026-09-26 | AI (Claude Opus 5.5) | §17 added: the email channel, account recovery and backup-codes track, with the owner's decisions and the phase plan. §5 points to it. Concepts revised: authenticate, customers, notifications, orders, project overview |
 | 1.7.0 | 2026-09-26 | AI (Claude Opus 5.5) | §16 complete: all nine phases shipped (PRs #6–#16); only the §16.3 deferrals remain |
 | 1.6.7 | 2026-09-26 | AI (Claude Opus 5.5) | §16.2: Phase 7 done (PR #15); Phase 8 in progress |
 | 1.6.6 | 2026-09-26 | AI (Claude Opus 5.5) | §16.2: Phase 6 done (PR #14), Phase 7 in progress |
@@ -291,6 +292,10 @@ fail.
 ---
 
 ## 5. Track 2 — Notifications
+
+> **2026-09-26: decided and scheduled as §17.** The owner chose a database outbox plus a worker
+> command instead of Celery (no Redis, no new package), which answers this track's §28 item 15 question
+> without adding infrastructure. The text below is retained as the original framing.
 
 There is no `EMAIL_BACKEND`, no `send_mail`, no SMS channel and no queue anywhere in the project.
 That single absence cascades into six documented gaps: no order confirmation, no shipment notice, no
@@ -656,4 +661,43 @@ item was checked against the code on 2026-09-26. Item numbers below are theirs.
   A day-over-day comparison needs a daily snapshot or a replay of the stock ledger.
 - **Product views from anonymous visitors.** Only logged-in customers' `product_viewed` events are
   recorded, so the trading report's view count covers those customers only.
+
+---
+
+## 17. Track 11 — Email channel, account recovery, backup codes, and remaining gaps (2026-09-26)
+
+Owner request of 2026-09-26: integrate email (SMTP credentials to come), allow
+recovery on both portals, add MFA backup codes, make both portals'
+authentication production-ready, and fix the remaining documented gaps. The
+concept files were revised first: `concepts/authenticate.txt`, `customers.txt`,
+`notifications.txt` (now decided), `orders.txt` and `project_overview.txt`.
+
+### 17.1 Owner decisions (2026-09-26)
+
+| Decision | Rulebook gate |
+|---|---|
+| Email via a **database outbox plus a worker command**, Django's SMTP backend; no Celery, no Redis, no new package | §28 items 10, 15 |
+| Staff email reset for admins and the superadmin, **only for accounts with a confirmed authenticator**; the second factor is always required afterwards; staff MFA stays optional for admins | §28 items 4, 5 |
+| Staff MFA gains **ten single-use backup codes**, keyed-hashed under a dedicated key; they never open `/admin/` | §28 item 4 |
+| Customers: **emailed code on a new device**, or on every login with "always ask"; trusted devices use a secret cookie, not the device id | §28 item 4 |
+| Customers must **verify their email before checkout**; registration becomes **non-revealing** (always "check your email") | §28 items 4, 8 |
+| Customer account deletion **anonymizes and keeps orders**; it is refused while an order is open | §20 |
+| Order emails cover the **customer lifecycle only**; announcements are **staff-triggered** to verified, opted-in customers with one-click unsubscribe | — |
+| Anonymous product views are **counted only**, with no visitor identity; yesterday's stock-at-risk comes from a daily snapshot | — |
+| **Declined:** auto-cancel of unpaid orders, invoice, contact form, holiday closures | — |
+| **Prerequisite:** rotate the leaked legacy SMTP password before live credentials | §10 |
+
+### 17.2 Delivery — one pull request per phase
+
+| Phase | Scope | Status |
+|---|---|---|
+| 0 — concepts | Concept revisions, this section | in progress |
+| 1 — notifications outbox | New app, settings, worker, delivery log | planned |
+| 2 — staff recovery | Verified unique staff email, email reset, backup codes, second-factor limit | planned |
+| 3 — customer email security | Verification and checkout gate, reset, email change, login codes, trusted devices, deletion, refresh cookie, account gaps | planned |
+| 4 — order emails | Lifecycle emails, my-orders date filters, billing address | planned |
+| 5 — announcements | Announce and unsubscribe | planned |
+| 6 — report history | Stock-at-risk snapshot, anonymous view counter | planned |
+| 7 — gap batch | Company image clearing, storefront cache headers, dead error codes, numeric range filters, audit source, stale notes | planned |
+| 8 — deploy contract | `deploy.md`, `deploy/` units and timers, env example, mail DNS | planned |
 
