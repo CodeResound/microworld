@@ -1,7 +1,7 @@
 # Data Contract — Audit
 
 **Owner app:** `audit`
-**Version:** 1.3.0
+**Version:** 1.4.0
 **Status:** Active
 **Created:** 2026-07-22
 **Purpose:** Owns the central, immutable, cross-app activity/change history for Microworld (`AuditEvent`). Other apps emit their important actions here through a service call; the audit app owns the write path and the append-only guarantee. It does NOT own the records it describes (it stores references by type + UUID, never copies of identity/document/file content) and it is not a source of truth for any business data — PostgreSQL remains that.
@@ -15,6 +15,7 @@
 | 1.0.0 | 2026-07-22 | AI (Claude Opus 4.8) | Initial contract — `AuditEvent` (Phase 4, federated central audit) |
 | 1.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | `source` defaults to the dotted path of the emitting public function; emitter inventory brought up to date. No schema change |
 | 1.3.0 | 2026-09-27 | AI (Claude Opus 5.5) | Append-only is now enforced for updates too: `QuerySet.update()`, `bulk_update()` and `save()` of an existing row raise `ImmutabilityError` (previously only delete was blocked, so "rows are never updated" was a convention, not a guarantee). No schema change |
+| 1.4.0 | 2026-09-27 | AI (Claude Opus 5.5) | Append-only is also enforced in PostgreSQL: trigger `audit_auditevent_append_only` refuses UPDATE and DELETE (migration `audit.0003_append_only_trigger`, a no-op on SQLite). No column or index change |
 | 1.1.0 | 2026-07-24 | AI (Claude Opus 4.8) | Corrected the `changes` key names to `from`/`to` (the docs had said `old`/`new`, which no emitter has ever written); added the `summary` trigram index; refreshed the emitter inventory from 1 app to 12 |
 
 ---
@@ -55,7 +56,7 @@ Realized from `concepts/audit.txt` with these resolved decisions:
 | created_at | DateTime | — | No | Yes | Event time (UTC) |
 
 **Validation Rules:**
-- Append-only, enforced in the model layer: `AuditEvent.objects.delete()`, `AuditEvent.objects.update()`, `AuditEvent.objects.bulk_update()`, instance `delete()`, and `save()` on an already-saved instance all raise `ImmutabilityError`. Only inserts (`record_event` → `objects.create`) succeed. Raw SQL and Django's plain `_base_manager` are outside the guard; no code path in the project uses either on this table.
+- Append-only, enforced in the model layer: `AuditEvent.objects.delete()`, `AuditEvent.objects.update()`, `AuditEvent.objects.bulk_update()`, instance `delete()`, and `save()` on an already-saved instance all raise `ImmutabilityError`. Only inserts (`record_event` → `objects.create`) succeed. Raw SQL and Django's plain `_base_manager` are outside the model-layer guard, so on PostgreSQL the database enforces it as well: a row-level `BEFORE UPDATE OR DELETE` trigger, `audit_auditevent_append_only` (function `audit_auditevent_refuse_change()`, migration `audit.0003_append_only_trigger`), raises `restrict_violation` for any statement that touches an existing row. TRUNCATE is not blocked (the test runner flushes tables with it). The migration is a no-op on other backends and its reverse drops the trigger and function.
 - `changes`, `metadata`, `reason`, `summary` must never contain secrets or full document/file contents (§17) — only references and minimal before/after values needed for accountability.
 - `changes` uses the keys `from` and `to`, not `old`/`new`. Every emitter writes this shape; a doc that said otherwise is what versions before 1.1.0 got wrong.
 - Timestamps stored UTC; BS/NPT representation is derived at the API boundary (§39.4).

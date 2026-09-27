@@ -6,12 +6,11 @@ from other apps. Read access is Admin/Superadmin (interim `is_staff` check, §9)
 
 from __future__ import annotations
 
-import re
 import uuid
-from datetime import datetime
 from typing import Any
 
 from core.pagination import StandardPagination
+from core.querying import parse_date_window
 from core.responses import error_response, success_response
 from rest_framework import status
 from rest_framework.exceptions import NotAuthenticated, PermissionDenied, ValidationError
@@ -20,11 +19,9 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from audit.constants import DATE_FILTER_FORMAT, ORDER_CHOICES, SEARCH_MIN_LENGTH, ErrorCode
+from audit.constants import ORDER_CHOICES, SEARCH_MIN_LENGTH, ErrorCode
 from audit.selectors import get_event_by_id, get_event_facets, get_events
 from audit.serializers import AuditEventSerializer, AuditFacetsSerializer
-
-_FISCAL_YEAR_RE = re.compile(r"^\d{4}/\d{2}$")
 
 
 def _require_staff(request: Request) -> None:
@@ -70,19 +67,6 @@ def _clean_filters(params: Any) -> dict[str, Any]:
         else:
             errors["success"] = ["Must be 'true' or 'false'."]
 
-    fiscal_year = params.get("fiscal_year")
-    if fiscal_year:
-        if not _FISCAL_YEAR_RE.match(fiscal_year):
-            errors["fiscal_year"] = ["Must be in YYYY/YY form, e.g. 2082/83."]
-        else:
-            from core.nepal.calendar import fiscal_year_gregorian_range
-
-            try:
-                fiscal_year_gregorian_range(fiscal_year)
-                cleaned["fiscal_year"] = fiscal_year
-            except Exception:  # noqa: BLE001 — any calendar error is a bad filter value
-                errors["fiscal_year"] = ["Not a valid fiscal year."]
-
     search = params.get("search")
     if search:
         term = search.strip()
@@ -91,18 +75,13 @@ def _clean_filters(params: Any) -> dict[str, Any]:
         else:
             cleaned["search"] = term
 
-    for key in ("date_from", "date_to"):
-        value = params.get(key)
-        if value:
-            try:
-                cleaned[key] = datetime.strptime(value, DATE_FILTER_FORMAT).date()
-            except (ValueError, TypeError):
-                errors[key] = ["Must be a date in YYYY-MM-DD form."]
-
-    if "date_from" in cleaned and "date_to" in cleaned and cleaned["date_from"] > cleaned["date_to"]:
-        # Reported rather than silently swapped: an inverted range is a caller
-        # bug, and returning zero rows for it reads as "nothing happened".
-        errors["date_to"] = ["Must not be earlier than date_from."]
+    # ``date_from``/``date_to`` (ISO dates, NPT days) and ``fiscal_year``, parsed
+    # the same way as every other app's date filters. An inverted range is
+    # reported rather than silently swapped: returning zero rows for a caller
+    # bug reads as "nothing happened".
+    window, window_errors = parse_date_window(params)
+    errors.update(window_errors)
+    cleaned.update({key: value for key, value in window.items() if value})
 
     order = params.get("order")
     if order:

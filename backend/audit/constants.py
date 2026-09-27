@@ -53,7 +53,3 @@ SEARCH_MIN_LENGTH = 2
 ORDER_DESC = "desc"
 ORDER_ASC = "asc"
 ORDER_CHOICES = (ORDER_DESC, ORDER_ASC)
-
-#: Date format accepted by ``?date_from=`` / ``?date_to=``. Both bounds name a
-#: calendar day in Nepal Standard Time (§39.5), not a UTC day.
-DATE_FILTER_FORMAT = "%Y-%m-%d"
