@@ -10,12 +10,14 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from rest_framework.permissions import SAFE_METHODS
 from rest_framework.throttling import SimpleRateThrottle, UserRateThrottle
 
 from authenticate.constants import (
     THROTTLE_SCOPE_EMAIL_RESEND,
     THROTTLE_SCOPE_LOGIN_IP,
     THROTTLE_SCOPE_LOGIN_USER,
+    THROTTLE_SCOPE_PASSWORD_CHECK,
     THROTTLE_SCOPE_REFRESH,
     THROTTLE_SCOPE_RESET_IDENTIFIER,
     THROTTLE_SCOPE_RESET_IP,
@@ -111,3 +113,39 @@ class EmailResendThrottle(UserRateThrottle):
     """Per-user cap on asking for another verification email."""
 
     scope = THROTTLE_SCOPE_EMAIL_RESEND
+
+
+class PasswordCheckThrottle(UserRateThrottle):
+    """Per-user cap on the endpoints that re-check the current password after login.
+
+    Password change, MFA enrol and disable, backup-code regeneration, and an
+    email change on ``PATCH me/`` share this one bucket (``auth_password_check``),
+    so a stolen session cannot use them as an unlimited password-guessing
+    oracle: axes watches only the login form (2026-09-27 audit). Reads
+    (``GET``) on the same views are never counted.
+    """
+
+    scope = THROTTLE_SCOPE_PASSWORD_CHECK
+
+    def get_cache_key(self, request: Any, view: Any) -> str | None:
+        if request.method in SAFE_METHODS or not self.checks_password(request):
+            return None
+        return super().get_cache_key(request, view)
+
+    def checks_password(self, request: Any) -> bool:
+        """Whether this request is one that re-checks the password."""
+        return True
+
+
+class ProfilePasswordCheckThrottle(PasswordCheckThrottle):
+    """``PATCH me/``: only an edit that can check the password is counted.
+
+    The password is checked when ``email`` changes, and only then may
+    ``current_password`` matter; a plain name or phone edit is not counted.
+    Throttles run before the serializer, so this reads the raw body, the same
+    way ``submitted_identity`` does.
+    """
+
+    def checks_password(self, request: Any) -> bool:
+        data = request.data
+        return isinstance(data, Mapping) and ("email" in data or "current_password" in data)

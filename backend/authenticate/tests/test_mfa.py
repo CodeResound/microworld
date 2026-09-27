@@ -41,14 +41,14 @@ def current_code(device: TOTPDevice) -> str:
 class TestMfaEnrollmentService(TestCase):
     def test_enroll_returns_secret_and_url(self) -> None:
         user = make_user()
-        result = services.begin_mfa_enrollment(user)
+        result = services.begin_mfa_enrollment(user, STRONG_PW)
         self.assertIn("secret", result)
         self.assertTrue(result["otpauth_url"].startswith("otpauth://totp/"))
         self.assertFalse(has_confirmed_mfa(user))  # not active until confirmed
 
     def test_confirm_activates_mfa(self) -> None:
         user = make_user()
-        services.begin_mfa_enrollment(user)
+        services.begin_mfa_enrollment(user, STRONG_PW)
         device = services.get_unconfirmed_totp_device(user)
         services.confirm_mfa_enrollment(user, current_code(device))
         self.assertTrue(has_confirmed_mfa(user))
@@ -57,7 +57,7 @@ class TestMfaEnrollmentService(TestCase):
         from authenticate.exceptions import MfaInvalidError
 
         user = make_user()
-        services.begin_mfa_enrollment(user)
+        services.begin_mfa_enrollment(user, STRONG_PW)
         with self.assertRaises(MfaInvalidError):
             services.confirm_mfa_enrollment(user, "000000")
 
@@ -125,7 +125,7 @@ class TestMfaEndpoints(APITestCase):
         self.user = User.objects.get(username="storeadmin")
 
     def test_enroll_then_verify(self) -> None:
-        enroll = self.client.post(reverse("v1:auth:mfa-enroll"))
+        enroll = self.client.post(reverse("v1:auth:mfa-enroll"), {"current_password": STRONG_PW}, format="json")
         self.assertEqual(enroll.status_code, status.HTTP_200_OK)
         self.assertIn("secret", enroll.data["data"])
         device = services.get_unconfirmed_totp_device(self.user)
@@ -163,6 +163,6 @@ class TestMfaEndpoints(APITestCase):
 
     def test_enroll_when_already_enrolled_conflicts(self) -> None:
         make_confirmed_device(self.user)
-        resp = self.client.post(reverse("v1:auth:mfa-enroll"))
+        resp = self.client.post(reverse("v1:auth:mfa-enroll"), {"current_password": STRONG_PW}, format="json")
         self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
         self.assertEqual(resp.data["error"]["code"], ErrorCode.MFA_ALREADY_ENROLLED)

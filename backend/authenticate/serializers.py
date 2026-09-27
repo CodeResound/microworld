@@ -28,6 +28,10 @@ class LoginSerializer(serializers.Serializer):
     backup_code = serializers.CharField(max_length=20, required=False, allow_blank=True, default="")
 
 
+class MfaEnrollSerializer(serializers.Serializer):
+    current_password = serializers.CharField(write_only=True, trim_whitespace=False)
+
+
 class MfaVerifySerializer(serializers.Serializer):
     code = serializers.CharField(max_length=10)
 

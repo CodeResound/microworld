@@ -18,15 +18,17 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 
 1. **Login screen** — submit username + password + the device's stored `device_id` →
    `POST /api/v1/auth/login/` (`authenticate.session.login`)
-   - **Requires state:** the account exists and is active; the `(username, ip)` pair is not locked; fewer than 3 other devices with a live (unexpired, unrevoked) session unless reusing an existing `device_id`.
+   - **Requires state:** the account exists and is active; neither the `(username, ip)` pair nor this IP is locked (a username alone is never locked); fewer than 3 other devices with a live (unexpired, unrevoked) session unless reusing an existing `device_id`.
    - **Side effects:** creates a session (replacing this device's prior session if any); sets `last_login`; issues an access token + refresh credential (cookie in prod, body in dev).
    - *Failure — `AUTH_CREDENTIALS_INVALID`:* inline non-specific "invalid username or password" under the form (never reveal which field or that the account is locked).
    - *Failure — `AUTH_DEVICE_LIMIT_REACHED`:* blocking dialog — "You're signed in on the maximum number of devices"; offer to continue to the Session management screen.
+   - **Routing:** if `data.must_change_password` is `true`, go to the **First login — forced password change** flow; else if `data.mfa_enrollment_required` is `true`, go to **Superadmin mandatory MFA**. The server refuses everything else until those are done, so there is no home screen to show yet.
 2. **Current-user load** — after login, hydrate the signed-in user →
    `GET /api/v1/auth/me/` (`authenticate.user.me`)
    - **Requires state:** a valid access token.
    - **Side effects:** none.
    - *Failure — `AUTHENTICATION_REQUIRED`:* redirect back to the Login screen.
+3. **Any screen** — any staff call answering `AUTH_PASSWORD_CHANGE_REQUIRED` (403) → the Forced password change screen; `AUTH_MFA_ENROLLMENT_REQUIRED` (403) → the Forced MFA enrollment screen. Applies to every module's endpoints, not only this app's.
 
 ## Flow: First login — forced password change
 
@@ -39,15 +41,17 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 1. **Login screen** — sign in with the temporary password →
    `POST /api/v1/auth/login/` (`authenticate.session.login`)
    - **Requires state:** account active; temporary password valid.
-   - **Side effects:** returns `must_change_password: true`; the frontend routes to the Forced password change screen instead of the home area.
+   - **Side effects:** returns `must_change_password: true`; the frontend routes to the Forced password change screen instead of the home area. Until the change, the server answers every staff endpoint except `GET me/`, `logout/` and `password/change/` with `AUTH_PASSWORD_CHANGE_REQUIRED` (403).
    - *Failure — `AUTH_CREDENTIALS_INVALID`:* inline form error (as above).
 2. **Forced password change screen** — submit temporary password + new password →
    `POST /api/v1/auth/password/change/` (`authenticate.user.change_password`)
-   - **Requires state:** a valid access token (allowed even while `must_change_password` is set).
+   - **Requires state:** a valid access token (open at both credential gates; this is how `must_change_password` is cleared).
    - **Side effects:** clears `must_change_password`; **revokes ALL sessions** — the user must sign in again.
    - *Failure — `AUTH_PASSWORD_INCORRECT`:* inline error on the current-password field.
    - *Failure — `AUTH_PASSWORD_WEAK`:* inline errors on the new-password field from `error.details.new_password`.
+   - *Failure — `RATE_LIMIT_EXCEEDED` (429):* too many password checks this hour (shared with the MFA and email-change forms); show "try again later" using `Retry-After`.
 3. **Login screen** — sign in again with the new password → `POST /api/v1/auth/login/` (`authenticate.session.login`) (see the sign-in flow).
+4. **Superadmin only** — the new login returns `mfa_enrollment_required: true` → continue with **Superadmin mandatory MFA**. An admin lands on the home area.
 
 ## Flow: Stay signed in and sign out
 
@@ -77,15 +81,17 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 
 **Steps:**
 
-1. **Security settings screen** — start enrollment →
-   `POST /api/v1/auth/mfa/enroll/` (`authenticate.mfa.enroll`)
-   - **Requires state:** a valid access token; MFA not already active.
+1. **Security settings screen** — ask for the current password, then start enrollment →
+   `POST /api/v1/auth/mfa/enroll/` (`authenticate.mfa.enroll`) with `current_password`
+   - **Requires state:** a valid access token; `must_change_password` false; MFA not already active.
    - **Side effects:** creates a pending TOTP device; returns `secret` + `otpauth_url` once.
+   - *Failure — `AUTH_PASSWORD_INCORRECT`:* inline error on the password field; nothing was created.
    - *Failure — `AUTH_MFA_ALREADY_ENROLLED`:* MFA already on — skip to a "manage MFA" view.
+   - *Failure — `RATE_LIMIT_EXCEEDED` (429):* too many password checks this hour; "try again later".
 2. **Security settings screen** — render `otpauth_url` as a QR, user scans, submits a code →
    `POST /api/v1/auth/mfa/verify/` (`authenticate.mfa.verify`)
    - **Requires state:** a pending enrollment from step 1.
-   - **Side effects:** activates MFA; returns ten `backup_codes` once — show a "save these" step before leaving the screen; emails an "authenticator added" notice to a verified address **(cross-app: notifications)**. All future logins require `otp_code` or a `backup_code`.
+   - **Side effects:** activates MFA; returns ten `backup_codes` once — show a "save these" step before leaving the screen; **signs out the user's other devices** (this one stays signed in); emails an "authenticator added" notice to a verified address **(cross-app: notifications)**. All future logins require `otp_code` or a `backup_code`.
    - *Failure — `AUTH_MFA_INVALID`:* wrong/expired code — prompt to re-enter.
 3. **Login screen (next sign-in)** — submit username/password/`device_id` →
    `POST /api/v1/auth/login/` (`authenticate.session.login`) returns `AUTH_MFA_REQUIRED`; resubmit with `otp_code`, or — via "Use a backup code" — with `backup_code`.
@@ -108,10 +114,11 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 
 1. **Login screen** — after the forced password change, sign in →
    `POST /api/v1/auth/login/` (`authenticate.session.login`) returns `data.mfa_enrollment_required = true`.
-   - **Side effects:** frontend routes to the Forced MFA enrollment screen instead of home.
-2. **Forced MFA enrollment screen** — enroll then confirm →
-   `POST /api/v1/auth/mfa/enroll/` (`authenticate.mfa.enroll`) then `POST /api/v1/auth/mfa/verify/` (`authenticate.mfa.verify`).
-   - **Side effects:** `mfa_enrollment_required` becomes false; the account is now fully usable.
+   - **Side effects:** frontend routes to the Forced MFA enrollment screen instead of home. Until enrolment, the server answers every staff endpoint except `GET me/`, `logout/`, `password/change/`, `mfa/enroll/` and `mfa/verify/` with `AUTH_MFA_ENROLLMENT_REQUIRED` (403).
+2. **Forced MFA enrollment screen** — confirm the password, enroll, then confirm a code →
+   `POST /api/v1/auth/mfa/enroll/` (`authenticate.mfa.enroll`) with `current_password`, then `POST /api/v1/auth/mfa/verify/` (`authenticate.mfa.verify`) with `code`.
+   - **Side effects:** `mfa_enrollment_required` becomes false and the same session reaches the whole API at once (no re-login); the ten backup codes are shown once; other devices are signed out.
+   - *Failure — `AUTH_PASSWORD_INCORRECT`* (enroll) / *`AUTH_MFA_INVALID`* (verify): as in **Enroll and use MFA**.
    - Note: `POST /api/v1/auth/mfa/disable/` (`authenticate.mfa.disable`) is refused for superadmins (`AUTH_MFA_MANDATORY`). A lost authenticator is covered by a backup code at login; with none left, recovery is the `reset_superadmin_mfa` deployment command (operator/CLI, not an API).
 
 ## Flow: Provision a subordinate account
@@ -248,12 +255,12 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 |------------------|----------------|-----------------|-------|
 | `authenticate.session.login` | `POST /api/v1/auth/login/` | Sign in; First login; Stay signed in; Enroll and use MFA; Forgot password | Public; `otp_code` or `backup_code`; `AUTH_MFA_LOCKED` |
 | `authenticate.session.refresh` | `POST /api/v1/auth/refresh/` | Stay signed in and sign out | Public (credential is the refresh token) |
-| `authenticate.session.logout` | `POST /api/v1/auth/logout/` | Stay signed in and sign out | |
-| `authenticate.user.me` | `GET /api/v1/auth/me/` | Sign in and load the current user; Edit my own details | |
+| `authenticate.session.logout` | `POST /api/v1/auth/logout/` | Stay signed in and sign out | Open at both gates |
+| `authenticate.user.me` | `GET /api/v1/auth/me/` | Sign in and load the current user; Edit my own details | Open at both gates |
 | `authenticate.user.update_self` | `PATCH /api/v1/auth/me/` | Edit my own details | Email change needs `current_password`; new email waits as `pending_email` |
-| `authenticate.user.change_password` | `POST /api/v1/auth/password/change/` | First login — forced password change | Also used for voluntary change; revokes all sessions |
-| `authenticate.mfa.enroll` | `POST /api/v1/auth/mfa/enroll/` | Enroll MFA; Superadmin mandatory MFA | Returns secret + otpauth URL once |
-| `authenticate.mfa.verify` | `POST /api/v1/auth/mfa/verify/` | Enroll MFA; Superadmin mandatory MFA | Activates MFA; returns ten backup codes once |
+| `authenticate.user.change_password` | `POST /api/v1/auth/password/change/` | First login — forced password change | Also used for voluntary change; revokes all sessions; open at both gates |
+| `authenticate.mfa.enroll` | `POST /api/v1/auth/mfa/enroll/` | Enroll MFA; Superadmin mandatory MFA | Needs `current_password`; returns secret + otpauth URL once; open at the MFA gate |
+| `authenticate.mfa.verify` | `POST /api/v1/auth/mfa/verify/` | Enroll MFA; Superadmin mandatory MFA | Activates MFA; returns ten backup codes once; signs out other devices; open at the MFA gate |
 | `authenticate.mfa.disable` | `POST /api/v1/auth/mfa/disable/` | Disable MFA | Not permitted for superadmin; deletes backup codes; revokes all sessions |
 | `authenticate.mfa.backup_codes_status` | `GET /api/v1/auth/mfa/backup-codes/` | Enroll and use MFA | `{ remaining }` only |
 | `authenticate.mfa.backup_codes_regenerate` | `POST /api/v1/auth/mfa/backup-codes/` | Enroll and use MFA | Password + live authenticator code |

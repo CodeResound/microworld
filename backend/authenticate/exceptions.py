@@ -1,4 +1,14 @@
-"""Domain exceptions for the authenticate app."""
+"""Domain exceptions for the authenticate app.
+
+All but one are plain domain exceptions that views translate into the standard
+envelope. ``CredentialSetupRequired`` is the exception: it is raised by the
+authenticator, before any view runs, so it is a DRF ``PermissionDenied`` that
+carries its own ``error_code`` for ``core.exceptions.global_exception_handler``.
+"""
+
+from rest_framework.exceptions import PermissionDenied
+
+from authenticate.constants import CredentialSetupStep, ErrorCode
 
 
 class ImmutabilityError(Exception):
@@ -95,3 +105,28 @@ class NothingToVerifyError(Exception):
 
 class MfaLockedError(Exception):
     """Raised while the second-factor step is locked after too many wrong codes."""
+
+
+_SETUP_REFUSALS: dict[str, tuple[str, str]] = {
+    CredentialSetupStep.PASSWORD_CHANGE: (
+        ErrorCode.PASSWORD_CHANGE_REQUIRED,
+        "Change your temporary password before using the rest of the system.",
+    ),
+    CredentialSetupStep.MFA_ENROLLMENT: (
+        ErrorCode.MFA_ENROLLMENT_REQUIRED,
+        "Set up an authenticator app before using the rest of the system.",
+    ),
+}
+
+
+class CredentialSetupRequired(PermissionDenied):
+    """403: the session is valid, but the account has a setup step to finish first.
+
+    ``step`` is a ``CredentialSetupStep``; ``error_code`` is the matching
+    ``AUTH_PASSWORD_CHANGE_REQUIRED`` / ``AUTH_MFA_ENROLLMENT_REQUIRED``.
+    """
+
+    def __init__(self, step: str) -> None:
+        self.step = step
+        self.error_code, message = _SETUP_REFUSALS[step]
+        super().__init__(detail=message)

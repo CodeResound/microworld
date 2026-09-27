@@ -21,7 +21,7 @@ STRONG_PW = "Str0ng-Passphrase-17"
 
 
 def make(username: str, authority: str) -> User:
-    return services.create_account(
+    user = services.create_account(
         username=username,
         password=STRONG_PW,
         authority_type=authority,
@@ -29,6 +29,11 @@ def make(username: str, authority: str) -> User:
         must_change_password=False,
         display_name="U",
     )
+    if authority == AuthorityType.SUPERADMIN:
+        # An enrolled owner: a superadmin without an authenticator is held at the
+        # MFA enrolment gate (test_credential_gates.py covers that state).
+        TOTPDevice.objects.create(user=user, name="default", confirmed=True)
+    return user
 
 
 def token_for(user: User) -> str:

@@ -102,6 +102,26 @@ class ErrorCode:
     EMAIL_TAKEN = "AUTH_EMAIL_TAKEN"
     EMAIL_NOTHING_TO_VERIFY = "AUTH_EMAIL_NOTHING_TO_VERIFY"
     MFA_LOCKED = "AUTH_MFA_LOCKED"
+    # The two server-side credential gates (403), raised by the authenticator.
+    PASSWORD_CHANGE_REQUIRED = "AUTH_PASSWORD_CHANGE_REQUIRED"
+    MFA_ENROLLMENT_REQUIRED = "AUTH_MFA_ENROLLMENT_REQUIRED"
+
+
+class CredentialSetupStep(models.TextChoices):
+    """A step a signed-in account must finish before the staff API opens to it.
+
+    Enforced by ``SessionBoundJWTAuthentication`` on every request, in this
+    order: a temporary password is replaced first, then a superadmin with no
+    confirmed authenticator enrols one. A view that must stay reachable during a
+    step names it in ``allowed_during_credential_setup`` (see ``views.py``).
+    """
+
+    PASSWORD_CHANGE = "password_change", "Password change"
+    MFA_ENROLLMENT = "mfa_enrollment", "Authenticator enrolment"
+
+
+# Every step; for the views a user needs whichever step they are on (me, logout, password change).
+ALL_CREDENTIAL_SETUP_STEPS = frozenset(CredentialSetupStep.values)
 
 
 # Access-token claim keys (added on top of SimpleJWT's standard claims).
@@ -117,6 +137,7 @@ THROTTLE_SCOPE_RESET_IP = "auth_password_reset_ip"
 THROTTLE_SCOPE_RESET_IDENTIFIER = "auth_password_reset_identifier"
 THROTTLE_SCOPE_TOKEN_CONFIRM = "auth_token_confirm"
 THROTTLE_SCOPE_EMAIL_RESEND = "auth_email_resend"
+THROTTLE_SCOPE_PASSWORD_CHECK = "auth_password_check"
 
 # Length of the opaque refresh token in URL-safe bytes before encoding.
 REFRESH_TOKEN_BYTES = 48

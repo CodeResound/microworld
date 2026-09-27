@@ -22,7 +22,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from authenticate import services
-from authenticate.constants import ErrorCode
+from authenticate.constants import ALL_CREDENTIAL_SETUP_STEPS, CredentialSetupStep, ErrorCode
 from authenticate.exceptions import (
     DeviceLimitError,
     EmailTakenError,
@@ -59,6 +59,7 @@ from authenticate.serializers import (
     CurrentUserSerializer,
     LoginSerializer,
     MfaDisableSerializer,
+    MfaEnrollSerializer,
     MfaVerifySerializer,
     OwnProfileUpdateSerializer,
     PasswordChangeSerializer,
@@ -74,8 +75,10 @@ from authenticate.throttling import (
     EmailResendThrottle,
     LoginIPThrottle,
     LoginUsernameThrottle,
+    PasswordCheckThrottle,
     PasswordResetIdentifierThrottle,
     PasswordResetIPThrottle,
+    ProfilePasswordCheckThrottle,
     RefreshThrottle,
     TokenConfirmThrottle,
 )
@@ -138,6 +141,17 @@ def _email_taken() -> Response:
         details={"email": ["Already in use."]},
         http_status=status.HTTP_409_CONFLICT,
     )
+
+
+# Credential gates (``authentication.py``): while an account must change its
+# password or (superadmin) enrol an authenticator, the authenticator refuses every
+# staff request with a 403 unless the view lists the step here, per HTTP method.
+# Only the views a user needs to finish the step, or to leave, are listed.
+_MFA_ENROLLMENT_ONLY = frozenset({CredentialSetupStep.MFA_ENROLLMENT})
+
+# Views that re-check the current password add the per-user password-check
+# throttle on top of the project defaults (anon/user), rather than replacing them.
+_PASSWORD_CHECK_THROTTLES = [*APIView.throttle_classes, PasswordCheckThrottle]
 
 
 def _resolve_refresh_token(request: Request, validated: dict[str, Any]) -> str:
@@ -268,6 +282,7 @@ class LogoutView(APIView):
     """POST /api/v1/auth/logout/ — authenticated. Revoke the current session."""
 
     permission_classes = [IsAuthenticated]
+    allowed_during_credential_setup = {"POST": ALL_CREDENTIAL_SETUP_STEPS}
 
     def post(self, request: Request) -> Response:
         session = getattr(request.user, "auth_session", None)
@@ -283,9 +298,16 @@ class LogoutView(APIView):
 
 
 class CurrentUserView(APIView):
-    """GET/PATCH /api/v1/auth/me/ — authenticated. Read or edit the current user."""
+    """GET/PATCH /api/v1/auth/me/ — authenticated. Read or edit the current user.
+
+    GET stays open at the credential gates (it is how a client learns which step
+    is pending); PATCH does not. An email change re-checks the password, so it is
+    counted by the per-user password-check throttle.
+    """
 
     permission_classes = [IsAuthenticated]
+    throttle_classes = [*APIView.throttle_classes, ProfilePasswordCheckThrottle]
+    allowed_during_credential_setup = {"GET": ALL_CREDENTIAL_SETUP_STEPS}
 
     def get(self, request: Request) -> Response:
         return success_response(
@@ -321,10 +343,13 @@ class CurrentUserView(APIView):
 class PasswordChangeView(APIView):
     """POST /api/v1/auth/password/change/ — authenticated self-service.
 
-    Allowed while `must_change_password` is set (this is how a user clears it).
+    Allowed while `must_change_password` is set (this is how a user clears it),
+    and at the MFA enrolment gate too.
     """
 
     permission_classes = [IsAuthenticated]
+    throttle_classes = _PASSWORD_CHECK_THROTTLES
+    allowed_during_credential_setup = {"POST": ALL_CREDENTIAL_SETUP_STEPS}
 
     def post(self, request: Request) -> Response:
         serializer = PasswordChangeSerializer(data=request.data)
@@ -363,20 +388,30 @@ class PasswordChangeView(APIView):
 class MfaEnrollView(APIView):
     """POST /api/v1/auth/mfa/enroll/ — authenticated. Begin TOTP enrollment.
 
-    Returns the secret + otpauth URL once; the client shows a QR / manual key,
-    then confirms with a code via `mfa/verify/`.
+    Requires the current password. Returns the secret + otpauth URL once; the
+    client shows a QR / manual key, then confirms with a code via `mfa/verify/`.
     """
 
     permission_classes = [IsAuthenticated]
+    throttle_classes = _PASSWORD_CHECK_THROTTLES
+    allowed_during_credential_setup = {"POST": _MFA_ENROLLMENT_ONLY}
 
     def post(self, request: Request) -> Response:
+        serializer = MfaEnrollSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
         try:
-            result = services.begin_mfa_enrollment(request.user)
+            result = services.begin_mfa_enrollment(request.user, serializer.validated_data["current_password"])
         except MfaAlreadyEnrolledError:
             return error_response(
                 ErrorCode.MFA_ALREADY_ENROLLED,
                 "MFA is already enabled for this account.",
                 http_status=status.HTTP_409_CONFLICT,
+            )
+        except PasswordIncorrectError:
+            return error_response(
+                ErrorCode.PASSWORD_INCORRECT,
+                "Current password is incorrect.",
+                http_status=status.HTTP_400_BAD_REQUEST,
             )
         return success_response(
             data={"secret": result["secret"], "otpauth_url": result["otpauth_url"]},
@@ -385,17 +420,23 @@ class MfaEnrollView(APIView):
 
 
 class MfaVerifyView(APIView):
-    """POST /api/v1/auth/mfa/verify/ — authenticated. Confirm/activate MFA."""
+    """POST /api/v1/auth/mfa/verify/ — authenticated. Confirm/activate MFA.
+
+    Signs out the user's other sessions; this one stays signed in.
+    """
 
     permission_classes = [IsAuthenticated]
+    allowed_during_credential_setup = {"POST": _MFA_ENROLLMENT_ONLY}
 
     def post(self, request: Request) -> Response:
         serializer = MfaVerifySerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        current = getattr(request.user, "auth_session", None)
         try:
             backup_codes = services.confirm_mfa_enrollment(
                 request.user,
                 serializer.validated_data["code"],
+                current_session_id=str(current.id) if current else None,
                 ip_address=_client_ip(request),
                 user_agent=_user_agent(request),
             )
@@ -428,6 +469,7 @@ class MfaDisableView(APIView):
     """
 
     permission_classes = [IsAuthenticated]
+    throttle_classes = _PASSWORD_CHECK_THROTTLES
 
     def post(self, request: Request) -> Response:
         serializer = MfaDisableSerializer(data=request.data)
@@ -473,9 +515,13 @@ class MfaDisableView(APIView):
 
 
 class BackupCodesView(APIView):
-    """GET/POST /api/v1/auth/mfa/backup-codes/ — how many are left; replace the set."""
+    """GET/POST /api/v1/auth/mfa/backup-codes/ — how many are left; replace the set.
+
+    POST re-checks the password, so it is throttled per user; GET is not counted.
+    """
 
     permission_classes = [IsAuthenticated]
+    throttle_classes = _PASSWORD_CHECK_THROTTLES
 
     def get(self, request: Request) -> Response:
         return success_response(

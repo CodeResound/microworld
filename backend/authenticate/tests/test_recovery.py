@@ -338,6 +338,7 @@ class EmailChangeTests(APITestCase):
 class ManagedEmailTests(APITestCase):
     def setUp(self) -> None:
         self.root = make_user("root", authority=AuthorityType.SUPERADMIN)
+        add_totp(self.root)  # a superadmin reaches users/ only once enrolled (credential gate)
         session, _ = services.issue_session(user=self.root, device_id="desk")
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {services.build_access_token(self.root, session, False)}")
 
@@ -370,7 +371,7 @@ class BackupCodeTests(APITestCase):
     def setUp(self) -> None:
         self.user = make_user(email="clerk@example.com")
         verify_email(self.user)
-        services.begin_mfa_enrollment(self.user)
+        services.begin_mfa_enrollment(self.user, STRONG_PW)
         self.device = TOTPDevice.objects.get(user=self.user)
         self.codes = services.confirm_mfa_enrollment(self.user, code_for(self.device))
         self.device.refresh_from_db()
@@ -390,7 +391,7 @@ class BackupCodeTests(APITestCase):
 
     def test_enrollment_returns_them_over_http(self) -> None:
         other = make_user("other")
-        services.begin_mfa_enrollment(other)
+        services.begin_mfa_enrollment(other, STRONG_PW)
         device = TOTPDevice.objects.get(user=other)
         session, _ = services.issue_session(user=other, device_id="x")
         client = APIClient()
