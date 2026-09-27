@@ -76,7 +76,7 @@ def get_trusted_device_by_secret_hash(customer: Customer, device_id: str, secret
     """The unexpired trusted device matching both the id and its secret's hash, or None.
 
     Both are required: the id is only a label the client chose. The caller
-    hashes the secret (``services.sha256_hex``).
+    hashes the secret (``core.security.hash_opaque_token``).
     """
     if not secret_hash or not device_id:
         return None

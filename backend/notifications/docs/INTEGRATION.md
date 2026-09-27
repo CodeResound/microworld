@@ -1,7 +1,7 @@
 # Integration — Notifications
 
 **Owner app:** `notifications`
-**Version:** 1.5.0
+**Version:** 1.5.1
 **Status:** Active
 **Created:** 2026-09-26
 
@@ -17,6 +17,7 @@
 | 1.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | §4 Announcement `products`: snapshots taken from 2026-09-26 carry the inventory ProductCard's newer fields (`default_variant`, `price_min`, `price_max`, `rating_average`, `rating_count`); older ones do not (ROADMAP.md §18 Phase 2) |
 | 1.4.0 | 2026-09-27 | AI (Claude Opus 5.5) | §2 inbound note: customers queues back-in-stock alerts (template `customer_back_in_stock`). No endpoint change |
 | 1.5.0 | 2026-09-27 | AI (Claude Opus 5.5) | Worker behaviour behind existing endpoints: account and order mail is sent ahead of announcement mail; announcement fan-out is paced by the marketing backlog; a customer whose stored address is undeliverable is skipped; an email cancelled while being sent stays `cancelled`. No shape change |
+| 1.5.1 | 2026-09-27 | AI (Claude Opus 5.5) | §2: `customers` is now a registered newsletter-audience provider (this module no longer imports customers; a missing provider fails loudly with a 500 instead of sending to nobody) and `inventory` is one service call (`published_product_cards`) instead of selector + serializer reuse. Internal refactor: no endpoint, shape, behaviour or error-code change |
 
 ---
 
@@ -35,11 +36,11 @@
 | `authenticate` | framework | Supplies the staff request user for the `is_staff` gate, and the superadmin's own verified email address as the test recipient | Every endpoint returns 401/403; the test email has no recipient |
 | `audit` | service call | Retry and test-email actions each emit one central audit event through the audit module's `record_event` service, inside the write transaction | Those two actions fail outright |
 | `company` | selector call | Every email's layout carries the store name from the company profile | Rendering falls back to "Microworld" only when no profile exists; a failing company read fails the queueing call |
-| `customers` | selector + service call | Announcements read the audience (active, not deleted, email verified, newsletter opted in) through the customers selectors; unsubscribe turns the newsletter off through a customers service, which records the consent change | Announcements reach nobody; unsubscribe links fail |
-| `inventory` | selector + serializer reuse | An announcement's products are checked as published and snapshotted in inventory's public ProductCard shape | Nothing can be announced |
+| `customers` | registered provider | Announcements read the audience (active, not deleted, email verified, newsletter opted in), and the one-click unsubscribe turns the newsletter off, through the one newsletter-audience provider the customers module registers at start-up (dependency inversion — this module never imports customers); the customers side records the consent change and cancels the customer's queued announcement mail | With no provider registered, creating an announcement, the unsubscribe `POST` and retrying a failed announcement email each answer a 500 naming the missing provider, and the worker logs its announcement fan-out step as failed every cycle (announcements stay `queued`) — never a silent send to nobody or a dropped unsubscribe. All other mail is unaffected |
+| `inventory` | service call | An announcement's products are checked as published and snapshotted in inventory's public ProductCard shape by one inventory service (`published_product_cards`) | Nothing can be announced |
 | SMTP relay | external | The worker delivers through the relay configured by the operator (`EMAIL_HOST` and credentials) | Messages stay `queued`, then retry and end `failed`; nothing reaches an inbox |
 
-**Consumed by (inbound):** authenticate and customers queue security mail and register the per-purpose renderers that create its links and codes; orders queues transactional order and payment emails (template `order_update`); customers queues transactional back-in-stock alerts (template `customer_back_in_stock`, from its `send_stock_alerts` job). No other module calls this one over HTTP.
+**Consumed by (inbound):** authenticate and customers queue security mail and register the per-purpose renderers that create its links and codes; customers also registers the newsletter audience; orders queues transactional order and payment emails (template `order_update`); customers queues transactional back-in-stock alerts (template `customer_back_in_stock`, from its `send_stock_alerts` job). No other module calls this one over HTTP.
 
 ## 3. Conventions
 

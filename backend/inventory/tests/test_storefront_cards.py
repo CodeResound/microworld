@@ -6,6 +6,7 @@ Requests 2.1 (default variant), 2.2 (price range), 2.3 (rating copy), 2.11
 
 from __future__ import annotations
 
+import uuid
 from decimal import Decimal
 
 from authenticate.constants import AuthorityType
@@ -16,7 +17,9 @@ from rest_framework import status
 from rest_framework.test import APITestCase
 
 from inventory.models import Brand, Category, Product
-from inventory.services import create_variant, link_related
+from inventory.selectors import get_published_products_by_ids
+from inventory.serializers import ProductCardSerializer
+from inventory.services import create_variant, link_related, published_product_cards
 from inventory.tests.factories import make_product, make_taxonomy, make_user
 
 
@@ -163,3 +166,32 @@ class LandingContentTests(APITestCase):
         self.client.credentials(HTTP_AUTHORIZATION="Bearer not-a-jwt")
         response = self.client.get(reverse("v1:inventory:public-brand-detail", args=["asus"]))
         self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+
+class PublishedProductCardsServiceTests(APITestCase):
+    """``services.published_product_cards``: the card shape other apps snapshot (notifications)."""
+
+    def setUp(self) -> None:
+        self.admin = make_user("admin-card-service", AuthorityType.ADMIN)
+        self.taxonomy = make_taxonomy()
+        self.first, _ = make_product(self.taxonomy, self.admin)
+        self.second, _ = make_product(self.taxonomy, self.admin, name="Blade 14", slug="blade-14", sku="BL-14")
+        self.draft, _ = make_product(self.taxonomy, self.admin, name="Draft", slug="draft", sku="DR-1", publish=False)
+
+    def test_cards_are_the_serializer_shape_in_the_order_given_without_unpublished_ids(self) -> None:
+        unknown = str(uuid.uuid4())
+        wanted = [str(self.second.pk), str(self.draft.pk), unknown, str(self.first.pk)]
+
+        cards = published_product_cards(wanted)
+
+        expected = ProductCardSerializer(get_published_products_by_ids(wanted), many=True).data
+        self.assertEqual(cards, [dict(card) for card in expected])
+        self.assertEqual([card["id"] for card in cards], [str(self.second.pk), str(self.first.pk)])
+        self.assertTrue(all(type(card) is dict for card in cards))
+
+    def test_query_count_does_not_grow_with_the_number_of_cards(self) -> None:
+        with CaptureQueriesContext(connection) as one:
+            published_product_cards([str(self.first.pk)])
+        with CaptureQueriesContext(connection) as two:
+            published_product_cards([str(self.first.pk), str(self.second.pk)])
+        self.assertEqual(len(one), len(two))

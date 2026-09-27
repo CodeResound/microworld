@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from io import StringIO
 from unittest import mock
 
@@ -12,6 +13,7 @@ from customers.models import ActivityEvent, Customer
 from customers.tests.factories import customer_client, make_customer
 from django.core import mail
 from django.core.management import call_command
+from django.core.serializers.json import DjangoJSONEncoder
 from django.test import override_settings
 from django.urls import reverse
 from django.utils import timezone
@@ -81,6 +83,21 @@ class AnnounceTests(_Base):
         self.assertEqual(refused.data["error"]["details"], {"product_ids": [str(self.draft.pk)]})
         too_many = self.announce(product_ids=[str(self.product.pk)] * 13)
         self.assertEqual(too_many.data["error"]["code"], "VALIDATION_ERROR")
+
+    def test_the_snapshot_is_inventorys_product_card_payload(self) -> None:
+        # The cards come from inventory.services.published_product_cards; they
+        # must be exactly what ProductCardSerializer rendered when notifications
+        # imported it directly (before 2026-09-27), so stored snapshots and the
+        # emails rendered from them do not change.
+        from inventory.selectors import get_published_products_by_ids
+        from inventory.serializers import ProductCardSerializer
+
+        announcement = services.create_announcement(actor=self.staff, product_ids=[self.product.pk])
+        products = get_published_products_by_ids([str(self.product.pk)])
+        expected = [dict(card) for card in ProductCardSerializer(products, many=True).data]
+        announcement.refresh_from_db()
+        self.assertEqual(announcement.products, json.loads(json.dumps(expected, cls=DjangoJSONEncoder)))
+        self.assertTrue(announcement.products[0]["primary_image"]["url"])
 
     def test_the_audience_is_expanded_in_chunks(self) -> None:
         announcement = services.create_announcement(actor=self.staff, product_ids=[self.product.pk])

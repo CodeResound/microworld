@@ -1,7 +1,7 @@
 # Data Contract — Customers
 
 **Owner app:** `customers`
-**Version:** 2.5.0
+**Version:** 2.5.1
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** Owns the shopper: the public-portal identity (`Customer`, `CustomerSession` — deliberately separate from the staff `authenticate.User`), the address book (`Address`), wishlist (`WishlistItem`), product reviews with moderation (`Review`), and the append-only behaviour/preference log (`ActivityEvent`). It does NOT own products (`inventory`), orders (`orders`, future — orders will reference `Customer` and snapshot `Address` rows into its own tables), or staff identity (`authenticate`).
@@ -21,6 +21,7 @@
 | 2.3.1 | 2026-09-27 | AI (Claude Opus 5.5) | §2 CustomerSession `expires_at`: fixed at sign-in and carried through rotation (fix — it was restarted on every refresh). No schema change |
 | 2.4.0 | 2026-09-27 | AI (Claude Opus 5.5) | New §11 cache counters (no table, no migration): the login lockout for an email with no account, and the login-code resend caps. §1 and §8 validation rules point to them. Auth hardening, 2026-09-27 audit |
 | 2.5.0 | 2026-09-27 | AI (Claude Opus 5.5) | Remaining-audit batch, migration `0007_session_expired_reason_purge_indexes` (additive, reversible): §2 `revoked_reason` gains `expired`, sessions are purged 90 days after their absolute expiry (Soft Delete rewritten), indexes `idx_csession_family`, `idx_csession_expires`; §7 `idx_ctoken_expires`, and the revert token's lapse rule (owner decision D-a); §6 `idx_activity_time`; §1 the `lock_customer_for_update` row lock (a documented coupling point for orders' checkout) and the purge's guard-based keep rule; §5 moderation compares the review's `updated_at` under a row lock |
+| 2.5.1 | 2026-09-27 | AI (Claude Opus 5.5) | §1 Customer Cross-App Dependencies: the newsletter audience provider this app registers with notifications (replaces notifications importing the customers selectors and consent service). No schema change |
 
 ---
 
@@ -87,7 +88,7 @@ Deviations from the legacy `customers` models (`LEGACY_ANALYSIS.md` §6), all de
 
 **Security Notes:** `password`, `failed_login_count`, `lockout_until`, `otp_failures` never serialized; admin reads exclude the hash structurally (explicit fields). Serialized derived field: `email_verified` (Profile, admin rows).
 
-**Cross-App Dependencies:** Inbound: `orders.Order.customer` (PROTECT — a customer with orders can never be hard-deleted, so deletion anonymizes) and `orders.Cart.customer` (OneToOne, CASCADE); the orders app also writes `order_placed` `ActivityEvent` rows through `services.log_activity`, reads `email_verified_at` at checkout, and registers a deletion guard (`services.register_deletion_guard`) (see `orders/docs/DATA_CONTRACT.md`); orders' checkout is to take `selectors.lock_customer_for_update` (above). Outbound: `notifications` (service call — security mail, `account_type="customer"`, account id as a string; no model coupling).
+**Cross-App Dependencies:** Inbound: `orders.Order.customer` (PROTECT — a customer with orders can never be hard-deleted, so deletion anonymizes) and `orders.Cart.customer` (OneToOne, CASCADE); the orders app also writes `order_placed` `ActivityEvent` rows through `services.log_activity`, reads `email_verified_at` at checkout, and registers a deletion guard (`services.register_deletion_guard`) (see `orders/docs/DATA_CONTRACT.md`); orders' checkout is to take `selectors.lock_customer_for_update` (above). Outbound: `notifications` (service call — security mail, `account_type="customer"`, account id as a string; no model coupling). This app also registers the newsletter audience with notifications at start-up (`email_handlers.CustomerNewsletterAudience`): announcements read the audience (`is_active`, `deleted_at`, `email_verified_at`, `newsletter_opt_in`) and the one-click unsubscribe clears `newsletter_opt_in` only through it; notifications never imports this app.
 
 ---
 
