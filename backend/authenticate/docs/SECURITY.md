@@ -1,7 +1,7 @@
 # Security — Authenticate
 
 **Owner app:** `authenticate`
-**Version:** 1.6.0
+**Version:** 1.6.1
 **Status:** Active
 **Created:** 2026-07-22
 
@@ -19,6 +19,7 @@
 | 1.5.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §17 Phase 2: §1 session age by `auth_time`; §9 backup codes and the shared second-factor limit; new §13 (email recovery), §14 (verified staff email and the revert link), §15 (credential events) |
 | 1.4.0 | 2026-09-26 | AI (Claude Opus 5.5) | §10: account management gated by `require_superadmin` before any lookup (uniform 403 for an admin; the 404 rule now applies to a superadmin's out-of-tier targets only); self-profile edit via `PATCH /me/` with a password check on email change; block reason visible to administrators only |
 | 1.6.0 | 2026-09-26 | AI (Claude Opus 5.5) | §1 `OptionalStaffJWTAuthentication` for public routes that show staff a little more (inventory's media streams) |
+| 1.6.1 | 2026-09-27 | AI (Claude Opus 5.5) | §6: only live sessions count toward the device limit; a refused refresh's revocation now commits (`DEBUG_HISTORY.md` 2026-09-27) |
 
 ---
 
@@ -89,10 +90,15 @@ Django's configured validators (min length 12, common-password, numeric, similar
 
 Login requires a client-supplied stable `device_id`. At most one active session per
 `(user, device_id)` (DB unique constraint, `condition=is_active=True`) and at most
-`AUTH_MAX_ACTIVE_DEVICES` (3) active sessions per user (enforced in the service inside
+`AUTH_MAX_ACTIVE_DEVICES` (3) live sessions per user (enforced in the service inside
 `atomic()` with `select_for_update`). Re-login on a known device replaces that
 device's session; a new device beyond the cap is rejected (`AUTH_DEVICE_LIMIT_REACHED`,
-409) rather than silently evicting another device.
+409) rather than silently evicting another device. Only live sessions — unrevoked and
+within both expiries — count: an expired row stays `is_active` until something revokes
+it, and until 2026-09-27 such rows filled the cap until every new device was refused.
+A refresh that finds its session expired, its user blocked, or its `auth_time` older
+than the last password change revokes the session and commits that revocation before
+answering `AUTH_REFRESH_INVALID` (it was rolled back by the raise until 2026-09-27).
 
 ## §7 Secret handling and audit
 

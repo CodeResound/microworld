@@ -1,7 +1,7 @@
 # Integration — Authenticate
 
 **Owner app:** `authenticate`
-**Version:** 1.6.0
+**Version:** 1.6.1
 **Status:** Active
 **Created:** 2026-07-22
 
@@ -19,6 +19,7 @@
 | 1.4.1 | 2026-09-26 | AI (Claude Opus 5.5) | §3 Refresh credential: the real cookie contract (`SameSite=Lax`, host-only, path, CORS allowlist), how a browser app calls `refresh/` (credentials included, empty body, no CSRF token) and the same-site requirement; §9 records that cross-site deployment is not supported |
 | 1.5.0 | 2026-09-26 | AI (Claude Opus 5.5) | **Breaking for admin sessions only:** every `users/*` endpoint now answers an admin with `403 PERMISSION_DENIED` before any lookup (was `404 AUTH_USER_NOT_FOUND` on `users/<id>/*`), and all eleven declare `requires_superadmin`. New `PATCH /me/` (`authenticate.user.update_self`): anyone edits their own display name, full name and phone, and their email with the current password. New **AccountAdmin** read shape on `users/*` adds `blocked_at`/`blocked_reason`. Resolves admin-portal requests 1.2, 1.3, 1.6, 1.7 |
 | 1.6.0 | 2026-09-26 | AI (Claude Opus 5.5) | Email recovery and backup codes (ROADMAP.md §17 Phase 2). New: `password/reset/`, `password/reset/confirm/`, `email/verify/`, `email/revert/`, `me/email/verify/resend/`, `mfa/backup-codes/` (GET/POST). Login accepts `backup_code`; `AUTH_MFA_LOCKED` (429). `mfa/verify` returns `backup_codes`. **Behavior change:** an email set through `PATCH me`, `POST users/` or `PATCH users/<id>/` is held in `pending_email` until verified, and `email` no longer changes at once; `AUTH_EMAIL_TAKEN` (409). User gains `email_verified`, `pending_email`. §19.5 consumer-review fixes folded in |
+| 1.6.1 | 2026-09-27 | AI (Claude Opus 5.5) | Fixes, no shape change: the device limit and both `sessions` lists count only live sessions (an expired one no longer holds a slot or shows as signed in); a refused `refresh` revokes its session; a bad `username` on `POST users/` and a malformed body on `login`/`password/reset/` answer `VALIDATION_ERROR` (400) instead of a 500 |
 
 ---
 
@@ -76,7 +77,7 @@
 - **MFA codes:** the authenticator code is a 6-digit numeric TOTP (30-second period, replay-protected — a code cannot be reused within its window). **Field-name split (by design):** `login` takes it as `otp_code`; `mfa/verify` and `mfa/disable` take it as `code`. Same value, different field name per endpoint — send the right key. `AUTH_MFA_INVALID` is `401` at `login` (an authentication failure) but `400` at `mfa/verify`/`mfa/disable` (bad input on an already-authenticated request) — branch on the code string, not the status alone.
 - **One-step vs two-step MFA login:** you may send `otp_code` on the FIRST `login` and succeed in one call. The two-step form (login → `AUTH_MFA_REQUIRED` → resend with `otp_code`) is what happens when you omit it; both are valid. Note each `login` attempt (including an MFA reject and each wrong-code retry) counts toward the per-username login throttle — a wrong `otp_code` does NOT count toward the django-axes account lockout (that tracks passwords), but rapid retries can hit `RATE_LIMIT_EXCEEDED` (429).
 - **Empty `data`:** wherever an endpoint is said to return empty `data`, it is `{}` — never `null`. `message` strings are human-readable and not contractual.
-- **Throttling:** `login` — 20/min per IP and 10/min per username; `refresh` — 60/min per IP; `password/reset/` — 20/hour per IP and 5/hour per submitted identifier (counted whether or not the account exists); `password/reset/confirm/`, `email/verify/`, `email/revert/` — 20/min per IP; `me/email/verify/resend/` — 5/hour per user. Exceeding a limit returns `RATE_LIMIT_EXCEEDED` (429) with a `Retry-After` header (seconds); the thresholds themselves are not exposed. This is separate from the django-axes account lockout (which returns the uniform `AUTH_CREDENTIALS_INVALID`, never 429) and from the second-factor lock (`AUTH_MFA_LOCKED`, 429 **without** `Retry-After`: it lifts 15 minutes after the fifth wrong code).
+- **Throttling:** `login` — 20/min per IP and 10/min per username (a body that is not a JSON object, or a `username`/`identifier` that is not text, gets `VALIDATION_ERROR` (400) and is not counted per name); `refresh` — 60/min per IP; `password/reset/` — 20/hour per IP and 5/hour per submitted identifier (counted whether or not the account exists); `password/reset/confirm/`, `email/verify/`, `email/revert/` — 20/min per IP; `me/email/verify/resend/` — 5/hour per user. Exceeding a limit returns `RATE_LIMIT_EXCEEDED` (429) with a `Retry-After` header (seconds); the thresholds themselves are not exposed. This is separate from the django-axes account lockout (which returns the uniform `AUTH_CREDENTIALS_INVALID`, never 429) and from the second-factor lock (`AUTH_MFA_LOCKED`, 429 **without** `Retry-After`: it lifts 15 minutes after the fifth wrong code).
 - **Pagination:** applies to `GET /users/` and `GET /users/<id>/events/` — `?page=` / `?page_size=` (default 20, max 100); the paginated envelope carries `meta.count/page/page_size/next/previous` (see `core/docs/INTEGRATION.md` §3). Other list responses (`GET /sessions/`, `GET /users/<id>/sessions/`) are a bare `data` array with `meta: {}` and return **active sessions only**. `events` are ordered newest-first.
 - **IDs:** UUID strings. **Times:** ISO 8601, UTC, `Z`-suffixed. **`details`:** the error `details` object is `{}` for every failure here except: password strength — `password/change` and `password/reset/confirm/` → `{ "new_password": [...] }`, `users/<id>/reset-password/` → `{ "password": [...] }`; `PATCH me` with a missing or wrong password → `{ "current_password": [...] }`; `AUTH_EMAIL_TAKEN` → `{ "email": [...] }`; and field-shape validation, which uses the global `VALIDATION_ERROR` (400) with per-field messages in `details`.
 - **List/search/filter/order params:** none (audit `events` and session lists have no filters; events are newest-first).
@@ -202,13 +203,13 @@
 **Returns:** `login` → Session tokens + nested `user`; `refresh` → `{ access, must_change_password }` (+ rotated refresh via body/cookie); `logout` → empty `data`.
 
 **Requires state:**
-- `login`: the target account exists and is active (not blocked); the `(username, ip)` pair is not locked out; fewer than 3 active devices unless re-using an existing `device_id`.
+- `login`: the target account exists and is active (not blocked); the `(username, ip)` pair is not locked out; fewer than 3 other devices with a live session (not revoked, within the idle and absolute expiry — an expired session holds no slot) unless re-using an existing `device_id`.
 - `refresh`: a currently-active session whose refresh credential you hold; not expired (idle 12h / absolute 7d).
 - `logout`: a valid access token.
 
 **Side effects:**
 - `login`: creates an `AuthSession`; if the same `device_id` was already active, that prior session is revoked and replaced; sets `last_login`; writes an `AuthEvent`. Using a backup code spends it and emails the account's verified address with the number left `(notifications module)`.
-- `refresh`: rotates the session (new refresh issued, old one retired); presenting a retired refresh token revokes the whole device family; writes an `AuthEvent`.
+- `refresh`: rotates the session (new refresh issued, old one retired; the absolute expiry is carried over, never extended); presenting a retired refresh token revokes the whole device family; a refused session (expired, blocked account, or older than the last password change) is revoked; writes an `AuthEvent`.
 - `logout`: revokes the current session; clears the refresh cookie (prod); writes an `AuthEvent`.
 
 **Notes:**
@@ -222,7 +223,7 @@
 - `AUTH_MFA_REQUIRED` (401) — password correct but the account has MFA enabled and no `otp_code` was sent; resend `login` with `otp_code`.
 - `AUTH_MFA_INVALID` (401) — the supplied `otp_code` is wrong or expired, or `backup_code` is unknown or already used.
 - `AUTH_MFA_LOCKED` (429) — too many wrong second-factor codes; wait 15 minutes.
-- `AUTH_DEVICE_LIMIT_REACHED` (409) — login from a new device while 3 devices are already active.
+- `AUTH_DEVICE_LIMIT_REACHED` (409) — login from a new device while 3 other devices hold a live session.
 - `AUTH_REFRESH_INVALID` (401) — refresh credential missing, unknown, or expired.
 - `AUTH_REFRESH_REUSED` (401) — a retired refresh token was replayed; the session family was revoked.
 
@@ -362,7 +363,7 @@
 **Notes:**
 - **Scope is by tier (type), not ownership.** A superadmin manages *every* admin in the system, not only ones they created. There is no per-creator ownership. (Microworld V1 is a single store.)
 - **Self is not manageable here.** A superadmin acting on their own id via `users/<id>/*` gets `AUTH_USER_NOT_FOUND` (404), because you are not "one tier below" yourself. Manage your own account via `PATCH me`, `password/change`, `mfa/*`, and `sessions/*`.
-- Pagination applies to `list` and `events` (`?page=`, `?page_size=`); `sessions` returns an unpaginated array of active sessions.
+- Pagination applies to `list` and `events` (`?page=`, `?page_size=`); `sessions` returns an unpaginated array of the target's live sessions (not revoked, within the idle and absolute expiry).
 - `temporary_password` is present once and only when generated (no `password` supplied) — the key is **absent** otherwise, not null.
 
 **Errors:**
@@ -373,7 +374,7 @@
 - `AUTH_EMAIL_TAKEN` (409) — `create`/`update` with an email another staff account holds.
 - `AUTH_PASSWORD_WEAK` (400) — `reset-password` with a too-weak `password`; messages in `error.details.password`.
 - `AUTH_SESSION_NOT_FOUND` (404) — `sessions/revoke` with a `session_id` not belonging to the target.
-- `VALIDATION_ERROR` (400) — malformed input on `create`/`update` (missing `username`/`authority_type`, invalid email, etc.); per-field messages in `error.details`.
+- `VALIDATION_ERROR` (400) — malformed input on `create`/`update` (missing `username`/`authority_type`, a `username` breaking the format rule — after trimming and lowercasing: ASCII letters, digits and `. _ -`, starting and ending with a letter or digit — invalid email, etc.); per-field messages in `error.details`.
 
 ### Recovery and email links — `/api/v1/auth/`
 
@@ -431,7 +432,7 @@
 **Send (revoke):**
 - `session_id` (optional — revoke that one), `others_only` (optional bool — revoke all except the current session). Omit both to revoke ALL of your sessions.
 
-**Returns:** `list` → list[Session] (your active sessions); `revoke` → `{ revoked:int }`.
+**Returns:** `list` → list[Session] (your live sessions: not revoked, within the idle and absolute expiry); `revoke` → `{ revoked:int }`.
 
 **Requires state:** a valid access token.
 
@@ -457,9 +458,9 @@
 4. `POST /logout/` to end the session on this device.
 
 **Multi-device limit**
-1. `login` on devices A, B, C (distinct `device_id`s) → three active sessions.
+1. `login` on devices A, B, C (distinct `device_id`s) → three live sessions.
 2. `login` on device D → `AUTH_DEVICE_LIMIT_REACHED` (409).
-   - Resolve by `logout` on one device, then retry device D; or re-login on an existing `device_id` (replaces that device's session, no new device slot used).
+   - Resolve by `logout` on one device, then retry device D; or re-login on an existing `device_id` (replaces that device's session, no new device slot used). A session past its idle (12h) or absolute (7d) expiry frees its slot by itself.
 
 **Enroll MFA**
 1. `POST /mfa/enroll/` → `data.secret` + `data.otpauth_url`; render the URL as a QR code and show the secret for manual entry.

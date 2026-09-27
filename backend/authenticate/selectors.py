@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from django.db import models
 from django.db.models import Exists, OuterRef, QuerySet
+from django.utils import timezone
 from django_otp.plugins.otp_totp.models import TOTPDevice
 
 from authenticate.constants import AuthorityType
@@ -124,8 +125,25 @@ def get_first_active_staff_account() -> User | None:
 
 
 def get_active_sessions_for_user(user: User) -> QuerySet[AuthSession]:
-    """All currently-active sessions for a user (one per device)."""
+    """Every unrevoked session row for a user (one per device), live or expired.
+
+    ``is_active`` only turns False when something revokes the row, so an
+    expired session keeps it until then. Use this to revoke; use
+    ``get_live_sessions_for_user`` for what is actually signed in.
+    """
     return AuthSession.objects.filter(user=user, is_active=True).order_by("last_used_at")
+
+
+def get_live_sessions_for_user(user: User) -> QuerySet[AuthSession]:
+    """The user's signed-in sessions: unrevoked and within both lifetimes.
+
+    What the session lists show and what ``AUTH_MAX_ACTIVE_DEVICES`` counts —
+    an expired session can no longer be refreshed, so it holds no device slot.
+    """
+    now = timezone.now()
+    return AuthSession.objects.filter(user=user, is_active=True, expires_at__gt=now, idle_expires_at__gt=now).order_by(
+        "last_used_at"
+    )
 
 
 def get_active_session_for_device(user: User, device_id: str) -> AuthSession | None:

@@ -676,3 +676,30 @@ for _entry in POLICY_ENDPOINTS:
     if _entry["permission_key"] in _P2_REVISIONS:
         _version, _summary = _P2_REVISIONS[_entry["permission_key"]]
         _entry.update(version=_version, change_summary=_summary, change_reason=_P2_REASON)
+
+# Security and correctness hardening (2026-09-27 audit, Batch A).
+_HARDEN_REASON = "Security and correctness hardening (2026-09-27 audit, Batch A): fixes defects found by a code audit; no response shape, route or error-code change except where stated (§22: new input bounds replace 500s with the documented 400)."
+_HARDEN_REVISIONS: dict[str, tuple[str, str]] = {
+    "authenticate.session.login": (
+        "1.1.1",
+        "Expired sessions no longer hold a device slot toward AUTH_MAX_ACTIVE_DEVICES; a non-object body or non-text username answers 400 VALIDATION_ERROR instead of a 500.",
+    ),
+    "authenticate.session.refresh": (
+        "1.0.1",
+        "A refused refresh (expired, blocked user, password changed) now really revokes the session; the revocation used to be rolled back.",
+    ),
+    "authenticate.session.list": ("1.0.1", "Lists live sessions only; expired sessions are left out."),
+    "authenticate.user.list_sessions": ("1.1.1", "Lists live sessions only; expired sessions are left out."),
+    "authenticate.user.create": (
+        "1.2.1",
+        "A username breaking the format rule answers 400 VALIDATION_ERROR (details.username) instead of a 500.",
+    ),
+    "authenticate.password.reset_request": (
+        "1.0.1",
+        "A non-object body or non-text identifier answers 400 VALIDATION_ERROR instead of a 500.",
+    ),
+}
+for _entry in POLICY_ENDPOINTS:
+    if _entry["permission_key"] in _HARDEN_REVISIONS:
+        _version, _summary = _HARDEN_REVISIONS[_entry["permission_key"]]
+        _entry.update(version=_version, change_summary=_summary, change_reason=_HARDEN_REASON)

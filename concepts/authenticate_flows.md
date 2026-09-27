@@ -1,7 +1,7 @@
 # FLOWS — Authenticate
 
 **Owner app:** `authenticate`
-**Updated:** 2026-09-26
+**Updated:** 2026-09-27
 **Purpose:** The user-flow binding layer for this app — connects the product intent in
 `concepts/authenticate.txt` to the callable endpoints in `backend/authenticate/docs/INTEGRATION.md`.
 Authored and updated by the backend author in the same commit as any endpoint change (CLAUDE.md §36).
@@ -18,7 +18,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 
 1. **Login screen** — submit username + password + the device's stored `device_id` →
    `POST /api/v1/auth/login/` (`authenticate.session.login`)
-   - **Requires state:** the account exists and is active; the `(username, ip)` pair is not locked; fewer than 3 active devices unless reusing an existing `device_id`.
+   - **Requires state:** the account exists and is active; the `(username, ip)` pair is not locked; fewer than 3 other devices with a live (unexpired, unrevoked) session unless reusing an existing `device_id`.
    - **Side effects:** creates a session (replacing this device's prior session if any); sets `last_login`; issues an access token + refresh credential (cookie in prod, body in dev).
    - *Failure — `AUTH_CREDENTIALS_INVALID`:* inline non-specific "invalid username or password" under the form (never reveal which field or that the account is locked).
    - *Failure — `AUTH_DEVICE_LIMIT_REACHED`:* blocking dialog — "You're signed in on the maximum number of devices"; offer to continue to the Session management screen.
@@ -59,7 +59,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 
 1. **Any authenticated screen** — when a protected call returns 401, silently rotate →
    `POST /api/v1/auth/refresh/` (`authenticate.session.refresh`)
-   - **Requires state:** a currently-active session whose refresh credential the client holds (cookie in prod; stored token in dev); not past idle (12h) / absolute (7d) limits.
+   - **Requires state:** a currently-active session whose refresh credential the client holds (cookie in prod; stored token in dev); not past idle (12h) / absolute (7d, counted from sign-in and never extended by a refresh) limits.
    - **Side effects:** issues a new access token and rotates the refresh credential; the old refresh token is retired.
    - *Failure — `AUTH_REFRESH_INVALID`:* redirect to the Login screen.
    - *Failure — `AUTH_REFRESH_REUSED`:* the device family was revoked (possible token theft) — redirect to the Login screen and surface a "you were signed out for security" notice.
@@ -233,7 +233,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 
 **Steps:**
 
-1. **My sessions screen** — list active devices →
+1. **My sessions screen** — list signed-in devices (live sessions only; an expired one drops off by itself) →
    `GET /api/v1/auth/sessions/` (`authenticate.session.list`).
 2. **My sessions screen** — revoke one, all-others, or all →
    `POST /api/v1/auth/sessions/revoke/` (`authenticate.session.revoke`) with `{ session_id }` or `{ others_only: true }` or empty.

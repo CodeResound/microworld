@@ -102,3 +102,46 @@
 **Contract impact:** None to request or response shapes. A refresh after a password change now answers `AUTH_REFRESH_INVALID` rather than rotating.
 **Tests added/updated:** `test_recovery.SessionAgeTests` — rotation carries `auth_time`; a refresh after a password change is refused; a session created after the change from an older login is rejected with 401.
 **Notes for future AI:** When a check asks "did this happen before X", make sure the timestamp you compare records the event you mean. `created_at` on a row that is re-created by rotation records the rotation, not the login.
+
+---
+
+## 2026-09-27 — Expired sessions held device slots and showed as signed in; a refused refresh's revocation was rolled back
+
+**Endpoint/module:** `POST /api/v1/auth/login/` (`services.issue_session`), `POST /api/v1/auth/refresh/` (`services.refresh_session`, `_rotate_locked_session`), `GET /api/v1/auth/sessions/`, `GET /api/v1/auth/users/<id>/sessions/`
+**Problem:** Found by the 2026-09-27 security audit.
+1. A session past its idle (12h) or absolute (7d) expiry keeps `is_active=True` until something revokes it. `issue_session` counted every `is_active` row toward `AUTH_MAX_ACTIVE_DEVICES`, so devices that simply went quiet filled the cap and every new device was refused with `AUTH_DEVICE_LIMIT_REACHED` — permanently, for an account whose sessions all lapsed. Both session lists showed those dead sessions as signed in.
+2. The refresh path revoked an expired, blocked-user or pre-password-change session and then raised `InvalidRefreshTokenError` from inside `refresh_session`'s `atomic()` block. The raise rolled the revocation back, so the row stayed `is_active` — the reason (1) never healed itself.
+**Root cause:** "Active" (`is_active`) was treated as "live" in the device count and the lists; and the rotation raised inside the transaction whose writes it needed to keep. The customers surface already recorded the failure inside `atomic()` and raised after it (`customers.services.refresh_customer_session`); this side had not been brought into step.
+**Changed files:** `authenticate/selectors.py` (`get_live_sessions_for_user`), `authenticate/services.py` (`issue_session`, `refresh_session`, `_rotate_locked_session`), `authenticate/views.py`, `authenticate/tests/test_services.py`, `authenticate/tests/test_accounts.py`, `docs/API.md`, `docs/INTEGRATION.md`, `docs/SECURITY.md`, `docs/DATA_CONTRACT.md`, `concepts/authenticate_flows.md`
+**Fix summary:**
+1. New selector `get_live_sessions_for_user` (unrevoked and within both expiries). `issue_session` still locks every `is_active` row (a same-device re-login must revoke even an expired one, because of `uniq_active_session_per_device`) but counts only live sessions against the cap. Both list views use the new selector. Revocation paths (`revoke_own_sessions`, `revoke_all_user_sessions`) still act on every `is_active` row, so "sign out everywhere" also cleans up expired rows.
+2. `_rotate_locked_session` returns `None` after revoking a refused session; `refresh_session` raises `InvalidRefreshTokenError` after its `atomic()` block has committed. Reuse detection and the concurrent-refresh behaviour (`test_transaction_safety.test_second_concurrent_refresh_waits_and_is_refused_as_reuse`) are unchanged.
+**Contract impact:** No shape or error-code change. Consumer-visible: login no longer refuses a device because of expired sessions, and the session lists no longer include them.
+**Tests added/updated:** `test_services.TestExpiredSessionsAreNotLive` (device cap with expired sessions; live sessions still capped; expired and password-change refusals leave the session revoked); `test_accounts.TestOwnSessions.test_list_leaves_out_expired_sessions`, `test_superadmin_session_list_leaves_out_expired_sessions`. All failed on the pre-fix code.
+**Notes for future AI:** `is_active` means "not revoked", never "usable" — use `get_live_sessions_for_user` wherever the question is "is this device signed in". And never raise from inside an `atomic()` block whose writes must survive the error; record the failure and raise after the block.
+
+---
+
+## 2026-09-27 — A malformed login or reset body crashed the per-name throttle (unauthenticated 500)
+
+**Endpoint/module:** `POST /api/v1/auth/login/` (`throttling.LoginUsernameThrottle`), `POST /api/v1/auth/password/reset/` (`throttling.PasswordResetIdentifierThrottle`)
+**Problem:** Found by the 2026-09-27 security audit. A JSON array body (`["x"]`) made `get_cache_key` call `list.get` (`AttributeError`); on `login/`, a non-string `username` (`5`, `true`, `["a"]`, `{}`) reached `normalize_username`'s `.strip()`. Either way an anonymous caller got a 500 — and the throttle meant to limit them never counted the request.
+**Root cause:** DRF runs throttles before the view, so `get_cache_key` sees the raw parsed body, not the serializer's validated data. Both keys assumed a dict of strings.
+**Changed files:** `authenticate/throttling.py` (`submitted_identity`), `authenticate/tests/test_views.py`, `docs/API.md`, `docs/INTEGRATION.md`
+**Fix summary:** One helper, `submitted_identity(request, field)`, used by both per-name throttles: a body that is not a `Mapping` or a value that is not text gives no key (the throttle then skips, and the serializer answers `VALIDATION_ERROR`); a number is keyed as its text, the way the serializer's `CharField` reads it, so `5` and `"5"` share one bucket and a numeric username cannot sidestep its limit. Booleans are refused, as `CharField` refuses them.
+**Contract impact:** None beyond the 500 becoming the documented `VALIDATION_ERROR` (400).
+**Tests added/updated:** `test_views.TestThrottleKeysSurviveMalformedBodies` — array bodies and non-text values on both endpoints (with the rates switched on, since the test settings disable them), a numeric username giving an ordinary `AUTH_CREDENTIALS_INVALID`, and a valid username still reaching 429. The array-body and non-string-username cases failed on the pre-fix code.
+**Notes for future AI:** Test settings set these throttle rates to `None`, which makes DRF skip `get_cache_key` entirely — a crash there is invisible to every test that does not patch a rate in. The customers reset throttle had the same defect (`customers/docs/DEBUG_HISTORY.md` 2026-09-27).
+
+---
+
+## 2026-09-27 — Creating an account with a malformed username returned a 500
+
+**Endpoint/module:** `POST /api/v1/auth/users/` (`serializers.AccountCreateSerializer`)
+**Problem:** Found by the 2026-09-27 security audit. A username such as `a b`, `-dash` or a Devanagari name passed the serializer (a plain `CharField`); the manager's `full_clean` then raised Django's `ValidationError` inside the service, which the view does not catch — a 500 on a superadmin endpoint.
+**Root cause:** The model's `validate_username_format` rule was enforced only at the model layer, after the service had started work.
+**Changed files:** `authenticate/serializers.py`, `authenticate/tests/test_accounts.py`, `docs/API.md`, `docs/INTEGRATION.md`
+**Fix summary:** `AccountCreateSerializer.validate_username` normalizes the value exactly as the manager will (`UserManager.normalize_username`: trimmed, lowercased) and runs `validate_username_format` on it, raising the field error as `VALIDATION_ERROR` (400) with `error.details.username`. Validating the normalized form keeps `" NewAdmin "` valid, as it was.
+**Contract impact:** None beyond the 500 becoming the documented `VALIDATION_ERROR`.
+**Tests added/updated:** `test_accounts.TestAccountCreate.test_username_breaking_the_format_rule_is_a_validation_error` (failed on the pre-fix code with a 500), `test_username_is_normalized_before_the_format_rule`.
+**Notes for future AI:** A model-level validator is not request validation. Any rule `full_clean` enforces must also be in the serializer, or the service turns a client mistake into a server error.

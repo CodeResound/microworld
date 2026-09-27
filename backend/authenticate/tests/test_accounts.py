@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
+from django.utils import timezone
 from django_otp.plugins.otp_totp.models import TOTPDevice
 from rest_framework import status
 from rest_framework.test import APITestCase
@@ -75,6 +78,24 @@ class TestAccountCreate(APITestCase):
         resp = self.client.post(self.url, {"username": "adm3", "authority_type": "staff"}, format="json")
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("authority_type", resp.data["error"]["details"])
+
+    def test_username_breaking_the_format_rule_is_a_validation_error(self) -> None:
+        """Regression (2026-09-27): "a b" passed the serializer and the model's
+        ``full_clean`` raised a Django ``ValidationError`` — an unhandled 500."""
+        self._as(self.superadmin)
+        for bad in ("a b", "-dash", "नाम"):
+            resp = self.client.post(self.url, {"username": bad, "authority_type": "admin"}, format="json")
+            self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST, bad)
+            self.assertFalse(resp.data["success"])
+            self.assertEqual(resp.data["error"]["code"], "VALIDATION_ERROR")
+            self.assertIn("username", resp.data["error"]["details"])
+        self.assertFalse(User.objects.filter(authority_type=AuthorityType.ADMIN).exclude(username="adminx").exists())
+
+    def test_username_is_normalized_before_the_format_rule(self) -> None:
+        self._as(self.superadmin)
+        resp = self.client.post(self.url, {"username": "  NewAdmin ", "authority_type": "admin"}, format="json")
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        self.assertTrue(User.objects.filter(username="newadmin").exists())
 
     def test_username_taken(self) -> None:
         self._as(self.superadmin)
@@ -380,6 +401,27 @@ class TestOwnSessions(APITestCase):
         resp = self.client.get(reverse("v1:auth:session-list"))
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(len(resp.data["data"]), 2)
+
+    def test_list_leaves_out_expired_sessions(self) -> None:
+        """Regression (2026-09-27): an expired session is still ``is_active``
+        until something revokes it, and the list showed it as signed in."""
+        past = timezone.now() - timedelta(minutes=1)
+        idle, _ = services.issue_session(user=self.user, device_id="idle")
+        absolute, _ = services.issue_session(user=self.user, device_id="absolute")
+        AuthSession.objects.filter(pk=idle.pk).update(idle_expires_at=past)
+        AuthSession.objects.filter(pk=absolute.pk).update(expires_at=past)
+        resp = self.client.get(reverse("v1:auth:session-list"))
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual([row["id"] for row in resp.data["data"]], [str(self.session.id)])
+
+    def test_superadmin_session_list_leaves_out_expired_sessions(self) -> None:
+        root = make("root", AuthorityType.SUPERADMIN)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token_for(root)}")
+        stale, _ = services.issue_session(user=self.user, device_id="stale")
+        AuthSession.objects.filter(pk=stale.pk).update(expires_at=timezone.now() - timedelta(minutes=1))
+        resp = self.client.get(reverse("v1:auth:user-session-list", args=[self.user.id]))
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual([row["id"] for row in resp.data["data"]], [str(self.session.id)])
 
     def test_revoke_others_keeps_current(self) -> None:
         services.issue_session(user=self.user, device_id="other")

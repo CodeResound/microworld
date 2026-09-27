@@ -7,12 +7,15 @@ dicts into services — always validated data.
 from __future__ import annotations
 
 from core.nepal.text import normalize_unicode
+from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 
 from authenticate.constants import AuthorityType
+from authenticate.managers import UserManager
 from authenticate.models import AuthEvent, AuthSession, User
 from authenticate.selectors import has_confirmed_mfa
 from authenticate.services import is_mfa_mandatory
+from authenticate.validators import validate_username_format
 
 
 class LoginSerializer(serializers.Serializer):
@@ -132,6 +135,20 @@ class AccountCreateSerializer(serializers.Serializer):
     password = serializers.CharField(
         write_only=True, required=False, allow_null=True, default=None, trim_whitespace=False
     )
+
+    def validate_username(self, value: str) -> str:
+        """Apply the model's format rule here, on the normalized form the model stores.
+
+        Without it a username such as ``"a b"`` passed the serializer and the
+        model's ``full_clean`` raised a Django ``ValidationError`` in the service
+        — an unhandled 500 instead of this 400 (2026-09-27).
+        """
+        normalized = UserManager.normalize_username(value)
+        try:
+            validate_username_format(normalized)
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(exc.messages) from None
+        return normalized
 
     def validate_display_name(self, value: str) -> str:
         return _norm(value) or ""
