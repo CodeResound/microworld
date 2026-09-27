@@ -17,6 +17,11 @@ tag (§41.2).
 
 ### Added
 
+- `pip-audit==2.10.1` as dev tooling (owner-approved 2026-09-27): the CVE pass
+  for releases, `pip-audit -r requirements/base.txt -r requirements/production.txt`
+  (`requirements/README.md`). First run: no known vulnerabilities in the
+  runtime, production or development pins.
+
 - The store profile carries `whatsapp_number` (international form),
   `map_url` (https) and `vat_registered`, and the public profile now shows
   `pan_number` and `vat_registered` (owner decision; ROADMAP §18 Phase 7,

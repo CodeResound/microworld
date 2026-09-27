@@ -44,6 +44,10 @@ Core entities
   can list their signed-in sessions (device name, when signed in, last
   used, which one is the current one) and sign out one of them, or all
   but the current one. Up to 5 sessions are kept.
+  REVISION 2026-09-27: the 7-day absolute limit runs from sign-in; a refresh
+  no longer restarts it, so a session refreshed twice a day now ends too.
+  Owner decision: an ended session is kept 90 days as the login trail, then
+  purged.
 - Address: a proper address book entry (label, recipient, street, city,
   district, landmark, phone), many per customer, one default shipping and
   one default billing. Orders snapshot the chosen address at placement —
@@ -75,6 +79,9 @@ Core entities
   filters by rating, and flags a "verified buyer": the reviewer has a
   delivered order containing the product. Orders answers that question
   through a check it registers here, so this app never imports orders.
+  REVISION 2026-09-27: moderation acts on the version the moderator read. A
+  review the customer edited after the queue loaded is refused, and the
+  moderator reloads and decides on what it now says.
 - StockAlert (REVISION 2026-09-26): customer x variant, "tell me when this
   is back in stock". Only a customer with a verified email can set one.
   One pending alert per customer and variant. A scheduled job emails the
@@ -99,13 +106,24 @@ Key user flows
    - Login from a device not yet trusted, or every login when the customer has
      switched on "always ask for a code", emails a 6-digit code. The session is
      issued only after the code, and the lockout counter resets only then.
-     Codes expire in 10 minutes and allow 5 tries per code and 10 per hour per
-     account. Entering one also verifies the email. The customer may choose to
+     Codes expire in 10 minutes and allow 5 tries per code; 10 wrong codes in an
+     hour, across every code, lock the account. Entering one also verifies the
+     email. The customer may choose to
      trust the device for 90 days.
    - Failure branches: weak password (same validators as staff); blocked
      account refused before any code is sent; too many wrong codes feeds the
      account lockout. A locked account's refusal says when the lock ends
-     (REVISION 2026-09-26), since it already confirms the account exists.
+     (REVISION 2026-09-26).
+   - REVISION 2026-09-27 (owner): login must not reveal whether an email has
+     an account. An unknown email costs the same work and locks after the same
+     5 failures as a real one, and the locked answer (429, with when the lock
+     ends) is identical for both. So a locked shopper is still told they are
+     locked, and the answer no longer confirms the account exists (it used
+     to). Accepted trade-off: anyone who knows an address can lock its sign-in
+     for 15 minutes; existing sessions are untouched and a reset clears it.
+   - REVISION 2026-09-27: a login code can be resent at most 3 times, and
+     each resend counts against the 5 codes an account may be sent in an
+     hour, so a live challenge cannot be used to flood someone's inbox.
 1a. Recover (REVISION 2026-09-26): forgot password -> enter email -> the same
    confirmation always -> link (30 min, single use) -> new password. This
    revokes every session, clears the lockout, verifies the email, invalidates
@@ -114,11 +132,23 @@ Key user flows
 1b. Change email: new address + current password -> link to the new address,
    and a notice with a 7-day "this wasn't me" revert link to the old one. A
    password reset in between cancels the pending change.
+   - REVISION 2026-09-27 (owner): the "this wasn't me" link lapses once the
+     change is settled: the new address is verified AND the password has been
+     changed since. Either alone keeps it alive. Before, whoever held the old
+     inbox could undo a finished, legitimate change for a week. Accepted
+     trade-off: an attacker who knows the password and completes both steps
+     also ends the owner's way back; the owner then recovers through the
+     store.
+   - REVISION 2026-09-27: email change is rate-limited per customer on its
+     own, since each request mails two addresses.
 1c. Delete my account: password -> emailed code -> anonymize. Refused while
    any order is still open or money is owed or due back. Name, email, phone,
    addresses, wishlist, activity and devices are erased or scrambled. Orders
    keep their shipping snapshot for the store's books, and reviews stay as
    "Former customer".
+   - REVISION 2026-09-27: deletion and checkout are serialized on the
+     customer. An order placed at the same moment is seen by the deletion,
+     which is then refused, so no open order is left on an anonymized account.
 2. Manage identity: edit profile -> manage addresses -> set defaults ->
    set communication preferences/consents (every change audited to the
    activity log with its IP and the wording version shown). Newsletter emails
@@ -166,7 +196,16 @@ Constraints / Out of scope
   (REVISION 2026-09-26); SMS OTP is not.
 - Refresh credentials travel in a Secure, HttpOnly, SameSite=Lax cookie in
   staging and production. Refresh and logout also check the request's Origin
-  against the allowed list.
+  against the allowed list. REVISION 2026-09-27: so do login and the code
+  step, which set those cookies, and both accept JSON only, so a cross-site
+  form cannot sign a shopper's browser in to someone else's account.
+- REVISION 2026-09-27: every check of the current password after login
+  (password change, email change, account deletion) shares one per-customer
+  rate limit; the login lockout never sees them.
+- REVISION 2026-09-27: wishlist saves, reviews, stock alerts and activity
+  tracking follow the storefront's own visibility rule (published, and under
+  an active brand, category and department), owned by inventory. A product
+  the storefront hides is refused, never restated with a narrower test here.
 - No customer support ticketing, no segments/campaigns in V1 — the activity
   data accumulates so those can be built without backfilling.
 - Consent fields are write-once-per-change audited facts (who changed what,

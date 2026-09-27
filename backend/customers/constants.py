@@ -145,7 +145,7 @@ UNKNOWN_LOGIN_FAILURE_TTL = timedelta(days=1)
 # Session rows are the login audit trail, kept this long after their absolute
 # expiry and then purged (purge_expired_tokens). A refresh token is useless by
 # then, so reuse detection loses nothing (2026-09-27: they were never purged).
-SESSION_RETENTION_AFTER_EXPIRY = timedelta(days=90)
+SESSION_RETENTION_AFTER_EXPIRY = timedelta(days=90)  # owner-approved 2026-09-27
 
 # Structural limits.
 MAX_ADDRESSES_PER_CUSTOMER = 10
