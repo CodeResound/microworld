@@ -23,12 +23,11 @@ from django.contrib.auth.password_validation import validate_password
 from django.core.cache import cache
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
-from django.db.models import F
+from django.db.models import F, ProtectedError, RestrictedError
 from django.utils import timezone
 from django.utils.crypto import constant_time_compare, salted_hmac
-from inventory.constants import ProductStatus
 from inventory.models import Product, ProductVariant
-from inventory.selectors import publicly_visible_q
+from inventory.selectors import is_product_publicly_visible
 from inventory.services import refresh_product_rating
 from notifications import services as mail
 from notifications.constants import EmailCategory
@@ -61,6 +60,7 @@ from customers.constants import (
     MAX_RESENDS_PER_CHALLENGE,
     RECOVERY_PASSWORD_RESET,
     REFRESH_TOKEN_BYTES,
+    SESSION_RETENTION_AFTER_EXPIRY,
     STOCK_ALERT_TEMPLATE,
     TOKEN_KIND_CUSTOMER,
     TRUST_SECRET_BYTES,
@@ -91,14 +91,28 @@ from customers.models import (
     WishlistItem,
 )
 from customers.selectors import (
+    count_addresses,
     count_challenges_opened_since,
     customer_email_in_use,
+    get_active_family_sessions,
     get_active_session_by_refresh_hash_for_update,
+    get_active_session_for_device,
+    get_challenge,
     get_customer_by_email,
+    get_live_session_row,
+    get_live_session_rows,
     get_rating_summary,
     get_session_by_refresh_hash,
+    get_squatted_accounts,
     get_stock_alerts_ready,
-    get_trusted_device_by_secret,
+    get_trusted_device_by_secret_hash,
+    has_reviewed,
+    is_on_wishlist,
+    lock_challenge_for_update,
+    lock_customer_for_update,
+    lock_pending_stock_alert,
+    lock_review_for_update,
+    lock_token_for_update,
 )
 
 
@@ -107,7 +121,11 @@ def _iso(moment: datetime) -> str:
     return moment.isoformat().replace("+00:00", "Z")
 
 
-def _hash_refresh(raw: str) -> str:
+def sha256_hex(raw: str) -> str:
+    """The stored form of every opaque secret this app hands out — refresh
+    tokens, trusted-device secrets, emailed link tokens: SHA-256, hex. The one
+    helper for all three (until 2026-09-27 there were three copies and a fourth
+    in ``selectors``)."""
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
@@ -260,7 +278,7 @@ def revoke_session(session: CustomerSession, reason: str) -> None:
 def sign_out_session(*, customer: Customer, session_id: Any) -> bool:
     """End one of the customer's own live sessions (any device, the current one
     included). False when no such live session belongs to the customer."""
-    session = CustomerSession.objects.filter(customer=customer, pk=session_id, is_active=True).first()
+    session = get_live_session_row(customer, session_id)
     if session is None:
         return False
     revoke_session(session, SessionRevocationReason.LOGOUT)
@@ -270,7 +288,7 @@ def sign_out_session(*, customer: Customer, session_id: Any) -> bool:
 def sign_out_other_sessions(*, customer: Customer, current_session_id: Any) -> int:
     """End every live session of the customer except the one making the request."""
     count = 0
-    for session in CustomerSession.objects.filter(customer=customer, is_active=True).exclude(pk=current_session_id):
+    for session in get_live_session_rows(customer).exclude(pk=current_session_id):
         revoke_session(session, SessionRevocationReason.LOGOUT)
         count += 1
     return count
@@ -278,7 +296,7 @@ def sign_out_other_sessions(*, customer: Customer, current_session_id: Any) -> i
 
 def revoke_all_sessions(customer: Customer, reason: str) -> int:
     count = 0
-    for session in CustomerSession.objects.filter(customer=customer, is_active=True):
+    for session in get_live_session_rows(customer):
         revoke_session(session, reason)
         count += 1
     return count
@@ -302,11 +320,19 @@ def issue_customer_session(
 
     ``expires_at`` is passed by rotation to carry the sign-in's absolute expiry
     forward; a new sign-in leaves it out and gets a fresh one. The idle expiry
-    is always renewed."""
-    existing = CustomerSession.objects.filter(customer=customer, device_id=device_id, is_active=True).first()
+    is always renewed.
+
+    Two sign-ins on one device at once (or a sign-in racing that device's
+    refresh) can both miss the other's new session, and the second insert then
+    hits the one-active-session-per-device constraint. The insert runs in a
+    savepoint: on that collision the session committed meanwhile is replaced,
+    as a re-login would, and the insert is tried once more; a second collision
+    is ``CUSTOMERS_SESSION_CONFLICT``. Until 2026-09-27 the collision was a 500.
+    """
+    existing = get_active_session_for_device(customer, device_id)
     if existing is not None:
         revoke_session(existing, SessionRevocationReason.REPLACED_SAME_DEVICE)
-    active = CustomerSession.objects.filter(customer=customer, is_active=True).order_by("last_used_at")
+    active = get_live_session_rows(customer)
     overflow = active.count() - settings.CUSTOMER_MAX_ACTIVE_DEVICES + 1
     if overflow > 0:
         for stale in active[:overflow]:
@@ -320,7 +346,7 @@ def issue_customer_session(
         "customer": customer,
         "device_id": device_id,
         "device_name": device_name,
-        "refresh_token_hash": _hash_refresh(raw_refresh),
+        "refresh_token_hash": sha256_hex(raw_refresh),
         "is_active": True,
         "expires_at": expires_at,
         "idle_expires_at": idle_expires_at,
@@ -331,8 +357,21 @@ def issue_customer_session(
     }
     if family_id is not None:
         session_kwargs["family_id"] = family_id
-    session = CustomerSession.objects.create(**session_kwargs)
-    return session, raw_refresh
+    try:
+        with transaction.atomic():
+            return CustomerSession.objects.create(**session_kwargs), raw_refresh
+    except IntegrityError:
+        pass
+    concurrent = get_active_session_for_device(customer, device_id)
+    if concurrent is not None:
+        revoke_session(concurrent, SessionRevocationReason.REPLACED_SAME_DEVICE)
+    try:
+        with transaction.atomic():
+            return CustomerSession.objects.create(**session_kwargs), raw_refresh
+    except IntegrityError:
+        raise RuleError(
+            "Another sign-in on this device is in progress. Try again.", code=ErrorCode.SESSION_CONFLICT
+        ) from None
 
 
 def session_predates_password_change(session: CustomerSession, customer: Customer) -> bool:
@@ -468,7 +507,11 @@ def login_customer(
         raise AuthError("Invalid email or password.", code=ErrorCode.CREDENTIALS_INVALID)
     if not customer.is_active:
         raise AuthError("This account has been blocked.", code=ErrorCode.ACCOUNT_BLOCKED)
-    device = None if customer.always_require_otp else get_trusted_device_by_secret(customer, device_id, trust_secret)
+    device = (
+        None
+        if customer.always_require_otp or not trust_secret
+        else get_trusted_device_by_secret_hash(customer, device_id, sha256_hex(trust_secret))
+    )
     if device is None:
         challenge = open_challenge(
             customer=customer, purpose=ChallengePurpose.LOGIN, device_id=device_id, device_name=device_name
@@ -515,19 +558,25 @@ def verify_login_code(
 def refresh_customer_session(*, raw_refresh: str) -> tuple[Customer, CustomerSession, str, str]:
     """Rotate a refresh token; reuse of a retired token revokes the whole family.
 
+    Reuse means a token retired *by rotation* (``rotated``) presented again —
+    the one case where two holders of one token exist. A token whose session
+    ended any other way (sign-out, eviction, expiry, a password change) is
+    simply invalid, as on the staff surface. Until 2026-09-27 every inactive
+    token counted as reuse, and an expired session was recorded as ``rotated``.
+
     The failure-path revocations (family revocation on reuse, blocked/expired
     cleanup) must COMMIT even though the call ends in a raise, so no exception
     is raised inside the ``atomic()`` block — failures are recorded there and
     raised after it commits.
     """
-    refresh_hash = _hash_refresh(raw_refresh)
+    refresh_hash = sha256_hex(raw_refresh)
     failure: AuthError | None = None
     with transaction.atomic():
         session = get_active_session_by_refresh_hash_for_update(refresh_hash)
         if session is None:
             stale = get_session_by_refresh_hash(refresh_hash)
-            if stale is not None:
-                for family_session in CustomerSession.objects.filter(family_id=stale.family_id, is_active=True):
+            if stale is not None and stale.revoked_reason == SessionRevocationReason.ROTATED:
+                for family_session in get_active_family_sessions(stale.family_id):
                     revoke_session(family_session, SessionRevocationReason.ROTATED_REUSE)
                 failure = AuthError("Refresh token reuse detected.", code=ErrorCode.REFRESH_REUSED)
             else:
@@ -536,7 +585,7 @@ def refresh_customer_session(*, raw_refresh: str) -> tuple[Customer, CustomerSes
             now = timezone.now()
             customer = session.customer
             if now >= session.expires_at or now >= session.idle_expires_at:
-                revoke_session(session, SessionRevocationReason.ROTATED)
+                revoke_session(session, SessionRevocationReason.EXPIRED)
                 failure = AuthError("Session has expired.", code=ErrorCode.REFRESH_INVALID)
             elif not customer.is_active:
                 revoke_session(session, SessionRevocationReason.BLOCKED)
@@ -606,7 +655,10 @@ def update_profile(*, customer: Customer, ip_address: str | None = None, **data:
             consent_changes[field] = {"from": getattr(customer, field), "to": data[field]}
     for field, value in data.items():
         setattr(customer, field, value)
-    customer.save()
+    # Only what the request changed: ``customer`` is the request's user, loaded
+    # at authentication, and a full save wrote its stale copy of every other
+    # column back over a concurrent block, reset or email change (2026-09-27).
+    customer.save(update_fields=[*data, "updated_at"])
     if consent_changes:
         log_activity(
             customer=customer,
@@ -626,12 +678,19 @@ def update_profile(*, customer: Customer, ip_address: str | None = None, **data:
 
 @transaction.atomic
 def create_address(*, customer: Customer, **data: Any) -> Address:
-    if customer.addresses.count() >= MAX_ADDRESSES_PER_CUSTOMER:
+    """Add an address. The first one becomes both defaults.
+
+    Runs under the customer's row lock, so two requests at once cannot both
+    pass the limit or both become the first address (whose default flags then
+    collide on the one-default constraint — a 500 until 2026-09-27).
+    """
+    lock_customer_for_update(customer.pk)
+    if count_addresses(customer) >= MAX_ADDRESSES_PER_CUSTOMER:
         raise RuleError(
             f"At most {MAX_ADDRESSES_PER_CUSTOMER} addresses are allowed.",
             code=ErrorCode.ADDRESS_LIMIT_REACHED,
         )
-    if not customer.addresses.exists():
+    if count_addresses(customer) == 0:
         data["is_default_shipping"] = True
         data["is_default_billing"] = True
     else:
@@ -644,6 +703,9 @@ def create_address(*, customer: Customer, **data: Any) -> Address:
 
 @transaction.atomic
 def update_address(*, customer: Customer, address: Address, **data: Any) -> Address:
+    """Change an address; a default flag set here moves off the other address.
+    Under the customer's row lock, like ``create_address``."""
+    lock_customer_for_update(customer.pk)
     if data.get("is_default_shipping"):
         customer.addresses.exclude(pk=address.pk).filter(is_default_shipping=True).update(is_default_shipping=False)
     if data.get("is_default_billing"):
@@ -667,11 +729,13 @@ def delete_address(*, address: Address) -> None:
 def add_to_wishlist(*, customer: Customer, product: Product, variant: ProductVariant | None = None) -> WishlistItem:
     """Save a product, or one variant of it, to the wishlist. The product and
     the variant each have their own entry; saving either twice is refused."""
-    if product.status != ProductStatus.PUBLISHED:
+    # The storefront's own rule (inventory), not ``status`` alone: a published
+    # product under a withdrawn brand or category is not on sale either.
+    if not is_product_publicly_visible(product.pk):
         raise RuleError("This product is not available.", code=ErrorCode.WISHLIST_PRODUCT_UNAVAILABLE)
     if variant is not None and (variant.product_id != product.pk or not variant.is_active):
         raise RuleError("That variant is not on sale for this product.", code=ErrorCode.WISHLIST_VARIANT_INVALID)
-    if customer.wishlist_items.filter(product=product, variant=variant).exists():
+    if is_on_wishlist(customer, product, variant):
         raise RuleError("Already on the wishlist.", code=ErrorCode.WISHLIST_DUPLICATE)
     # The check above answers the common case; the unique constraints answer
     # the race where two requests pass it together (2026-09-27: that was a 500).
@@ -707,7 +771,7 @@ def create_stock_alert(*, customer: Customer, variant: ProductVariant) -> StockA
         raise RuleError(
             "Verify your email address to get back-in-stock alerts.", code=ErrorCode.STOCK_ALERT_EMAIL_UNVERIFIED
         )
-    if not variant.is_active or not Product.objects.filter(publicly_visible_q(), pk=variant.product_id).exists():
+    if not variant.is_active or not is_product_publicly_visible(variant.product_id):
         raise RuleError("This item is not on sale.", code=ErrorCode.STOCK_ALERT_VARIANT_UNAVAILABLE)
     if variant.stock_cached > 0:
         raise RuleError("This item is in stock.", code=ErrorCode.STOCK_ALERT_IN_STOCK)
@@ -734,7 +798,7 @@ def send_stock_alerts(*, now: datetime | None = None) -> int:
     sent = 0
     for alert in get_stock_alerts_ready():
         with transaction.atomic():
-            locked = StockAlert.objects.select_for_update().filter(pk=alert.pk, notified_at__isnull=True).first()
+            locked = lock_pending_stock_alert(alert.pk)
             if locked is None:
                 continue  # removed or sent by a concurrent run
             variant = alert.variant
@@ -768,13 +832,13 @@ def send_stock_alerts(*, now: datetime | None = None) -> int:
 
 @transaction.atomic
 def submit_review(*, customer: Customer, product: Product, **data: Any) -> Review:
-    if product.status != ProductStatus.PUBLISHED:
+    if not is_product_publicly_visible(product.pk):
         raise RuleError("This product cannot be reviewed.", code=ErrorCode.REVIEW_PRODUCT_UNAVAILABLE)
     duplicate = RuleError(
         "You have already reviewed this product — edit your review instead.",
         code=ErrorCode.REVIEW_DUPLICATE,
     )
-    if customer.reviews.filter(product=product).exists():
+    if has_reviewed(customer, product):
         raise duplicate
     # As in ``add_to_wishlist``: the unique constraint settles a concurrent
     # duplicate that passed the check (2026-09-27: that was a 500).
@@ -819,9 +883,27 @@ def refresh_rating_copy(product_id: Any) -> None:
 
 
 @transaction.atomic
-def moderate_review(*, actor: Any, review: Review, approve: bool, note: str = "") -> Review:
-    if review.status != ReviewStatus.PENDING:
+def moderate_review(
+    *, actor: Any, review: Review, approve: bool, note: str = "", expected_updated_at: datetime | None = None
+) -> Review:
+    """Publish or reject a pending review — the version the moderator read.
+
+    ``expected_updated_at`` is the review's ``updated_at`` as the moderation
+    queue showed it (the staff endpoint requires it); without it, the caller's
+    own copy (``review.updated_at``) is the version. The row is locked and the
+    version compared, so text the customer edited after it was read (an edit
+    puts it back to pending) is refused with ``CUSTOMERS_REVIEW_CHANGED``
+    rather than approved unseen. Until 2026-09-27 only the status was checked,
+    on an unlocked row.
+    """
+    expected = expected_updated_at or review.updated_at
+    locked = lock_review_for_update(review.pk)
+    if locked is None or locked.status != ReviewStatus.PENDING:
         raise RuleError("Only a pending review can be moderated.", code=ErrorCode.REVIEW_STATUS_INVALID)
+    if locked.updated_at != expected:
+        raise RuleError(
+            "The review changed after it was loaded. Reload it and moderate again.", code=ErrorCode.REVIEW_CHANGED
+        )
     review.status = ReviewStatus.PUBLISHED if approve else ReviewStatus.REJECTED
     review.moderated_by = actor
     review.moderated_at = timezone.now()
@@ -907,7 +989,8 @@ def _after_credential_event(customer: Customer) -> None:
     """Kill every outstanding link, code and trusted device, sent or still queued.
 
     Called on a password change or reset, a verified email change, a block and a
-    deletion. "This wasn't me" links survive (``TokenPurpose.EMAIL_REVERT``).
+    deletion. "This wasn't me" links survive (``TokenPurpose.EMAIL_REVERT``);
+    they lapse only by ``email_change_settled``.
     """
     CustomerToken.objects.filter(customer=customer).exclude(purpose=TokenPurpose.EMAIL_REVERT).delete()
     EmailChallenge.objects.filter(customer=customer, consumed_at__isnull=True).delete()
@@ -996,7 +1079,7 @@ def resend_challenge(*, challenge_id: Any, device_id: str | None = None, custome
     the per-IP throttle allowed.
     """
     now = timezone.now()
-    challenge = EmailChallenge.objects.select_related("customer").filter(pk=challenge_id).first()
+    challenge = get_challenge(challenge_id)
     if (
         challenge is None
         or not _challenge_is_live(challenge, now)
@@ -1023,7 +1106,9 @@ def resend_challenge(*, challenge_id: Any, device_id: str | None = None, custome
 def _record_code_failure(customer_pk: Any, now: datetime) -> None:
     """Count a wrong code for the account; ten in an hour set the login lockout."""
     with transaction.atomic():
-        customer = Customer.objects.select_for_update().get(pk=customer_pk)
+        customer = lock_customer_for_update(customer_pk)
+        if customer is None:
+            return
         if customer.otp_failures_since is None or now - customer.otp_failures_since > CODE_FAILURE_WINDOW:
             customer.otp_failures, customer.otp_failures_since = 0, now
         customer.otp_failures += 1
@@ -1049,12 +1134,7 @@ def _check_code(
     now = timezone.now()
     failure: RuleError | None = None
     with transaction.atomic():
-        challenge = (
-            EmailChallenge.objects.select_for_update(of=("self",))
-            .select_related("customer")
-            .filter(pk=challenge_id, purpose=purpose)
-            .first()
-        )
+        challenge = lock_challenge_for_update(challenge_id, purpose)
         if (
             challenge is None
             or not _challenge_is_live(challenge, now)
@@ -1085,10 +1165,6 @@ def _mark_verified_by_code(customer: Customer, challenge: EmailChallenge) -> Non
 # --- trusted devices ----------------------------------------------------------
 
 
-def _hash_secret(raw: str) -> str:
-    return hashlib.sha256(raw.encode()).hexdigest()
-
-
 def _trust_device(customer: Customer, device_id: str, device_name: str) -> str:
     """Trust a device for 90 days; return the secret its cookie must present."""
     raw = secrets.token_urlsafe(TRUST_SECRET_BYTES)
@@ -1097,7 +1173,7 @@ def _trust_device(customer: Customer, device_id: str, device_name: str) -> str:
         customer=customer,
         device_id=device_id,
         defaults={
-            "secret_hash": _hash_secret(raw),
+            "secret_hash": sha256_hex(raw),
             "device_name": device_name,
             "last_seen_at": now,
             "trusted_until": now + TRUSTED_DEVICE_TTL,
@@ -1111,10 +1187,6 @@ def forget_trusted_device(*, device: TrustedDevice) -> None:
 
 
 # --- emailed links ------------------------------------------------------------
-
-
-def hash_email_token(raw_token: str) -> str:
-    return hashlib.sha256(raw_token.encode()).hexdigest()
 
 
 def mint_email_token(*, customer: Customer, purpose: str, target_email: str, ttl: timedelta) -> str:
@@ -1131,7 +1203,7 @@ def mint_email_token(*, customer: Customer, purpose: str, target_email: str, ttl
     CustomerToken.objects.create(
         customer=customer,
         purpose=purpose,
-        token_hash=hash_email_token(raw),
+        token_hash=sha256_hex(raw),
         target_email=target_email,
         credential_epoch=epoch,
         expires_at=timezone.now() + ttl,
@@ -1139,12 +1211,29 @@ def mint_email_token(*, customer: Customer, purpose: str, target_email: str, ttl
     return raw
 
 
+def email_change_settled(customer: Customer, *, previous_email: str, changed_since: datetime) -> bool:
+    """Whether a "this wasn't me" link for ``previous_email`` has lapsed (owner decision 2026-09-27).
+
+    Both must hold: the new address was verified (the account has moved off
+    ``previous_email``; an email changes only when its new address is verified)
+    AND the password was changed after the email change (``changed_since``: the
+    change request, or the link's creation). Until both hold the link keeps
+    working through every credential event, so a reset alone cannot cancel the
+    owner's way back.
+    """
+    return (
+        customer.email != previous_email
+        and customer.password_changed_at is not None
+        and customer.password_changed_at > changed_since
+    )
+
+
 def _token_matches_account(token: CustomerToken) -> bool:
     customer = token.customer
     if customer.is_deleted:
         return False
     if token.purpose == TokenPurpose.EMAIL_REVERT:
-        return True
+        return not email_change_settled(customer, previous_email=token.target_email, changed_since=token.created_at)
     if not customer.is_active or token.credential_epoch != customer.password_changed_at:
         return False
     if token.purpose == TokenPurpose.PASSWORD_RESET:
@@ -1156,12 +1245,7 @@ def _token_matches_account(token: CustomerToken) -> bool:
 
 def _current_token(raw_token: str, purpose: str) -> CustomerToken:
     """Lock and return a live, matching token, or raise ``TOKEN_INVALID``. Call inside atomic."""
-    token = (
-        CustomerToken.objects.select_for_update(of=("self",))
-        .select_related("customer")
-        .filter(token_hash=hash_email_token(raw_token), purpose=purpose)
-        .first()
-    )
+    token = lock_token_for_update(sha256_hex(raw_token), purpose)
     if (
         token is None
         or token.used_at is not None
@@ -1250,12 +1334,14 @@ def revert_email_change(*, raw_token: str) -> Customer:
     Signs out every device, forgets trusted devices, kills every link and code,
     and makes the password unusable, so whoever changed the address is locked
     out. The owner then sets a new password with "Forgot password" at the
-    restored address. Works for 7 days and survives a password change.
+    restored address. Works for 7 days, through every credential event, until
+    the change is settled: the new address verified and the password changed
+    after the email change (``email_change_settled``); then ``TOKEN_INVALID``.
     """
     with transaction.atomic():
         token = _current_token(raw_token, TokenPurpose.EMAIL_REVERT)
         _consume(token)
-        customer = Customer.objects.select_for_update().get(pk=token.customer_id)
+        customer = lock_customer_for_update(token.customer_id)
         now = timezone.now()
         if not customer_email_in_use(token.target_email, exclude_pk=customer.pk):
             customer.email, customer.email_verified_at = token.target_email, now
@@ -1306,7 +1392,7 @@ def confirm_password_reset(*, raw_token: str, new_password: str) -> Customer:
         token = _current_token(raw_token, TokenPurpose.PASSWORD_RESET)
         _validate_password_strength(new_password)
         _consume(token)
-        customer = Customer.objects.select_for_update().get(pk=token.customer_id)
+        customer = lock_customer_for_update(token.customer_id)
         now = timezone.now()
         was_unverified = customer.email_verified_at is None
         customer.password = make_password(new_password)
@@ -1347,8 +1433,8 @@ def unsubscribe_newsletter(*, customer_id: Any, ip_address: str | None = None) -
     customer. Unknown or deleted customers change nothing.
     """
     with transaction.atomic():
-        customer = Customer.objects.select_for_update().filter(pk=customer_id, deleted_at__isnull=True).first()
-        if customer is None or not customer.newsletter_opt_in:
+        customer = lock_customer_for_update(customer_id)
+        if customer is None or customer.is_deleted or not customer.newsletter_opt_in:
             return False
         customer.newsletter_opt_in = False
         customer.save(update_fields=["newsletter_opt_in", "updated_at"])
@@ -1447,13 +1533,19 @@ def confirm_account_deletion(*, customer: Customer, challenge_id: Any, code: str
     addresses, wishlist, activity, devices, links and codes are deleted; every
     session ends and queued mail is cancelled. Orders keep their shipping
     snapshot for the store's books, and reviews stay, shown as "Former customer".
+
+    The open-obligation guards run after the customer row is locked
+    (``lock_customer_for_update``), inside the transaction that anonymizes, so
+    an order placed meanwhile by a checkout holding the same lock is seen.
+    Until 2026-09-27 they ran before the lock and a checkout could slip between.
+    The code is checked first, outside, because its failure count must commit.
     """
     _check_code(challenge_id=challenge_id, code=code, purpose=ChallengePurpose.DELETE_ACCOUNT, customer=customer)
-    blockers = open_obligations(customer)
-    if blockers:
-        raise DeletionBlockedError(blockers)
     with transaction.atomic():
-        customer = Customer.objects.select_for_update().get(pk=customer.pk)
+        customer = lock_customer_for_update(customer.pk)
+        blockers = open_obligations(customer)
+        if blockers:
+            raise DeletionBlockedError(blockers)
         customer.email = f"deleted-{uuid.uuid4().hex}@{DELETED_EMAIL_DOMAIN}"
         customer.name = DELETED_NAME
         customer.phone = ""
@@ -1493,25 +1585,39 @@ def confirm_account_deletion(*, customer: Customer, challenge_id: Any, code: str
 
 
 def purge_expired_security_records(*, now: datetime | None = None) -> dict[str, int]:
-    """Delete dead links, codes and trusted devices, and squatted accounts.
+    """Delete dead links, codes, trusted devices and old sessions, and squatted accounts.
+
+    Sessions are deleted ``SESSION_RETENTION_AFTER_EXPIRY`` (90 days) after
+    their absolute expiry: until then they are the login trail, and by then no
+    refresh token of theirs can work.
 
     An account is purged when its email was never verified, nobody ever signed
-    in to it, it is older than 7 days and it has no orders: whoever registered
-    it never proved the address was theirs.
+    in to it, and it is older than 7 days: whoever registered it never proved
+    the address was theirs. It is kept when a registered deletion guard names an
+    open obligation, or when another module still references it through a
+    protected link (an order, settled or not). Asking the guards and letting the
+    database refuse keeps this app from naming orders — until 2026-09-27 the
+    query filtered on ``orders__isnull`` and failed without the orders app.
     """
     now = now or timezone.now()
     tokens, _ = CustomerToken.objects.filter(expires_at__lt=now).delete()
     challenges, _ = EmailChallenge.objects.filter(expires_at__lt=now - timedelta(days=1)).delete()
     devices, _ = TrustedDevice.objects.filter(trusted_until__lt=now).delete()
-    squatted = Customer.objects.filter(
-        email_verified_at__isnull=True,
-        last_login_at__isnull=True,
-        deleted_at__isnull=True,
-        created_at__lt=now - UNVERIFIED_PURGE_AFTER,
-        orders__isnull=True,
-    ).distinct()
+    sessions, _ = CustomerSession.objects.filter(expires_at__lt=now - SESSION_RETENTION_AFTER_EXPIRY).delete()
     purged = 0
-    for customer in squatted:
-        customer.delete()
+    for customer in get_squatted_accounts(created_before=now - UNVERIFIED_PURGE_AFTER):
+        if open_obligations(customer):
+            continue
+        try:
+            with transaction.atomic():
+                customer.delete()
+        except (ProtectedError, RestrictedError):
+            continue
         purged += 1
-    return {"tokens": tokens, "challenges": challenges, "trusted_devices": devices, "unverified_accounts": purged}
+    return {
+        "tokens": tokens,
+        "challenges": challenges,
+        "trusted_devices": devices,
+        "sessions": sessions,
+        "unverified_accounts": purged,
+    }

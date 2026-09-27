@@ -220,6 +220,8 @@ class LoginCodeTests(_Api):
 class CookieTransportTests(_Api):
     def setUp(self) -> None:
         self.customer = make_customer()
+        # Every cookie-carrying endpoint checks Origin, login included (2026-09-27).
+        self.client.defaults["HTTP_ORIGIN"] = "https://shop.example.test"
 
     def test_tokens_travel_in_cookies_and_refresh_checks_origin(self) -> None:
         challenge, code = self.challenge_and_code()
@@ -230,7 +232,7 @@ class CookieTransportTests(_Api):
         self.assertTrue(refresh_cookie["httponly"])
         self.assertEqual(refresh_cookie["path"], "/api/v1/customers/")
         self.assertIn("microworld_customer_device", response.cookies)
-        refused = self.client.post(reverse("v1:customers:refresh"))
+        refused = self.client.post(reverse("v1:customers:refresh"), HTTP_ORIGIN="")
         self.assertEqual(refused.status_code, status.HTTP_403_FORBIDDEN)
         self.assertEqual(refused.data["error"]["code"], ErrorCode.ORIGIN_NOT_ALLOWED)
         rotated = self.client.post(reverse("v1:customers:refresh"), HTTP_ORIGIN="https://shop.example.test")

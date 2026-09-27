@@ -216,11 +216,13 @@ class DuplicateInsertRaceTests(APITestCase):
         self.customer = make_customer()
 
     def _precheck_misses(self):
+        from contextlib import ExitStack
         from unittest import mock
 
-        from django.db.models import QuerySet
-
-        return mock.patch.object(QuerySet, "exists", return_value=False)
+        stack = ExitStack()
+        stack.enter_context(mock.patch.object(services, "is_on_wishlist", return_value=False))
+        stack.enter_context(mock.patch.object(services, "has_reviewed", return_value=False))
+        return stack
 
     def test_a_wishlist_insert_losing_the_race_is_a_duplicate(self) -> None:
         from customers.exceptions import RuleError

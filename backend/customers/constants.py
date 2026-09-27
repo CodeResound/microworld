@@ -47,6 +47,9 @@ class SessionRevocationReason(models.TextChoices):
     ROTATED_REUSE = "rotated_reuse", "Rotated token reuse detected"
     DEVICE_LIMIT = "device_limit", "Device limit enforcement"
     BLOCKED = "blocked", "Account blocked"
+    # Past its idle or absolute lifetime when it was presented (2026-09-27; such
+    # sessions were recorded as "rotated" before, which made them look like reuse).
+    EXPIRED = "expired", "Expired"
     # Email security (ROADMAP.md §17, Phase 3).
     EMAIL_CHANGE_REVERTED = "email_change_reverted", "Email change reverted"
     ACCOUNT_DELETED = "account_deleted", "Account deleted"
@@ -57,9 +60,10 @@ class TokenPurpose(models.TextChoices):
 
     VERIFY_EMAIL = "verify_email", "Email Verification"
     PASSWORD_RESET = "password_reset", "Password Reset"
-    # "This wasn't me" from the previous address. Survives credential events on
-    # purpose, so an attacker who changed the email and then reset the password
-    # cannot cancel the owner's way back.
+    # "This wasn't me" from the previous address. Survives credential events,
+    # so a reset alone cannot cancel the owner's way back; it stops working once
+    # the new address is verified AND the password was changed after the email
+    # change (owner decision 2026-09-27, SECURITY.md §7).
     EMAIL_REVERT = "email_revert", "Email Change Revert"
 
 
@@ -89,6 +93,7 @@ class ErrorCode:
     REVIEW_DUPLICATE = "CUSTOMERS_REVIEW_DUPLICATE"
     REVIEW_PRODUCT_UNAVAILABLE = "CUSTOMERS_REVIEW_PRODUCT_UNAVAILABLE"
     REVIEW_STATUS_INVALID = "CUSTOMERS_REVIEW_STATUS_INVALID"
+    REVIEW_CHANGED = "CUSTOMERS_REVIEW_CHANGED"
     CUSTOMER_ALREADY_BLOCKED = "CUSTOMERS_CUSTOMER_ALREADY_BLOCKED"
     CUSTOMER_NOT_BLOCKED = "CUSTOMERS_CUSTOMER_NOT_BLOCKED"
     CUSTOMER_DELETED = "CUSTOMERS_CUSTOMER_DELETED"
@@ -104,6 +109,7 @@ class ErrorCode:
     STOCK_ALERT_VARIANT_UNAVAILABLE = "CUSTOMERS_STOCK_ALERT_VARIANT_UNAVAILABLE"
     STOCK_ALERT_IN_STOCK = "CUSTOMERS_STOCK_ALERT_IN_STOCK"
     STOCK_ALERT_DUPLICATE = "CUSTOMERS_STOCK_ALERT_DUPLICATE"
+    SESSION_CONFLICT = "CUSTOMERS_SESSION_CONFLICT"
 
 
 # Customer access-token claims (disjoint from authenticate's staff claims —
@@ -135,6 +141,11 @@ LOCKOUT_COOLOFF_MINUTES = 15
 # keyed hash of the address (a real account's count lives on its row). Each
 # failure is remembered this long; a real account's until a success or a lock.
 UNKNOWN_LOGIN_FAILURE_TTL = timedelta(days=1)
+
+# Session rows are the login audit trail, kept this long after their absolute
+# expiry and then purged (purge_expired_tokens). A refresh token is useless by
+# then, so reuse detection loses nothing (2026-09-27: they were never purged).
+SESSION_RETENTION_AFTER_EXPIRY = timedelta(days=90)
 
 # Structural limits.
 MAX_ADDRESSES_PER_CUSTOMER = 10

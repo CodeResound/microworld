@@ -19,6 +19,7 @@ See ``docs/DEBUG_HISTORY.md`` (2026-08-18).
 
 from __future__ import annotations
 
+import functools
 import threading
 from unittest import mock, skipUnless
 
@@ -292,3 +293,176 @@ class ConcurrentDuplicateInsertTests(TransactionTestCase):
         )
         self.assertEqual(outcomes, ["CUSTOMERS_REVIEW_DUPLICATE", "ok"])
         self.assertEqual(Review.objects.filter(customer=customer).count(), 1)
+
+
+class _OnceThenWait:
+    """Wrap a ``QuerySet`` method so each thread's first call waits for the other
+    thread's first call — both have then read before either writes. A thread held
+    elsewhere (behind a row lock) never arrives: the wait times out, the barrier
+    breaks, and both carry on. That is the fixed code's serialization showing,
+    not a failure."""
+
+    def __init__(self, real, timeout: float = 3) -> None:
+        self.real = real
+        self.barrier = threading.Barrier(2, timeout=timeout)
+        self.local = threading.local()
+
+    def __get__(self, queryset, owner=None):
+        # Patched onto ``QuerySet`` as a class attribute, an instance only binds
+        # to the queryset it is looked up on if it is a descriptor like a function.
+        if queryset is None:
+            return self
+        return functools.partial(self, queryset)
+
+    def __call__(self, queryset, *args, **kwargs):
+        result = self.real(queryset, *args, **kwargs)
+        if not getattr(self.local, "waited", False):
+            self.local.waited = True
+            try:
+                self.barrier.wait()
+            except threading.BrokenBarrierError:
+                pass
+        return result
+
+
+def _run_pair(action) -> list[str]:
+    outcomes: list[str] = []
+
+    def run() -> None:
+        try:
+            action()
+            outcomes.append("ok")
+        except Exception as exc:  # noqa: BLE001 — the losing side's error is the point
+            outcomes.append(getattr(exc, "code", type(exc).__name__))
+        finally:
+            connections.close_all()
+
+    threads = [threading.Thread(target=run) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+    return sorted(outcomes)
+
+
+@requires_postgres
+class ConcurrentAddressTests(TransactionTestCase):
+    """Two address writes for one customer at once (2026-09-27 audit).
+
+    Before the customer row lock both requests could read "no addresses yet"
+    and both claim the defaults — the second insert then broke the
+    one-default constraint (a 500) — or both pass the 10-address limit.
+    """
+
+    _ADDRESS = {"label": "H", "recipient_name": "S", "phone": "1", "street": "s", "city": "c", "district": "d"}
+
+    def _race(self, customer: Customer) -> list[str]:
+        from django.db.models import QuerySet
+
+        with mock.patch.object(QuerySet, "count", _OnceThenWait(QuerySet.count)):
+            return _run_pair(lambda: services.create_address(customer=customer, **self._ADDRESS))
+
+    def test_two_first_addresses_at_once(self) -> None:
+        from customers.models import Address
+
+        customer = make_customer(email="address-racer@example.com")
+        self.assertEqual(self._race(customer), ["ok", "ok"])
+        self.assertEqual(Address.objects.filter(customer=customer, is_default_shipping=True).count(), 1)
+        self.assertEqual(Address.objects.filter(customer=customer, is_default_billing=True).count(), 1)
+
+    def test_two_addresses_at_the_limit(self) -> None:
+        from customers.constants import MAX_ADDRESSES_PER_CUSTOMER
+        from customers.models import Address
+
+        customer = make_customer(email="limit-racer@example.com")
+        for _ in range(MAX_ADDRESSES_PER_CUSTOMER - 1):
+            services.create_address(customer=customer, **self._ADDRESS)
+        self.assertEqual(self._race(customer), ["CUSTOMERS_ADDRESS_LIMIT_REACHED", "ok"])
+        self.assertEqual(Address.objects.filter(customer=customer).count(), MAX_ADDRESSES_PER_CUSTOMER)
+
+
+@requires_postgres
+class ConcurrentSameDeviceSessionTests(TransactionTestCase):
+    """Two sign-ins on one device at once (2026-09-27 audit): both miss the other's
+    new session and the second insert hits the per-device constraint. It is now
+    retried as a replacement instead of escaping as a 500."""
+
+    def test_the_later_session_replaces_the_earlier(self) -> None:
+        from django.db.models import QuerySet
+
+        from customers.models import CustomerSession
+
+        customer = make_customer(email="device-racer@example.com")
+        with mock.patch.object(QuerySet, "first", _OnceThenWait(QuerySet.first)):
+            outcomes = _run_pair(lambda: services.issue_customer_session(customer=customer, device_id="phone"))
+        self.assertEqual(outcomes, ["ok", "ok"])
+        self.assertEqual(CustomerSession.objects.filter(customer=customer, is_active=True).count(), 1)
+
+
+@requires_postgres
+class DeletionVersusCheckoutTests(TransactionTestCase):
+    """An order placed while a deletion is being confirmed must block it (2026-09-27 audit).
+
+    The "checkout" here takes ``lock_customer_for_update`` — the lock orders'
+    checkout is to take — writes its obligation and commits a moment later.
+    The deletion's guards now run after it has the same lock, so they see the
+    committed obligation; before, they ran first, saw nothing, and the account
+    was anonymized under an open order.
+    """
+
+    def test_an_obligation_committed_under_the_lock_blocks_the_deletion(self) -> None:
+        import time
+
+        from django.db import transaction
+
+        from customers.constants import ChallengePurpose
+        from customers.exceptions import DeletionBlockedError
+        from customers.models import Address
+        from customers.selectors import lock_customer_for_update
+
+        customer = make_customer(email="delete-racer@example.com")
+        challenge = services.open_challenge(customer=customer, purpose=ChallengePurpose.DELETE_ACCOUNT)
+        code = services.mint_challenge_code(challenge)
+        locked = threading.Event()
+        outcome: list[str] = []
+
+        def guard(target: Customer) -> list[str]:
+            # Stands in for orders' guard: reads committed rows.
+            return ["MW-2026-000001"] if Address.objects.filter(customer=target, label="ORDER").exists() else []
+
+        def checkout() -> None:
+            try:
+                with transaction.atomic():
+                    lock_customer_for_update(customer.pk)
+                    locked.set()
+                    time.sleep(1.5)  # the deletion arrives meanwhile and waits
+                    Address.objects.create(
+                        customer=customer,
+                        label="ORDER",
+                        recipient_name="S",
+                        phone="1",
+                        street="s",
+                        city="c",
+                        district="d",
+                    )
+            finally:
+                connections.close_all()
+
+        def delete() -> None:
+            locked.wait(timeout=10)
+            try:
+                services.confirm_account_deletion(customer=customer, challenge_id=challenge.pk, code=code)
+                outcome.append("deleted")
+            except DeletionBlockedError:
+                outcome.append("blocked")
+            finally:
+                connections.close_all()
+
+        with mock.patch.object(services, "_DELETION_GUARDS", [guard]):
+            threads = [threading.Thread(target=checkout), threading.Thread(target=delete)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=30)
+        self.assertEqual(outcome, ["blocked"])
+        self.assertIsNone(Customer.objects.get(pk=customer.pk).deleted_at)

@@ -125,3 +125,159 @@ Recently viewed filtered on `status` only, so a product under a deactivated bran
 **Contract impact:** The three endpoints can answer `RATE_LIMIT_EXCEEDED` (429, `Retry-After`) sooner. No shape change.
 **Tests added/updated:** `test_email_security.PasswordRecheckThrottleTests` (rates patched on, as testing settings turn them off): three wrong-password calls across the three endpoints spend a 3/hour budget and the next call to each is 429 `RATE_LIMIT_EXCEEDED` with `Retry-After`, while another customer is unaffected; email change stops at its own 2/hour while password change still answers. Both failed on the pre-fix code.
 **Notes for future AI:** The staff surface got the twin scope (`auth_password_check`) in the same audit. Keep the two surfaces in step.
+
+---
+
+## 2026-09-27 — A moderator could approve review text edited after they read it
+
+**Endpoint/module:** `POST /api/v1/customers/admin/reviews/<pk>/moderate/` (`services.moderate_review`)
+**Problem:** Found by the 2026-09-27 remaining audit. `edit_review` puts a review back to `pending` with new text; `moderate_review` checked only `status == pending`, on an unlocked row, with no version. A moderator who loaded the queue, then approved, published whatever the customer had swapped in meanwhile.
+**Root cause:** Moderation identified the review by id alone, not by the content the moderator saw.
+**Changed files:** `customers/services.py`, `customers/selectors.py` (`lock_review_for_update`), `customers/serializers.py` (`ModerateSerializer.expected_updated_at`, `ReviewModerationSerializer.updated_at`), `customers/constants.py` (`REVIEW_CHANGED`), `customers/views.py`, tests, `docs/API.md`, `docs/INTEGRATION.md`, `docs/SECURITY.md` §10, `concepts/customers_flows.md`
+**Fix summary:** The queue row carries `updated_at`; the moderate request must echo it as `expected_updated_at`. The service locks the review row, checks the status, then compares `updated_at` and refuses a mismatch with the new `CUSTOMERS_REVIEW_CHANGED` (409). Internal callers that pass no version use their own copy's `updated_at`.
+**Contract impact:** Breaking for the staff client: `expected_updated_at` is required (400 without it). New 409 code. Queue rows gain `updated_at` (additive).
+**Tests added/updated:** `test_audit_fixes.ModerationVersionTests` (3 tests; all failed before). `test_selfservice.ReviewTests` moderation calls now send the version.
+**Notes for future AI:** Any approve-what-you-saw action needs the version the actor saw. `updated_at` is the version here because every edit and every verdict bumps it.
+
+---
+
+## 2026-09-27 — "This wasn't me" links outlived a settled email change (owner decision D-a)
+
+**Endpoint/module:** `POST /api/v1/customers/email/revert/` (`services._token_matches_account`, `email_handlers.render_email_change_notice`)
+**Problem:** The revert link survived every credential event for its 7 days, so whoever held the old inbox could undo a legitimate, finished change and lock the owner out for a week.
+**Root cause:** Deliberate at the time (so an attacker's reset could not cancel the owner's way back); the owner decided on 2026-09-27 that it must lapse once the change is settled.
+**Changed files:** `customers/services.py` (`email_change_settled`), `customers/email_handlers.py`, `customers/constants.py` (comment), tests, `docs/SECURITY.md` §7/§9, `docs/API.md` §10.4, `docs/INTEGRATION.md`, `docs/DATA_CONTRACT.md` §7, `concepts/customers_flows.md`
+**Fix summary:** A revert token is refused (`CUSTOMERS_TOKEN_INVALID`) once the account's email is no longer the token's `target_email` (the new address was verified) and `password_changed_at` is later than the token's `created_at`. The notice renderer mints no link when the change is already settled at send time, compared with the queued email's `created_at`.
+**Contract impact:** A revert link can now answer `CUSTOMERS_TOKEN_INVALID` within its 7 days. No shape change.
+**Tests added/updated:** `test_audit_fixes.RevertLinkLifetimeTests` (4 tests): refused after verification then a password change (failed before); still works after a password change while pending, and after verification alone; no link minted for a settled change (failed before).
+**Notes for future AI:** Both conditions are required. The accepted trade-off (an attacker with the password who completes both also ends the owner's recourse) is written in `SECURITY.md` §7; do not "fix" it without the owner.
+
+---
+
+## 2026-09-27 — Non-object request bodies were 500s on four writes
+
+**Endpoint/module:** `POST …/me/wishlist/`, `POST …/me/reviews/`, `POST …/me/stock-alerts/`, `POST …/admin/<pk>/restore/`
+**Problem:** Found by the remaining audit. The views called `request.data.get(...)` before any serializer, so a JSON array body raised `AttributeError` — a 500. Restore's `reason` had no length limit and no Unicode normalization (§39.2).
+**Root cause:** Hand-rolled field parsing in views instead of serializers.
+**Changed files:** `customers/views.py`, `customers/serializers.py` (`WishlistAddSerializer`, `ReviewSubmitSerializer`, `StockAlertCreateSerializer`, `RestoreSerializer`), tests, docs
+**Fix summary:** Each body goes through a serializer first, so a non-object body is `VALIDATION_ERROR` (400). `RestoreSerializer.reason` has the block reason's rules (≤ 255, normalized), optional. A review is now validated in full before the product is looked up.
+**Contract impact:** 500 → 400 on bad bodies; restore rejects a reason over 255. No shape change.
+**Tests added/updated:** `test_audit_fixes.NonObjectBodyTests` (3 tests, 5 cases; all failed before).
+**Notes for future AI:** A view never reads `request.data` fields directly; a serializer does.
+
+---
+
+## 2026-09-27 — A profile edit could undo a concurrent block or reset
+
+**Endpoint/module:** `PATCH /api/v1/customers/me/` (`services.update_profile`)
+**Problem:** `update_profile` did a full `customer.save()` on `request.user`, loaded at authentication. A block, reset or email change committed while the request was in flight was overwritten with the stale copy — e.g. a blocked account came back active.
+**Root cause:** Full-row save of a long-lived instance.
+**Changed files:** `customers/services.py`, tests, `docs/API.md` §2.2, `docs/INTEGRATION.md`
+**Fix summary:** `save(update_fields=[*changed fields, "updated_at"])`.
+**Contract impact:** None.
+**Tests added/updated:** `test_audit_fixes.ProfileWriteBackTests` (failed before).
+**Notes for future AI:** Never full-save `request.user`.
+
+---
+
+## 2026-09-27 — Account deletion could race a checkout
+
+**Endpoint/module:** `POST /api/v1/customers/me/delete/confirm/` (`services.confirm_account_deletion`)
+**Problem:** The open-obligation guards ran before the customer row was locked, outside the anonymizing transaction; an order placed between the check and the anonymization left an open order on an anonymized account.
+**Root cause:** Check-then-act across two transactions.
+**Changed files:** `customers/services.py`, `customers/selectors.py` (`lock_customer_for_update`), tests, `docs/SECURITY.md` §8, `docs/INTEGRATION.md` §2, `docs/DATA_CONTRACT.md` §1
+**Fix summary:** New selector `lock_customer_for_update(customer_id)`. Deletion takes it and runs the guards under it, inside the transaction that anonymizes. The code check stays outside (its failure count must commit). Orders' checkout is to take the same lock (documented in `INTEGRATION.md` §2; the orders change is its own).
+**Contract impact:** None.
+**Tests added/updated:** `test_audit_fixes.DeletionLockTests` (the guards run after the lock; failed before); PostgreSQL-only `test_transaction_safety.DeletionVersusCheckoutTests` (an obligation committed by a lock holder blocks the deletion).
+**Notes for future AI:** The protection is only complete once checkout takes the lock too.
+
+---
+
+## 2026-09-27 — Login CSRF: form posts could sign a browser in to another account
+
+**Endpoint/module:** `POST /api/v1/customers/login/`, `POST /api/v1/customers/login/verify/`
+**Problem:** Both set the refresh and device cookies and accepted form-encoded bodies, but the `Origin` check guarded only refresh and logout. A cross-site form could sign a victim's browser in to the attacker's account.
+**Root cause:** The Origin check was applied to the cookie readers, not the cookie setters.
+**Changed files:** `customers/views.py`, tests (`test_auth` login helpers send JSON; `CookieTransportTests` sends an Origin), docs
+**Fix summary:** Both views run `_origin_refused` first (staging/production only, as refresh does) and accept only `JSONParser`.
+**Contract impact:** Breaking for a non-JSON client: 415 `UNSUPPORTED_MEDIA_TYPE`; in staging/production a missing or unlisted Origin is 403 `CUSTOMERS_ORIGIN_NOT_ALLOWED`.
+**Tests added/updated:** `test_audit_fixes.LoginOriginTests` (3), `LoginJsonOnlyTests` (2 cases); the refusals failed before.
+**Notes for future AI:** Any new endpoint that sets a customer cookie must run `_origin_refused` and be JSON-only.
+
+---
+
+## 2026-09-27 — The admin "blocked" filter listed deleted accounts; the query lived in the view
+
+**Endpoint/module:** `GET /api/v1/customers/admin/?status=blocked` (`views.CustomerAdminListView`, `selectors.search_customers`)
+**Problem:** The view filtered `is_active=False`, which also matches every deleted (anonymized) account.
+**Root cause:** "Blocked" was read as "inactive"; the filter was a query in the view.
+**Changed files:** `customers/selectors.py`, `customers/views.py`, tests, docs
+**Fix summary:** `search_customers(q, status=)` owns the filter; `blocked` is `is_active=False, deleted_at IS NULL`.
+**Contract impact:** Deleted accounts leave the `blocked` list.
+**Tests added/updated:** `test_audit_fixes.BlockedFilterTests` (failed before).
+**Notes for future AI:** A deleted account is inactive but not blocked.
+
+---
+
+## 2026-09-27 — The squatted-account purge reached into the orders model
+
+**Endpoint/module:** `purge_expired_tokens` (`services.purge_expired_security_records`)
+**Problem:** The purge filtered on `orders__isnull`, naming the orders relation from customers (a `FieldError` without the orders app) and ignoring the deletion guards orders registers.
+**Root cause:** A shortcut past the guard inversion the app already uses.
+**Changed files:** `customers/services.py`, `customers/selectors.py` (`get_squatted_accounts`), tests, docs
+**Fix summary:** Candidates come from a selector that names no other app; each is skipped when `open_obligations` names something, and deleted in a savepoint that keeps the row on `ProtectedError`/`RestrictedError` (an order, settled or not, references it with PROTECT).
+**Contract impact:** None.
+**Tests added/updated:** `test_audit_fixes.PurgeGuardTests` (3 tests; the guard and protected cases failed before).
+**Notes for future AI:** `core/management/commands/purge_expired_tokens.py`'s help text still says "no orders"; accurate in effect, owned by core.
+
+---
+
+## 2026-09-27 — Refresh treated every inactive token as theft; expiry was recorded as rotation
+
+**Endpoint/module:** `POST /api/v1/customers/refresh/` (`services.refresh_customer_session`)
+**Problem:** Any inactive refresh hash (signed out, evicted, expired) answered `CUSTOMERS_REFRESH_REUSED` and revoked the family, whereas staff does so only for a `rotated` token; expired sessions were revoked with reason `rotated`, so a second presentation of an expired token looked like reuse and the audit trail was wrong.
+**Root cause:** The reuse branch did not look at why the session ended.
+**Changed files:** `customers/services.py`, `customers/constants.py` (`SessionRevocationReason.EXPIRED`), migration `0007_session_expired_reason_purge_indexes`, tests, docs
+**Fix summary:** Reuse = a stale row revoked as `rotated`; anything else is `CUSTOMERS_REFRESH_INVALID`. Expired sessions are revoked as `expired`.
+**Contract impact:** Some 401 codes change from `REFRESH_REUSED` to `REFRESH_INVALID` (both mean "sign in again"). New choice value.
+**Tests added/updated:** `test_audit_fixes.RefreshClassificationTests` (4 tests; the three non-rotated cases failed before).
+**Notes for future AI:** Keep this in step with `authenticate._handle_missing_active_session`.
+
+---
+
+## 2026-09-27 — Concurrent address writes and same-device sign-ins were 500s
+
+**Endpoint/module:** `POST/PATCH …/me/addresses/` (`services.create_address`, `update_address`); login, login/verify, refresh (`services.issue_customer_session`)
+**Problem:** Both were check-then-insert against unique or partial-unique constraints: two first addresses at once both claimed the defaults (the second insert broke the one-default constraint), or both passed the 10-address limit; two sign-ins on one device both missed the other's new session and the second insert broke the one-active-session-per-device constraint.
+**Root cause:** No serialization between the check and the write.
+**Changed files:** `customers/services.py`, `customers/selectors.py`, `customers/constants.py` (`SESSION_CONFLICT`), `customers/views.py`, tests, docs
+**Fix summary:** Address writes take `lock_customer_for_update` first. The session insert runs in a savepoint; on `IntegrityError` the session committed meanwhile on that device is replaced and the insert retried once; a second collision is the new `CUSTOMERS_SESSION_CONFLICT` (409). (A customer lock in the session path would deadlock against refresh, which holds the session row first.)
+**Contract impact:** New 409 code, rare.
+**Tests added/updated:** `test_audit_fixes.SessionInsertCollisionTests` (simulated collision; failed before), `AddressLockTests`; PostgreSQL-only `test_transaction_safety.ConcurrentAddressTests` (2), `ConcurrentSameDeviceSessionTests`.
+**Notes for future AI:** Lock order is customer row first, then session/order/stock rows.
+
+---
+
+## 2026-09-27 — Wishlist, reviews and activity tracking used `status` alone for "on the storefront"
+
+**Endpoint/module:** `POST …/me/wishlist/`, `POST …/me/reviews/`, `POST …/me/activity/`
+**Problem:** They accepted a published product under a withdrawn brand, category or department, which the storefront hides.
+**Root cause:** A second, narrower copy of inventory's visibility rule (the defect recorded on 2026-09-26 for the reads).
+**Changed files:** `customers/services.py`, `customers/selectors.py` (`get_storefront_product`), `customers/views.py`, tests, docs
+**Fix summary:** The services use `inventory.selectors.is_product_publicly_visible`; the activity view's rule moved into `selectors.get_storefront_product` (404 for a hidden product). Stock alerts' inline query now uses the same selector.
+**Contract impact:** Those products are refused (`…_PRODUCT_UNAVAILABLE` / 404). No shape change.
+**Tests added/updated:** `test_audit_fixes.StorefrontVisibilityTests` (3; all failed before). `DuplicateInsertRaceTests` now stubs the duplicate pre-check selectors instead of every `exists()`.
+**Notes for future AI:** Import inventory's selector; never restate the condition.
+
+---
+
+## 2026-09-27 — Session rows were never purged; purge and prune scans had no index
+
+**Endpoint/module:** `purge_expired_tokens`, `prune_activity_events`, refresh reuse detection
+**Problem:** Every refresh inserts a `CustomerSession` row and none was ever deleted; the reuse path's `family_id` filter, the token purge's `expires_at` filter and the activity prune's `created_at` filter had no usable index.
+**Root cause:** Retention and index planning missed these paths.
+**Changed files:** `customers/services.py`, `customers/constants.py` (`SESSION_RETENTION_AFTER_EXPIRY` = 90 days), `customers/models.py`, migration `0007_session_expired_reason_purge_indexes`, tests, `docs/DATA_CONTRACT.md`
+**Fix summary:** The purge deletes sessions whose absolute `expires_at` is more than 90 days past (returned as `sessions`). Indexes `idx_csession_family`, `idx_csession_expires`, `idx_ctoken_expires`, `idx_activity_time`, each with its query in the migration comment and `DATA_CONTRACT.md`.
+**Contract impact:** None for clients; the purge command's summary gains `sessions=`.
+**Tests added/updated:** `test_audit_fixes.SessionPurgeTests` (2; failed before).
+**Notes for future AI:** The 90-day window is a chosen retention for the login trail; change the constant, not the query.

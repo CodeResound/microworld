@@ -17,11 +17,11 @@ from core.network import client_ip
 from core.pagination import StandardPagination
 from core.responses import PublicCacheMixin, error_response, success_response
 from django.conf import settings
-from inventory.constants import ProductStatus
 from inventory.selectors import get_product_by_id, get_variant_by_id
 from inventory.serializers import display_rating
 from rest_framework import status
 from rest_framework.exceptions import NotAuthenticated, NotFound, PermissionDenied
+from rest_framework.parsers import JSONParser
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -74,13 +74,17 @@ from customers.serializers import (
     RecentlyViewedSerializer,
     RefreshSerializer,
     RegisterSerializer,
+    RestoreSerializer,
     ReviewModerationSerializer,
     ReviewOwnSerializer,
     ReviewPublicSerializer,
+    ReviewSubmitSerializer,
     ReviewWriteSerializer,
+    StockAlertCreateSerializer,
     StockAlertSerializer,
     TokenSerializer,
     TrustedDeviceSerializer,
+    WishlistAddSerializer,
     WishlistItemSerializer,
 )
 
@@ -109,6 +113,8 @@ _STATUS_BY_CODE: dict[str, int] = {
     ErrorCode.DELETION_BLOCKED: status.HTTP_409_CONFLICT,
     ErrorCode.STOCK_ALERT_EMAIL_UNVERIFIED: status.HTTP_403_FORBIDDEN,
     ErrorCode.CUSTOMER_DELETED: status.HTTP_409_CONFLICT,
+    ErrorCode.REVIEW_CHANGED: status.HTTP_409_CONFLICT,
+    ErrorCode.SESSION_CONFLICT: status.HTTP_409_CONFLICT,
 }
 
 
@@ -211,7 +217,11 @@ def _origin_refused(request: Request) -> Response | None:
     """When the refresh travels in a cookie, only an allow-listed Origin may use it.
 
     SameSite=Lax still lets a sibling subdomain send the cookie, so the Origin
-    header is checked too. Not applied in development, where no cookie is used.
+    header is checked too. Applied to every view that reads or sets the
+    customer cookies: login and login/verify (which set them — a cross-site
+    form could otherwise sign the browser in to an attacker's account, login
+    CSRF; 2026-09-27), refresh and logout. Not applied in development, where no
+    cookie is used.
     """
     if not _cookies_enabled():
         return None
@@ -283,12 +293,19 @@ class RegisterView(APIView):
 
 
 class LoginView(APIView):
+    """POST /api/v1/customers/login/ — public. JSON only (a cross-site HTML form
+    cannot send it) and, with cookie transport, an allow-listed Origin."""
+
     authentication_classes: list = []
     permission_classes = [AllowAny]
+    parser_classes = [JSONParser]
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = THROTTLE_SCOPE_LOGIN
 
     def post(self, request: Request) -> Response:
+        refused = _origin_refused(request)
+        if refused is not None:
+            return refused
         serializer = LoginSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = dict(serializer.validated_data)
@@ -304,14 +321,19 @@ class LoginView(APIView):
 
 
 class LoginVerifyView(APIView):
-    """POST /api/v1/customers/login/verify/ — public. Finish a login with its emailed code."""
+    """POST /api/v1/customers/login/verify/ — public. Finish a login with its
+    emailed code. JSON only and Origin-checked, like login."""
 
     authentication_classes: list = []
     permission_classes = [AllowAny]
+    parser_classes = [JSONParser]
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = THROTTLE_SCOPE_CODE
 
     def post(self, request: Request) -> Response:
+        refused = _origin_refused(request)
+        if refused is not None:
+            return refused
         serializer = LoginVerifySerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
@@ -790,18 +812,13 @@ class WishlistView(APIView):
 
     def post(self, request: Request) -> Response:
         customer = _require_customer(request)
-        product_id = request.data.get("product")
-        try:
-            uuid.UUID(str(product_id))
-        except (ValueError, TypeError):
-            return error_response("VALIDATION_ERROR", "Invalid input.", details={"product": ["Must be a product id."]})
-        variant_id, errors = _optional_uuid(request.data, "variant", "Must be a variant id.")
-        if errors:
-            return error_response("VALIDATION_ERROR", "Invalid input.", details=errors)
-        product = get_product_by_id(product_id)
+        serializer = WishlistAddSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        product = get_product_by_id(serializer.validated_data["product"])
         if product is None:
             raise NotFound
         variant = None
+        variant_id = serializer.validated_data["variant"]
         if variant_id is not None:
             variant = get_variant_by_id(variant_id)
             if variant is None:
@@ -825,12 +842,9 @@ class StockAlertListView(APIView):
 
     def post(self, request: Request) -> Response:
         customer = _require_customer(request)
-        variant_id, errors = _optional_uuid(request.data, "variant", "Must be a variant id.")
-        if variant_id is None and not errors:
-            errors = {"variant": ["This field is required."]}
-        if errors:
-            return error_response("VALIDATION_ERROR", "Invalid input.", details=errors)
-        variant = get_variant_by_id(variant_id)
+        serializer = StockAlertCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        variant = get_variant_by_id(serializer.validated_data["variant"])
         if variant is None:
             raise NotFound
         try:
@@ -882,18 +896,14 @@ class MyReviewsView(APIView):
 
     def post(self, request: Request) -> Response:
         customer = _require_customer(request)
-        product_id = request.data.get("product")
-        try:
-            uuid.UUID(str(product_id))
-        except (ValueError, TypeError):
-            return error_response("VALIDATION_ERROR", "Invalid input.", details={"product": ["Must be a product id."]})
-        product = get_product_by_id(product_id)
+        serializer = ReviewSubmitSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = dict(serializer.validated_data)
+        product = get_product_by_id(data.pop("product"))
         if product is None:
             raise NotFound
-        serializer = ReviewWriteSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
         try:
-            review = services.submit_review(customer=customer, product=product, **serializer.validated_data)
+            review = services.submit_review(customer=customer, product=product, **data)
         except CustomersError as exc:
             return _domain_error(exc)
         return success_response(ReviewOwnSerializer(review).data, http_status=status.HTTP_201_CREATED)
@@ -935,11 +945,11 @@ class ActivityTrackView(APIView):
         data = serializer.validated_data
         product = None
         if data.get("product"):
-            product = get_product_by_id(data["product"])
-            # Only storefront-visible products are trackable — a draft/archived id
-            # is indistinguishable from absent, so recently-viewed can never
+            # Only products the storefront shows are trackable; a hidden id is
+            # indistinguishable from absent, so recently viewed can never
             # surface a card the storefront 404s.
-            if product is None or product.status != ProductStatus.PUBLISHED:
+            product = selectors.get_storefront_product(data["product"])
+            if product is None:
                 raise NotFound
         services.log_activity(
             customer=customer,
@@ -1021,12 +1031,7 @@ class CustomerAdminListView(APIView):
                 "Invalid input.",
                 details={"status": ["Must be 'active' or 'blocked' (omit for all)."]},
             )
-        rows = selectors.search_customers(
-            request.query_params.get("q", "").strip(),
-            include_blocked=status_param != "active",
-        )
-        if status_param == "blocked":
-            rows = rows.filter(is_active=False)
+        rows = selectors.search_customers(request.query_params.get("q", "").strip(), status=status_param)
         paginator = StandardPagination()
         page = paginator.paginate_queryset(rows, request)
         return paginator.get_paginated_response(CustomerAdminListSerializer(page, many=True).data)
@@ -1068,10 +1073,10 @@ class CustomerRestoreView(APIView):
         customer = selectors.get_customer_by_id(pk)
         if customer is None:
             raise NotFound
+        serializer = RestoreSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
         try:
-            services.restore_customer(
-                actor=request.user, customer=customer, reason=str(request.data.get("reason", ""))
-            )
+            services.restore_customer(actor=request.user, customer=customer, **serializer.validated_data)
         except CustomersError as exc:
             return _domain_error(exc)
         return success_response(CustomerAdminDetailSerializer(customer).data)

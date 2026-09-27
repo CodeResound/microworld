@@ -242,6 +242,19 @@ class WishlistItemSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+class WishlistAddSerializer(serializers.Serializer):
+    """POST body of the wishlist: a product, optionally one of its variants."""
+
+    product = serializers.UUIDField(error_messages={"invalid": "Must be a product id."})
+    variant = serializers.UUIDField(
+        required=False, allow_null=True, default=None, error_messages={"invalid": "Must be a variant id."}
+    )
+
+
+class StockAlertCreateSerializer(serializers.Serializer):
+    variant = serializers.UUIDField(error_messages={"invalid": "Must be a variant id."})
+
+
 class StockAlertSerializer(serializers.ModelSerializer):
     """A back-in-stock alert. Pending while ``notified_at`` is null."""
 
@@ -266,6 +279,15 @@ class ReviewWriteSerializer(NormalizedTextMixin, serializers.ModelSerializer):
     class Meta:
         model = Review
         fields = ["rating", "title", "body"]
+
+
+class ReviewSubmitSerializer(ReviewWriteSerializer):
+    """POST body of a new review: the product it is about, then the review."""
+
+    product = serializers.UUIDField(write_only=True, error_messages={"invalid": "Must be a product id."})
+
+    class Meta(ReviewWriteSerializer.Meta):
+        fields = ["product", "rating", "title", "body"]
 
 
 class ReviewOwnSerializer(serializers.ModelSerializer):
@@ -328,6 +350,8 @@ class ReviewModerationSerializer(serializers.ModelSerializer):
             "edited_at",
             "moderation_note",
             "created_at",
+            # The version to echo as ``expected_updated_at`` when moderating.
+            "updated_at",
         ]
         read_only_fields = fields
 
@@ -420,9 +444,21 @@ class BlockSerializer(serializers.Serializer):
         return _normalize(value)
 
 
+class RestoreSerializer(serializers.Serializer):
+    """Same rules as the block reason, but optional."""
+
+    reason = serializers.CharField(max_length=255, required=False, allow_blank=True, default="")
+
+    def validate_reason(self, value: str) -> str:
+        return _normalize(value) if value else value
+
+
 class ModerateSerializer(serializers.Serializer):
     approve = serializers.BooleanField()
     note = serializers.CharField(max_length=255, required=False, allow_blank=True, default="")
+    # The review's ``updated_at`` exactly as the moderation queue returned it:
+    # the version the moderator read. A review edited since is refused (409).
+    expected_updated_at = serializers.DateTimeField()
 
     def validate_note(self, value: str) -> str:
         return _normalize(value) if value else value

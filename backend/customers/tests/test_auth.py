@@ -83,6 +83,7 @@ class LoginTests(APITestCase):
         return self.client.post(
             reverse("v1:customers:login"),
             {"email": "sita@example.com", "password": password, "device_id": "web", "trust_token": self.trust},
+            format="json",
         )
 
     def test_login_success_returns_tokens(self) -> None:
@@ -99,6 +100,7 @@ class LoginTests(APITestCase):
         unknown = self.client.post(
             reverse("v1:customers:login"),
             {"email": "nobody@example.com", "password": STRONG_PW, "device_id": "web"},
+            format="json",
         )
         self.assertEqual(unknown.data["error"]["code"], ErrorCode.CREDENTIALS_INVALID)
 
@@ -281,6 +283,7 @@ class UnknownEmailLockoutTests(APITestCase):
         return self.client.post(
             reverse("v1:customers:login"),
             {"email": email, "password": password, "device_id": "web", "trust_token": self.trust},
+            format="json",
         )
 
     @staticmethod

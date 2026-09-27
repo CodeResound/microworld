@@ -1,7 +1,7 @@
 # Data Contract — Customers
 
 **Owner app:** `customers`
-**Version:** 2.4.0
+**Version:** 2.5.0
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** Owns the shopper: the public-portal identity (`Customer`, `CustomerSession` — deliberately separate from the staff `authenticate.User`), the address book (`Address`), wishlist (`WishlistItem`), product reviews with moderation (`Review`), and the append-only behaviour/preference log (`ActivityEvent`). It does NOT own products (`inventory`), orders (`orders`, future — orders will reference `Customer` and snapshot `Address` rows into its own tables), or staff identity (`authenticate`).
@@ -20,6 +20,7 @@
 | 2.3.0 | 2026-09-27 | AI (Claude Opus 5.5) | New §10 StockAlert (migration `0006_stock_alert`): back-in-stock alerts, sent by the `send_stock_alerts` job. ROADMAP.md §18 Phase 6 |
 | 2.3.1 | 2026-09-27 | AI (Claude Opus 5.5) | §2 CustomerSession `expires_at`: fixed at sign-in and carried through rotation (fix — it was restarted on every refresh). No schema change |
 | 2.4.0 | 2026-09-27 | AI (Claude Opus 5.5) | New §11 cache counters (no table, no migration): the login lockout for an email with no account, and the login-code resend caps. §1 and §8 validation rules point to them. Auth hardening, 2026-09-27 audit |
+| 2.5.0 | 2026-09-27 | AI (Claude Opus 5.5) | Remaining-audit batch, migration `0007_session_expired_reason_purge_indexes` (additive, reversible): §2 `revoked_reason` gains `expired`, sessions are purged 90 days after their absolute expiry (Soft Delete rewritten), indexes `idx_csession_family`, `idx_csession_expires`; §7 `idx_ctoken_expires`, and the revert token's lapse rule (owner decision D-a); §6 `idx_activity_time`; §1 the `lock_customer_for_update` row lock (a documented coupling point for orders' checkout) and the purge's guard-based keep rule; §5 moderation compares the review's `updated_at` under a row lock |
 
 ---
 
@@ -75,7 +76,9 @@ Deviations from the legacy `customers` models (`LEGACY_ANALYSIS.md` §6), all de
 
 **Indexes:** `email` (unique), trigram GIN on `name` (§39.6 — admin customer search).
 
-**Soft Delete:** Two deactivations. `is_active=False` alone is a staff block (sessions revoked). **Account deletion** (the customer's own, `services.confirm_account_deletion`) anonymizes the row instead of removing it — orders reference it (PROTECT): `email` → `deleted-<hex>@invalid`, `name` → `Former customer`, phone, birth date and consents cleared, password unusable, `is_active=False`, `deleted_at` set; addresses, wishlist items, activity events, tokens, challenges and trusted devices are deleted. The only hard delete is `purge_expired_tokens`, which removes accounts never verified, never signed in to, older than 7 days and without orders (squatted addresses).
+**Soft Delete:** Two deactivations. `is_active=False` alone is a staff block (sessions revoked). **Account deletion** (the customer's own, `services.confirm_account_deletion`) anonymizes the row instead of removing it — orders reference it (PROTECT): `email` → `deleted-<hex>@invalid`, `name` → `Former customer`, phone, birth date and consents cleared, password unusable, `is_active=False`, `deleted_at` set; addresses, wishlist items, activity events, tokens, challenges and trusted devices are deleted. The only hard delete is `purge_expired_tokens`, which removes accounts never verified, never signed in to and older than 7 days (squatted addresses) — skipping any account a registered deletion guard names an open obligation for, and any account another module still references through a protected foreign key (an order: the delete is refused and the row kept). The purge never names orders (it filtered on `orders__isnull` until 2026-09-27, which failed without the orders app).
+
+**Row lock:** `selectors.lock_customer_for_update(customer_id)` (`SELECT … FOR UPDATE` on this row, inside the caller's transaction) serializes the writes whose checks must still hold at commit: account deletion re-runs the open-obligation guards under it; address create/update check the 10-address limit and the default flags under it; orders' checkout is to take it before creating an order (`INTEGRATION.md` §2), so a deletion and a checkout at the same moment cannot both succeed. Lock order: this row first, then any order, stock or session row.
 
 **Example:**
 ```json
@@ -84,7 +87,7 @@ Deviations from the legacy `customers` models (`LEGACY_ANALYSIS.md` §6), all de
 
 **Security Notes:** `password`, `failed_login_count`, `lockout_until`, `otp_failures` never serialized; admin reads exclude the hash structurally (explicit fields). Serialized derived field: `email_verified` (Profile, admin rows).
 
-**Cross-App Dependencies:** Inbound: `orders.Order.customer` (PROTECT — a customer with orders can never be hard-deleted, so deletion anonymizes) and `orders.Cart.customer` (OneToOne, CASCADE); the orders app also writes `order_placed` `ActivityEvent` rows through `services.log_activity`, reads `email_verified_at` at checkout, and registers a deletion guard (`services.register_deletion_guard`) (see `orders/docs/DATA_CONTRACT.md`). Outbound: `notifications` (service call — security mail, `account_type="customer"`, account id as a string; no model coupling).
+**Cross-App Dependencies:** Inbound: `orders.Order.customer` (PROTECT — a customer with orders can never be hard-deleted, so deletion anonymizes) and `orders.Cart.customer` (OneToOne, CASCADE); the orders app also writes `order_placed` `ActivityEvent` rows through `services.log_activity`, reads `email_verified_at` at checkout, and registers a deletion guard (`services.register_deletion_guard`) (see `orders/docs/DATA_CONTRACT.md`); orders' checkout is to take `selectors.lock_customer_for_update` (above). Outbound: `notifications` (service call — security mail, `account_type="customer"`, account id as a string; no model coupling).
 
 ---
 
@@ -111,15 +114,17 @@ Deviations from the legacy `customers` models (`LEGACY_ANALYSIS.md` §6), all de
 | revoked_at / revoked_reason | DateTimeField / CharField(30) | No | Yes/blank | Auto | |
 | created_at / updated_at | DateTimeField | — | No | Yes | |
 
-**`revoked_reason` choices:** `logout`, `password_change`, `replaced_same_device`, `rotated`, `rotated_reuse`, `device_limit`, `blocked`, `email_change_reverted`, `account_deleted`
+**`revoked_reason` choices:** `logout`, `password_change`, `replaced_same_device`, `rotated`, `rotated_reuse`, `device_limit`, `blocked`, `expired`, `email_change_reverted`, `account_deleted`
+
+`expired` (migration `0007`): the session was past its idle or absolute lifetime when its refresh token was presented. Until 2026-09-27 such sessions were recorded as `rotated`; older rows keep that value. Only a `rotated` row counts as refresh-token reuse when its token is presented again.
 
 **Validation Rules:**
-- One active session per `(customer, device_id)` (partial unique); at most `CUSTOMER_MAX_ACTIVE_DEVICES` (default 5) active devices — the oldest is revoked, not refused (shoppers, unlike staff, should never be locked out of a new phone).
+- One active session per `(customer, device_id)` (partial unique); at most `CUSTOMER_MAX_ACTIVE_DEVICES` (default 5) active devices — the oldest is revoked, not refused (shoppers, unlike staff, should never be locked out of a new phone). An insert that collides with a session committed meanwhile on the same device (a concurrent sign-in) replaces it and retries once in a savepoint; a second collision is `CUSTOMERS_SESSION_CONFLICT`.
 - Access tokens carry claims `token_kind="customer"`, `customer_id`, `csid` — and none of the staff claims — so each surface's authenticator rejects the other's tokens.
 
-**Indexes:** `refresh_token_hash` (unique), `(customer, is_active)`.
+**Indexes:** `refresh_token_hash` (unique), `(customer, is_active)`; `idx_csession_family` (`family_id`) — reuse detection revokes every active session of one family (`selectors.get_active_family_sessions`); `idx_csession_expires` (`expires_at`) — the purge's `expires_at < now − 90 days` delete (migration `0007`).
 
-**Soft Delete:** N/A — sessions are revoked (`is_active=False` + reason), never deleted; they are the login audit trail.
+**Soft Delete:** N/A — sessions are revoked (`is_active=False` + reason), not soft-deleted; they are the login audit trail. Hard-deleted by `purge_expired_tokens` `SESSION_RETENTION_AFTER_EXPIRY` (90 days) after their absolute `expires_at`, active or not: no refresh token of theirs can work by then. Until 2026-09-27 they were never purged, and every refresh adds a row.
 
 **Example:**
 ```json
@@ -174,7 +179,7 @@ Deviations from the legacy `customers` models (`LEGACY_ANALYSIS.md` §6), all de
 | variant | FK → inventory.ProductVariant, CASCADE | No | Yes | No | The saved variant, so it can go straight to the cart; null = the product in general. Added by migration `0005_wishlist_variant` |
 | created_at / updated_at | DateTimeField | — | No | Yes | |
 
-**Validation Rules:** product must be published at add time; `variant`, when set, must be an active variant of `product` (`CUSTOMERS_WISHLIST_VARIANT_INVALID`). One product-level row per `(customer, product)` and one row per `(customer, product, variant)` — enforced by two partial unique constraints, `uniq_wishlist_product` (`variant IS NULL`) and `uniq_wishlist_variant` (`variant IS NOT NULL`), because NULLs never collide in a plain unique constraint. They replace `uniq_wishlist_pair`.
+**Validation Rules:** the storefront must show the product at add time (`inventory.selectors.is_product_publicly_visible`: published, active brand, category and department — `status` alone until 2026-09-27); `variant`, when set, must be an active variant of `product` (`CUSTOMERS_WISHLIST_VARIANT_INVALID`). One product-level row per `(customer, product)` and one row per `(customer, product, variant)` — enforced by two partial unique constraints, `uniq_wishlist_product` (`variant IS NULL`) and `uniq_wishlist_variant` (`variant IS NOT NULL`), because NULLs never collide in a plain unique constraint. They replace `uniq_wishlist_pair`.
 
 **Soft Delete:** N/A — removing from the wishlist deletes the row.
 
@@ -209,7 +214,7 @@ Deviations from the legacy `customers` models (`LEGACY_ANALYSIS.md` §6), all de
 | moderation_note | CharField(255), blank | No | No | No | Staff note (returned to the customer on rejection) |
 | created_at / updated_at | DateTimeField | — | No | Yes | |
 
-**Validation Rules:** unique `(customer, product)` — a second review is rejected, edit the first; rating 1–5; product must be published at submission.
+**Validation Rules:** unique `(customer, product)` — a second review is rejected, edit the first; rating 1–5; the storefront must show the product at submission (`inventory.selectors.is_product_publicly_visible`). `updated_at` is the review's version for moderation: `moderate_review` locks the row (`selectors.lock_review_for_update`) and refuses (`CUSTOMERS_REVIEW_CHANGED`) when it differs from the `expected_updated_at` the moderator sent.
 
 **Indexes:** `(product, status)` — the public list path; `(status, created_at)` — the moderation queue.
 
@@ -244,7 +249,7 @@ Deviations from the legacy `customers` models (`LEGACY_ANALYSIS.md` §6), all de
 
 **Validation Rules:** append-only — no update/delete endpoint; rows older than 12 months are pruned by `python manage.py prune_activity_events` (the documented retention policy), and a customer's own account deletion deletes their rows. `consent_changed` rows record the request IP and `wording_version` (`CONSENT_WORDING_VERSION`).
 
-**Indexes:** `(customer, created_at)`, `(event_type)`, `(customer, event_type, created_at)` — the recently-viewed path.
+**Indexes:** `(customer, created_at)`, `(event_type)`, `(customer, event_type, created_at)` — the recently-viewed path; `idx_activity_time` (`created_at`) — `prune_activity_events`' `created_at < cutoff` delete across every customer, which the customer-led composite cannot serve (migration `0007`).
 
 **Soft Delete:** N/A — append-only; the two sanctioned delete paths are time-based pruning (management command) and the customer's account deletion.
 
@@ -279,8 +284,9 @@ Deviations from the legacy `customers` models (`LEGACY_ANALYSIS.md` §6), all de
 - Live only while unused, unexpired, the account not deleted; verify and reset also need the account active, `credential_epoch == password_changed_at`, and `target_email` equal to `pending_email`/unverified `email` (verify) or `email` (reset).
 - Consumed by `UPDATE … WHERE used_at IS NULL`, read under `select_for_update(of=("self",))`.
 - A new verify or reset token deletes the unused one of the same purpose. Credential events delete every verify and reset token; revert tokens survive them and are deleted only by a revert or deletion.
+- A revert token lapses (refused as `CUSTOMERS_TOKEN_INVALID`, row left for the purge) once the change it guards is settled: the account's `email` is no longer its `target_email` (the new address was verified) **and** `password_changed_at` is later than the token's `created_at` (the password was changed after the email change) — `services.email_change_settled`, owner decision 2026-09-27. The notice renderer mints no token when the change is already settled at send time (compared with the queued email's `created_at`).
 
-**Indexes:** `token_hash` (unique); `idx_ctoken_customer_purpose` (`customer`, `purpose`) — the replace-on-mint and wipe deletes.
+**Indexes:** `token_hash` (unique); `idx_ctoken_customer_purpose` (`customer`, `purpose`) — the replace-on-mint and wipe deletes; `idx_ctoken_expires` (`expires_at`) — the purge's `expires_at < now` delete across every customer (migration `0007`).
 
 **Soft Delete:** N/A — deleted when superseded, wiped, or expired (`purge_expired_tokens`).
 

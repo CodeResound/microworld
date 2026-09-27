@@ -28,14 +28,16 @@ Authored and updated by the backend author in the same commit as any endpoint ch
    - *Failure — `CUSTOMERS_TOKEN_INVALID`:* "this link no longer works" — sign in and use "Resend verification email".
 3. **Store / Auth screens (login)** — submit credentials with this device's stable `device_id` →
    `POST /api/v1/customers/login/` (`customers.session.login`)
-   - **Requires state:** a registered, unblocked account outside its lockout window.
+   - **Requires state:** a registered, unblocked account outside its lockout window; a JSON body; in staging/production an allowed `Origin` (the browser sends it — call with credentials included).
    - **Side effects:** on a trusted device, a session (see step 4's side effects); otherwise a 6-digit code is emailed **(cross-app: notifications)** and the answer is 401 `CUSTOMERS_OTP_REQUIRED` with `error.details.challenge_id` — go to step 4. A wrong password increments the lockout counter — for an email with no account too, which locks the same way.
    - *Failure — `CUSTOMERS_CREDENTIALS_INVALID`:* generic inline error — never reveal whether the email exists.
    - *Failure — `CUSTOMERS_ACCOUNT_LOCKED` / `CUSTOMERS_OTP_RATE_LIMITED` (429):* blocking "too many attempts" state; for the lock, show when it ends from `error.details.locked_until`. The lock is also returned for an address with no account, so word it without implying the account exists ("sign-in for this email is paused until …").
    - *Failure — `CUSTOMERS_ACCOUNT_BLOCKED`:* blocking state with a support contact path — retrying will not help.
+   - *Failure — `CUSTOMERS_ORIGIN_NOT_ALLOWED` (403) / `UNSUPPORTED_MEDIA_TYPE` (415):* a deployment or client bug (the storefront origin is not allow-listed, or the body is not JSON) — log it; do not retry.
+   - *Failure — `CUSTOMERS_SESSION_CONFLICT` (409):* another sign-in on this device collided — retry once.
 4. **Store / Auth screens (code)** — enter the emailed code, with a "trust this device for 90 days" checkbox →
    `POST /api/v1/customers/login/verify/` (`customers.session.verify_code`); "send a new code" → `POST /api/v1/customers/login/resend/` (`customers.session.resend_code`)
-   - **Requires state:** the challenge from step 3, on the same `device_id`, within 10 minutes.
+   - **Requires state:** the challenge from step 3, on the same `device_id`, within 10 minutes; like step 3, a JSON body and (staging/production) an allowed `Origin`.
    - **Side effects:** session issued (a 6th device evicts the least-recently-used one); `last_login_at` stamped; the lockout counter reset; a `login` activity event; the email verified; with the checkbox, the device is trusted (a cookie in staging/production).
    - *Failure — `CUSTOMERS_OTP_INVALID`:* let them retype. *`CUSTOMERS_CHALLENGE_INVALID`:* back to step 3.
    - *Failure — `CUSTOMERS_OTP_RATE_LIMITED` (429) on "send a new code":* a code is resent at most 3 times and every resend counts toward the 5 codes an hour — hide the link and let them retype or try later.
@@ -43,7 +45,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
    `POST /api/v1/customers/refresh/` (`customers.session.refresh`)
    - **Requires state:** a live session (within 12 hours of its last use and 7 days of sign-in); in staging/production the refresh cookie and an allowed `Origin`.
    - **Side effects:** the old refresh token is retired and replaced. The 7-day limit runs from sign-in and refreshing never extends it — a week after sign-in the shopper signs in again.
-   - *Failure — `CUSTOMERS_REFRESH_INVALID` / `CUSTOMERS_REFRESH_REUSED`:* clear stored tokens, redirect to Store / Auth screens (login).
+   - *Failure — `CUSTOMERS_REFRESH_INVALID` / `CUSTOMERS_REFRESH_REUSED`:* clear stored tokens, redirect to Store / Auth screens (login). `REUSED` means a token already rotated was sent again (possible theft — every session of that sign-in is ended); a token from a signed-out or expired session is just `INVALID`.
 6. **Store / Account** — sign out →
    `POST /api/v1/customers/logout/` (`customers.session.logout`)
    - **Requires state:** a valid customer access token.
@@ -122,7 +124,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 3. **Store / Revert email** (`/revert-email#token=…`, opened from the old inbox) — explain the effect, then →
    `POST /api/v1/customers/email/revert/` (`customers.customer.revert_email`)
    - **Side effects:** old address restored, every device signed out and forgotten, password voided — send them to Recover a forgotten password.
-   - *Failure — `CUSTOMERS_TOKEN_INVALID`:* the link expired (7 days) or was used.
+   - *Failure — `CUSTOMERS_TOKEN_INVALID`:* the link expired (7 days), was used, or the change is settled — the new address was verified and the password changed after the email change; then only the store can help.
 4. **Security** — trusted devices list with "forget" →
    `GET /api/v1/customers/me/devices/` (`customers.trusted_device.list`), `DELETE /api/v1/customers/me/devices/<id>/` (`customers.trusted_device.delete`)
 4a. **Security** — "Where you're signed in" list (mark the `is_current` row "this device") with "sign out" per row and "sign out everywhere else" →
@@ -132,7 +134,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 5. **Security** — "Always ask for a code" toggle → `POST /api/v1/customers/me/security/otp/` (`customers.customer.request_otp_setting`) → code screen → `POST /api/v1/customers/me/security/otp/confirm/` (`customers.customer.confirm_otp_setting`)
    - *Failure — `CUSTOMERS_OTP_INVALID` / `CUSTOMERS_CHALLENGE_INVALID`:* retype / start again.
 6. **Security** — "Delete my account" (password) → `POST /api/v1/customers/me/delete/` (`customers.customer.request_deletion`) → code screen → `POST /api/v1/customers/me/delete/confirm/` (`customers.customer.confirm_deletion`)
-   - **Requires state:** no open order and no money owed either way **(cross-app: orders)**.
+   - **Requires state:** no open order and no money owed either way **(cross-app: orders)** — checked again at confirm, under a lock that also covers an order being placed at that moment.
    - **Side effects:** the account is anonymized, every session ends; orders and reviews stay (as "Former customer"); audit event **(cross-app: audit)**. Drop all local tokens.
    - *Failure — `CUSTOMERS_DELETION_BLOCKED` (409):* list `error.details.order_numbers` and explain they must finish or be settled first.
    - *Failure — `RATE_LIMIT_EXCEEDED` (429), first step:* 10 password re-checks this hour (shared with change password and change email) — "try again later".
@@ -147,7 +149,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 
 1. **Store / Product detail** — tap the wishlist heart on a published product →
    `POST /api/v1/customers/me/wishlist/` (`customers.wishlist_item.create`)
-   - **Requires state:** logged-in customer; the product is published **(cross-app: inventory** — product id from `inventory.storefront.detail`**)**. Send `variant` too when the shopper picked one, so it can go straight to the cart later.
+   - **Requires state:** logged-in customer; the product is on the storefront — published, with an active brand, category and department **(cross-app: inventory** — product id from `inventory.storefront.detail`**)**. Send `variant` too when the shopper picked one, so it can go straight to the cart later.
    - **Side effects:** a `wishlist_added` activity event is appended. To set the heart when the page opens, read `GET /api/v1/customers/me/wishlist/?product=<id>` (`customers.wishlist_item.list`) instead of the whole list.
    - *Failure — `CUSTOMERS_WISHLIST_DUPLICATE`:* treat as success — show the filled heart.
    - *Failure — `CUSTOMERS_WISHLIST_PRODUCT_UNAVAILABLE`:* disable the heart — the product left the storefront.
@@ -192,7 +194,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 
 1. **Store / Product detail (write-a-review box)** — submit rating + text →
    `POST /api/v1/customers/me/reviews/` (`customers.review.create`)
-   - **Requires state:** logged-in customer; the product is published **(cross-app: inventory)**; no existing review by this customer for this product.
+   - **Requires state:** logged-in customer; the product is on the storefront **(cross-app: inventory)**; no existing review by this customer for this product.
    - **Side effects:** the review enters the moderation queue as `pending` (invisible publicly); a `review_submitted` activity event is appended. Show a "pending review" notice in place of the box.
    - *Failure — `CUSTOMERS_REVIEW_DUPLICATE`:* open the existing review in edit mode instead — `GET /api/v1/customers/me/reviews/?product=<id>` (`customers.review.list_own`) returns just that one. The product page can load it the same way up front to show "your review".
    - *Failure — `CUSTOMERS_REVIEW_PRODUCT_UNAVAILABLE`:* hide the box — the product left the storefront.
@@ -225,7 +227,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 
 1. **Store / Product detail** — on view, fire a beacon (logged-in shoppers only; anonymous browsing is never tracked) →
    `POST /api/v1/customers/me/activity/` (`customers.activity_event.track`) with `event_type=product_viewed`
-   - **Requires state:** logged-in customer; the product exists **(cross-app: inventory)**.
+   - **Requires state:** logged-in customer; the product exists and is on the storefront **(cross-app: inventory)** — a hidden one answers `NOT_FOUND`, which the beacon ignores.
    - **Side effects:** one append-only activity event (also feeds the admin timeline). Fire-and-forget.
    - *Failure — `RATE_LIMIT_EXCEEDED` (429):* drop the beacon silently — never queue or retry.
 2. **Store / Search results** — on search submit, the same beacon with `event_type=product_searched` + the query →
@@ -249,7 +251,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 1. **Admin / Customer list** — search by name/email/phone, filter by status →
    `GET /api/v1/customers/admin/?q=<term>&status=<active|blocked>` (`customers.customer.list`)
    - **Requires state:** an administrator (`is_staff`) token.
-   - **Side effects:** none. Paginated; name search is typo-tolerant.
+   - **Side effects:** none. Paginated; name search is typo-tolerant. `status=blocked` lists accounts staff blocked; deleted accounts are not among them.
 2. **Admin / Customer profile** — open a row: identity card, consents, read-only address book →
    `GET /api/v1/customers/admin/<id>/` (`customers.customer.read`)
    - **Requires state:** an administrator token.
@@ -271,7 +273,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
    - *Failure — `CUSTOMERS_CUSTOMER_ALREADY_BLOCKED`:* refresh the profile — someone got there first.
 5. **Admin / Customer profile (block/restore action)** — restore →
    `POST /api/v1/customers/admin/<id>/restore/` (`customers.customer.restore`)
-   - **Requires state:** the customer is currently blocked.
+   - **Requires state:** the customer is currently blocked; an optional reason of at most 255 characters.
    - **Side effects:** block reason and login-lockout state cleared (the customer logs in fresh — no sessions resurrected); audit event **(cross-app: audit)**.
    - *Failure — `CUSTOMERS_CUSTOMER_NOT_BLOCKED`:* refresh the profile.
 
@@ -286,13 +288,14 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 1. **Admin / Review moderation queue** — load pending reviews with product + customer context →
    `GET /api/v1/customers/admin/reviews/` (`customers.review.moderation_queue`)
    - **Requires state:** an administrator token.
-   - **Side effects:** none. Oldest first (work the backlog); `?status=published|rejected` revisits past verdicts. A row with `is_edited` shows `edited_at`: the text changed after the customer first wrote it.
+   - **Side effects:** none. Oldest first (work the backlog); `?status=published|rejected` revisits past verdicts. A row with `is_edited` shows `edited_at`: the text changed after the customer first wrote it. Keep each row's `updated_at` — the decision in step 2 sends it back.
    - *Failure — `VALIDATION_ERROR`:* bad `?status=` value — fix the filter control.
 2. **Admin / Review moderation queue** — approve, or reject with a note →
    `POST /api/v1/customers/admin/reviews/<id>/moderate/` (`customers.review.moderate`)
-   - **Requires state:** the review is `pending`.
+   - **Requires state:** the review is `pending` and unchanged since the queue row was read: send `expected_updated_at` = that row's `updated_at`.
    - **Side effects:** approve → `published`, instantly visible on the product page's review list and rating aggregate; reject → `rejected`, note shown to the author in their "my reviews" list (the slot stays occupied). Audit event either way **(cross-app: audit)**.
-   - *Failure — `CUSTOMERS_REVIEW_STATUS_INVALID`:* the review was already moderated (or the author edited it back to pending under you) — refresh the queue.
+   - *Failure — `CUSTOMERS_REVIEW_STATUS_INVALID`:* the review was already moderated — refresh the queue.
+   - *Failure — `CUSTOMERS_REVIEW_CHANGED` (409):* the author edited the review after you read it — reload the row and decide on what it now says.
 
 ---
 
@@ -301,13 +304,13 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 | `permission_key` | `METHOD /path` | Used by flow(s) | Notes |
 |------------------|----------------|-----------------|-------|
 | `customers.customer.register` | `POST /api/v1/customers/register/` | Register & sign in | PUBLIC; always 202; 10/hour/IP |
-| `customers.session.login` | `POST /api/v1/customers/login/` | Register & sign in | PUBLIC; tokens on a trusted device, else `CUSTOMERS_OTP_REQUIRED`; lockout 5/15min per address, with or without an account |
-| `customers.session.verify_code` | `POST /api/v1/customers/login/verify/` | Register & sign in | PUBLIC; optional 90-day device trust |
+| `customers.session.login` | `POST /api/v1/customers/login/` | Register & sign in | PUBLIC; JSON only; `Origin` in staging/production; tokens on a trusted device, else `CUSTOMERS_OTP_REQUIRED`; lockout 5/15min per address, with or without an account |
+| `customers.session.verify_code` | `POST /api/v1/customers/login/verify/` | Register & sign in | PUBLIC; JSON only; `Origin` in staging/production; optional 90-day device trust |
 | `customers.session.resend_code` | `POST /api/v1/customers/login/resend/` | Register & sign in | PUBLIC; 3 resends per code, each counts toward 5 codes an hour |
 | `customers.customer.verify_email` | `POST /api/v1/customers/verify-email/` | Register & sign in; Account security | PUBLIC; link token |
 | `customers.customer.reset_password_request` | `POST /api/v1/customers/password/reset/` | Recover a forgotten password | PUBLIC; always 202 |
 | `customers.customer.reset_password_confirm` | `POST /api/v1/customers/password/reset/confirm/` | Recover a forgotten password | PUBLIC; signs out everywhere |
-| `customers.customer.revert_email` | `POST /api/v1/customers/email/revert/` | Account security | PUBLIC; voids the password |
+| `customers.customer.revert_email` | `POST /api/v1/customers/email/revert/` | Account security | PUBLIC; voids the password; the link lapses once the change is verified and the password changed after it |
 | `customers.customer.resend_verification` | `POST /api/v1/customers/me/verify-email/resend/` | Account security | 202 |
 | `customers.customer.change_email` | `POST /api/v1/customers/me/email/` | Account security | Pending until verified; 5/hour and the shared 10/hour password re-check budget |
 | `customers.trusted_device.list` | `GET /api/v1/customers/me/devices/` | Account security | |
@@ -318,9 +321,9 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 | `customers.customer.request_otp_setting` | `POST /api/v1/customers/me/security/otp/` | Account security | Emails a code |
 | `customers.customer.confirm_otp_setting` | `POST /api/v1/customers/me/security/otp/confirm/` | Account security | |
 | `customers.customer.request_deletion` | `POST /api/v1/customers/me/delete/` | Account security | Refused while orders are open; shared 10/hour password re-check budget |
-| `customers.customer.confirm_deletion` | `POST /api/v1/customers/me/delete/confirm/` | Account security | Anonymizes |
+| `customers.customer.confirm_deletion` | `POST /api/v1/customers/me/delete/confirm/` | Account security | Anonymizes; obligations re-checked under the customer lock |
 | `customers.wishlist_item.list_admin` | `GET /api/v1/customers/admin/<id>/wishlist/` | Admin oversight | Staff |
-| `customers.session.refresh` | `POST /api/v1/customers/refresh/` | Register & sign in | PUBLIC; rotation + family revocation; cookie + `Origin` in staging/production |
+| `customers.session.refresh` | `POST /api/v1/customers/refresh/` | Register & sign in | PUBLIC; rotation + family revocation (only for a rotated token); cookie + `Origin` in staging/production |
 | `customers.session.logout` | `POST /api/v1/customers/logout/` | Register & sign in | Current session only |
 | `customers.customer.me` | `GET /api/v1/customers/me/` | Manage identity | |
 | `customers.customer.update_me` | `PATCH /api/v1/customers/me/` | Manage identity | Consent changes logged |
@@ -330,7 +333,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 | `customers.address.update` | `PATCH /api/v1/customers/me/addresses/<id>/` | Manage identity | Default flags move atomically |
 | `customers.address.delete` | `DELETE /api/v1/customers/me/addresses/<id>/` | Manage identity | Orders keep snapshots |
 | `customers.wishlist_item.list` | `GET /api/v1/customers/me/wishlist/` | Wishlist | Embeds inventory ProductCards |
-| `customers.wishlist_item.create` | `POST /api/v1/customers/me/wishlist/` | Wishlist | Published products only |
+| `customers.wishlist_item.create` | `POST /api/v1/customers/me/wishlist/` | Wishlist | Storefront-visible products only |
 | `customers.wishlist_item.delete` | `DELETE /api/v1/customers/me/wishlist/<id>/` | Wishlist | |
 | `customers.stock_alert.list` | `GET /api/v1/customers/me/stock-alerts/` | Back in stock | |
 | `customers.stock_alert.create` | `POST /api/v1/customers/me/stock-alerts/` | Back in stock | Verified email; out-of-stock variants only |
@@ -342,13 +345,13 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 | `customers.activity_event.track` | `POST /api/v1/customers/me/activity/` | Track & recall activity | `product_viewed`/`product_searched` only; 120/min |
 | `customers.activity_event.recently_viewed` | `GET /api/v1/customers/me/recently-viewed/` | Track & recall activity | Max 20 distinct products |
 | `customers.review.list_public` | `GET /api/v1/customers/public/reviews/` | Review | PUBLIC; paginated; `meta.rating` star summary + breakdown; sort/filter; verified buyer |
-| `customers.customer.list` | `GET /api/v1/customers/admin/` | Admin oversight | Paginated; trigram name search |
+| `customers.customer.list` | `GET /api/v1/customers/admin/` | Admin oversight | Paginated; trigram name search; `blocked` excludes deleted accounts |
 | `customers.customer.read` | `GET /api/v1/customers/admin/<id>/` | Admin oversight | Identity + consents + addresses |
 | `customers.customer.block` | `POST /api/v1/customers/admin/<id>/block/` | Admin oversight | Revokes all sessions; audited |
 | `customers.customer.restore` | `POST /api/v1/customers/admin/<id>/restore/` | Admin oversight | Clears lockout too; audited |
 | `customers.activity_event.list` | `GET /api/v1/customers/admin/<id>/activity/` | Admin oversight | Paginated timeline |
 | `customers.review.moderation_queue` | `GET /api/v1/customers/admin/reviews/` | Review moderation; Admin oversight | Paginated; oldest first; `?customer=` + `?status=all` for one customer's reviews |
-| `customers.review.moderate` | `POST /api/v1/customers/admin/reviews/<id>/moderate/` | Review moderation | Pending only; audited |
+| `customers.review.moderate` | `POST /api/v1/customers/admin/reviews/<id>/moderate/` | Review moderation | Pending only; requires `expected_updated_at`; 409 when edited since read; audited |
 
 ## Cross-app dependencies
 
@@ -366,7 +369,8 @@ Authored and updated by the backend author in the same commit as any endpoint ch
   activity events into this app's timeline (service-level, no endpoint), reads
   `customers.address.list` for the checkout address picker, needs a verified email (and its
   refusal points to `customers.customer.resend_verification`), and vetoes account deletion while
-  an order is open.
+  an order is open (its checkout is to take the customer row lock deletion re-checks under —
+  `INTEGRATION.md` §2).
 
 When an endpoint here is added, changed, or deprecated, grep `concepts/*_flows.md` for its
 `permission_key` and update every referencing flow in the same commit (the CLAUDE.md §36 ripple rule) —
