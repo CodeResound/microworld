@@ -1,7 +1,7 @@
 # FLOWS — Inventory
 
 **Owner app:** `inventory`
-**Updated:** 2026-09-26
+**Updated:** 2026-09-27
 **Purpose:** The user-flow binding layer for the inventory app — connects the product intent in
 `concepts/inventory.txt` to the callable endpoints in `backend/inventory/docs/INTEGRATION.md`.
 Authored and updated by the backend author in the same commit as any endpoint change (CLAUDE.md §36).
@@ -40,8 +40,8 @@ Authored and updated by the backend author in the same commit as any endpoint ch
    `POST /api/v1/inventory/products/<id>/variants/` (`inventory.variant.create`)
    - **Requires state:** the product exists; coordinate values are variant-axis attributes of the product's type, one per axis.
    - **Side effects:** audit event; the first variant becomes the default automatically.
-   - *Failure — `INVENTORY_VARIANT_COORDINATES_TAKEN`:* inline error on the variant grid row — the combination already exists.
-   - *Failure — `VALIDATION_ERROR` on `sku`:* inline field error — SKU already taken.
+   - *Failure — `INVENTORY_VARIANT_COORDINATES_TAKEN`:* inline error on the variant grid row — the combination already exists (including "no coordinates": a product holds only one variant without them).
+   - *Failure — `VALIDATION_ERROR` on `sku`:* inline field error — SKU already taken, in any letter case.
 5. **Admin / Product editor (Specifications / Attributes tabs)** — fill the spec sheet and the product-level facet values →
    `PUT /api/v1/inventory/products/<id>/specifications/` (`inventory.product.set_specifications`),
    `PUT /api/v1/inventory/products/<id>/attributes/` (`inventory.product.set_attributes`)
@@ -113,18 +113,18 @@ Authored and updated by the backend author in the same commit as any endpoint ch
    - *Failure — `RATE_LIMIT_EXCEEDED` (429):* back off for `Retry-After` seconds.
 3. **Store / Product detail** — open a card →
    `GET /api/v1/inventory/public/products/<slug>/` (`inventory.storefront.detail`)
-   - **Requires state:** the product is published, under an active brand and an active category.
+   - **Requires state:** the product is published, under an active brand, an active category and an active department.
    - **Side effects:** none. A `video_url` (https) adds a video button — embed only allow-listed players, else link out. Variant picker chips come from `variants[].coordinates`, preselecting the variant with `is_default`; spec accordion from `specifications`; related strip from `related`, whose entries are full cards (image, price, availability) needing no further call.
-   - *Failure — `NOT_FOUND`:* the product was unpublished/archived (or its brand or category deactivated) since the listing loaded — show not-found with a back-to-category link.
+   - *Failure — `NOT_FOUND`:* the product was unpublished/archived (or its brand, category or department deactivated) since the listing loaded — show not-found with a back-to-category link.
 4. **Store / Product detail** — count the view, once per page open, without waiting →
    `POST /api/v1/inventory/public/products/<slug>/view/` (`inventory.storefront.record_view`)
-   - **Requires state:** the detail GET in step 3 succeeded (the product is published).
+   - **Requires state:** the detail GET in step 3 succeeded (the storefront shows the product).
    - **Side effects:** the product's view count for today (Nepal time) goes up by one. It feeds the admin Today board's product views **(read by: orders, `orders.report.trading`)**. Nothing about the visitor is stored.
    - *Failure — any error, including `RATE_LIMIT_EXCEEDED` (429):* ignore it; never retry and never block the page.
 5. **Store / Product detail** — render imagery →
    `GET /api/v1/inventory/images/<id>/file/` (`inventory.image.file`) per gallery entry,
    `GET /api/v1/inventory/brands/<id>/logo/` (`inventory.brand.logo`) for the brand mark.
-   - **Requires state:** owning product published / brand active.
+   - **Requires state:** the storefront shows the owning product (published, under an active brand, category and department) / brand active. Otherwise 404, except for a staff session previewing.
    - **Side effects:** none (raw bytes, browser-cacheable for a day). In grids request `?w=320` / `?w=640` (a `srcset`), keeping the full-size URL for the zoomable gallery; a category header is `GET /api/v1/inventory/categories/<id>/image/` (`inventory.category.image`).
 
 ## Flow: Search
@@ -139,6 +139,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
    `GET /api/v1/inventory/public/search/autocomplete/?q=<term>` (`inventory.storefront.autocomplete`)
    - **Requires state:** none.
    - **Side effects:** none. Returns `products` (up to 10, with slug, image and price — a pick opens the product page directly), `categories` and `brands` (up to 5 each — a pick opens the listing with `?category=` / `?brands=`). With no substring hit, `products` holds the closest names. Pressing Enter instead runs step 2 with the typed term.
+   - *Failure — `VALIDATION_ERROR` on `q`:* over 200 characters or containing a NUL character; stop suggesting and keep the typed text (trim the box to 200 characters).
    - *Failure — `RATE_LIMIT_EXCEEDED` (429):* increase the debounce; the scope is 60/minute/IP.
 2. **Store / Search results** — run the search into the listing shell →
    `GET /api/v1/inventory/public/products/?q=<term>&include_facets=true` (`inventory.storefront.browse`)

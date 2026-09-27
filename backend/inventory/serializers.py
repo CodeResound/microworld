@@ -291,12 +291,30 @@ class ProductWriteSerializer(NormalizedTextMixin, serializers.ModelSerializer):
         return value
 
 
+class UppercaseCharField(serializers.CharField):
+    """A CharField that uppercases its input before its validators run."""
+
+    def to_internal_value(self, data: Any) -> str:
+        return super().to_internal_value(data).upper()
+
+
 class VariantWriteSerializer(NormalizedTextMixin, serializers.ModelSerializer):
+    """``sku`` is uppercased as the field parses it — before the model's
+    ``UniqueValidator`` runs — so ``mba-m3`` is caught as a duplicate of a
+    stored ``MBA-M3`` instead of reaching the unique index (the service stores
+    SKUs uppercase). A ``validate_sku`` method would run too late for that."""
+
     normalized_fields = ("name_suffix",)
 
     attribute_value_ids = serializers.PrimaryKeyRelatedField(
         queryset=AttributeValue.objects.all(), many=True, required=False, write_only=True
     )
+
+    def build_standard_field(self, field_name: str, model_field: Any) -> tuple[type, dict[str, Any]]:
+        field_class, field_kwargs = super().build_standard_field(field_name, model_field)
+        if field_name == "sku":
+            field_class = UppercaseCharField  # keeps the generated max_length and validators
+        return field_class, field_kwargs
 
     class Meta:
         model = ProductVariant

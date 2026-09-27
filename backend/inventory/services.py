@@ -417,11 +417,22 @@ def set_variant_coordinates(*, variant: ProductVariant, attribute_values: list[A
 @transaction.atomic
 def create_variant(*, actor: Any, attribute_values: list[AttributeValue] | None = None, **data: Any) -> ProductVariant:
     data["sku"] = data["sku"].upper()
+    # The row is inserted with its final coordinates_key, and the key is
+    # checked first, with or without coordinates: a second coordinate-less
+    # variant (key "") used to reach the uniq_variant_coordinates_per_product
+    # index as a 500, and so did any variant created beside a coordinate-less
+    # one, because every insert started at key "" (DEBUG_HISTORY.md 2026-09-27).
+    coordinates_key = _coordinates_key([str(value.id) for value in attribute_values or []])
+    if ProductVariant.objects.filter(product=data["product"], coordinates_key=coordinates_key).exists():
+        raise CoordinatesError(
+            "Another variant of this product already uses this attribute combination.",
+            code=ErrorCode.VARIANT_COORDINATES_TAKEN,
+        )
     if not data["product"].variants.exists():
         data["is_default"] = True  # first variant is always the default
     elif data.get("is_default"):
         data["product"].variants.filter(is_default=True).update(is_default=False)
-    variant = ProductVariant.objects.create(**data)
+    variant = ProductVariant.objects.create(coordinates_key=coordinates_key, **data)
     if attribute_values:
         set_variant_coordinates(variant=variant, attribute_values=attribute_values)
     _audit(actor, "variant_created", "variant", variant.id, f"Created variant '{variant.sku}'.")

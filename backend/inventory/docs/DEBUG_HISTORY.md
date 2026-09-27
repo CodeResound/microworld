@@ -1,5 +1,103 @@
 # Debug History — Inventory
 
+## 2026-09-27 — Every ticked attribute facet added a set of joins to the public listing
+
+**Endpoint/module:** `GET /api/v1/inventory/public/products/` (`inventory.selectors._filter_public_products`, `get_listing_facets`); `?values=` parsing in `inventory.views._parse_public_filters`
+**Problem:** An anonymous caller could send `?values=` ids from many attributes and make the listing, its count and every facet query multiply rows. Each attribute group joined `attribute_links` and `variants → coordinates` again, so N groups joined the product's rows N times over before `DISTINCT` collapsed them. `?values=` had no cap on the number of ids.
+**Root cause:** Each group was a chained `.filter(Q(attribute_links__…) | Q(variants__coordinates__…))`. Chained filters on a multi-valued relation open a fresh LEFT JOIN per call. This is the same ORM rule as the 2026-08-18 price-filter entry; the attribute ranges had already been moved to `Exists()`, the value groups had not.
+**Changed files:** `inventory/selectors.py`, `inventory/views.py`, `inventory/constants.py`, `inventory/tests/test_security_hardening.py`
+**Fix summary:** Each group is now `Exists(ProductAttributeValue … product=OuterRef("pk")) | Exists(VariantAttributeValue … variant__product=OuterRef("pk"), variant__is_active=True)`. The outer query joins nothing for any number of groups. `?values=` accepts at most `PUBLIC_VALUES_MAX` (50) ids; more is a 400 `VALIDATION_ERROR`.
+**Contract impact:** Same results: OR within an attribute, AND across attributes, product-level link or active-variant coordinate. The new cap is documented in `API.md` §12.3 and `INTEGRATION.md` §3.
+**Tests added/updated:** `inventory/tests/test_security_hardening.py::AttributeFilterJoinTests`:
+- `test_attribute_groups_add_no_joins_to_the_outer_query`: the outer query's alias map is the product table alone for one and three groups. It failed on the old code with 6 aliases for one group.
+- `test_three_groups_or_within_and_across`: the semantics guard, including a second variant and a deactivated variant. It passed before and after.
+- `test_values_over_the_cap_is_a_validation_error`: failed on the old code (200).
+**Notes for future AI:** Any filter that is repeated once per user-chosen group must be an `Exists()`, never a chained `.filter()` across a to-many relation. Check the outer query's `query.alias_map` in a test when the join count matters.
+
+---
+
+## 2026-09-27 — Products under an inactive department stayed public, and so did their images
+
+**Endpoint/module:** `inventory.selectors.publicly_visible_q` (the public listing, detail, beacon, autocomplete, facets, related products, and the customers and notifications apps that reuse it); `GET /api/v1/inventory/images/<pk>/file/` (`ProductImageFileView`)
+**Problem:** `DATA_CONTRACT.md` §1 and `SECURITY.md` §1 say an inactive department takes everything under it off the public surface. A published product in an active category of an **inactive** department still listed, opened, counted a view, and appeared in autocomplete. Separately, the image stream let anyone fetch a published product's image when the product's brand, category or department was inactive.
+**Root cause:** `publicly_visible_q` checked the product's status, brand and category but not `category__department`. The navigation and category lookups did check the department, so the gap only showed once a product was reached another way. The image view checked `product.status` alone rather than the shared rule.
+**Changed files:** `inventory/selectors.py`, `inventory/views.py`, `inventory/tests/test_security_hardening.py`
+**Fix summary:** `publicly_visible_q` adds `category__department__is_active=True`. The image stream calls the new `selectors.is_product_publicly_visible(product_id)` for non-staff callers. Staff sessions still preview any image.
+**Contract impact:** Results narrow to what the contract already promised. The data contract does not say that an inactive parent category hides its active children, so the ancestor chain is not checked. That remains the documented rule: only the product's own category counts.
+**Tests added/updated:** `inventory/tests/test_security_hardening.py::DepartmentVisibilityTests`:
+- `test_inactive_department_hides_listing_detail_beacon_and_autocomplete`: failed on the old code (the listing still counted 1).
+- `test_image_stream_follows_the_visibility_rule`: department, then brand, then a staff preview. It failed on the old code (200 for an anonymous caller).
+**Notes for future AI:** `publicly_visible_q` is used by `customers` and `notifications` as well. Change the rule there, once, and every surface follows. Never re-derive visibility from `product.status` in a view.
+
+---
+
+## 2026-09-27 — Uploaded images had no pixel limit (decompression bombs)
+
+**Endpoint/module:** `inventory.validators.validate_image_upload`, used by `POST products/<pk>/images/`, the brand `logo` and the category `image` on create and update
+**Problem:** A small, highly compressed PNG can declare tens of millions of pixels. The byte caps (5 MB and 2 MB) do not bound it. Pillow's default `MAX_IMAGE_PIXELS` (about 89 MP) only warns until twice that, and the product-image WebP derivatives decode the whole image in the request thread after commit.
+**Root cause:** The validator checked bytes and format and called `verify()`, but never looked at the declared dimensions. It relied on Pillow's defaults, which are a warning, not a limit.
+**Changed files:** `inventory/validators.py`, `inventory/constants.py`, `inventory/tests/test_security_hardening.py`
+**Fix summary:** After `Image.open` parses the header, and before `verify()` or any decode, width × height above `IMAGE_MAX_PIXELS` (40 MP) raises `ValidationError` (`image_too_large`). A `DecompressionBombWarning` is escalated to an error for the call, and both it and `DecompressionBombError` count as the same rejection. The format allowlist and byte caps are unchanged.
+**Contract impact:** A new upload limit, reported like the other image errors: 400 `VALIDATION_ERROR` with the message under `error.details.image` or `logo`. Documented in the `API.md` file-upload block, `INTEGRATION.md` and `SECURITY.md` §2.
+**Tests added/updated:** `inventory/tests/test_security_hardening.py::ImagePixelCapTests`:
+- a 48 MP 1-bit PNG a few KB in size is refused by the validator and by the upload endpoint;
+- a lowered `MAX_IMAGE_PIXELS` shows Pillow's warning is treated as invalid;
+- an ordinary image still passes.
+The first three failed on the old code.
+**Notes for future AI:** The only safe place to bound decode cost is the header, before any pixel access. `Image.open` is lazy, so `.size` is free; `verify()`, `load()`, `convert()`, `exif_transpose()` and `resize()` are not.
+
+---
+
+## 2026-09-27 — Anonymous listing and autocomplete params reached the database raw (500s)
+
+**Endpoint/module:** `GET /api/v1/inventory/public/products/` (`inventory.views._parse_public_filters`, `_parse_attribute_ranges`); `GET /api/v1/inventory/public/search/autocomplete/`
+**Problem:** On PostgreSQL, `?q=%00`, `?category=%00`, `?department=%00`, `?brands=%00` and autocomplete `?q=a%00` raised a `DataError` because text values cannot contain NUL. `?price_min=Infinity` raised Django's own `ValidationError`, which DRF does not translate. `?price_min=1e999999`, and `?attr.<code>_min=` beyond the column's range, overflowed the numeric column. Each was a 500 for an anonymous caller. `q` had no length limit.
+**Root cause:** The parser only checked that prices were non-negative `Decimal`s and that range bounds were finite. Nothing checked text for NUL or bounded a number by the column it is compared with.
+**Changed files:** `inventory/validators.py`, `inventory/views.py`, `inventory/constants.py`, `inventory/tests/test_security_hardening.py`
+**Fix summary:**
+- `validators.validate_query_text` refuses NUL in `q`, `category`, `department` and `brands` before any lookup, and caps `q` at `PUBLIC_QUERY_MAX_LENGTH` (200) characters on the listing and in autocomplete.
+- `validators.parse_decimal_bound` requires a finite number within the compared field's `max_digits`/`decimal_places`: `ProductVariant.price` (at most 9999999999.99, non-negative) for `price_min`/`price_max`, and `AttributeValue.value_number` (magnitude at most 999999999.999) for `attr.<code>_min/_max`.
+- Every rejection is a 400 `VALIDATION_ERROR` naming the parameter in `error.details`.
+**Contract impact:** Inputs that used to 500 are now 400. Messages for a non-number `price_min` changed from "Must be a non-negative number." to "Must be a number." The code is the same.
+**Tests added/updated:** `inventory/tests/test_security_hardening.py::PublicParamValidationTests`:
+- NUL in each text param, with the category and department lookups asserted never called;
+- the `q` cap;
+- `Infinity`, `NaN`, `1e999999`, `10000000000` and `-1` on both price bounds;
+- the attribute-range column bound;
+- autocomplete NUL and length.
+All failed on the old code: 200s on SQLite, where NUL is harmless, and 500s for `Infinity` and the range bound.
+**Notes for future AI:** SQLite accepts NUL and has no numeric overflow, so the SQLite suite cannot show these 500s. The tests assert the validation contract instead, which holds on both backends. Bound every numeric filter by the field it is compared with, not by a guess.
+
+---
+
+## 2026-09-27 — Staff variant and catalogue endpoints answered bad input with 500s
+
+**Endpoint/module:** `POST products/<pk>/variants/`, `PATCH variants/<pk>/` (`VariantWriteSerializer`, `services.create_variant`); `GET products/?brand=`, `GET attributes/?product_type=`, `GET attribute-values/?attribute=`; `PUT products/<pk>/attributes/`
+**Problem:**
+1. With `MBA-M3` stored, creating or renaming a variant to `mba-m3` hit the SKU unique index: `IntegrityError`, 500.
+2. A second variant created without `attribute_value_ids` on the same product collided on `uniq_variant_coordinates_per_product` with key `""`: 500. So did a variant **with** coordinates created beside a coordinate-less one, because every insert started at key `""`.
+3. A non-UUID `brand`, `product_type` or `attribute` query parameter raised Django's `ValidationError`, and a non-string element in `attribute_value_ids` raised `TypeError` or `ValidationError`: all 500s.
+**Root cause:**
+1. The model's `UniqueValidator` compared the raw SKU; only the service uppercased it.
+2. `create_variant` inserted with the default key and only called `set_variant_coordinates`, the one place the key was checked, when coordinates were given.
+3. The views passed raw query values into ORM filters on UUID columns.
+**Changed files:** `inventory/serializers.py`, `inventory/services.py`, `inventory/selectors.py`, `inventory/validators.py`, `inventory/views.py`, `inventory/tests/test_security_hardening.py`
+**Fix summary:**
+1. The serializer's `sku` field is an `UppercaseCharField`, which uppercases in `to_internal_value`, before the generated validators run. A duplicate in any case is now the model's 400 `VALIDATION_ERROR` under `details.sku`. A `validate_sku` method would run after the `UniqueValidator` and could not do this.
+2. `create_variant` derives the final `coordinates_key` first, whether or not coordinates were given, refuses a taken key with `INVENTORY_VARIANT_COORDINATES_TAKEN` (400), and inserts the row with that key.
+3. `validators.parse_uuid` checks the three query parameters (`views._uuid_param`) and each `attribute_value_ids` element. A bad value is a 400 `VALIDATION_ERROR` naming the field. The attribute-value lookup moved into `selectors.get_attribute_values_by_ids`.
+**Contract impact:** 500s become documented 400s. A variant with coordinates beside a coordinate-less one now succeeds.
+**Tests added/updated:** `inventory/tests/test_security_hardening.py::StaffInputTests`:
+- lowercase duplicate SKU on create and on update;
+- second coordinate-less variant, through the endpoint and the service;
+- a coordinated variant beside a bare one;
+- the three query parameters;
+- `attribute_value_ids` elements `"not-a-uuid"` and `{"id": 1}`.
+All failed on the old code with 500s.
+**Notes for future AI:** A `ModelSerializer`'s generated `UniqueValidator` runs inside the field, before `validate_<field>`. Normalise in the field (`to_internal_value`) if uniqueness must see the normalised value. A unique key the service derives must be derived and checked on every path that writes it, including the path with nothing to derive.
+
+---
+
 ## 2026-09-26 — Public reads refused a shopper's token, listed hidden brands, and search was not typo-tolerant
 
 **Endpoint/module:** every `GET /api/v1/inventory/public/*` route, `POST public/products/<slug>/view/`, the two media routes (`images/<pk>/file/`, `brands/<pk>/logo/`); `inventory.selectors.list_products_public`, `get_published_product_by_slug`, `search_autocomplete`

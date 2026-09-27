@@ -1,7 +1,7 @@
 # Data Contract — Inventory
 
 **Owner app:** `inventory`
-**Version:** 1.7.0
+**Version:** 1.7.1
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** Owns the catalogue and stock: classification (`Department`, `Category`, `Brand`, `ProductType`), the typed attribute system (`Attribute`, `AttributeValue`), sellable items (`Product`, `ProductVariant`, `VariantAttributeValue`, `ProductAttributeValue`), presentation (`ProductSpecification`, `ProductImage`, `RelatedProduct`), and the append-only stock ledger (`StockMovement`). It does NOT own customers, wishlists, or reviews (`customers` app), orders or price-at-sale snapshots (`orders` app — order lines snapshot variant data into their own tables), or the store profile (`company` app).
@@ -23,6 +23,7 @@
 | 1.6.1 | 2026-09-27 | AI (Claude Opus 5.5) | §7 inbound note: `customers.WishlistItem.variant` references `ProductVariant` (CASCADE) |
 | 1.6.2 | 2026-09-27 | AI (Claude Opus 5.5) | §7 inbound note: `customers.StockAlert.variant` references `ProductVariant` (CASCADE) |
 | 1.7.0 | 2026-09-27 | AI (Claude Opus 5.5) | §2 Category `image`, `meta_title`, `meta_description`; §3 Brand `meta_title`, `meta_description`; §7 Product `video_url` (migration `0005_landing_content_video`); §12 the WebP image copies. ROADMAP.md §18 Phase 7 |
+| 1.7.1 | 2026-09-27 | AI (Claude Opus 5.5) | No schema change. Image validation adds the 40-megapixel cap (§2, §3, §12); §8 SKU uniqueness is checked after uppercasing, and the empty coordinate combination is unique per product like any other (`DEBUG_HISTORY.md` 2026-09-27) |
 
 ---
 
@@ -82,7 +83,7 @@ Deviations from the legacy schema (`LEGACY_ANALYSIS.md` §6), all deliberate:
 | name | CharField(100) | Yes | No | No | Display name |
 | slug | SlugField(120), unique | Yes | No | No | ASCII; globally unique for flat storefront URLs |
 | description | TextField, blank | No | No | No | |
-| image | ImageField, blank | No | Yes | No | Listing header image under `MEDIA_ROOT/inventory/categories/` (JPEG/PNG/WEBP ≤ 5 MB, content-validated); streamed by `inventory.category.image`. Null removes it; a replaced or removed file, and a deleted category's, is purged after commit |
+| image | ImageField, blank | No | Yes | No | Listing header image under `MEDIA_ROOT/inventory/categories/` (JPEG/PNG/WEBP ≤ 5 MB and ≤ 40 megapixels, content-validated); streamed by `inventory.category.image`. Null removes it; a replaced or removed file, and a deleted category's, is purged after commit |
 | meta_title | CharField(70), blank | No | No | No | SEO title for the category's listing |
 | meta_description | CharField(160), blank | No | No | No | SEO description for the category's listing |
 | display_order | PositiveSmallIntegerField, default 0 | No | No | No | |
@@ -123,7 +124,7 @@ Deviations from the legacy schema (`LEGACY_ANALYSIS.md` §6), all deliberate:
 | is_active | BooleanField, default True | No | No | No | |
 | created_at / updated_at | DateTimeField | — | No | Yes | |
 
-**Validation Rules:** slug ASCII; name normalized; logo content-validated (Pillow), ≤ 2 MB, jpeg/png/webp.
+**Validation Rules:** slug ASCII; name normalized; logo content-validated (Pillow), ≤ 2 MB, ≤ 40 megapixels (width × height from the header), jpeg/png/webp.
 
 **Indexes:** `slug` (unique), trigram GIN on `name` (§39.6 — brand search).
 
@@ -282,7 +283,7 @@ Deviations from the legacy schema (`LEGACY_ANALYSIS.md` §6), all deliberate:
 |-------|------|----------|----------|-----------|--------------|
 | id | UUID | — | No | Yes | Primary key |
 | product | FK → Product, CASCADE | Yes | No | No | |
-| sku | CharField(50), unique | Yes | No | No | ASCII; store's stock-keeping code |
+| sku | CharField(50), unique | Yes | No | No | ASCII; store's stock-keeping code; stored uppercase, and the write serializer uppercases before its unique check, so uniqueness is case-insensitive |
 | name_suffix | CharField(150), blank | No | No | No | Human variant label ("16GB / 512GB / Midnight"); blank on default-only variants |
 | price | DecimalField(12,2) | Yes | No | No | NPR, > 0 |
 | compare_at_price | DecimalField(12,2) | No | Yes | No | "Was" price; must be > `price` when set — the discount pair |
@@ -298,7 +299,7 @@ Deviations from the legacy schema (`LEGACY_ANALYSIS.md` §6), all deliberate:
 
 **Validation Rules:**
 - `sku` matches `^[A-Za-z0-9._-]+$`, stored uppercase.
-- Variant coordinates: one `VariantAttributeValue` per `is_variant_axis` attribute the product uses; `coordinates_key` derived by the service; unique `(product, coordinates_key)` rejects duplicate combinations.
+- Variant coordinates: one `VariantAttributeValue` per `is_variant_axis` attribute the product uses; `coordinates_key` derived by the service; unique `(product, coordinates_key)` rejects duplicate combinations, the empty one included (a variant without coordinates has key `""`, so a product holds at most one). `services.create_variant` checks the key before the insert and raises `INVENTORY_VARIANT_COORDINATES_TAKEN`.
 - `compare_at_price > price` when present; prices > 0.
 - Deleting a variant is allowed only while no `StockMovement` and no order line references it; otherwise `is_active=False`.
 
@@ -405,7 +406,7 @@ Deviations from the legacy schema (`LEGACY_ANALYSIS.md` §6), all deliberate:
 | is_primary | BooleanField, default False | No | No | No | Exactly one per product (partial unique index) |
 | created_at / updated_at | DateTimeField | — | No | Yes | |
 
-**Validation Rules:** content-validated via Pillow (not extension), jpeg/png/webp, ≤ 5 MB; `variant`, when set, must belong to `product`; first uploaded image auto-primary.
+**Validation Rules:** content-validated via Pillow (not extension), jpeg/png/webp, ≤ 5 MB, ≤ 40 megapixels (width × height from the header, before any decode); `variant`, when set, must belong to `product`; first uploaded image auto-primary.
 
 **Indexes:** `(product, display_order)`; partial unique `(product)` where `is_primary=True`.
 

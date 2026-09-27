@@ -909,3 +909,49 @@ for _decl in POLICY_ENDPOINTS:
     if _decl["permission_key"] in _SF7_REVISIONS:
         _version, _summary = _SF7_REVISIONS[_decl["permission_key"]]
         _decl.update(version=_version, change_summary=_summary, change_reason=_SF7_REASON)
+
+# Security and correctness hardening (2026-09-27 audit, Batch A).
+_HARDEN_REASON = "Security and correctness hardening (2026-09-27 audit, Batch A): fixes defects found by a code audit; no response shape, route or error-code change except where stated (§22: new input bounds replace 500s with the documented 400)."
+_HARDEN_REVISIONS: dict[str, tuple[str, str]] = {
+    "inventory.storefront.browse": (
+        "1.5.0",
+        "Attribute-value filters use one EXISTS per attribute (no join multiplication); values is capped at 50 ids, q at 200 characters, NUL characters and non-finite or out-of-range price/attribute bounds answer 400 VALIDATION_ERROR (were 500s); products under an inactive department are hidden.",
+    ),
+    "inventory.storefront.autocomplete": (
+        "2.1.0",
+        "q over 200 characters or containing NUL answers 400 VALIDATION_ERROR (was a 500); products under an inactive department are hidden.",
+    ),
+    "inventory.storefront.detail": ("1.4.1", "A product under an inactive department answers 404."),
+    "inventory.storefront.record_view": ("1.1.1", "A product under an inactive department answers 404."),
+    "inventory.image.file": (
+        "1.2.1",
+        "Anonymous callers get 404 unless the storefront shows the product (brand, category and department active); staff preview unchanged.",
+    ),
+    "inventory.image.create": (
+        "1.0.1",
+        "Images over 40 megapixels are refused with 400 before decoding (decompression-bomb guard).",
+    ),
+    "inventory.brand.create": ("1.1.1", "Logos over 40 megapixels are refused with 400 before decoding."),
+    "inventory.brand.update": ("1.1.1", "Logos over 40 megapixels are refused with 400 before decoding."),
+    "inventory.category.create": ("1.1.1", "Images over 40 megapixels are refused with 400 before decoding."),
+    "inventory.category.update": ("1.1.1", "Images over 40 megapixels are refused with 400 before decoding."),
+    "inventory.variant.create": (
+        "1.0.1",
+        "A SKU differing only in case from an existing one answers 400 (was a 500); a second variant without coordinates answers INVENTORY_VARIANT_COORDINATES_TAKEN (was a 500); a variant with coordinates beside a bare one now succeeds.",
+    ),
+    "inventory.variant.update": (
+        "1.0.1",
+        "A SKU differing only in case from an existing one answers 400 instead of a 500.",
+    ),
+    "inventory.product.list": ("1.0.1", "A malformed UUID filter (brand, product_type) answers 400 instead of a 500."),
+    "inventory.attribute.list": ("1.0.1", "A malformed UUID filter answers 400 instead of a 500."),
+    "inventory.attribute_value.list": ("1.0.1", "A malformed UUID filter answers 400 instead of a 500."),
+    "inventory.product.set_attributes": (
+        "1.0.1",
+        "A non-UUID attribute_value_ids element answers 400 instead of a 500.",
+    ),
+}
+for _decl in POLICY_ENDPOINTS:
+    if _decl["permission_key"] in _HARDEN_REVISIONS:
+        _version, _summary = _HARDEN_REVISIONS[_decl["permission_key"]]
+        _decl.update(version=_version, change_summary=_summary, change_reason=_HARDEN_REASON)
