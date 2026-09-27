@@ -1043,3 +1043,26 @@ for _entry_dict in POLICY_ENDPOINTS:
     if _entry_dict["permission_key"] in _HARDEN_REVISIONS:
         _version, _summary = _HARDEN_REVISIONS[_entry_dict["permission_key"]]
         _entry_dict.update(version=_version, change_summary=_summary, change_reason=_HARDEN_REASON)
+
+# Auth hardening (2026-09-27 audit, Batch B).
+_AUTH_HARDEN_REASON = "Auth hardening (2026-09-27 audit, Batch B; owner-approved): shopper login enumeration closed, code resends capped, password re-checks throttled."
+_AUTH_HARDEN_REVISIONS: dict[str, tuple[str, str]] = {
+    "customers.session.login": (
+        "1.2.1",
+        "An email with no account locks after the same failures, with the same 429 CUSTOMERS_ACCOUNT_LOCKED and the same work, so neither the answer nor its timing tells whether the address has an account.",
+    ),
+    "customers.session.resend_code": (
+        "1.1.0",
+        "At most 3 resends per code, each counted against the 5 codes an hour; beyond either, 429 CUSTOMERS_OTP_RATE_LIMITED.",
+    ),
+    "customers.customer.change_password": ("1.1.1", "Per-customer customer_password_check throttle (10/hour)."),
+    "customers.customer.change_email": (
+        "1.0.1",
+        "Per-customer customer_password_check and customer_email_change (5/hour) throttles.",
+    ),
+    "customers.customer.request_deletion": ("1.0.1", "Per-customer customer_password_check throttle."),
+}
+for _entry_dict in POLICY_ENDPOINTS:
+    if _entry_dict["permission_key"] in _AUTH_HARDEN_REVISIONS:
+        _version, _summary = _AUTH_HARDEN_REVISIONS[_entry_dict["permission_key"]]
+        _entry_dict.update(version=_version, change_summary=_summary, change_reason=_AUTH_HARDEN_REASON)

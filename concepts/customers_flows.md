@@ -29,15 +29,16 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 3. **Store / Auth screens (login)** — submit credentials with this device's stable `device_id` →
    `POST /api/v1/customers/login/` (`customers.session.login`)
    - **Requires state:** a registered, unblocked account outside its lockout window.
-   - **Side effects:** on a trusted device, a session (see step 4's side effects); otherwise a 6-digit code is emailed **(cross-app: notifications)** and the answer is 401 `CUSTOMERS_OTP_REQUIRED` with `error.details.challenge_id` — go to step 4. A wrong password increments the lockout counter.
+   - **Side effects:** on a trusted device, a session (see step 4's side effects); otherwise a 6-digit code is emailed **(cross-app: notifications)** and the answer is 401 `CUSTOMERS_OTP_REQUIRED` with `error.details.challenge_id` — go to step 4. A wrong password increments the lockout counter — for an email with no account too, which locks the same way.
    - *Failure — `CUSTOMERS_CREDENTIALS_INVALID`:* generic inline error — never reveal whether the email exists.
-   - *Failure — `CUSTOMERS_ACCOUNT_LOCKED` / `CUSTOMERS_OTP_RATE_LIMITED` (429):* blocking "too many attempts" state; for the lock, show when it ends from `error.details.locked_until`.
+   - *Failure — `CUSTOMERS_ACCOUNT_LOCKED` / `CUSTOMERS_OTP_RATE_LIMITED` (429):* blocking "too many attempts" state; for the lock, show when it ends from `error.details.locked_until`. The lock is also returned for an address with no account, so word it without implying the account exists ("sign-in for this email is paused until …").
    - *Failure — `CUSTOMERS_ACCOUNT_BLOCKED`:* blocking state with a support contact path — retrying will not help.
 4. **Store / Auth screens (code)** — enter the emailed code, with a "trust this device for 90 days" checkbox →
    `POST /api/v1/customers/login/verify/` (`customers.session.verify_code`); "send a new code" → `POST /api/v1/customers/login/resend/` (`customers.session.resend_code`)
    - **Requires state:** the challenge from step 3, on the same `device_id`, within 10 minutes.
    - **Side effects:** session issued (a 6th device evicts the least-recently-used one); `last_login_at` stamped; the lockout counter reset; a `login` activity event; the email verified; with the checkbox, the device is trusted (a cookie in staging/production).
    - *Failure — `CUSTOMERS_OTP_INVALID`:* let them retype. *`CUSTOMERS_CHALLENGE_INVALID`:* back to step 3.
+   - *Failure — `CUSTOMERS_OTP_RATE_LIMITED` (429) on "send a new code":* a code is resent at most 3 times and every resend counts toward the 5 codes an hour — hide the link and let them retype or try later.
 5. **(background, any screen)** — access token expired (401) →
    `POST /api/v1/customers/refresh/` (`customers.session.refresh`)
    - **Requires state:** a live session (within 12 hours of its last use and 7 days of sign-in); in staging/production the refresh cookie and an allowed `Origin`.
@@ -96,10 +97,11 @@ Authored and updated by the backend author in the same commit as any endpoint ch
    - *Failure — `NOT_FOUND`:* the row vanished (another tab deleted it) — refresh the list.
 4. **Store / Account (change password)** — submit current + new password →
    `POST /api/v1/customers/me/password/` (`customers.customer.change_password`)
-   - **Requires state:** a valid customer access token; the current password.
+   - **Requires state:** a valid customer access token; the current password; fewer than 10 password re-checks this hour (shared with change email and delete account).
    - **Side effects:** **every session on every device is revoked** — clear local tokens and route to Store / Auth screens (login) on success.
    - *Failure — `CUSTOMERS_PASSWORD_INCORRECT`:* inline error on the current-password field.
    - *Failure — `CUSTOMERS_PASSWORD_WEAK`:* inline error on the new-password field.
+   - *Failure — `RATE_LIMIT_EXCEEDED` (429):* "too many attempts, try again later" for `Retry-After` seconds.
 
 ## Flow: Account security — email, devices, codes, deletion
 
@@ -116,6 +118,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
    `POST /api/v1/customers/me/email/` (`customers.customer.change_email`)
    - **Side effects:** the address shows as pending; the new address gets a link (or, if taken, a notice — the response is the same); a verified old address gets a "this wasn't me" link **(cross-app: notifications)**. The link finishes it through `customers.customer.verify_email`.
    - *Failure — `CUSTOMERS_PASSWORD_INCORRECT`:* inline on the password field.
+   - *Failure — `RATE_LIMIT_EXCEEDED` (429):* 5 email changes an hour, or 10 password re-checks shared with change password and delete account — "try again later" for `Retry-After` seconds.
 3. **Store / Revert email** (`/revert-email#token=…`, opened from the old inbox) — explain the effect, then →
    `POST /api/v1/customers/email/revert/` (`customers.customer.revert_email`)
    - **Side effects:** old address restored, every device signed out and forgotten, password voided — send them to Recover a forgotten password.
@@ -132,6 +135,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
    - **Requires state:** no open order and no money owed either way **(cross-app: orders)**.
    - **Side effects:** the account is anonymized, every session ends; orders and reviews stay (as "Former customer"); audit event **(cross-app: audit)**. Drop all local tokens.
    - *Failure — `CUSTOMERS_DELETION_BLOCKED` (409):* list `error.details.order_numbers` and explain they must finish or be settled first.
+   - *Failure — `RATE_LIMIT_EXCEEDED` (429), first step:* 10 password re-checks this hour (shared with change password and change email) — "try again later".
 
 ## Flow: Wishlist
 
@@ -297,15 +301,15 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 | `permission_key` | `METHOD /path` | Used by flow(s) | Notes |
 |------------------|----------------|-----------------|-------|
 | `customers.customer.register` | `POST /api/v1/customers/register/` | Register & sign in | PUBLIC; always 202; 10/hour/IP |
-| `customers.session.login` | `POST /api/v1/customers/login/` | Register & sign in | PUBLIC; tokens on a trusted device, else `CUSTOMERS_OTP_REQUIRED`; lockout 5/15min |
+| `customers.session.login` | `POST /api/v1/customers/login/` | Register & sign in | PUBLIC; tokens on a trusted device, else `CUSTOMERS_OTP_REQUIRED`; lockout 5/15min per address, with or without an account |
 | `customers.session.verify_code` | `POST /api/v1/customers/login/verify/` | Register & sign in | PUBLIC; optional 90-day device trust |
-| `customers.session.resend_code` | `POST /api/v1/customers/login/resend/` | Register & sign in | PUBLIC |
+| `customers.session.resend_code` | `POST /api/v1/customers/login/resend/` | Register & sign in | PUBLIC; 3 resends per code, each counts toward 5 codes an hour |
 | `customers.customer.verify_email` | `POST /api/v1/customers/verify-email/` | Register & sign in; Account security | PUBLIC; link token |
 | `customers.customer.reset_password_request` | `POST /api/v1/customers/password/reset/` | Recover a forgotten password | PUBLIC; always 202 |
 | `customers.customer.reset_password_confirm` | `POST /api/v1/customers/password/reset/confirm/` | Recover a forgotten password | PUBLIC; signs out everywhere |
 | `customers.customer.revert_email` | `POST /api/v1/customers/email/revert/` | Account security | PUBLIC; voids the password |
 | `customers.customer.resend_verification` | `POST /api/v1/customers/me/verify-email/resend/` | Account security | 202 |
-| `customers.customer.change_email` | `POST /api/v1/customers/me/email/` | Account security | Pending until verified |
+| `customers.customer.change_email` | `POST /api/v1/customers/me/email/` | Account security | Pending until verified; 5/hour and the shared 10/hour password re-check budget |
 | `customers.trusted_device.list` | `GET /api/v1/customers/me/devices/` | Account security | |
 | `customers.trusted_device.delete` | `DELETE /api/v1/customers/me/devices/<id>/` | Account security | |
 | `customers.session.list` | `GET /api/v1/customers/me/sessions/` | Account security | `is_current` marks this device |
@@ -313,14 +317,14 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 | `customers.session.sign_out_others` | `POST /api/v1/customers/me/sessions/revoke-others/` | Account security | Returns `{ revoked }` |
 | `customers.customer.request_otp_setting` | `POST /api/v1/customers/me/security/otp/` | Account security | Emails a code |
 | `customers.customer.confirm_otp_setting` | `POST /api/v1/customers/me/security/otp/confirm/` | Account security | |
-| `customers.customer.request_deletion` | `POST /api/v1/customers/me/delete/` | Account security | Refused while orders are open |
+| `customers.customer.request_deletion` | `POST /api/v1/customers/me/delete/` | Account security | Refused while orders are open; shared 10/hour password re-check budget |
 | `customers.customer.confirm_deletion` | `POST /api/v1/customers/me/delete/confirm/` | Account security | Anonymizes |
 | `customers.wishlist_item.list_admin` | `GET /api/v1/customers/admin/<id>/wishlist/` | Admin oversight | Staff |
 | `customers.session.refresh` | `POST /api/v1/customers/refresh/` | Register & sign in | PUBLIC; rotation + family revocation; cookie + `Origin` in staging/production |
 | `customers.session.logout` | `POST /api/v1/customers/logout/` | Register & sign in | Current session only |
 | `customers.customer.me` | `GET /api/v1/customers/me/` | Manage identity | |
 | `customers.customer.update_me` | `PATCH /api/v1/customers/me/` | Manage identity | Consent changes logged |
-| `customers.customer.change_password` | `POST /api/v1/customers/me/password/` | Manage identity | Revokes every session; forgets trusted devices |
+| `customers.customer.change_password` | `POST /api/v1/customers/me/password/` | Manage identity | Revokes every session; forgets trusted devices; shared 10/hour password re-check budget |
 | `customers.address.list` | `GET /api/v1/customers/me/addresses/` | Manage identity | |
 | `customers.address.create` | `POST /api/v1/customers/me/addresses/` | Manage identity | Max 10; first becomes both defaults |
 | `customers.address.update` | `PATCH /api/v1/customers/me/addresses/<id>/` | Manage identity | Default flags move atomically |

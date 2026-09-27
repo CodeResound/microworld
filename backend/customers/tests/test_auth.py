@@ -12,7 +12,7 @@ from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
 
-from customers.constants import ErrorCode
+from customers.constants import LOCKOUT_COOLOFF_MINUTES, LOCKOUT_FAILURE_LIMIT, ErrorCode
 from customers.models import Customer, CustomerSession
 from customers.services import (
     block_customer,
@@ -254,3 +254,105 @@ class ResetThrottleKeyTests(APITestCase):
         for email in (["sita@example.com"], {"a": 1}, None, True, 5):
             response = self.client.post(reverse("v1:customers:password-reset"), {"email": email}, format="json")
             self._assert_validation_error(response)
+
+
+class UnknownEmailLockoutTests(APITestCase):
+    """Regression (2026-09-27 audit): login told an unknown email from a real one.
+
+    Two oracles. An unknown email hashed twice (``make_password`` then
+    ``check_password``) against once for a real account, so it answered slower;
+    and only a real account ever reached ``CUSTOMERS_ACCOUNT_LOCKED``, so five
+    wrong passwords proved the address had an account. An unknown email now
+    costs one check against one precomputed hash and locks exactly like a real
+    account (owner decision: lock unknown emails too, keep the 429).
+    """
+
+    UNKNOWN = "nobody@example.com"
+
+    def setUp(self) -> None:
+        from django.core.cache import cache
+
+        cache.clear()
+        self.addCleanup(cache.clear)
+        self.customer = make_customer()
+        self.trust = trust_device(self.customer, "web")
+
+    def _login(self, email: str, password: str = "Wrong-Password-99"):
+        return self.client.post(
+            reverse("v1:customers:login"),
+            {"email": email, "password": password, "device_id": "web", "trust_token": self.trust},
+        )
+
+    @staticmethod
+    def _shape(response) -> tuple[int, dict]:
+        """The response with the lock's end time blanked (it differs by milliseconds)."""
+        body = {**response.data, "error": {**response.data["error"]}}
+        details = body["error"].get("details")
+        if details and "locked_until" in details:
+            body["error"]["details"] = {**details, "locked_until": "<time>"}
+        return response.status_code, body
+
+    def test_an_unknown_email_locks_after_the_same_number_of_failures(self) -> None:
+        for _ in range(LOCKOUT_FAILURE_LIMIT):
+            failure = self._login(self.UNKNOWN)
+            self.assertEqual(failure.status_code, status.HTTP_401_UNAUTHORIZED)
+            self.assertEqual(failure.data["error"]["code"], ErrorCode.CREDENTIALS_INVALID)
+        before = timezone.now()
+        locked = self._login(self.UNKNOWN)
+        self.assertEqual(locked.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+        self.assertEqual(locked.data["error"]["code"], ErrorCode.ACCOUNT_LOCKED)
+        self.assertEqual(set(locked.data["error"]["details"]), {"locked_until"})
+        until = locked.data["error"]["details"]["locked_until"]
+        self.assertTrue(until.endswith("Z"), until)
+        ends = timezone.datetime.fromisoformat(until.replace("Z", "+00:00"))
+        window = timedelta(minutes=LOCKOUT_COOLOFF_MINUTES)
+        self.assertTrue(before - timedelta(seconds=5) < ends - window <= before + timedelta(seconds=1), until)
+
+    def test_known_and_unknown_emails_answer_identically_through_the_lock(self) -> None:
+        for _ in range(LOCKOUT_FAILURE_LIMIT + 1):
+            known, unknown = self._login("sita@example.com"), self._login(self.UNKNOWN)
+            self.assertEqual(self._shape(known), self._shape(unknown))
+        self.assertEqual(known.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+
+    def test_case_and_spacing_do_not_reset_the_count(self) -> None:
+        variants = ("Nobody@Example.com", " NOBODY@example.com", "nobody@EXAMPLE.COM", "NoBody@example.com")
+        for email in (*variants, self.UNKNOWN):
+            self._login(email)
+        self.assertEqual(self._login(self.UNKNOWN).data["error"]["code"], ErrorCode.ACCOUNT_LOCKED)
+
+    def test_the_cache_never_holds_the_raw_email(self) -> None:
+        from django.core.cache import cache
+
+        for _ in range(LOCKOUT_FAILURE_LIMIT):
+            self._login(self.UNKNOWN)
+        keys = " ".join(str(key) for key in cache._cache)  # LocMemCache in tests
+        self.assertTrue(keys)
+        self.assertNotIn("nobody", keys.lower())
+
+    def test_an_unknown_email_costs_one_check_against_one_precomputed_hash(self) -> None:
+        from customers import services
+
+        dummy = getattr(services, "_dummy_password_hash", None)
+        if dummy is not None:
+            dummy.cache_clear()
+        with (
+            mock.patch("customers.services.make_password", wraps=services.make_password) as made,
+            mock.patch("customers.services.check_password", wraps=services.check_password) as checked,
+        ):
+            for _ in range(3):
+                self._login(self.UNKNOWN)
+            self.assertEqual(made.call_count, 1)  # the dummy hash, once for the process
+            self.assertEqual(checked.call_count, 3)  # one check per attempt, like a real account
+            self._login("sita@example.com")
+            self.assertEqual((made.call_count, checked.call_count), (1, 4))
+
+    def test_the_lock_is_checked_before_the_password_for_both(self) -> None:
+        from customers import services
+
+        for _ in range(LOCKOUT_FAILURE_LIMIT):
+            self._login(self.UNKNOWN)
+            self._login("sita@example.com")
+        with mock.patch("customers.services.check_password", wraps=services.check_password) as checked:
+            self.assertEqual(self._login(self.UNKNOWN).status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+            self.assertEqual(self._login("sita@example.com").status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+        self.assertEqual(checked.call_count, 0)

@@ -123,10 +123,18 @@ THROTTLE_SCOPE_RESET_EMAIL = "customer_password_reset_email"
 THROTTLE_SCOPE_TOKEN_CONFIRM = "customer_token_confirm"
 THROTTLE_SCOPE_CODE = "customer_code"
 THROTTLE_SCOPE_EMAIL_RESEND = "customer_email_resend"
+# Per customer: every endpoint that re-checks the password after login, and
+# email change on its own (each request mails two addresses).
+THROTTLE_SCOPE_PASSWORD_CHECK = "customer_password_check"
+THROTTLE_SCOPE_EMAIL_CHANGE = "customer_email_change"
 
 # Account lockout (mirrors the staff surface's numbers).
 LOCKOUT_FAILURE_LIMIT = 5
 LOCKOUT_COOLOFF_MINUTES = 15
+# An email with no account locks the same way, counted in the cache under a
+# keyed hash of the address (a real account's count lives on its row). Each
+# failure is remembered this long; a real account's until a success or a lock.
+UNKNOWN_LOGIN_FAILURE_TTL = timedelta(days=1)
 
 # Structural limits.
 MAX_ADDRESSES_PER_CUSTOMER = 10
@@ -149,6 +157,9 @@ CODE_MAX_ATTEMPTS = 5
 CODE_FAILURE_LIMIT = 10
 CODE_FAILURE_WINDOW = timedelta(hours=1)
 CHALLENGES_PER_HOUR = 5
+# A live code may be emailed again this many times; each resend also spends one
+# of the CHALLENGES_PER_HOUR codes (2026-09-27 audit: resends were uncapped).
+MAX_RESENDS_PER_CHALLENGE = 3
 
 TRUSTED_DEVICE_TTL = timedelta(days=90)
 TRUST_SECRET_BYTES = 32

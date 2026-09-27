@@ -1,7 +1,7 @@
 # Integration — Customers
 
 **Owner app:** `customers`
-**Version:** 2.6.1
+**Version:** 2.7.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -24,6 +24,7 @@
 | 2.5.0 | 2026-09-27 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 5 (storefront 1.2, 1.6, 6.1–6.6): new Session model and the signed-in sessions endpoints; `CUSTOMERS_ACCOUNT_LOCKED` carries `details.locked_until`; ReviewPublic gains `is_verified_purchase`; public reviews take `?ordering=` and `?rating=` and `meta.rating` gains `breakdown`; `?product=` on my reviews and my wishlist; WishlistItem gains `variant` (new `CUSTOMERS_WISHLIST_VARIANT_INVALID`). §2 inbound note: orders' purchase checker. §9 review sort gap retired |
 | 2.6.0 | 2026-09-27 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 6 (storefront 6.7): the StockAlert model and the back-in-stock alert endpoints; deletion also deletes alerts; §2 notifications row names the new template |
 | 2.6.1 | 2026-09-27 | AI (Claude Opus 5.5) | Fixes, no shape change: refresh keeps the sign-in's 7-day absolute expiry (it restarted on every rotation, so a session refreshed at least every 12 hours never expired); racing duplicate wishlist saves and reviews answer the documented duplicate codes instead of a 500; `password/reset/` answers a non-object body with `VALIDATION_ERROR` instead of a 500; the wishlist and recently-viewed reads also hide products under an inactive department (inventory's storefront visibility rule gained that check) |
+| 2.7.0 | 2026-09-27 | AI (Claude Opus 5.5) | Auth hardening, no shape change and no new code: an email with no account now locks after 5 failures exactly like a real account (429 `CUSTOMERS_ACCOUNT_LOCKED`), so a lockout no longer proves an account exists; `login/resend/` resends a code at most 3 times and each resend spends one of the 5 codes an hour (429 `CUSTOMERS_OTP_RATE_LIMITED`); `me/password/`, `me/email/` and `me/delete/` share a 10/hour per-customer throttle and `me/email/` has its own 5/hour (429 `RATE_LIMIT_EXCEEDED`). §3 throttling, §7 errors and §8 updated; the §7 "resend has no other limit" note retired |
 
 ---
 
@@ -38,7 +39,7 @@
 
 | Depends on | Kind | Why | What breaks without it |
 |------------|------|-----|------------------------|
-| `core` | framework | Response envelope, pagination, global exception handler, throttle scopes (`customer_register` 10/hour/IP, `customer_login_ip` 20/min/IP, `customer_refresh` 60/min/IP, `customer_activity` 120/min, and inventory's `storefront_read` 120/min reused on public reviews), Unicode normalization of user-entered text | Responses lose the `{ success, message, data, meta }` shape; pagination meta and the 401/403/404/429 codes disappear; the account endpoints lose their anti-abuse rate limits |
+| `core` | framework | Response envelope, pagination, global exception handler, throttle scopes (`customer_register` 10/hour/IP, `customer_login_ip` 20/min/IP, `customer_refresh` 60/min/IP, `customer_activity` 120/min, `customer_password_check` 10/hour and `customer_email_change` 5/hour per customer, and inventory's `storefront_read` 120/min reused on public reviews), Unicode normalization of user-entered text | Responses lose the `{ success, message, data, meta }` shape; pagination meta and the 401/403/404/429 codes disappear; the account endpoints lose their anti-abuse rate limits |
 | `authenticate` | framework | Supplies the staff request user for the admin-oversight gate (`is_authenticated` + `is_staff`); FK target for `Review.moderated_by` (which staff account moderated a review) | Every `/admin/…` endpoint returns 401/403 for everyone; moderation verdicts lose their author attribution |
 | `inventory` | FK, selector call, service call | Wishlist items (CASCADE), reviews (PROTECT — review history outlives catalogue edits), and activity events (SET_NULL) all reference inventory products; wishlist and recently-viewed responses embed inventory's public **ProductCard** shape; wishlist add and review submit require the product to be `published`; the wishlist and recently-viewed reads apply inventory's storefront visibility rule (`inventory.selectors.publicly_visible_q`: published, active brand, active category, active department) so they show exactly what the storefront shows; every review edit, deletion and moderation rewrites the product's rating copy through `inventory.services.refresh_product_rating` | Wishlist, reviews, and product-scoped activity cannot exist at all; the storefront product cards inside wishlist/recently-viewed responses have no source |
 | `notifications` | service call | Every email this module causes — back-in-stock alerts (template `customer_back_in_stock`), verification links, login and confirmation codes, reset links, the "this wasn't me" notice, security notices — is queued in the notifications outbox and sent by its worker; this module registers the renderers that create each link or code at send time | No email is ever sent: nobody can verify an address, finish a login from a new device, reset a password, change email or delete an account. Trusted-device logins and everything else keep working |
@@ -71,8 +72,8 @@
   - **Development:** `login`/`login/verify` return `refresh` in `data`, and `login/verify` with `trust_device: true` returns `trust_token`; send them back in the body (`refresh` to `refresh/`, `trust_token` to `login/`).
   - **Staging and production:** neither is ever in a body. Both are cookies — `microworld_customer_refresh` and `microworld_customer_device` (the latter for 90 days) — with `Secure; HttpOnly; SameSite=Lax; Path=/api/v1/customers/`, host-only. Call `login`, `login/verify`, `refresh` and `logout` with credentials included (`fetch(..., { credentials: "include" })`); the server reads the cookies itself. `refresh` and `logout` also require the request's `Origin` header to be one of the deployment's allowed origins — the same list the operator configures for cross-origin requests (CORS), which must contain the storefront's origin exactly (scheme, host, port) — else `CUSTOMERS_ORIGIN_NOT_ALLOWED` (403). Browsers set `Origin` themselves on these POSTs. The storefront and the API must be the same site (share a registrable domain) or the browser will not send the cookies.
 - **Two token surfaces:** customer access tokens are short-lived (15 min) JWTs carrying `token_kind: "customer"`; the refresh credential is an opaque string (not a JWT), single-use, rotated on every refresh. Reusing an already-rotated refresh token revokes every session in its family — the client must then log in again. Staff tokens (from the authenticate module) are rejected on customer endpoints and vice versa.
-- **Emailed links and codes:** links open the storefront at `/verify-email#token=…`, `/reset-password#token=…` and `/revert-email#token=…` (the host is the deployment's configured storefront URL). The token is in the **fragment**: the page must read it, clear it from the address bar (`history.replaceState`), load no third-party scripts, send no referrer (`Referrer-Policy: no-referrer`), and POST it. Opening a link changes nothing. Those three must be real path routes (a hash-router app needs them outside its router). Codes are 6 digits, expire in 10 minutes, allow 5 tries each; 10 wrong codes in an hour across all codes lock the account for 15 minutes (`CUSTOMERS_ACCOUNT_LOCKED`); at most 5 codes may be requested per hour (`CUSTOMERS_OTP_RATE_LIMITED`). A resend replaces the code and keeps the try count. Links last 24 hours (verify), 30 minutes (reset) and 7 days (revert), work once, and a newer verify or reset link replaces the older one.
-- **Throttling:** scoped throttles **replace** the project defaults on their endpoints (they do not stack): register 10/hour/IP, login 20/minute/IP, refresh 60/minute/IP, `login/verify`, `login/resend` and the `/confirm/` code endpoints 20/minute/IP, `verify-email`, `password/reset/confirm` and `email/revert` 20/minute/IP, `password/reset` 20/hour/IP and 5/hour per submitted email (counted whether or not an account has it), `me/verify-email/resend` 5/hour per customer, activity tracking 120/minute per customer, public reviews 120/minute/IP (`storefront_read`, shared with the inventory storefront). A trip returns `RATE_LIMIT_EXCEEDED` (429) with a `Retry-After` header (seconds). Everything else — including `me/email`, `me/security/otp` and `me/delete` — uses the project defaults (100/hour anonymous, 1000/hour authenticated); the two code-sending ones are also bound by the 5-codes-an-hour cap.
+- **Emailed links and codes:** links open the storefront at `/verify-email#token=…`, `/reset-password#token=…` and `/revert-email#token=…` (the host is the deployment's configured storefront URL). The token is in the **fragment**: the page must read it, clear it from the address bar (`history.replaceState`), load no third-party scripts, send no referrer (`Referrer-Policy: no-referrer`), and POST it. Opening a link changes nothing. Those three must be real path routes (a hash-router app needs them outside its router). Codes are 6 digits, expire in 10 minutes, allow 5 tries each; 10 wrong codes in an hour across all codes lock the account for 15 minutes (`CUSTOMERS_ACCOUNT_LOCKED`); at most 5 codes may be sent per hour, new codes and resends together, and one code may be resent at most 3 times (`CUSTOMERS_OTP_RATE_LIMITED`). A resend replaces the code and keeps the try count. Links last 24 hours (verify), 30 minutes (reset) and 7 days (revert), work once, and a newer verify or reset link replaces the older one.
+- **Throttling:** scoped throttles **replace** the project defaults on their endpoints (they do not stack): register 10/hour/IP, login 20/minute/IP, refresh 60/minute/IP, `login/verify`, `login/resend` and the `/confirm/` code endpoints 20/minute/IP, `verify-email`, `password/reset/confirm` and `email/revert` 20/minute/IP, `password/reset` 20/hour/IP and 5/hour per submitted email (counted whether or not an account has it), `me/verify-email/resend` 5/hour per customer, `me/password`, `me/email` and `me/delete` (the first step) 10/hour per customer **shared between the three** (every request counts, right password or wrong), `me/email` additionally 5/hour per customer, activity tracking 120/minute per customer, public reviews 120/minute/IP (`storefront_read`, shared with the inventory storefront). A trip returns `RATE_LIMIT_EXCEEDED` (429) with a `Retry-After` header (seconds). Everything else — including `me/security/otp` — uses the project defaults (100/hour anonymous, 1000/hour authenticated); the code-sending ones are also bound by the 5-codes-an-hour cap.
 - **Write statuses:** creates (address, wishlist add, review submit, activity track) return **201**; `register`, `login/resend`, `password/reset`, `me/verify-email/resend`, `me/email`, and the first step of `me/security/otp` and `me/delete` return **202**; login/refresh/updates/actions return **200**; deletes return **200** with a confirmation `message` (never 204). Empty `data` is always `{}`.
 - **Pagination:** exactly four endpoints paginate — public product reviews, admin customer list, admin activity timeline, and the moderation queue: `?page=` / `?page_size=` (default 20, max 100); paginated `data` is a **bare array** with `meta` carrying `count`, `page`, `page_size`, `next`, `previous`. **Every other list endpoint returns an unpaginated bare array in `data`** (addresses, wishlist, own reviews, recently viewed).
 - **Rating aggregate:** the public reviews response carries `meta.rating = { average, count }` alongside the pagination keys — `average` is derived from **published** reviews only, rounded to 1 decimal with halves up, `null` when there are none. The product card in the inventory module carries the same figures (`rating_average`, `rating_count`), so a grid never needs this endpoint for its stars.
@@ -249,19 +250,19 @@
 **Requires state:** register: none. Login: a registered, unblocked account outside its lockout window; tokens come back directly only on a **trusted device** (its secret presented) of an account not set to always ask. Refresh: an unexpired, unrevoked session whose current refresh token this is, whose login happened after the last password change; in staging/production an allowed `Origin`. Logout: a valid customer access token.
 **Side effects:**
 - register: a **new** address gets an account (unverified) plus a verification link, and a `consent_changed` activity event records the initial consents; an address that **already has an account** gets a "you already have an account" email and nothing else changes `(notifications module)`.
-- login: a wrong password increments the lockout counter (5 failures → 15-minute lock). A right password on an untrusted device creates a code challenge and emails the code; the counter is **not** reset until the code is entered. On success: the counter resets, `last_login_at` is stamped, a `login` activity event is logged, any prior session on the same `device_id` is replaced, and the least-recently-used session is evicted when a 6th device signs in.
+- login: a wrong password increments the lockout counter (5 failures → 15-minute lock). An email with no account is counted and locked the same way. A right password on an untrusted device creates a code challenge and emails the code; the counter is **not** reset until the code is entered. On success: the counter resets, `last_login_at` is stamped, a `login` activity event is logged, any prior session on the same `device_id` is replaced, and the least-recently-used session is evicted when a 6th device signs in.
 - refresh: the old session is revoked and replaced (same family); presenting an already-rotated token revokes **every session in the family**; a rejected refresh clears the cookie.
 - logout: the calling session and its refresh token die; the refresh cookie is cleared; other devices are untouched.
 **Notes:**
-- All credential failures return one generic code — unknown email and wrong password are indistinguishable by design (and by timing). A blocked account is refused before any code is sent.
+- All credential failures return one generic code — unknown email and wrong password are indistinguishable by design (and by timing), including the lockout: an address with no account is locked after 5 failures with the same 429 body, so the lock says nothing about whether an account exists. A blocked account is refused before any code is sent.
 - Registration never reveals whether the address has an account: always show "check your email".
 **Errors:**
 - `CUSTOMERS_PASSWORD_WEAK` (400) — register with a password that fails the strength validators (min length 12); messages joined in `error.message`.
 - `VALIDATION_ERROR` (400) — a missing or malformed field (register, login, refresh).
 - `CUSTOMERS_CREDENTIALS_INVALID` (401) — unknown email or wrong password.
 - `CUSTOMERS_OTP_REQUIRED` (401) — the password was right; enter the emailed code at `login/verify/`.
-- `CUSTOMERS_OTP_RATE_LIMITED` (429) — more than 5 codes requested in an hour.
-- `CUSTOMERS_ACCOUNT_LOCKED` (429) — login during the lockout window; `error.details.locked_until` says when it ends — show it, do not retry-loop.
+- `CUSTOMERS_OTP_RATE_LIMITED` (429) — 5 codes already sent this hour (new codes and resends together).
+- `CUSTOMERS_ACCOUNT_LOCKED` (429) — login during the lockout window (also returned for an address with no account after 5 failures); `error.details.locked_until` says when it ends — show it, do not retry-loop.
 - `CUSTOMERS_ACCOUNT_BLOCKED` (401) — login or refresh on a blocked account; show a support path, not a retry.
 - `CUSTOMERS_REFRESH_INVALID` (401) — no, unknown or expired refresh token, or a session from before a password change; log in again.
 - `CUSTOMERS_REFRESH_REUSED` (401) — rotation reuse detected; the family is revoked, log in again.
@@ -279,15 +280,16 @@
 - resend: `challenge_id`, `device_id`
 **Returns:** verify → LoginResult (with `trust_token` in development when trusting); resend → 202 message-only envelope.
 **Requires state:** a live challenge from `login` (10 minutes, fewer than 5 wrong tries, not used) for this `device_id`; the account unblocked and outside its lockout.
-**Side effects:** verify: the challenge is used up; the email the code went to becomes **verified**; then everything a successful login does (see Account). With `trust_device: true` the device may skip the code for 90 days (the device cookie in staging/production). A wrong code counts toward the per-code and per-hour limits. Resend: the old code stops working; the try count is kept.
+**Side effects:** verify: the challenge is used up; the email the code went to becomes **verified**; then everything a successful login does (see Account). With `trust_device: true` the device may skip the code for 90 days (the device cookie in staging/production). A wrong code counts toward the per-code and per-hour limits. Resend: the old code stops working; the try count is kept; one of the account's 5 codes this hour is spent, and one of this code's 3 resends.
 **Errors:**
 - `CUSTOMERS_OTP_INVALID` (400) — verify: wrong code; try again.
 - `CUSTOMERS_CHALLENGE_INVALID` (400) — verify or resend: expired, used up, 5 wrong tries, another device's, or the account was blocked meanwhile; start again at `login`.
 - `CUSTOMERS_ACCOUNT_LOCKED` (429) — verify: too many wrong codes this hour.
+- `CUSTOMERS_OTP_RATE_LIMITED` (429) — resend: this code was already resent 3 times, or the account already had 5 codes this hour; hide "send a new code" and let the customer retype or start again later. No `Retry-After`.
 - `VALIDATION_ERROR` (400) — missing field or `challenge_id` not a UUID.
 - `RATE_LIMIT_EXCEEDED` (429) — 20/minute per IP.
 **Notes:**
-- Resend has no other limit a client can see; beyond 5 security emails an hour to one account the extra emails are silently dropped.
+- A code can be resent 3 times, and every resend counts toward the account's 5 codes an hour. Separately, beyond 5 security emails an hour to one account the extra emails are silently dropped.
 - The trust granted by `trust_device` is bound to this `device_id` and the secret together; refresh needs neither.
 
 ### Email links and recovery — `/api/v1/customers/verify-email/`, `…/password/reset/`, `…/password/reset/confirm/`, `…/email/revert/` — **PUBLIC**
@@ -337,11 +339,12 @@
 **Send (create/update):**
 - `current_password`, `new_password`
 **Returns:** message-only envelope ("Password changed. Please log in again.").
-**Requires state:** a valid customer access token; knowledge of the current password.
+**Requires state:** a valid customer access token; knowledge of the current password; fewer than 10 password re-checks by this customer in the last hour (shared with `me/email/` and `me/delete/`).
 **Side effects:** **every session on every device is revoked**, including the calling one — all refresh tokens die and the client must log in again everywhere. Sessions created before the change are rejected even if a stale access token is presented. Trusted devices are forgotten (the next login asks for a code), outstanding links and codes die, and a "password changed" notice is emailed to a verified address.
 **Errors:**
 - `CUSTOMERS_PASSWORD_INCORRECT` (400) — current password wrong; `error.details.current_password`.
 - `CUSTOMERS_PASSWORD_WEAK` (400) — new password fails the validators; the validator messages are joined in `error.message` (`details` is `{}`).
+- `RATE_LIMIT_EXCEEDED` (429) — 10 password re-checks this hour (with `me/email/` and `me/delete/`); honor `Retry-After`.
 
 ### Email, verification and sign-in security — `/api/v1/customers/me/…`
 
@@ -362,7 +365,7 @@
 - delete: `password`
 - the two confirms: `challenge_id`, `code`
 **Returns:** resend → 202 `{ email }` (where the link went); email → 202 Profile (with `pending_email`); devices → list[TrustedDevice] (unpaginated) | message-only envelope; otp setting → 202 CodeChallenge, or 200 Profile with message "Nothing to change." when the value is already set; otp confirm → Profile; delete → 202 CodeChallenge; delete confirm → message-only envelope.
-**Requires state:** a valid customer access token. Resend: a pending or unverified address. Email: the current password. Device delete: the device belongs to the caller (else 404). Confirms: a live challenge of that kind belonging to the caller. Delete: the password, and **no open order and no money owed either way** `(orders module)` — checked again at confirm.
+**Requires state:** a valid customer access token. Resend: a pending or unverified address. Email: the current password. Email and delete: fewer than 10 password re-checks by this customer in the last hour (shared with `me/password/`); email also fewer than 5 email-change requests in the last hour. Device delete: the device belongs to the caller (else 404). Confirms: a live challenge of that kind belonging to the caller. Delete: the password, and **no open order and no money owed either way** `(orders module)` — checked again at confirm.
 **Side effects:**
 - email: the address becomes `pending_email` and is emailed a verification link — or, if another account already uses it, a plain notice with no link (the response is the same either way). A verified current address gets a notice with a 7-day "this wasn't me" link. Sending the current address cancels a pending change. `email` changes only when the link is opened; then trusted devices are forgotten and old links and codes die, but signed-in sessions stay signed in.
 - otp confirm: the setting changes, the code proves the inbox (email verified), and a notice is emailed.
@@ -371,7 +374,8 @@
 - `CUSTOMERS_EMAIL_NOTHING_TO_VERIFY` (400) — resend with nothing unverified.
 - `CUSTOMERS_PASSWORD_INCORRECT` (400) — email or delete with a wrong password; `error.details.current_password`.
 - `CUSTOMERS_OTP_INVALID` (400), `CUSTOMERS_CHALLENGE_INVALID` (400) — as at login.
-- `CUSTOMERS_OTP_RATE_LIMITED` (429) — more than 5 codes in an hour.
+- `CUSTOMERS_OTP_RATE_LIMITED` (429) — 5 codes already sent this hour.
+- `RATE_LIMIT_EXCEEDED` (429) — email or delete: the password re-check budget (10/hour, shared with `me/password/`) or, for email, the 5/hour email-change budget is spent; honor `Retry-After`.
 - `CUSTOMERS_DELETION_BLOCKED` (409) — an order is open or money is owed; `error.details.order_numbers` lists them as order-number strings (`MW-2026-000123`). Returned by `me/delete/` and again by `me/delete/confirm/` if an order opened in between (the code is then spent; start over).
 - `NOT_FOUND` (404) — device id not the caller's.
 ### Back-in-stock alerts — `/api/v1/customers/me/stock-alerts/`
@@ -575,10 +579,11 @@
    - Failure `CUSTOMERS_PASSWORD_WEAK` → show the validator messages inline.
 2. The email opens `/verify-email#token=<t>` → `POST /api/v1/customers/verify-email/` `{ token }` → 200. (Optional: step 4's code also verifies the address.)
 3. `POST /api/v1/customers/login/` `{ email, password, device_id }` → on a trusted device, LoginResult; otherwise 401 `CUSTOMERS_OTP_REQUIRED` with `error.details.challenge_id`.
-   - Failure `CUSTOMERS_ACCOUNT_LOCKED` (429) → show a "try again later" state.
+   - Failure `CUSTOMERS_ACCOUNT_LOCKED` (429) → show a "try again later" state with `locked_until` (the same for an address with no account).
    - Failure `CUSTOMERS_ACCOUNT_BLOCKED` (401) → show a support path.
 4. Show the code screen → `POST /api/v1/customers/login/verify/` `{ challenge_id, code, device_id, trust_device }` → LoginResult.
    - Failure `CUSTOMERS_OTP_INVALID` → let them retype; "send a new code" → `POST /api/v1/customers/login/resend/` `{ challenge_id, device_id }`.
+   - Resend failure `CUSTOMERS_OTP_RATE_LIMITED` (429) → the code was resent 3 times or 5 codes went out this hour; hide "send a new code".
    - Failure `CUSTOMERS_CHALLENGE_INVALID` → back to step 3.
 5. When an authenticated request returns 401 `AUTHENTICATION_FAILED` with `details.reason: "token_not_valid"`: `POST /api/v1/customers/refresh/` → new access; retry once. Any other reason → sign in again. (Never route the `login` endpoints through this refresh interceptor: `CUSTOMERS_OTP_REQUIRED` is also a 401.)
    - Failure `CUSTOMERS_REFRESH_INVALID` / `CUSTOMERS_REFRESH_REUSED` → clear tokens, return to login.
@@ -594,12 +599,15 @@
 
 **Change email (shopper)**
 1. `POST /api/v1/customers/me/email/` `{ new_email, current_password }` → 202 Profile with `pending_email`.
+   - Failure `CUSTOMERS_PASSWORD_INCORRECT` → inline on the password field.
+   - Failure `RATE_LIMIT_EXCEEDED` (429) → "too many attempts, try again later" (`Retry-After`).
 2. The new address's link → `POST /api/v1/customers/verify-email/` → `email` switches.
 3. If the change was not the owner's: the old address's notice → `/revert-email#token=<t>` → `POST /api/v1/customers/email/revert/` → address restored, everyone signed out → Forgot password.
 
 **Delete my account (shopper)**
 1. `POST /api/v1/customers/me/delete/` `{ password }` → 202 `{ challenge_id }`.
    - Failure `CUSTOMERS_DELETION_BLOCKED` → list `error.details.order_numbers`; the customer waits for them to finish or be settled.
+   - Failure `RATE_LIMIT_EXCEEDED` (429) → too many password attempts this hour (shared with password and email change); honor `Retry-After`.
 2. `POST /api/v1/customers/me/delete/confirm/` `{ challenge_id, code }` → 200; drop all local tokens.
 
 **Review a product (shopper + moderator + storefront)**
@@ -626,7 +634,7 @@
 3. `GET /api/v1/customers/admin/<id>/wishlist/` → saved products; `POST /api/v1/customers/admin/<id>/block/` `{ reason }` → all sessions revoked, audit event `(audit module)`.
 4. Later: `POST /api/v1/customers/admin/<id>/restore/` → the customer may log in again.
 
-**Session numbers (stated here because the §19.5 review could not find them):** customer sessions share the staff lifetimes — 7-day absolute (counted from sign-in; a refresh never extends it), 12-hour idle (pushed forward on refresh); access tokens live 15 minutes (24 hours in development); at most **5** active devices per customer, the least-recently-used evicted on the 6th. The login lockout is **per account** (5 consecutive failures → 15 minutes), independent of the per-IP throttle, and its 429 carries **no** `Retry-After`. Password rules: minimum 12 characters, not entirely numeric, not a common password, not similar to the account's attributes. `device_id` is a client-chosen stable string (≤ 100 chars); re-login with the same id replaces that device's session. **Serialize refresh calls (single-flight)** — there is no grace window for concurrent rotation, and a race trips reuse detection, revoking the whole family. In `meta`, `rating.count` is the aggregate's own count of published reviews; `meta.count` is the paginator's row count — they coincide on page requests but only `rating.count` is the aggregate.
+**Session numbers (stated here because the §19.5 review could not find them):** customer sessions share the staff lifetimes — 7-day absolute (counted from sign-in; a refresh never extends it), 12-hour idle (pushed forward on refresh); access tokens live 15 minutes (24 hours in development); at most **5** active devices per customer, the least-recently-used evicted on the 6th. The login lockout is **per email address** (5 consecutive failures → 15 minutes, whether or not the address has an account), independent of the per-IP throttle, and its 429 carries **no** `Retry-After`. Password rules: minimum 12 characters, not entirely numeric, not a common password, not similar to the account's attributes. `device_id` is a client-chosen stable string (≤ 100 chars); re-login with the same id replaces that device's session. **Serialize refresh calls (single-flight)** — there is no grace window for concurrent rotation, and a race trips reuse detection, revoking the whole family. In `meta`, `rating.count` is the aggregate's own count of published reviews; `meta.count` is the paginator's row count — they coincide on page requests but only `rating.count` is the aggregate.
 
 ## 9. Gaps
 
@@ -643,4 +651,5 @@
 - **Deletion is anonymization, not erasure.** Orders keep their shipping snapshot (recipient, phone, address) for the store's books, and reviews stay under "Former customer".
 - **Accounts registered before 2026-09-26 start unverified**, so their owners must verify (a link, a login code or a reset) before their next checkout.
 - **`meta.rating.count` vs `meta.count`:** both count published reviews for the product; they coincide on page requests but only `rating.count` is the aggregate.
+- **Anyone who knows an address can lock its sign-in for 15 minutes** by failing 5 times, and keep it locked by repeating that (bounded only by the 20/minute per-IP login throttle). This was already true of real accounts; since 2026-09-27 it applies to every address alike, the accepted price of the lockout not revealing whether an account exists. A password reset clears the lock, but a determined attacker can set it again; a signed-in shopper is not affected (sessions are untouched).
 - **Moderation `note` on approval** is stored but only surfaces to the customer on rejection; nothing exposes approval notes.
