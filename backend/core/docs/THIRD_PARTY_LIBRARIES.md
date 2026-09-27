@@ -120,6 +120,23 @@
 
 ---
 
+## pip-audit
+
+| Field | Value |
+|-------|-------|
+| **Name** | pip-audit |
+| **Purpose** | Checks the pinned requirements against known-vulnerability databases (PyPI / OSV advisories); the CVE pass of the release readiness audit (`/release` Step 1, item 7) (dev-only) |
+| **Package** | `pip-audit==2.10.1` (dev dependency) |
+| **Docs** | https://pypi.org/project/pip-audit/ |
+| **Files used** | None at runtime. Run by hand or before a release: `pip-audit -r requirements/base.txt -r requirements/production.txt` (see `requirements/README.md`) |
+| **Alternatives considered** | `safety` (its vulnerability database needs an account and API key for current data); GitHub Dependabot alerts (hosted, off by default under CLAUDE.md §37, and does not run locally before a release) |
+| **Redundancy check** | None — no other dependency scans for vulnerabilities |
+| **Security concerns** | Sends the names and versions of the audited packages to the PyPI/OSV vulnerability APIs; no source code or secrets. Maintained by the Python Packaging Authority (pypa). Dev-only: never installed on servers |
+| **Maintenance status** | Active (pypa) |
+| **Final decision** | Approved by the owner 2026-09-27 |
+
+---
+
 ## gunicorn
 
 | Field | Value |

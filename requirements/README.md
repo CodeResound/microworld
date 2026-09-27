@@ -7,7 +7,7 @@ Dependencies are split by environment. All files use `==` pinning for production
 | File | Purpose | Installs |
 |------|---------|---------|
 | `base.txt` | Core runtime dependencies | Django, DRF, psycopg, auth, etc. |
-| `development.txt` | Dev + test tooling | `base.txt` + ruff, pytest, pytest-django |
+| `development.txt` | Dev + test tooling | `base.txt` + ruff, pytest, pytest-django, pip-audit |
 | `production.txt` | Production server | `base.txt` + gunicorn |
 
 ## Install
@@ -19,6 +19,21 @@ pip install -r requirements/development.txt
 # Production
 pip install -r requirements/production.txt
 ```
+
+## Vulnerability scan
+
+`pip-audit` (dev tooling) checks the pinned requirements against the PyPI/OSV advisory databases.
+Run it before every release (the CVE pass of `/release` Step 1) and whenever a pin changes:
+
+```bash
+pip-audit -r requirements/base.txt -r requirements/production.txt   # what servers run
+pip-audit -r requirements/development.txt                           # dev tooling
+```
+
+It needs network access and sends only package names and versions. A finding is fixed by moving
+the pin to a patched version (same `THIRD_PARTY_LIBRARIES.md` + requirements commit rule as a new
+dependency's version). It is not a CI gate on purpose: new advisories appear without any code change, so it would turn
+unrelated pull requests red. Run it deliberately instead.
 
 ## Continuous integration (CI)
 
