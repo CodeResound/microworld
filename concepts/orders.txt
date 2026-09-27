@@ -45,6 +45,9 @@ Core entities
   return_requested -> returned. Transitions are whitelisted; anything else
   is rejected with a stable code. Stock: consumed at placement
   (oversell-guarded), restored on cancellation/return.
+  REVISION 2026-09-27 (owner): a shopper may request a return only within 7
+  days of delivery. The window never restarts, even after a rejected return.
+  Staff can still record a return request at any time.
 - OrderStatusLog: append-only (order, from, to, actor — staff, customer, or
   system —, reason, timestamp). The customer sees this as their tracking
   timeline; it is also mirrored to the central audit.
@@ -52,6 +55,9 @@ Core entities
   bank_transfer / cod / other), reference note, recorded_by, at. The order's
   payment_status derives from the sum of records vs total. No gateway, no
   webhooks, no idempotency dance — a human types what happened.
+  REVISION 2026-09-27 (owner): a refund not tied to a specific payment can
+  never exceed what has been paid so far, and a cancelled or returned order
+  takes no new payments, only refunds.
 
 
 Key user flows
@@ -71,6 +77,18 @@ Key user flows
      are left; the cart shows what checkout would charge for the orderable
      lines. "Add to cart" can add to a carted quantity instead of replacing
      it, and the whole cart can be emptied at once.
+   - REVISION 2026-09-27 (owner): online checkout requires the total the
+     shopper saw. If live prices drifted since, checkout is refused with the
+     current total and the shopper re-confirms; a different bill is never
+     charged silently.
+   - REVISION 2026-09-27: "off the storefront" is inventory's own rule, so a
+     product under an inactive brand, category or department cannot be
+     carted as available or ordered, online or by staff. Checkout removes
+     only the lines it ordered: one added from another tab meanwhile stays
+     in the cart.
+1a. Place on a customer's behalf (staff, phone or walk-in). REVISION
+   2026-09-27: refused for a customer the store has blocked or who has deleted
+   the account.
 2. Fulfil (staff): order queue filtered by status -> open order -> confirm
    -> processing -> shipped (with optional courier note) -> delivered.
    Each step: one click, optional note, logged.

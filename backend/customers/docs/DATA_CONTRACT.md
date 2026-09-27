@@ -125,7 +125,7 @@ Deviations from the legacy `customers` models (`LEGACY_ANALYSIS.md` §6), all de
 
 **Indexes:** `refresh_token_hash` (unique), `(customer, is_active)`; `idx_csession_family` (`family_id`) — reuse detection revokes every active session of one family (`selectors.get_active_family_sessions`); `idx_csession_expires` (`expires_at`) — the purge's `expires_at < now − 90 days` delete (migration `0007`).
 
-**Soft Delete:** N/A — sessions are revoked (`is_active=False` + reason), not soft-deleted; they are the login audit trail. Hard-deleted by `purge_expired_tokens` `SESSION_RETENTION_AFTER_EXPIRY` (90 days) after their absolute `expires_at`, active or not: no refresh token of theirs can work by then. Until 2026-09-27 they were never purged, and every refresh adds a row.
+**Soft Delete:** N/A — sessions are revoked (`is_active=False` + reason), not soft-deleted; they are the login audit trail. Hard-deleted by `purge_expired_tokens` `SESSION_RETENTION_AFTER_EXPIRY` (90 days, owner-approved 2026-09-27) after their absolute `expires_at`, active or not: no refresh token of theirs can work by then. Until 2026-09-27 they were never purged, and every refresh adds a row.
 
 **Example:**
 ```json

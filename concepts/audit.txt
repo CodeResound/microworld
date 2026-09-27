@@ -120,6 +120,10 @@ Constraints / Out of scope
 - Append-only and immutable: no edit, no delete, no soft-delete of events. Any
   attempt is a bug. (Mirrors the immutability the authenticate.AuthEvent log and
   the policy_engine change log already enforce.)
+  REVISION 2026-09-27: append-only is enforced by the database as well as the
+  application. The application refuses every edit and delete path, and on
+  PostgreSQL the table itself refuses any update or delete of an event, so
+  not even raw SQL can rewrite or remove one.
 - Never a secondary source of truth for the records it describes. It stores
   references (entity type + UUID) and compact before/after values — not copies
   of customer identity, orders, or files. PostgreSQL remains the source of

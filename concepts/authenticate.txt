@@ -192,6 +192,11 @@ the email is sent and only its hash is kept.
 A signed-in user may change their own password after confirming their current
 password.
 
+REVISION 2026-09-27: every check of the current password after login (password
+change, email change, MFA enrolment and disabling, backup-code regeneration)
+shares one per-account rate limit. The login lockout never sees these checks,
+so without the limit a stolen session could guess the password without end.
+
 Administrative reset authority follows the account hierarchy:
 
 * Superadmin resets Admin passwords
@@ -230,6 +235,14 @@ Recommended policy:
 * MFA should be mandatory for Superadmin accounts
 * MFA is checked for every new login session
 * Trusted-device bypass is not required in V1
+
+REVISION 2026-09-27 (owner): mandatory Superadmin MFA is enforced by the
+server, not left to the client. A Superadmin without a confirmed authenticator
+can reach only the enrolment steps, their own profile and logout until
+enrolment is done. Enrolling asks for the current password, so a session alone
+cannot plant the attacker's authenticator on an account. Confirming enrolment
+signs out every other device, since those sessions were opened on a password
+alone.
 
 REVISION 2026-09-26 — backup codes (was: "recovery codes are not planned").
 
@@ -275,14 +288,26 @@ Locked rules:
   (`AUTH_DEVICE_LIMIT_REACHED`), not silently evicted — the user must log out
   another device first (or re-login on an existing device).
 
+REVISION 2026-09-27: only live sessions count toward the three devices. A
+session past its idle or absolute expiry no longer holds a slot or shows as
+signed in, so devices that simply went quiet cannot lock a user out of new
+ones. A login refused for the device limit no longer spends the backup code it
+carried.
+
 ## Brute-force protection
 
-Repeated failed logins are throttled and locked out at the account level by
-`django-axes`, keyed on `(username, ip_address)`. Lockout is enforced but never
-signaled to the caller — a locked attempt returns the same generic
-`AUTH_CREDENTIALS_INVALID` as any other failure, preserving non-enumeration.
-Per-IP and per-username rate throttles cap burst rate before credentials are
-even checked.
+Repeated failed logins are throttled and locked out by `django-axes`. Lockout
+is enforced but never signaled to the caller — a locked attempt returns the
+same generic `AUTH_CREDENTIALS_INVALID` as any other failure, preserving
+non-enumeration. Per-IP and per-username rate throttles cap burst rate before
+credentials are even checked.
+
+REVISION 2026-09-27: failures are counted per (username, IP) pair and per IP,
+never per username alone. The earlier setting also locked a username by
+itself, so anyone could keep any account, the Superadmin's included, locked
+out from anywhere. Guessing one account from many addresses is left to the
+rate throttles; that is preferred to handing every attacker a switch that
+locks out the owner.
 
 ## Login flow
 
@@ -306,6 +331,11 @@ The authentication process should:
 If a password change is required, the user receives only enough temporary
 authority to set a new password. Normal Microworld access is not granted until
 the password has been changed successfully.
+
+REVISION 2026-09-27 (owner): this is enforced by the server on every staff
+endpoint of every app, not only reported to the client. Until the password is
+changed, only the current-user read, logout and password change work; the
+Superadmin MFA step (see Authenticator MFA) follows the same rule.
 
 Login errors should not reveal whether the username exists, whether the password
 was wrong, whether MFA is enabled, or whether the account is blocked.
@@ -367,6 +397,10 @@ On every successful refresh:
 
 Refresh-token rotation and reuse detection are recommended for detecting copied
 refresh credentials.
+
+REVISION 2026-09-27: a refresh refused because the session expired, the account
+was blocked or the password changed since sign-in now really revokes that
+session; the revocation used to be undone along with the refusal.
 
 The stored refresh credential should be hashed or represented by a server-side
 identifier so that a database leak does not immediately expose reusable session
@@ -545,7 +579,11 @@ support, so it should be aligned with these decisions.
 * Login requires a client-supplied device identifier
 * One active session per device; at most three active devices per user
 * A login exceeding the device limit is rejected, not silently evicted
-* Brute-force lockout uses django-axes, keyed on username and IP
+* Brute-force lockout uses django-axes, per (username, IP) pair and per IP,
+  never per username alone (REVISION 2026-09-27)
+* The forced password change and mandatory Superadmin MFA are enforced by the
+  server; MFA enrolment requires the current password (REVISION 2026-09-27,
+  owner)
 
 ## Out of scope
 

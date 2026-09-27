@@ -61,6 +61,11 @@ Decisions (owner, 2026-09-26)
   Security and transactional mail ignore marketing consent. Marketing goes only
   to customers with a verified email and newsletter_opt_in, and carries
   one-click unsubscribe (RFC 8058).
+
+  REVISION 2026-09-27: the category also sets the send order. The worker
+  always sends security mail first, transactional second, marketing last, so
+  a login code or reset link never expires queued behind an announcement.
+  Delivery is at-least-once, not exactly-once.
 - Order mail is the customer lifecycle only:
   - placed, confirmed, shipped, delivered, cancelled;
   - return requested, return approved, return rejected;
@@ -121,6 +126,13 @@ Key user flows
    recipients receive it.
    - Failure branches: products that are not published are refused.
      Cancelling stops the remaining sends.
+   - REVISION 2026-09-27: announcements are paced behind the queue. The
+     worker stops expanding one while a backlog of marketing mail waits, and
+     resumes as it drains. One undeliverable address is skipped, not a stop
+     for the whole audience. A mail cancelled while it is being sent stays
+     cancelled and is never requeued; retrying a failed announcement mail is
+     refused once the customer unsubscribed or the announcement was
+     cancelled.
 4. Unsubscribe (customer): one click in the email -> newsletter off, with the
    provenance recorded. Opening the link (GET) never changes anything, so mail
    scanners cannot unsubscribe people.
