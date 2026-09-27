@@ -1,7 +1,7 @@
 # API Documentation — Orders
 
 **Owner app:** `orders`
-**Version:** 1.8.0
+**Version:** 1.8.1
 **Status:** Active
 **Created:** 2026-08-18
 **Base prefix:** `/api/v1/orders/`
@@ -25,6 +25,7 @@
 | 1.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | Admin order console (admin-portal requests):
 | 1.7.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 1 (storefront 0.6, 5.8): an empty cart's `total` is `"0.00"`; the customer's order timeline shows `"Store"` as the `actor_label` of staff rows instead of the staff username (`CustomerStatusLogSerializer`); the staff detail is unchanged |
 | 1.8.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 4: §1.1 cart lines gain `category_slug`, `primary_image`, `unavailable_reason`, `available_quantity` (only when short), and the cart gains `orderable_total`; §1.2 `mode: increment`; new §1.5 clear cart; §3.1 `?status=`; order items gain `product_slug` and `primary_image` (live); new §3.5 reorder; §4.4 and "Order email": a changed delivery fee emails the customer |
+| 1.8.1 | 2026-09-27 | AI (Claude Opus 5.5) | Fix, no contract change: the `cancelled`/`returned` restock now visits lines in the same ascending variant-id order as placement, so a cancel and a concurrent checkout over the same variants no longer deadlock (a 500 on PostgreSQL) |
 - §4.1 queue filters (`variant`, `product`, `date_from`/`date_to`, `fiscal_year`) and row money/delivery fields
 - §4.2 walk-in placement without a customer (migration `0002`)
 - §4.3 `customer_phone`, and `product` on items
@@ -83,7 +84,7 @@
 | `return_requested` | `returned` | staff only | stock restored; `closed_at` set; `payment_status` re-derived |
 | `return_requested` | `delivered` | staff only | — (the return request is rejected; the order stands and `delivered_at` is unchanged) |
 
-Every transition writes one append-only `OrderStatusLog` row (`DATA_CONTRACT.md §5`) — the customer's tracking timeline. The transition runs under `select_for_update` on the order row, so concurrent transitions serialize. Stock restoration on `cancelled`/`returned` emits one `restore_stock` ledger row per order line, referenced by the order number.
+Every transition writes one append-only `OrderStatusLog` row (`DATA_CONTRACT.md §5`) — the customer's tracking timeline. The transition runs under `select_for_update` on the order row, so concurrent transitions serialize. Stock restoration on `cancelled`/`returned` emits one `restore_stock` ledger row per order line, referenced by the order number. Lines are restocked in ascending variant-id order (`services.variant_lock_key`) — the same order placement consumes them in — because each inventory call takes that variant's row lock; any two paths that locked the same variants in different orders would deadlock.
 
 ### Money
 
@@ -175,7 +176,7 @@ Placement and delivery times are user-facing, so they carry Bikram Sambat twins:
 **Error codes:** `ORDERS_CHECKOUT_EMAIL_UNVERIFIED` (**403** — `customer.email_verified_at` is null; checked before the cart is locked); `ORDERS_CART_EMPTY` (400); `ORDERS_CHECKOUT_ADDRESS_INVALID` (400 — address not in the caller's book, or not a valid choice); `ORDERS_CART_ITEM_UNAVAILABLE` (400 — a line's variant left the catalogue; `details.sku` names it); `ORDERS_CHECKOUT_STOCK_INSUFFICIENT` (**409** — oversell; `details.sku` names the losing line); `ORDERS_CHECKOUT_PRICE_CHANGED` (**409** — see below; `details.current_total` carries the live total); `VALIDATION_ERROR` (400); global auth failures.
 **Business rules:**
 - **The `expected_total` price-drift guard:** the client sends the cart total it last showed the shopper. If any live price drifted so the totals no longer match (compared at 2 decimal places), placement is refused with 409 `ORDERS_CHECKOUT_PRICE_CHANGED` and the current total in `details.current_total` — the client re-renders the cart and the shopper re-confirms. Omitting `expected_total` skips the guard.
-- One transaction: allocate the order number (row-locked counter) → snapshot prices and the chosen address into the order (`shipping_address` JSON; `billing_address` is a snapshot of the billing address when one different from the shipping address was sent, else null = same as shipping) → consume stock per line via `inventory.services.consume_stock_for_sale` with the order number as ledger reference (lines processed in stable variant-id order to prevent deadlock between concurrent placements; **any** insufficient line aborts everything, 409) → create order items + the opening timeline row (`"" → pending`, actor customer) → log the `order_placed` activity event → queue the `placed` email (§ "Order email") → **clear the cart**.
+- One transaction: allocate the order number (row-locked counter) → snapshot prices and the chosen address into the order (`shipping_address` JSON; `billing_address` is a snapshot of the billing address when one different from the shipping address was sent, else null = same as shipping) → consume stock per line via `inventory.services.consume_stock_for_sale` with the order number as ledger reference (lines processed in ascending variant-id order — `services.variant_lock_key`, shared with the cancel/return restock — to prevent deadlock between concurrent placements and restocks; **any** insufficient line aborts everything, 409) → create order items + the opening timeline row (`"" → pending`, actor customer) → log the `order_placed` activity event → queue the `placed` email (§ "Order email") → **clear the cart**.
 - **Duplicate submissions are refused, not duplicated.** The cart row is held under `SELECT … FOR UPDATE` for the whole placement, so two concurrent checkouts of the same cart serialize: the first places the order, the second wakes to an emptied cart and gets 400 `ORDERS_CART_EMPTY`. A client that double-submits therefore sees one `201` and one `400`, never two orders. Clients should still disable the button on submit — the guarantee here is correctness, not a substitute for UI state.
 - Channel is `online`; `placed_by` stays null. VAT, totals, and the order number behave per "The order model" above.
 **Query access pattern:** the response re-reads through `selectors.get_own_order` (order + items + timeline + payments prefetched).
