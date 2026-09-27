@@ -82,3 +82,46 @@ Recently viewed filtered on `status` only, so a product under a deactivated bran
 **Contract impact:** None beyond the 500 becoming the documented `VALIDATION_ERROR`.
 **Tests added/updated:** `test_auth.ResetThrottleKeyTests` (rate switched on; array body failed on the pre-fix code with a 500; non-text emails).
 **Notes for future AI:** Test settings disable this rate, which makes DRF skip `get_cache_key` altogether; patch a rate in to test a throttle key. The customers views also read `request.data.get(...)` directly on authenticated routes (wishlist, reviews, stock alerts, staff restore) — an array body there is still a 500, reported for a later fix.
+
+---
+
+## 2026-09-27 — Login told an unknown email from a real one, by timing and by the lockout
+
+**Endpoint/module:** `POST /api/v1/customers/login/` (`services.login_customer`, new `services._fail_unknown_login`, `services._dummy_password_hash`)
+**Problem:** Found by the 2026-09-27 security audit; fix approved by the owner ("lock unknown emails too, keep the 429"). Two account-enumeration oracles despite the identical `CUSTOMERS_CREDENTIALS_INVALID`:
+1. An unknown email ran `make_password` and then `check_password` — two Argon2 hashes — while a real account's wrong password ran one, so unknown addresses answered measurably slower.
+2. Only a real account could reach `CUSTOMERS_ACCOUNT_LOCKED`. Five wrong passwords followed by a sixth attempt proved whether an address had an account.
+**Root cause:**
+1. The timing equalizer hashed a fresh throwaway password on every call instead of checking against a stored hash.
+2. The lockout counter lives on the `Customer` row, so an address with no row had no counter and could never lock.
+**Changed files:** `customers/services.py`, `customers/constants.py` (`UNKNOWN_LOGIN_FAILURE_TTL`), `customers/tests/test_auth.py`, `docs/API.md`, `docs/INTEGRATION.md`, `docs/SECURITY.md`, `concepts/customers_flows.md`
+**Fix summary:** An unknown email is refused by `_fail_unknown_login` in the same order as a real account: a lock in force is refused first (`AccountLockedError` with `locked_until`); then one `check_password` against `_dummy_password_hash()` (made once per process, `functools.cache`); then the failure is counted in the Django cache under `salted_hmac` of the normalized address, never the address; the 5th consecutive failure locks it for 15 minutes. The count uses numbered `cache.add` slots (`_claim_slot`), which are atomic on every backend including the production database cache, where `incr` is a read-modify-write that would undercount parallel guesses exactly as the 2026-08-18 defect did. The real-account path and its `F()` increment are unchanged.
+**Contract impact:** No shape or code change. An address with no account can now answer 429 `CUSTOMERS_ACCOUNT_LOCKED` after 5 failures, with the same body as a real account.
+**Tests added/updated:** `test_auth.UnknownEmailLockoutTests` (6 tests): an unknown email locks after 5 failures with the same body shape and a 15-minute `locked_until`; known and unknown answers are identical through the lock; case and spacing variants share one count; no cache key contains the address; 3 unknown logins make 1 `make_password` (the dummy) and 3 `check_password`, and a known login 1 more check; a locked address of either kind is refused without a password check. All six failed on the pre-fix code.
+**Notes for future AI:** Anything that can answer differently for an existing account is an enumeration oracle — the status, the body, the order of checks, and the work done. Residual, documented in `SECURITY.md` §2: an unknown address's failures expire after 24 hours each, a real account's are kept until a success or a lock.
+
+---
+
+## 2026-09-27 — Resending a login code was uncapped, a mail flood against any inbox
+
+**Endpoint/module:** `POST /api/v1/customers/login/resend/` (`services.resend_challenge`, `services.open_challenge`)
+**Problem:** Found by the 2026-09-27 security audit. `resend_challenge` had no per-challenge cap and did not count against the 5-codes-an-hour budget that new challenges respect. Anyone holding a live challenge id could mail the account's inbox 20 times a minute (the per-IP `customer_code` throttle was the only limit) — for example after registering with a victim's address and signing in from a new device.
+**Root cause:** The hourly budget counted `EmailChallenge` rows, and a resend creates no row.
+**Changed files:** `customers/services.py`, `customers/selectors.py` (`count_challenges_opened_since`), `customers/constants.py` (`MAX_RESENDS_PER_CHALLENGE`), `customers/tests/test_email_security.py`, `docs/API.md`, `docs/INTEGRATION.md`, `docs/SECURITY.md`, `concepts/customers_flows.md`
+**Fix summary:** A challenge is resent at most 3 times (cache slots per challenge, held for `CODE_TTL`), and each resend takes one slot of a per-customer resend budget held for an hour. The hourly budget is now new challenges plus live resend slots, checked by both `open_challenge` and `resend_challenge`; the resend's budget slot is claimed within what new challenges left, so parallel resends cannot overshoot. A refused resend releases its per-challenge slot. The challenge is still validated first, so a dead one answers `CUSTOMERS_CHALLENGE_INVALID`. Both refusals reuse `CUSTOMERS_OTP_RATE_LIMITED` (429). The challenge count moved into a selector (it was an inline query in the service).
+**Contract impact:** `login/resend/` can answer 429 `CUSTOMERS_OTP_RATE_LIMITED`; login, `me/security/otp/` and `me/delete/` reach that answer sooner once resends were used. No new code.
+**Tests added/updated:** `test_email_security.ResendCapTests`: 3 resends then 429 with no 5th email queued; 1 challenge + 3 resends + 1 challenge spend the budget, so the next login is 429; a resend after 5 challenges is 429 and queues nothing; a wrong-device resend still answers `CUSTOMERS_CHALLENGE_INVALID`. The first three failed on the pre-fix code (202).
+**Notes for future AI:** Any endpoint that sends mail on request needs a per-target cap, not only a per-IP throttle: the attacker chooses the target, and IPs are cheap.
+
+---
+
+## 2026-09-27 — Password re-checks after login were unthrottled; email change had no rate of its own
+
+**Endpoint/module:** `POST /api/v1/customers/me/password/`, `POST /api/v1/customers/me/email/`, `POST /api/v1/customers/me/delete/` (`views.PasswordChangeView`, `EmailChangeView`, `DeleteAccountView`)
+**Problem:** Found by the 2026-09-27 security audit. The three endpoints verify the current password but had only the project's default user rate (1000/hour), and a wrong password there never feeds the login lockout, so a stolen access token was a password-guessing oracle. Email change, which mails the new and the old address per request, had no rate of its own either.
+**Root cause:** Scoped throttles were applied to the public endpoints only; the self-service password checks were overlooked.
+**Changed files:** `customers/views.py` (`_PerCustomerThrottle`, `_PasswordCheckThrottle`, `_EmailChangeThrottle`), `customers/constants.py` (`THROTTLE_SCOPE_PASSWORD_CHECK`, `THROTTLE_SCOPE_EMAIL_CHANGE`), `customers/tests/test_email_security.py`, `docs/API.md`, `docs/INTEGRATION.md`, `docs/SECURITY.md`, `concepts/customers_flows.md`. The rates (`customer_password_check` 10/hour, `customer_email_change` 5/hour; `None` in testing) were added to `core/settings` in the same change.
+**Fix summary:** A per-customer throttle base (`_PerCustomerThrottle`, keyed like `ScopedRateThrottle` on the customer) with one subclass per scope, since a view can carry only one `throttle_scope`. The three views share `customer_password_check`; email change also carries `customer_email_change`.
+**Contract impact:** The three endpoints can answer `RATE_LIMIT_EXCEEDED` (429, `Retry-After`) sooner. No shape change.
+**Tests added/updated:** `test_email_security.PasswordRecheckThrottleTests` (rates patched on, as testing settings turn them off): three wrong-password calls across the three endpoints spend a 3/hour budget and the next call to each is 429 `RATE_LIMIT_EXCEEDED` with `Retry-After`, while another customer is unaffected; email change stops at its own 2/hour while password change still answers. Both failed on the pre-fix code.
+**Notes for future AI:** The staff surface got the twin scope (`auth_password_check`) in the same audit. Keep the two surfaces in step.

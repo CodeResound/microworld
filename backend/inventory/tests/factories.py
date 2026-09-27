@@ -9,6 +9,7 @@ from typing import Any
 from authenticate import services as auth_services
 from authenticate.constants import AuthorityType
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django_otp.plugins.otp_totp.models import TOTPDevice
 from PIL import Image
 
 from inventory import services
@@ -29,7 +30,7 @@ STRONG_PW = "Str0ng-Passphrase-17"
 
 
 def make_user(username: str, authority: str = AuthorityType.ADMIN) -> Any:
-    return auth_services.create_account(
+    user = auth_services.create_account(
         username=username,
         password=STRONG_PW,
         authority_type=authority,
@@ -37,6 +38,11 @@ def make_user(username: str, authority: str = AuthorityType.ADMIN) -> Any:
         must_change_password=False,
         display_name="U",
     )
+    if authority == AuthorityType.SUPERADMIN:
+        # An enrolled owner: the API holds a superadmin with no confirmed
+        # authenticator at the MFA enrolment gate (authenticate SECURITY.md §9).
+        TOTPDevice.objects.create(user=user, name="default", confirmed=True)
+    return user
 
 
 def token_for(user: Any) -> str:

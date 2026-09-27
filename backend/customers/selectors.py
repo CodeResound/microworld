@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
@@ -18,6 +19,7 @@ from customers.models import (
     Address,
     Customer,
     CustomerSession,
+    EmailChallenge,
     Review,
     StockAlert,
     TrustedDevice,
@@ -27,6 +29,11 @@ from customers.models import (
 
 def get_customer_by_email(email: str) -> Customer | None:
     return Customer.objects.filter(email=email.strip().lower()).first()
+
+
+def count_challenges_opened_since(customer: Customer, since: datetime) -> int:
+    """Code challenges opened for the customer since ``since`` (the hourly code budget)."""
+    return EmailChallenge.objects.filter(customer=customer, created_at__gte=since).count()
 
 
 def get_customer_by_id(customer_id: Any) -> Customer | None:

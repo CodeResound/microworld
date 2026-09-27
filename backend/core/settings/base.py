@@ -195,10 +195,13 @@ AUTHENTICATION_BACKENDS = [
 ]
 
 # django-axes: brute-force lockout. Sole failed-attempt counter in the system
-# (covers /admin/login/ too). Locks independently on username OR ip_address.
+# (covers /admin/login/ too). Locks on the (username, ip_address) pair, and on
+# ip_address alone. Never on username alone: that let anyone keep any account,
+# the superadmin's included, locked from anywhere by failing five times every
+# cool-off (2026-09-27 audit). A nested list is one combined parameter in axes.
 AXES_FAILURE_LIMIT = config("AXES_FAILURE_LIMIT", default=5, cast=int)
 AXES_COOLOFF_TIME = timedelta(minutes=config("AXES_COOLOFF_MINUTES", default=15, cast=int))
-AXES_LOCKOUT_PARAMETERS = ["username", "ip_address"]
+AXES_LOCKOUT_PARAMETERS = [["username", "ip_address"], "ip_address"]
 AXES_RESET_ON_SUCCESS = True
 AXES_ENABLE_ACCESS_FAILURE_LOG = True
 
@@ -208,7 +211,7 @@ AXES_ENABLE_ACCESS_FAILURE_LOG = True
 # axes defaults to REMOTE_ADDR alone, which is the safe default but the wrong
 # answer behind a proxy: REMOTE_ADDR is then the proxy for *every* request, so
 # all users share one ip_address bucket. Because AXES_LOCKOUT_PARAMETERS locks on
-# ip_address as well as username, one attacker's failures would lock out every
+# ip_address alone as well as on the pair, one attacker's failures would lock out every
 # legitimate user arriving through the same proxy — a self-inflicted outage.
 #
 # With proxies declared, axes counts in from the right of X-Forwarded-For exactly
@@ -312,6 +315,11 @@ REST_FRAMEWORK = {
         "auth_password_reset_identifier": "5/hour",
         "auth_token_confirm": "20/minute",
         "auth_email_resend": "5/hour",
+        # Every staff endpoint that re-checks the current password after login
+        # (password change, email change on PATCH me/, MFA enroll and disable,
+        # backup-code regeneration), per user: a stolen session must not become
+        # an unlimited password-guessing oracle (2026-09-27 audit).
+        "auth_password_check": "10/hour",
         # Public storefront (inventory): browsing is bursty and unauthenticated —
         # the global anon 100/hour would break a shopper mid-page. Scoped per-IP
         # rates sized for page navigation (read) and search-as-you-type (search);
@@ -328,6 +336,11 @@ REST_FRAMEWORK = {
         "customer_login_ip": "20/minute",
         "customer_refresh": "60/minute",
         "customer_activity": "120/minute",
+        # The shopper-side twin of auth_password_check (password change, email
+        # change, account deletion), per customer; and email change on its own,
+        # since each request mails the old and the new address.
+        "customer_password_check": "10/hour",
+        "customer_email_change": "5/hour",
         # Customer email security (ROADMAP.md §17, Phase 3): reset requests per IP
         # and per submitted email (before any lookup); emailed-link confirmation
         # and code entry per IP; a customer asking for another verification link.

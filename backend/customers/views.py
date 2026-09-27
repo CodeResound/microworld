@@ -36,8 +36,10 @@ from customers.constants import (
     REVIEW_STATUS_ALL,
     THROTTLE_SCOPE_ACTIVITY,
     THROTTLE_SCOPE_CODE,
+    THROTTLE_SCOPE_EMAIL_CHANGE,
     THROTTLE_SCOPE_EMAIL_RESEND,
     THROTTLE_SCOPE_LOGIN,
+    THROTTLE_SCOPE_PASSWORD_CHECK,
     THROTTLE_SCOPE_REFRESH,
     THROTTLE_SCOPE_REGISTER,
     THROTTLE_SCOPE_RESET_EMAIL,
@@ -223,6 +225,32 @@ def _origin_refused(request: Request) -> Response | None:
     )
 
 
+class _PerCustomerThrottle(SimpleRateThrottle):
+    """A fixed scope counted per signed-in customer, as ``ScopedRateThrottle`` counts.
+
+    A view can carry only one ``throttle_scope``; a view that needs two budgets
+    lists one subclass per scope. Keyed on the customer (the client IP before
+    authentication succeeds, which the view then refuses with 401).
+    """
+
+    def get_cache_key(self, request: Request, view: Any) -> str | None:
+        user = request.user
+        ident = user.pk if user is not None and user.is_authenticated else self.get_ident(request)
+        return self.cache_format % {"scope": self.scope, "ident": ident}
+
+
+class _PasswordCheckThrottle(_PerCustomerThrottle):
+    """Every endpoint that re-checks the current password after login shares this budget."""
+
+    scope = THROTTLE_SCOPE_PASSWORD_CHECK
+
+
+class _EmailChangeThrottle(_PerCustomerThrottle):
+    """Email change mails two addresses per request, so it has a budget of its own too."""
+
+    scope = THROTTLE_SCOPE_EMAIL_CHANGE
+
+
 def _session_response(customer: Customer, access: str, refresh: str, message: str) -> Response:
     response = success_response({"access": access, "customer": ProfileSerializer(customer).data}, message=message)
     _emit_refresh(response, refresh)
@@ -386,6 +414,7 @@ class MeView(APIView):
 class PasswordChangeView(APIView):
     authentication_classes = [CustomerJWTAuthentication]
     permission_classes = [AllowAny]
+    throttle_classes = [_PasswordCheckThrottle]
 
     def post(self, request: Request) -> Response:
         customer = _require_customer(request)
@@ -532,6 +561,7 @@ class EmailChangeView(APIView):
 
     authentication_classes = [CustomerJWTAuthentication]
     permission_classes = [AllowAny]
+    throttle_classes = [_PasswordCheckThrottle, _EmailChangeThrottle]
 
     def post(self, request: Request) -> Response:
         customer = _require_customer(request)
@@ -664,6 +694,7 @@ class DeleteAccountView(APIView):
 
     authentication_classes = [CustomerJWTAuthentication]
     permission_classes = [AllowAny]
+    throttle_classes = [_PasswordCheckThrottle]
 
     def post(self, request: Request) -> Response:
         customer = _require_customer(request)

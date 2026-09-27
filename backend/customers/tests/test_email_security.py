@@ -28,7 +28,7 @@ from rest_framework import status
 from rest_framework.test import APIClient, APITestCase
 
 from customers import services
-from customers.constants import CODE_MAX_ATTEMPTS, CODE_TTL, ActivityEventType, ErrorCode
+from customers.constants import CODE_MAX_ATTEMPTS, CODE_TTL, MAX_RESENDS_PER_CHALLENGE, ActivityEventType, ErrorCode
 from customers.models import (
     ActivityEvent,
     Address,
@@ -540,3 +540,125 @@ class PurgeTests(TestCase):
         self.assertEqual(remaining, {"real@example.com", "used@example.com", "young@example.com"})
         self.assertFalse(EmailChallenge.objects.exists())
         self.assertLess(CODE_TTL, timedelta(days=1))
+
+
+class ResendCapTests(_Api):
+    """Regression (2026-09-27 audit): ``login/resend/`` had no cap of its own.
+
+    It skipped the hourly code budget that new challenges respect, so one live
+    challenge could mail the account's inbox 20 times a minute (the per-IP
+    ``customer_code`` throttle was the only limit) — a mail flood against
+    anyone who registered with the victim's address. A code may now be resent
+    three times, and every resend spends the same 5-an-hour budget.
+    """
+
+    def setUp(self) -> None:
+        from django.core.cache import cache
+
+        cache.clear()
+        self.addCleanup(cache.clear)
+        self.customer = make_customer()
+
+    def _challenge(self) -> str:
+        response = self.login()
+        self.assertEqual(response.data["error"]["code"], ErrorCode.OTP_REQUIRED, response.data)
+        return response.data["error"]["details"]["challenge_id"]
+
+    def resend(self, challenge_id: str, device: str = "phone"):
+        return self.client.post(
+            reverse("v1:customers:login-resend"), {"challenge_id": challenge_id, "device_id": device}, format="json"
+        )
+
+    def test_one_code_is_resent_at_most_three_times(self) -> None:
+        challenge = self._challenge()
+        for _ in range(MAX_RESENDS_PER_CHALLENGE):
+            self.assertEqual(self.resend(challenge).status_code, status.HTTP_202_ACCEPTED)
+        capped = self.resend(challenge)
+        self.assertEqual(capped.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+        self.assertEqual(capped.data["error"]["code"], ErrorCode.OTP_RATE_LIMITED)
+        self.assertEqual(OutboundEmail.objects.count(), 1 + MAX_RESENDS_PER_CHALLENGE)
+
+    def test_resends_spend_the_hourly_code_budget(self) -> None:
+        first = self._challenge()
+        for _ in range(MAX_RESENDS_PER_CHALLENGE):
+            self.resend(first)
+        self._challenge()  # the fifth code this hour
+        capped = self.login()
+        self.assertEqual(capped.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+        self.assertEqual(capped.data["error"]["code"], ErrorCode.OTP_RATE_LIMITED)
+
+    def test_a_resend_is_refused_once_the_hourly_budget_is_spent(self) -> None:
+        challenges = [self._challenge() for _ in range(5)]
+        queued = OutboundEmail.objects.count()
+        refused = self.resend(challenges[-1])
+        self.assertEqual(refused.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+        self.assertEqual(refused.data["error"]["code"], ErrorCode.OTP_RATE_LIMITED)
+        self.assertEqual(OutboundEmail.objects.count(), queued)
+
+    def test_a_dead_challenge_still_answers_challenge_invalid(self) -> None:
+        challenge = self._challenge()
+        self.assertEqual(self.resend(challenge, device="other").data["error"]["code"], ErrorCode.CHALLENGE_INVALID)
+
+
+class PasswordRecheckThrottleTests(_Api):
+    """Regression (2026-09-27 audit): the endpoints that re-check the password
+    after login (password change, email change, account deletion) had only the
+    project's default user rate, so a stolen access token was an unlimited
+    password-guessing oracle. They now share a per-customer budget; email
+    change, which mails two addresses, also has its own tighter one. The rates
+    are off in testing settings, so each test turns them on.
+    """
+
+    def setUp(self) -> None:
+        from django.core.cache import cache
+
+        cache.clear()
+        self.addCleanup(cache.clear)
+        self.customer = make_customer()
+        self.client_c = customer_client(self.customer)
+
+    def _rates(self, **rates: str) -> None:
+        from rest_framework.throttling import SimpleRateThrottle
+
+        patcher = mock.patch.object(
+            SimpleRateThrottle, "THROTTLE_RATES", {**SimpleRateThrottle.THROTTLE_RATES, **rates}
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _password(self, client: APIClient, password: str = "wrong"):
+        return client.post(
+            reverse("v1:customers:password-change"),
+            {"current_password": password, "new_password": NEW_PW},
+            format="json",
+        )
+
+    def _email(self, client: APIClient, password: str = "wrong", new: str = "new@example.com"):
+        return client.post(
+            reverse("v1:customers:email-change"), {"new_email": new, "current_password": password}, format="json"
+        )
+
+    def _delete(self, client: APIClient, password: str = "wrong"):
+        return client.post(reverse("v1:customers:delete-account"), {"password": password}, format="json")
+
+    def _assert_throttled(self, response) -> None:
+        self.assertEqual(response.status_code, status.HTTP_429_TOO_MANY_REQUESTS, response.data)
+        self.assertEqual(response.data["error"]["code"], "RATE_LIMIT_EXCEEDED")
+        self.assertIn("Retry-After", response.headers)
+
+    def test_the_password_rechecks_share_one_budget_per_customer(self) -> None:
+        self._rates(customer_password_check="3/hour")
+        for call in (self._password, self._email, self._delete):
+            self.assertEqual(call(self.client_c).data["error"]["code"], ErrorCode.PASSWORD_INCORRECT)
+        for call in (self._password, self._email, self._delete):
+            self._assert_throttled(call(self.client_c))
+        # Counted per customer, not per IP: another shopper is unaffected.
+        other = customer_client(make_customer(email="other@example.com"))
+        self.assertEqual(self._password(other).data["error"]["code"], ErrorCode.PASSWORD_INCORRECT)
+
+    def test_email_change_has_its_own_budget(self) -> None:
+        self._rates(customer_email_change="2/hour")
+        for new in ("a@example.com", "b@example.com"):
+            self.assertEqual(self._email(self.client_c, STRONG_PW, new).status_code, status.HTTP_202_ACCEPTED)
+        self._assert_throttled(self._email(self.client_c, STRONG_PW, "c@example.com"))
+        self.assertEqual(self._password(self.client_c).data["error"]["code"], ErrorCode.PASSWORD_INCORRECT)

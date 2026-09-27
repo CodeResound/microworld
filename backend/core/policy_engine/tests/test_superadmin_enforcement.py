@@ -29,6 +29,7 @@ from authenticate import services as auth_services
 from authenticate.constants import AuthorityType
 from django.core.management import call_command
 from django.test import TestCase
+from django_otp.plugins.otp_totp.models import TOTPDevice
 from rest_framework import status
 from rest_framework.test import APIClient
 
@@ -75,7 +76,7 @@ _PATH_PARAM = re.compile(r"<[^>]+>")
 
 
 def _make(username: str, authority: str) -> Any:
-    return auth_services.create_account(
+    user = auth_services.create_account(
         username=username,
         password=STRONG_PW,
         authority_type=authority,
@@ -83,6 +84,11 @@ def _make(username: str, authority: str) -> Any:
         must_change_password=False,
         display_name="U",
     )
+    if authority == AuthorityType.SUPERADMIN:
+        # An enrolled owner: the API holds a superadmin with no confirmed
+        # authenticator at the MFA enrolment gate (authenticate SECURITY.md §9).
+        TOTPDevice.objects.create(user=user, name="default", confirmed=True)
+    return user
 
 
 def _client_for(user: Any) -> APIClient:

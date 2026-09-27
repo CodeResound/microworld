@@ -1,7 +1,7 @@
 # Security — Authenticate
 
 **Owner app:** `authenticate`
-**Version:** 1.6.1
+**Version:** 1.7.0
 **Status:** Active
 **Created:** 2026-07-22
 
@@ -20,6 +20,7 @@
 | 1.4.0 | 2026-09-26 | AI (Claude Opus 5.5) | §10: account management gated by `require_superadmin` before any lookup (uniform 403 for an admin; the 404 rule now applies to a superadmin's out-of-tier targets only); self-profile edit via `PATCH /me/` with a password check on email change; block reason visible to administrators only |
 | 1.6.0 | 2026-09-26 | AI (Claude Opus 5.5) | §1 `OptionalStaffJWTAuthentication` for public routes that show staff a little more (inventory's media streams) |
 | 1.6.1 | 2026-09-27 | AI (Claude Opus 5.5) | §6: only live sessions count toward the device limit; a refused refresh's revocation now commits (`DEBUG_HISTORY.md` 2026-09-27) |
+| 1.7.0 | 2026-09-27 | AI (Claude Opus 5.5) | Owner-approved auth hardening (`DEBUG_HISTORY.md` 2026-09-27): §1 and §5 the forced password change and §9 superadmin MFA enrolment are enforced server-side on every staff endpoint (were reported only); §9 enrolment needs the current password and signs out other sessions; §8 per-user limit on password re-checks; §3 axes locks the (username, IP) pair and the IP, never the username alone |
 
 ---
 
@@ -36,12 +37,22 @@ immediately regardless of the token's remaining lifetime. The signing algorithm 
 pinned server-side (`HS256`); an incoming token's `alg` header is never trusted, and
 `iss`/`aud` are validated on decode.
 
+After those checks the same class enforces the two **credential gates** (§5, §9): a session
+whose account still has `must_change_password`, or a superadmin session with no confirmed
+authenticator, is refused with 403 (`AUTH_PASSWORD_CHANGE_REQUIRED`, then
+`AUTH_MFA_ENROLLMENT_REQUIRED`) on every endpoint that does not declare the step in
+`allowed_during_credential_setup`. Enforcing it in the authenticator, not per view, covers
+every staff endpoint of every app, including ones written later, and fails shut: a view that
+declares nothing is closed. The confirmed-device fact rides on the session query as an
+`Exists` subquery, so the check adds no query.
+
 `OptionalStaffJWTAuthentication` is the same check for a **public** route that shows a
 staff session a little more (inventory's image and logo streams, which let staff preview
 unpublished media). A token that passes every test above authenticates the staff user.
 Any token that fails (a customer's, an expired or revoked one, garbage) makes the request
 anonymous instead of answering 401: the caller gets the public answer and learns nothing
-about why its token was not accepted. Public routes that show everyone the same thing
+about why its token was not accepted. A session held at a credential gate is anonymous here
+too (no 403): it gets the public answer and no staff preview. Public routes that show everyone the same thing
 declare no authentication class at all.
 
 ## §2 Refresh tokens — opaque, hashed, rotated, reuse-detected
@@ -63,8 +74,16 @@ so the endpoint needs no CSRF token. The cost is that the frontend must be same-
 `django-axes` is the sole failed-attempt counter (there is deliberately no
 `failed_login_count` field). Login routes credential checks through
 `django.contrib.auth.authenticate()` so axes observes every attempt, including
-`/admin/login/`. Lockout is by `(username, ip_address)` (balances self-DoS against
-distributed credential stuffing); `AxesMiddleware` is the last middleware and
+`/admin/login/`. `AXES_LOCKOUT_PARAMETERS = [["username", "ip_address"], "ip_address"]`:
+five failures lock the `(username, ip_address)` pair, and five failures from one IP across
+any usernames lock that IP. A username is **never** locked by itself. Until 2026-09-27 the
+setting read `["username", "ip_address"]`, which axes 8 treats as two independent lockouts,
+so five wrong passwords from anywhere locked the account everywhere: anyone could keep any
+account, the superadmin's included, out of the store by failing five times every cool-off.
+The pair stops guessing against one account from one place; the IP-alone lock stops one
+source spraying many usernames. The cost is that a distributed attack is capped only by the
+throttles (§8), not by a lockout; that is preferred to handing every attacker a switch that
+locks out the owner. `AxesMiddleware` is the last middleware and
 `AxesStandaloneBackend` precedes `ModelBackend`. On lockout the backend raises
 `PermissionDenied`, `authenticate()` returns `None`, and the service returns the
 generic `AUTH_CREDENTIALS_INVALID`.
@@ -83,7 +102,12 @@ non-enumeration is prioritized over telling a legitimate user they are locked ou
 Argon2id (`Argon2PasswordHasher`, argon2-cffi backend) is the primary hasher; PBKDF2
 variants remain as fallback verifiers so legacy hashes still validate and upgrade on
 next login. New/reset accounts carry `must_change_password=true` and receive only a
-temporary password that must be replaced on first login. Strength is enforced by
+temporary password that must be replaced on first login. The server enforces this (since
+2026-09-27; before, the flag was only reported to the client): while it is set, every staff
+endpoint answers `AUTH_PASSWORD_CHANGE_REQUIRED` (403) except `GET me/`, `logout/` and
+`password/change/` (§1). A temporary password therefore opens nothing but the screen that
+replaces it. The flag is read from `UserSecurityState` on each request, not from the token's
+`must_change_password` claim. Strength is enforced by
 Django's configured validators (min length 12, common-password, numeric, similarity).
 
 ## §6 Device limits
@@ -116,6 +140,15 @@ Beyond axes' stateful lockout, DRF scoped throttles cap burst rate before creden
 are checked: `auth_login_ip` (per-IP), `auth_login_user` (per submitted username), and
 `auth_refresh` (per-IP). These return `RATE_LIMIT_EXCEEDED` (429).
 
+Axes watches only the login form, so the endpoints that re-check the current password on an
+already signed-in session were an unlimited password oracle for anyone holding a stolen
+session (until 2026-09-27). They now share `auth_password_check`, 10/hour **per user**:
+`password/change`, `mfa/enroll`, `mfa/disable`, backup-code regeneration, and `PATCH me/`
+when the body carries `email` or `current_password` (a name or phone edit checks no password
+and is not counted; `GET`s never are). One shared bucket, so spreading guesses across the
+five buys nothing. Every request counts, right password or wrong: the throttle runs before
+the view, and legitimate use is a handful a year.
+
 ## §9 MFA (TOTP)
 
 TOTP MFA is provided by `django-otp` (`TOTPDevice`); the authenticate service verifies
@@ -125,15 +158,25 @@ codes directly (no `OTPMiddleware`). Key properties:
   status never leaks to an attacker without valid credentials. A correct password with
   MFA enabled and no/invalid code returns `AUTH_MFA_REQUIRED`/`AUTH_MFA_INVALID` — both
   reachable only post-password.
-- **Enrollment:** `mfa/enroll` creates an unconfirmed device and returns the secret +
-  otpauth URL exactly once; `mfa/verify` confirms it with a live code. The secret is
-  never returned again, never logged, and never placed in an `AuthEvent`.
+- **Enrollment:** `mfa/enroll` requires the current password (since 2026-09-27: a session
+  alone must not bind an attacker's authenticator to the account, after which the attacker
+  holds the second factor), creates an unconfirmed device and returns the secret + otpauth
+  URL exactly once; `mfa/verify` confirms it with a live code. The secret is never returned
+  again, never logged, and never placed in an `AuthEvent`. Confirming signs out every other
+  session of the account (`revoked_reason=mfa_change`) and keeps the one that proved the new
+  factor: sessions opened on a password alone do not outlive the second factor's arrival. The
+  `mfa_enabled` event records how many were revoked; the "authenticator added" notice goes to
+  a verified address as before.
 - **Secret at rest:** stored by django-otp's own model (DB-level protection). No app-level
   field encryption is added; the concept's "or otherwise strongly protected at rest" is
   met by database protection. Recorded as an accepted decision, not an oversight.
 - **Mandatory for superadmin:** `mfa_enrollment_required` is derived (`superadmin` AND not
   enrolled) and surfaced on login/`me`; superadmins cannot self-disable MFA
-  (`AUTH_MFA_MANDATORY`). Frontends force enrollment after the first password change.
+  (`AUTH_MFA_MANDATORY`). The server enforces enrolment (since 2026-09-27; before, only
+  frontends did): once the password gate (§5) is clear, a superadmin session with no confirmed
+  authenticator gets `AUTH_MFA_ENROLLMENT_REQUIRED` (403) on every staff endpoint except
+  `GET me/`, `logout/`, `password/change/`, `mfa/enroll/` and `mfa/verify/` (§1). A superadmin
+  whose MFA was reset by `reset_superadmin_mfa` is held at the same gate until they re-enrol.
 - **Backup codes** (revision 2026-09-26). Ten per set, 10 base32 characters (50 bits),
   shown once at enrollment or regeneration. Stored in this app's `MfaBackupCode` as
   HMAC-SHA256 under a **dedicated** `MFA_BACKUP_CODE_KEY` (required in staging and

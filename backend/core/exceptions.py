@@ -113,6 +113,10 @@ def global_exception_handler(exc: Exception, context: dict) -> Response:
 
     for exc_class, (code, http_status) in _EXCEPTION_MAP.items():
         if isinstance(exc, exc_class):
+            # An app may raise a subclass naming its own documented
+            # `APP_RESOURCE_REASON` code: authenticate's credential gates are
+            # raised by the authenticator, before any view can translate them.
+            code = getattr(exc, "error_code", None) or code
             detail = exc.detail if hasattr(exc, "detail") else str(exc)
             if isinstance(detail, dict) and "detail" in detail:
                 detail = detail["detail"]  # simplejwt's shape; show the sentence, not the dict

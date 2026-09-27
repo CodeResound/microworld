@@ -259,7 +259,7 @@ Values are read from **`/srv/microworld/.env.production`**, the repository root 
 | `MFA_BACKUP_CODE_KEY_ID` | no | `1` | Bump with the key | |
 | `OTP_TOTP_ISSUER` | no | `Microworld` | Name in authenticator apps | |
 | `MEDIA_ROOT` | yes in practice | inside the code tree | `/var/lib/microworld/media`. Keep this path: `deploy/backup.sh` and §17 use it | Uploads land in the code tree |
-| `AXES_FAILURE_LIMIT` / `AXES_COOLOFF_MINUTES` | no | `5` / `15` | Staff login lockout | |
+| `AXES_FAILURE_LIMIT` / `AXES_COOLOFF_MINUTES` | no | `5` / `15` | Staff login lockout, counted per (username, client IP) pair and per client IP; never per username alone | |
 | `AUTH_SESSION_IDLE_HOURS` / `AUTH_SESSION_ABSOLUTE_DAYS` | no | `12` / `7` | Staff session lifetimes | |
 | `AUTH_MAX_ACTIVE_DEVICES` / `CUSTOMER_MAX_ACTIVE_DEVICES` | no | `3` / `5` | Concurrent sessions | |
 | `AUTH_SESSION_LAST_USED_MINUTES` | no | `5` | How often a session's last-used time is written | |
@@ -439,6 +439,8 @@ Once, on a new database. The admin portal must be live (§4 step 6); these steps
    - changes the temporary password (forced);
    - enrolls an authenticator app (mandatory for the superadmin) and stores the ten backup codes shown once;
    - verifies their email address with the portal's resend button (`POST /api/v1/auth/me/email/verify/resend/`).
+
+   The API enforces the first two steps, in that order: until the password is changed every other staff call answers 403 `AUTH_PASSWORD_CHANGE_REQUIRED`, and until a superadmin has enrolled an authenticator it answers 403 `AUTH_MFA_ENROLLMENT_REQUIRED`. Enrolment asks for the current password.
 
    The verification needs the email worker running (§11 step 11). If the link does not arrive, see §19.
 3. **Prove outbound email.** The superadmin sends a test email from the admin portal (`POST /api/v1/notifications/admin/test-email/`, no body). It goes to their own verified address. Check that it arrives, and that its headers show SPF, DKIM and DMARC `pass`.

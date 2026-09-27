@@ -8,17 +8,19 @@ emit to the central audit (`audit.services.record_event`).
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import secrets
 import uuid
 from collections.abc import Callable
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, NoReturn
 
 from audit.services import record_event
 from django.conf import settings
 from django.contrib.auth.hashers import check_password, make_password
 from django.contrib.auth.password_validation import validate_password
+from django.core.cache import cache
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
 from django.db.models import F
@@ -56,12 +58,14 @@ from customers.constants import (
     MAIL_SECRET_PURPOSES,
     MAIL_VERIFY_EMAIL,
     MAX_ADDRESSES_PER_CUSTOMER,
+    MAX_RESENDS_PER_CHALLENGE,
     RECOVERY_PASSWORD_RESET,
     REFRESH_TOKEN_BYTES,
     STOCK_ALERT_TEMPLATE,
     TOKEN_KIND_CUSTOMER,
     TRUST_SECRET_BYTES,
     TRUSTED_DEVICE_TTL,
+    UNKNOWN_LOGIN_FAILURE_TTL,
     UNVERIFIED_PURGE_AFTER,
     ActivityEventType,
     ChallengePurpose,
@@ -87,6 +91,7 @@ from customers.models import (
     WishlistItem,
 )
 from customers.selectors import (
+    count_challenges_opened_since,
     customer_email_in_use,
     get_active_session_by_refresh_hash_for_update,
     get_customer_by_email,
@@ -104,6 +109,27 @@ def _iso(moment: datetime) -> str:
 
 def _hash_refresh(raw: str) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def _claim_slot(prefix: str, limit: int, timeout: timedelta) -> int | None:
+    """Claim the first free numbered cache slot under ``prefix``; None when all ``limit`` are held.
+
+    A counter that is safe under concurrency on every cache backend: ``add`` only
+    succeeds for an absent key (the database cache enforces it with the table's
+    unique key, Redis with ``SET NX``), so two parallel requests never claim the
+    same slot. ``incr`` is a read-modify-write on the database cache and would
+    lose counts exactly as the pre-2026-08-18 lockout did. Each slot expires on
+    its own, which makes a sliding window.
+    """
+    seconds = int(timeout.total_seconds())
+    for index in range(max(limit, 0)):
+        if cache.add(f"{prefix}:{index}", 1, seconds):
+            return index
+    return None
+
+
+def _slots_held(prefix: str, limit: int) -> int:
+    return len(cache.get_many([f"{prefix}:{index}" for index in range(limit)]))
 
 
 def _staff_audit(actor: Any, action: str, customer: Customer, summary: str, **extra: Any) -> None:
@@ -352,6 +378,46 @@ def _complete_login(
     return session, build_customer_access_token(customer, session), raw_refresh
 
 
+@functools.cache
+def _dummy_password_hash() -> str:
+    """One throwaway hash, made on first use and kept for the process.
+
+    An unknown email is checked against it, so it costs one ``check_password``
+    like a real account. Until 2026-09-27 it cost a ``make_password`` as well —
+    two hashes against one, a timing oracle for which addresses have accounts.
+    """
+    return make_password(secrets.token_urlsafe(32))
+
+
+def _unknown_login_key(email: str) -> str:
+    """The cache key for an email with no account: a keyed hash, never the address."""
+    digest = salted_hmac("customers.unknown_login", email.strip().lower(), algorithm="sha256").hexdigest()
+    return f"customers:unknown_login:{digest}"
+
+
+def _fail_unknown_login(email: str, password: str, now: datetime) -> NoReturn:
+    """Refuse an email with no account exactly as a real account is refused.
+
+    Same order of checks and the same answers: a lock in force is refused
+    before the password is looked at, then one hash is checked, the failure
+    counted, and the fifth in a row locks the address for the same 15 minutes
+    with the same ``CUSTOMERS_ACCOUNT_LOCKED``. Without this, five wrong
+    passwords told an attacker whether the address had an account.
+    """
+    key = _unknown_login_key(email)
+    locked_until = cache.get(f"{key}:lock")
+    if locked_until is not None and now < locked_until:
+        raise AccountLockedError(_iso(locked_until))
+    check_password(password, _dummy_password_hash())
+    slot = _claim_slot(f"{key}:fail", LOCKOUT_FAILURE_LIMIT, UNKNOWN_LOGIN_FAILURE_TTL)
+    if slot is None or slot + 1 >= LOCKOUT_FAILURE_LIMIT:
+        cooloff = timedelta(minutes=LOCKOUT_COOLOFF_MINUTES)
+        # One second of slack: the database cache stores whole-second expiries.
+        cache.set(f"{key}:lock", now + cooloff, int(cooloff.total_seconds()) + 1)
+        cache.delete_many([f"{key}:fail:{index}" for index in range(LOCKOUT_FAILURE_LIMIT)])
+    raise AuthError("Invalid email or password.", code=ErrorCode.CREDENTIALS_INVALID)
+
+
 def login_customer(
     *,
     email: str,
@@ -375,13 +441,15 @@ def login_customer(
     writes (the lockout counter, the challenge) must COMMIT even though the call
     ends in a raise — an exception inside one enclosing transaction would roll
     them back.
+
+    An email with no account is refused by ``_fail_unknown_login`` with the
+    same work, answers and lockout as a real one, so neither the response nor
+    its timing says whether the address has an account.
     """
     customer = get_customer_by_email(email)
-    if customer is None:
-        # Equalize work vs a real account before failing (no enumeration timing).
-        check_password(password, make_password("timing-equalizer"))
-        raise AuthError("Invalid email or password.", code=ErrorCode.CREDENTIALS_INVALID)
     now = timezone.now()
+    if customer is None:
+        _fail_unknown_login(email, password, now)
     if customer.lockout_until is not None and now < customer.lockout_until:
         raise AccountLockedError(_iso(customer.lockout_until))
     if not check_password(password, customer.password):
@@ -865,11 +933,13 @@ def open_challenge(
     device_name: str = "",
     payload: dict[str, Any] | None = None,
 ) -> EmailChallenge:
-    """Create a code challenge and queue its email. At most 5 new codes an hour."""
+    """Create a code challenge and queue its email.
+
+    At most 5 codes an hour, new challenges and resends together.
+    """
     now = timezone.now()
-    recent = EmailChallenge.objects.filter(customer=customer, created_at__gte=now - timedelta(hours=1)).count()
-    if recent >= CHALLENGES_PER_HOUR:
-        raise RuleError("Too many codes were requested. Try again later.", code=ErrorCode.OTP_RATE_LIMITED)
+    if _codes_sent_this_hour(customer, now) >= CHALLENGES_PER_HOUR:
+        raise _codes_rate_limited()
     with transaction.atomic():
         challenge = EmailChallenge.objects.create(
             customer=customer,
@@ -881,6 +951,20 @@ def open_challenge(
         )
         _queue_secret(customer, MAIL_CODE, {"challenge_id": str(challenge.id)}, ttl=CODE_TTL)
     return challenge
+
+
+def _codes_rate_limited() -> RuleError:
+    return RuleError("Too many codes were requested. Try again later.", code=ErrorCode.OTP_RATE_LIMITED)
+
+
+def _resend_budget_key(customer: Customer) -> str:
+    return f"customers:code_resends:{customer.pk}"
+
+
+def _codes_sent_this_hour(customer: Customer, now: datetime) -> int:
+    """New challenges (rows) plus resends (cache slots, each held for an hour)."""
+    opened = count_challenges_opened_since(customer, now - timedelta(hours=1))
+    return opened + _slots_held(_resend_budget_key(customer), CHALLENGES_PER_HOUR)
 
 
 def mint_challenge_code(challenge: EmailChallenge) -> str:
@@ -904,16 +988,36 @@ def _challenge_is_live(challenge: EmailChallenge, now: datetime) -> bool:
 
 
 def resend_challenge(*, challenge_id: Any, device_id: str | None = None, customer: Customer | None = None) -> None:
-    """Email a fresh code for a live challenge. The attempt count is not reset."""
+    """Email a fresh code for a live challenge. The attempt count is not reset.
+
+    A challenge is resent at most ``MAX_RESENDS_PER_CHALLENGE`` times, and each
+    resend spends one of the account's ``CHALLENGES_PER_HOUR`` codes. Until
+    2026-09-27 neither applied, so one challenge could mail the inbox as fast as
+    the per-IP throttle allowed.
+    """
+    now = timezone.now()
     challenge = EmailChallenge.objects.select_related("customer").filter(pk=challenge_id).first()
     if (
         challenge is None
-        or not _challenge_is_live(challenge, timezone.now())
+        or not _challenge_is_live(challenge, now)
         or (device_id is not None and challenge.device_id != device_id)
         or (customer is not None and challenge.customer_id != customer.id)
     ):
         raise RuleError("This code request has expired. Start again.", code=ErrorCode.CHALLENGE_INVALID)
-    _queue_secret(challenge.customer, MAIL_CODE, {"challenge_id": str(challenge.id)}, ttl=CODE_TTL)
+    owner = challenge.customer
+    budget = _resend_budget_key(owner)
+    opened = count_challenges_opened_since(owner, now - timedelta(hours=1))
+    if opened + _slots_held(budget, CHALLENGES_PER_HOUR) >= CHALLENGES_PER_HOUR:
+        raise _codes_rate_limited()
+    per_challenge = f"customers:challenge_resends:{challenge.pk}"
+    resend = _claim_slot(per_challenge, MAX_RESENDS_PER_CHALLENGE, CODE_TTL)
+    if resend is None:
+        raise _codes_rate_limited()
+    # A slot within what the new challenges left, so parallel resends cannot overshoot.
+    if _claim_slot(budget, CHALLENGES_PER_HOUR - opened, timedelta(hours=1)) is None:
+        cache.delete(f"{per_challenge}:{resend}")  # nothing was sent, so this resend is not spent
+        raise _codes_rate_limited()
+    _queue_secret(owner, MAIL_CODE, {"challenge_id": str(challenge.id)}, ttl=CODE_TTL)
 
 
 def _record_code_failure(customer_pk: Any, now: datetime) -> None:

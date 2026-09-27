@@ -456,6 +456,30 @@ tag (§41.2).
   `backend/core/docs/DEBUG_HISTORY.md` and `backend/audit/docs/DEBUG_HISTORY.md`
   (2026-09-26).
 
+### Security
+
+- Auth hardening from the 2026-09-27 code audit (owner-approved, §28 items 4–5;
+  each app's `DEBUG_HISTORY.md`, 2026-09-27). **Staff clients must adapt:**
+  - The API now enforces what it used to only report. While an account holds a
+    temporary password, every staff call except `me/` (GET), `logout/` and
+    `password/change/` answers 403 `AUTH_PASSWORD_CHANGE_REQUIRED`; then, while
+    a superadmin has no confirmed authenticator, everything except those and
+    `mfa/enroll/`, `mfa/verify/` answers 403 `AUTH_MFA_ENROLLMENT_REQUIRED`.
+  - `POST /api/v1/auth/mfa/enroll/` requires `current_password` (new required
+    field; endpoint 2.0.0). Confirming enrolment signs out the other sessions.
+  - Password re-checks after login are throttled per account (10/hour): staff
+    password change, email change, MFA enrol/disable, backup-code regeneration;
+    shopper password change, email change (also 5/hour on its own) and account
+    deletion.
+  - Staff lockout counts per (username, client IP) pair and per client IP,
+    never per username alone, so nobody can keep an account locked from
+    elsewhere.
+  - Shopper login no longer reveals whether an email has an account: unknown
+    emails lock after the same failures with the same 429, and cost the same
+    single hash.
+  - A login code can be resent at most 3 times, and resends count against the
+    5 codes an hour.
+
 ### Deferred
 
 <!--
@@ -485,13 +509,9 @@ leaves it, or retires it with a reason. Silent deletion is forbidden.
   Product views from anonymous visitors, the related §16.3 item, shipped with
   it.
 
-- 2026-09-27 code audit, **Batch B** (auth hardening; needs §28 items 4–5
-  approval): the API does not enforce `must_change_password` or superadmin
-  MFA (clients are only told); MFA enrolment needs no password; post-login
-  password re-checks have no lockout or throttle; shopper login reveals which
-  emails exist (timing, lockout); staff lockout by username alone lets anyone
-  keep an account locked; login-code resend and email change can flood an
-  inbox. Deferred pending owner approval. (MINOR)
+- ~~2026-09-27 code audit, **Batch B** (auth hardening)~~ — **retired
+  2026-09-27:** shipped with owner approval (§28 items 4–5); see `### Security`
+  above.
 - 2026-09-27 code audit, **Batch C** (migrations): missing indexes on the
   outbox `(entity_type, entity_id, status)`, `CustomerSession.family_id`,
   `Order.payment_status`; shopper session rows are never purged. Deferred

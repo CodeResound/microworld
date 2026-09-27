@@ -145,3 +145,55 @@
 **Contract impact:** None beyond the 500 becoming the documented `VALIDATION_ERROR`.
 **Tests added/updated:** `test_accounts.TestAccountCreate.test_username_breaking_the_format_rule_is_a_validation_error` (failed on the pre-fix code with a 500), `test_username_is_normalized_before_the_format_rule`.
 **Notes for future AI:** A model-level validator is not request validation. Any rule `full_clean` enforces must also be in the serializer, or the service turns a client mistake into a server error.
+
+---
+
+## 2026-09-27 — A temporary password and a superadmin without MFA reached the whole staff API
+
+**Endpoint/module:** `authenticate.authentication.SessionBoundJWTAuthentication` (every staff endpoint in every app)
+**Problem:** Found by the 2026-09-27 security audit. `must_change_password` and `mfa_enrollment_required` were reported to the client on `login` and `me/` and enforced nowhere. The authenticator set `request.user.must_change_password` and nothing read it. A session opened with a temporary password (which the superadmin knows, and which travels out of band) or by a superadmin with no second factor could call every staff endpoint of every app: catalogue, orders, customers, account management.
+**Root cause:** The gate was designed as a client-side redirect ("Frontends force enrollment after the first password change", `SECURITY.md` §9). A client-side gate is not a gate against anyone who calls the API directly.
+**Changed files:** `authenticate/authentication.py`, `authenticate/constants.py` (`CredentialSetupStep`, `ALL_CREDENTIAL_SETUP_STEPS`, two error codes), `authenticate/exceptions.py` (`CredentialSetupRequired`), `authenticate/services.py` (`pending_credential_setup`), `authenticate/selectors.py` (`get_session_by_id` annotates `user_has_confirmed_mfa`), `authenticate/views.py` (`allowed_during_credential_setup` on five views), `core/exceptions.py` (a mapped exception may carry its own `error_code`); test fixtures in `authenticate/tests/test_accounts.py`, `test_recovery.py`, `inventory/tests/factories.py`, `core/policy_engine/tests/test_superadmin_enforcement.py` (superadmins given a confirmed authenticator); docs.
+**Fix summary:** After its session checks the authenticator asks `services.pending_credential_setup` which step is pending (password change first, then superadmin MFA enrolment) and raises `CredentialSetupRequired` (a DRF `PermissionDenied` carrying `error_code`) unless the view declares that step for the request's method in `allowed_during_credential_setup`. Open: `GET me/`, `logout/`, `password/change/` at both gates; `mfa/enroll/` and `mfa/verify/` at the MFA gate (`verify` returns the backup codes, so nothing else is needed to finish). `refresh/` is public and never sees it. `OptionalStaffJWTAuthentication` treats a gated session as anonymous. The confirmed-device fact is an `Exists` annotation on the session query, so the authenticator stays at two queries. `global_exception_handler` now honours an `error_code` attribute on a mapped DRF exception, so the 403 carries `AUTH_PASSWORD_CHANGE_REQUIRED` / `AUTH_MFA_ENROLLMENT_REQUIRED` in the standard envelope.
+**Contract impact:** Behavioural, owner-approved (§28 items 4/5): two new 403 codes on every signed-in staff endpoint outside the allow-lists. No response shape changed. `INTEGRATION.md` §3 documents the gates and what a client does.
+**Tests added/updated:** `test_credential_gates.TestPasswordChangeGate`, `TestMfaEnrollmentGate` (a GET in each of authenticate, inventory, orders, company, notifications, audit and policy refused with the right code; the allow-listed endpoints work; the password gate comes first; an enrolled superadmin and an admin without MFA pass), `TestGateInsideTheAuthenticator` (two queries for a superadmin; optional staff auth goes anonymous; a public image route answers a gated token with its public 404). Every refusal case (21, counting subtests) failed on the pre-fix code; the allow-list and pass-through cases are controls and passed on both. Fixtures that act as a superadmin now create a confirmed `TOTPDevice`, since an un-enrolled superadmin is exactly what the gate refuses; no assertion was changed.
+**Notes for future AI:** A new staff view is closed at both gates by default; add it to `allowed_during_credential_setup` only if a user needs it to finish a step or to leave. Tests that sign in as a superadmin must give that superadmin a confirmed device (`TOTPDevice(..., confirmed=True)`), or they will meet `AUTH_MFA_ENROLLMENT_REQUIRED`.
+
+---
+
+## 2026-09-27 — MFA enrolment needed no password and left other sessions signed in
+
+**Endpoint/module:** `POST /api/v1/auth/mfa/enroll/`, `POST /api/v1/auth/mfa/verify/` (`services.begin_mfa_enrollment`, `services.confirm_mfa_enrollment`)
+**Problem:** Found by the 2026-09-27 security audit. Anyone holding a session of an account without MFA could enrol their own authenticator; from then on they held the second factor and the owner could not sign in (and could not disable it: that needs a code). Every session opened before enrolment, on a password alone, also survived it.
+**Root cause:** Enrolment was treated as a harmless self-service step, unlike `mfa/disable` and backup-code regeneration, which both re-check the password.
+**Changed files:** `authenticate/serializers.py` (`MfaEnrollSerializer`), `authenticate/services.py` (`begin_mfa_enrollment(user, current_password)`, `confirm_mfa_enrollment(..., current_session_id=...)`, `revoke_other_user_sessions`), `authenticate/views.py`, `authenticate/tests/test_mfa.py` and `test_recovery.py` (enrolment calls pass the password), docs.
+**Fix summary:** `mfa/enroll/` requires `current_password`; a wrong one is `AUTH_PASSWORD_INCORRECT` (400), the code `mfa/disable` and regeneration already use, and creates no device. `mfa/verify/` revokes every other active session of the user (`revoked_reason=mfa_change`) inside the confirming transaction and keeps the calling one; `mfa_enabled` records `metadata.sessions_revoked`. The "authenticator added" notice was already sent and is unchanged.
+**Contract impact:** `mfa/enroll` request gains a required field (a client sending no body now gets `VALIDATION_ERROR`); `mfa/verify` gains a side effect. Registry version bumps are listed in the completion report.
+**Tests added/updated:** `test_credential_gates.TestMfaEnrolRequiresPassword` (missing and wrong password refused with no device created), `TestMfaConfirmSignsOutOtherSessions` (other session revoked with `mfa_change`, current one kept, event metadata; a wrong code revokes nothing). The missing-password, wrong-password and other-session cases failed on the pre-fix code; the right-password and wrong-code cases are controls.
+**Notes for future AI:** Any endpoint that changes what proves the account's identity (password, email, second factor) needs the current password, and should decide explicitly what happens to sessions that were opened under the old proof.
+
+---
+
+## 2026-09-27 — Password re-checks after login were unlimited
+
+**Endpoint/module:** `password/change/`, `PATCH me/` (email change), `mfa/enroll/`, `mfa/disable/`, `mfa/backup-codes/` POST (`throttling.PasswordCheckThrottle`, `ProfilePasswordCheckThrottle`)
+**Problem:** Found by the 2026-09-27 security audit. Each of these checks the current password on a signed-in session and none was rate limited; axes watches only the login form. A stolen session was an unlimited oracle for the account's password.
+**Root cause:** Rate limiting was designed around the unauthenticated endpoints only.
+**Changed files:** `authenticate/constants.py` (`THROTTLE_SCOPE_PASSWORD_CHECK`), `authenticate/throttling.py`, `authenticate/views.py`; the `auth_password_check` rate (10/hour) was added to settings by the owner's session.
+**Fix summary:** One per-user bucket, `auth_password_check`, shared by the five (spreading guesses across endpoints buys nothing), added on top of the project's default anon/user throttles. `GET` is never counted; on `PATCH me/` only a body with `email` or `current_password` is counted (`ProfilePasswordCheckThrottle`), since only an email change checks the password.
+**Contract impact:** `RATE_LIMIT_EXCEEDED` (429, with `Retry-After`) on the five after ten password-checking requests an hour.
+**Tests added/updated:** `test_credential_gates.TestPasswordCheckThrottle` (each endpoint's third request is 429 with the rate patched to 2/hour, the bucket is shared, per user, and reads and plain profile edits are not counted). All failed on the pre-fix code.
+**Notes for future AI:** The test settings disable this rate; patch `PasswordCheckThrottle.THROTTLE_RATES` to test it, as the other throttle tests do.
+
+---
+
+## 2026-09-27 — Five failed logins from anywhere locked an account everywhere
+
+**Endpoint/module:** `POST /api/v1/auth/login/`, `/admin/login/` (django-axes, `AXES_LOCKOUT_PARAMETERS`)
+**Problem:** Found by the 2026-09-27 security audit. `AXES_LOCKOUT_PARAMETERS = ["username", "ip_address"]` is, in axes 8, two independent lockouts: the username alone and the IP alone. Anyone could keep any account, the superadmin's included, locked out by failing five times every cool-off, from any address. `SECURITY.md` §3 described it as a lock on the pair.
+**Root cause:** In axes 8 a flat list is a list of alternatives; a combined parameter is a nested list.
+**Changed files:** `core/settings/base.py` (the owner's session: `[["username", "ip_address"], "ip_address"]`), `authenticate/tests/test_axes_lockout.py`, `docs/SECURITY.md` §3.
+**Fix summary:** The pair locks and an IP alone locks; a username alone never does. No existing test asserted the username-only lockout (`test_views.test_lockout_does_not_leak` fails from one IP and still passes on the pair), so none was changed.
+**Contract impact:** None in shape; failures from another address no longer lock you out.
+**Tests added/updated:** `test_axes_lockout.TestAxesLockoutParameters` — five failures for one username from IP A leave it usable from IP B (failed under the old setting), the pair still locks, and five failures across usernames lock the IP alone.
+**Notes for future AI:** Read `AXES_LOCKOUT_PARAMETERS` as "lock on ANY of these items", each item a field or a nested list of fields combined.

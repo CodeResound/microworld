@@ -43,6 +43,7 @@ from authenticate.constants import (
     REFRESH_TOKEN_BYTES,
     AuthEventType,
     AuthorityType,
+    CredentialSetupStep,
     NoticeKind,
     ProvisionedVia,
     SessionRevocationReason,
@@ -308,6 +309,22 @@ def revoke_all_user_sessions(user: User, reason: str) -> int:
     """Revoke every active session for a user (e.g. on password change/block)."""
     count = 0
     for session in AuthSession.objects.filter(user=user, is_active=True):
+        revoke_session(session, reason)
+        count += 1
+    return count
+
+
+def revoke_other_user_sessions(user: User, keep_session_id: str | None, reason: str) -> int:
+    """Revoke every active session for a user except ``keep_session_id``. Returns count.
+
+    For a credential event made *from* a session that should survive it (MFA
+    enrolment): the device that proved the new factor stays signed in, and every
+    other device, which proved nothing, is signed out.
+    """
+    count = 0
+    for session in get_active_sessions_for_user(user):
+        if keep_session_id is not None and str(session.id) == str(keep_session_id):
+            continue
         revoke_session(session, reason)
         count += 1
     return count
@@ -702,14 +719,37 @@ def mfa_enrollment_required(user: User) -> bool:
     return is_mfa_mandatory(user) and not has_confirmed_mfa(user)
 
 
-def begin_mfa_enrollment(user: User) -> dict[str, str]:
+def pending_credential_setup(user: User, *, must_change_password: bool, has_mfa: bool) -> str | None:
+    """The setup step this account must finish before the staff API opens, or None.
+
+    A temporary password is replaced first; then a superadmin (MFA mandatory)
+    with no confirmed authenticator enrols one. The caller supplies both facts
+    so the authenticator can answer from the row it already loaded
+    (``get_session_by_id``) without another query. Returns a
+    ``CredentialSetupStep`` value.
+    """
+    if must_change_password:
+        return CredentialSetupStep.PASSWORD_CHANGE
+    if is_mfa_mandatory(user) and not has_mfa:
+        return CredentialSetupStep.MFA_ENROLLMENT
+    return None
+
+
+def begin_mfa_enrollment(user: User, current_password: str) -> dict[str, str]:
     """Start TOTP enrollment: create a fresh unconfirmed device and return its
     secret (base32) + otpauth URL. The secret is returned ONCE, here only.
 
-    Raises ``MfaAlreadyEnrolledError`` if MFA is already active.
+    Requires the current password: a session alone must not be able to bind an
+    authenticator to the account, since whoever holds that authenticator holds
+    the second factor from then on (2026-09-27 audit).
+
+    Raises ``MfaAlreadyEnrolledError`` if MFA is already active and
+    ``PasswordIncorrectError`` if the password is wrong.
     """
     if has_confirmed_mfa(user):
         raise MfaAlreadyEnrolledError
+    if not user.check_password(current_password):
+        raise PasswordIncorrectError
     # Drop any stale pending device so re-enrollment always starts clean.
     TOTPDevice.objects.filter(user=user, name=TOTP_DEVICE_NAME, confirmed=False).delete()
     device = TOTPDevice.objects.create(user=user, name=TOTP_DEVICE_NAME, confirmed=False)
@@ -723,12 +763,16 @@ def confirm_mfa_enrollment(
     user: User,
     code: str,
     *,
+    current_session_id: str | None = None,
     ip_address: str | None = None,
     user_agent: str = "",
 ) -> list[str]:
     """Confirm a pending TOTP enrollment with a current code, activating MFA.
 
-    Returns the ten backup codes, in plain text, this one time only.
+    Signs out every other session of the user (``revoked_reason=mfa_change``)
+    and keeps ``current_session_id``, the one that just proved the new factor:
+    a session opened before the account had a second factor must not outlive
+    its arrival. Returns the ten backup codes, in plain text, this one time only.
     Raises ``MfaAlreadyEnrolledError``, ``MfaNotEnrolledError``, or ``MfaInvalidError``.
     """
     if has_confirmed_mfa(user):
@@ -752,6 +796,7 @@ def confirm_mfa_enrollment(
         device.confirmed = True
         device.save(update_fields=["confirmed"])
         codes = issue_backup_codes(user)
+        revoked = revoke_other_user_sessions(user, current_session_id, SessionRevocationReason.MFA_CHANGE)
         queue_security_notice(user, NoticeKind.MFA_ENABLED)
     record_auth_event(
         event_type=AuthEventType.MFA_ENABLED,
@@ -761,6 +806,7 @@ def confirm_mfa_enrollment(
         success=True,
         ip_address=ip_address,
         user_agent=user_agent,
+        metadata={"sessions_revoked": revoked},
     )
     record_auth_event(
         event_type=AuthEventType.BACKUP_CODES_ISSUED,

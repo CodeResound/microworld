@@ -1,7 +1,7 @@
 # Data Contract — Customers
 
 **Owner app:** `customers`
-**Version:** 2.3.1
+**Version:** 2.4.0
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** Owns the shopper: the public-portal identity (`Customer`, `CustomerSession` — deliberately separate from the staff `authenticate.User`), the address book (`Address`), wishlist (`WishlistItem`), product reviews with moderation (`Review`), and the append-only behaviour/preference log (`ActivityEvent`). It does NOT own products (`inventory`), orders (`orders`, future — orders will reference `Customer` and snapshot `Address` rows into its own tables), or staff identity (`authenticate`).
@@ -19,6 +19,7 @@
 | 2.2.0 | 2026-09-27 | AI (Claude Opus 5.5) | §4 WishlistItem gains a nullable `variant` FK; the single unique pair becomes two partial unique constraints (migration `0005_wishlist_variant`). ROADMAP.md §18 Phase 5 |
 | 2.3.0 | 2026-09-27 | AI (Claude Opus 5.5) | New §10 StockAlert (migration `0006_stock_alert`): back-in-stock alerts, sent by the `send_stock_alerts` job. ROADMAP.md §18 Phase 6 |
 | 2.3.1 | 2026-09-27 | AI (Claude Opus 5.5) | §2 CustomerSession `expires_at`: fixed at sign-in and carried through rotation (fix — it was restarted on every refresh). No schema change |
+| 2.4.0 | 2026-09-27 | AI (Claude Opus 5.5) | New §11 cache counters (no table, no migration): the login lockout for an email with no account, and the login-code resend caps. §1 and §8 validation rules point to them. Auth hardening, 2026-09-27 audit |
 
 ---
 
@@ -69,7 +70,7 @@ Deviations from the legacy `customers` models (`LEGACY_ANALYSIS.md` §6), all de
 
 **Validation Rules:**
 - Email lowercased + unique; password through Django's validators (min length 12 etc.) with Argon2 hashing; name normalized.
-- Lockout: 5 consecutive failures → `lockout_until = now + 15 min`; counter resets only when a session is issued. (Same numbers as the staff surface; enforced in `services.login_customer`.) Ten wrong emailed codes in an hour set the same lockout (`services._record_code_failure`, under `select_for_update`).
+- Lockout: 5 consecutive failures → `lockout_until = now + 15 min`; counter resets only when a session is issued. (Same numbers as the staff surface; enforced in `services.login_customer`.) Ten wrong emailed codes in an hour set the same lockout (`services._record_code_failure`, under `select_for_update`). An email with **no** account locks after the same 5 failures for the same 15 minutes, counted in the cache instead of on a row (§11).
 - `email_verified_at`, `pending_email`, `always_require_otp`, `deleted_at` and the lock fields change only through services (read-only in the Django admin).
 
 **Indexes:** `email` (unique), trigram GIN on `name` (§39.6 — admin customer search).
@@ -310,7 +311,7 @@ Deviations from the legacy `customers` models (`LEGACY_ANALYSIS.md` §6), all de
 | consumed_at | DateTimeField | No | Yes | Auto | Set by the correct code |
 | created_at / updated_at | DateTimeField | — | No | Yes | |
 
-**Validation Rules:** at most 5 created per customer per rolling hour (`CUSTOMERS_OTP_RATE_LIMITED`); the code is compared in constant time under a row lock; a wrong code increments `attempts` (F-expression) and the customer's `otp_failures`.
+**Validation Rules:** at most 5 codes sent per customer per rolling hour, challenges created here plus resends (§11) (`CUSTOMERS_OTP_RATE_LIMITED`); a challenge is resent at most 3 times (§11, same code); the code is compared in constant time under a row lock; a wrong code increments `attempts` (F-expression) and the customer's `otp_failures`.
 
 **Indexes:** `idx_challenge_customer_time` (`customer`, `created_at`) — the per-hour cap count.
 
@@ -378,3 +379,25 @@ Deviations from the legacy `customers` models (`LEGACY_ANALYSIS.md` §6), all de
 
 **Cross-App Dependencies:** `inventory.ProductVariant` (FK, CASCADE; reads `stock_cached`, `is_active` and the product's storefront visibility through `inventory.selectors.publicly_visible_q`); `notifications` (service call — the `customer_back_in_stock` email, category `transactional`). Migration `0006_stock_alert`.
 
+---
+
+## 11. Cache counters (no table)
+
+**Purpose:** Short-lived security counters kept in the Django cache (`CACHES["default"]`; the database cache in production, `deploy/env.production.example`) rather than on a row: the login lockout for an email that has no account, and the login-code resend caps. Added 2026-09-27 (auth hardening); no migration.
+**Store:** the `default` cache. Each counter is a set of numbered slot keys (`<prefix>:0` … `<prefix>:<limit-1>`), each claimed with `cache.add` (atomic on every backend: the database cache's unique key, Redis `SET NX`) and expiring on its own, so the count is the number of live slots — a sliding window that parallel requests cannot undercount (`services._claim_slot`).
+
+| Key | Value | Required | Nullable | Generated | Description |
+|-----|-------|----------|----------|-----------|-------------|
+| `customers:unknown_login:<hmac>:fail:<n>` | `1` | — | No | Yes | One failed login for an email with no account; `<hmac>` = `salted_hmac("customers.unknown_login", email.strip().lower())` hex, never the address. `n` < 5; each expires after 24 hours (`UNKNOWN_LOGIN_FAILURE_TTL`); all deleted when the 5th locks |
+| `customers:unknown_login:<hmac>:lock` | tz-aware datetime | — | No | Yes | The lock's end (`now + 15 min`), returned as `locked_until`; expires 1 second after it |
+| `customers:challenge_resends:<challenge_id>:<n>` | `1` | — | No | Yes | One resend of that challenge; `n` < 3 (`MAX_RESENDS_PER_CHALLENGE`); expires after `CODE_TTL` (10 minutes) |
+| `customers:code_resends:<customer_id>:<n>` | `1` | — | No | Yes | One resend by that customer this hour; `n` < 5 (`CHALLENGES_PER_HOUR`); expires after 1 hour; counted with the hour's new challenges |
+
+**Validation Rules:** the unknown-email lock is checked before the password, and a locked address answers `CUSTOMERS_ACCOUNT_LOCKED` exactly as a real account does (§1). A resend is refused with `CUSTOMERS_OTP_RATE_LIMITED` when its challenge already has 3 slots, or when the hour's challenges plus live resend slots reach 5; a refused resend releases the per-challenge slot it claimed.
+
+**Soft Delete:** N/A — cache entries expire on their own; the cache is a derived, rebuildable store (`CLAUDE.md` §37), and losing it only resets these counters early (as under cache eviction past `CACHE_MAX_ENTRIES`).
+
+**Example:**
+```json
+{ "customers:unknown_login:3f1c…9a:lock": "2026-09-27T05:30:00.123456+00:00", "customers:challenge_resends:5d0c9e7a-2b41-4f5e-9a3c-8e1f6d2b7c40:0": 1 }
+```

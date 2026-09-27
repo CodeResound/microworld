@@ -703,3 +703,34 @@ for _entry in POLICY_ENDPOINTS:
     if _entry["permission_key"] in _HARDEN_REVISIONS:
         _version, _summary = _HARDEN_REVISIONS[_entry["permission_key"]]
         _entry.update(version=_version, change_summary=_summary, change_reason=_HARDEN_REASON)
+
+# Auth hardening (2026-09-27 audit, Batch B).
+_AUTH_HARDEN_REASON = "Auth hardening (2026-09-27 audit, Batch B; owner-approved auth/access change, §28 items 4-5). Also, globally and recorded once here rather than per endpoint: every staff endpoint now answers 403 AUTH_PASSWORD_CHANGE_REQUIRED while the account holds a temporary password, and 403 AUTH_MFA_ENROLLMENT_REQUIRED while a superadmin has no confirmed authenticator (core INTEGRATION.md §3). Pre-release (0.1.0, nothing deployed), so taken in place on /api/v1/."
+_AUTH_HARDEN_REVISIONS: dict[str, tuple[str, str]] = {
+    "authenticate.mfa.enroll": (
+        "2.0.0",
+        "Requires current_password (new required field); a wrong one answers AUTH_PASSWORD_INCORRECT and creates no device. Open at the MFA-enrolment gate. Per-user auth_password_check throttle.",
+    ),
+    "authenticate.mfa.verify": (
+        "1.2.0",
+        "Confirming enrolment signs out the user's other sessions (the calling one stays). Open at the MFA-enrolment gate.",
+    ),
+    "authenticate.user.change_password": (
+        "1.1.0",
+        "Per-user auth_password_check throttle (429 RATE_LIMIT_EXCEEDED). Open at both credential gates.",
+    ),
+    "authenticate.user.update_self": (
+        "1.2.0",
+        "A body carrying email or current_password counts toward the per-user auth_password_check throttle.",
+    ),
+    "authenticate.mfa.disable": ("1.2.0", "Per-user auth_password_check throttle."),
+    "authenticate.mfa.backup_codes_regenerate": ("1.1.0", "Per-user auth_password_check throttle."),
+    "authenticate.session.login": (
+        "1.2.0",
+        "Lockout counts per (username, client IP) pair and per client IP, never per username alone, so nobody can keep an account locked from elsewhere.",
+    ),
+}
+for _entry in POLICY_ENDPOINTS:
+    if _entry["permission_key"] in _AUTH_HARDEN_REVISIONS:
+        _version, _summary = _AUTH_HARDEN_REVISIONS[_entry["permission_key"]]
+        _entry.update(version=_version, change_summary=_summary, change_reason=_AUTH_HARDEN_REASON)

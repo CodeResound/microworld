@@ -1,12 +1,12 @@
 # API Documentation — Customers
 
 **Owner app:** `customers`
-**Version:** 2.5.1
+**Version:** 2.6.0
 **Status:** Active
 **Created:** 2026-08-18
 **Base prefix:** `/api/v1/customers/`
 **Auth:** Three surfaces. (1) **Public account endpoints** (register, login, `login/verify`, `login/resend`, refresh, and the emailed-link endpoints in §10): no auth, scoped per-IP throttles. (2) **Customer self-service** (`/me/…` + logout): Bearer customer access token via `CustomerJWTAuthentication` — every query is ownership-scoped, so another customer's record is a 404, never a 403. (3) **Staff admin oversight** (`/admin/…`): Bearer staff access token AND `is_staff` — interim access pattern (`CLAUDE.md` §9). See `SECURITY.md` §1 for why the two token surfaces are disjoint.
-**Throttle:** `customer_register` 10/hour/IP (register), `customer_login_ip` 20/minute/IP (login), `customer_refresh` 60/minute/IP (refresh), `customer_activity` 120/minute per customer (activity tracking), `customer_code` 20/minute/IP (§1.5–§1.6, §11 confirms), `customer_token_confirm` 20/minute/IP (§10.1, §10.3, §10.4), `customer_password_reset_ip` 20/hour/IP + `customer_password_reset_email` 5/hour per submitted email (§10.2), `customer_email_resend` 5/hour per customer (§11.1), `storefront_read` 120/minute/IP (public product reviews — inventory's storefront scope, reused deliberately: the review list renders inside inventory's product page). All other endpoints use the project defaults (`AnonRateThrottle` 100/hour / `UserRateThrottle` 1000/hour). Scoped throttles replace the defaults on their views; a trip returns `RATE_LIMIT_EXCEEDED` (429) with `Retry-After`.
+**Throttle:** `customer_register` 10/hour/IP (register), `customer_login_ip` 20/minute/IP (login), `customer_refresh` 60/minute/IP (refresh), `customer_activity` 120/minute per customer (activity tracking), `customer_code` 20/minute/IP (§1.5–§1.6, §11 confirms), `customer_token_confirm` 20/minute/IP (§10.1, §10.3, §10.4), `customer_password_reset_ip` 20/hour/IP + `customer_password_reset_email` 5/hour per submitted email (§10.2), `customer_email_resend` 5/hour per customer (§11.1), `customer_password_check` 10/hour per customer shared by every endpoint that re-checks the password after login (§2.3, §11.2, §11.5 request), `customer_email_change` 5/hour per customer (§11.2, on top of `customer_password_check`), `storefront_read` 120/minute/IP (public product reviews — inventory's storefront scope, reused deliberately: the review list renders inside inventory's product page). All other endpoints use the project defaults (`AnonRateThrottle` 100/hour / `UserRateThrottle` 1000/hour). Scoped throttles replace the defaults on their views; a trip returns `RATE_LIMIT_EXCEEDED` (429) with `Retry-After`.
 **Access level:** Mixed — public account + public review-read surface, customer-owned self-service surface, staff-only oversight surface.
 
 ---
@@ -24,6 +24,7 @@
 | 2.4.0 | 2026-09-27 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 5: §1.2/§1.5 `CUSTOMERS_ACCOUNT_LOCKED` carries `details.locked_until`; new §11.6 signed-in sessions (list, sign out one, sign out others); §7.1 `?ordering=`, `?rating=`, `is_verified_purchase`, `meta.rating.breakdown`; §5.1 and §4.1 `?product=`; §4.2 optional `variant` (new `CUSTOMERS_WISHLIST_VARIANT_INVALID`) |
 | 2.5.0 | 2026-09-27 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 6: new §12 back-in-stock alerts (list, create, delete) and four `CUSTOMERS_STOCK_ALERT_*` codes; §11.5 deletion also deletes stock alerts |
 | 2.5.1 | 2026-09-27 | AI (Claude Opus 5.5) | Fixes, no shape change (`DEBUG_HISTORY.md` 2026-09-27): refresh keeps the sign-in's 7-day absolute expiry (each rotation restarted it); a concurrent duplicate wishlist save or review answers `CUSTOMERS_WISHLIST_DUPLICATE` / `CUSTOMERS_REVIEW_DUPLICATE` (was a 500); `password/reset/` answers a non-object body with `VALIDATION_ERROR` (was a 500); §4.1 and §6.2 also hide products under an inactive department (inventory's visibility rule) |
+| 2.6.0 | 2026-09-27 | AI (Claude Opus 5.5) | Auth hardening (`DEBUG_HISTORY.md` 2026-09-27, owner-approved): §1.2 an email with no account locks exactly like a real one (5 failures → 429 `CUSTOMERS_ACCOUNT_LOCKED` with `details.locked_until`) and costs the same single hash check; §1.6 a code is resent at most 3 times and each resend spends one of the 5 codes an hour (new 429 `CUSTOMERS_OTP_RATE_LIMITED` on resend); §2.3, §11.2, §11.5 throttled per customer (`customer_password_check`, and `customer_email_change` on §11.2). No shape change and no new error code |
 
 ---
 
@@ -86,10 +87,10 @@ The refresh credential is an **opaque** 48-byte token (never a JWT); only its SH
 **Request:** `{ "email": "…", "password": "…", "device_id": "web-chrome", "device_name": "Chrome on Mac", "trust_token": "…" }` — `device_id` is a client-chosen stable device identifier (required); `device_name` optional; `trust_token` development only (staging/production read the `microworld_customer_device` cookie).
 **Response:** on a trusted device of an account not set to always ask: `{ "access": "<jwt>", "refresh": "<opaque, development only>", "customer": { …Profile (§2.1)… } }`, message "Logged in." Otherwise 401 `CUSTOMERS_OTP_REQUIRED` with `error.details = { challenge_id, expires_at }`.
 **Validation rules:** email lowercased; all credential failures return the same generic message (no enumeration).
-**Error codes:** `CUSTOMERS_CREDENTIALS_INVALID` (401 — unknown email or wrong password, indistinguishable); `CUSTOMERS_OTP_REQUIRED` (401); `CUSTOMERS_OTP_RATE_LIMITED` (429 — 5 challenges already this hour); `CUSTOMERS_ACCOUNT_LOCKED` (429 — lockout window active; `error.details.locked_until` is when it ends, ISO 8601 UTC); `CUSTOMERS_ACCOUNT_BLOCKED` (401 — staff-blocked account, correct password); `VALIDATION_ERROR` (400); `RATE_LIMIT_EXCEEDED` (429).
+**Error codes:** `CUSTOMERS_CREDENTIALS_INVALID` (401 — unknown email or wrong password, indistinguishable); `CUSTOMERS_OTP_REQUIRED` (401); `CUSTOMERS_OTP_RATE_LIMITED` (429 — 5 codes already sent this hour, new ones and resends together); `CUSTOMERS_ACCOUNT_LOCKED` (429 — lockout window active, for an address with or without an account; `error.details.locked_until` is when it ends, ISO 8601 UTC); `CUSTOMERS_ACCOUNT_BLOCKED` (401 — staff-blocked account, correct password); `VALIDATION_ERROR` (400); `RATE_LIMIT_EXCEEDED` (429).
 **Business rules:**
-- **Lockout:** 5 consecutive password failures → 15-minute lockout (`lockout_until`); 10 wrong codes in an hour (§1.5) set the same lockout. During the window even the correct password returns `CUSTOMERS_ACCOUNT_LOCKED` with `details: { "locked_until": "2026-09-27T05:30:00Z" }` (`exceptions.AccountLockedError`; the same on §1.5). The refusal already confirms the account exists, so the end time reveals nothing more; there is no `Retry-After` header — it is a lock, not a rate limit.
-- Unknown-email requests burn a hash check anyway (timing equalization, `SECURITY.md` §2). A deleted account's email is scrambled, so its old address reads as unknown.
+- **Lockout:** 5 consecutive password failures → 15-minute lockout (`lockout_until`); 10 wrong codes in an hour (§1.5) set the same lockout. During the window even the correct password returns `CUSTOMERS_ACCOUNT_LOCKED` with `details: { "locked_until": "2026-09-27T05:30:00Z" }` (`exceptions.AccountLockedError`; the same on §1.5). The lock is checked before the password. There is no `Retry-After` header — it is a lock, not a rate limit.
+- **An email with no account is refused exactly like a real one** (`services._fail_unknown_login`, since 2026-09-27): one `check_password` against a hash computed once per process (`_dummy_password_hash`), then the failure is counted in the cache under a keyed hash of the normalized address (`salted_hmac`, never the address itself; each failure remembered 24 hours, `UNKNOWN_LOGIN_FAILURE_TTL`), and the 5th in a row locks it for the same 15 minutes with the same `CUSTOMERS_ACCOUNT_LOCKED` body. Status, body and order of checks are the same for both, so a lockout does not prove the account exists (`SECURITY.md` §2). A deleted account's email is scrambled, so its old address reads as unknown.
 - The block check runs after the password check and **before** any code is sent.
 - Trust = a `TrustedDevice` row matching the customer, the `device_id` **and** the SHA-256 of the presented secret, unexpired (`selectors.get_trusted_device_by_secret`). The id alone never counts.
 - Untrusted → `services.open_challenge` (commits in its own transaction; the raise follows) creates an `EmailChallenge` bound to the `device_id` and queues `customer.code`. The failure counter and `last_login_at` are **not** reset here.
@@ -130,8 +131,8 @@ The refresh credential is an **opaque** 48-byte token (never a JWT); only its SH
 **Access:** **public**. Throttle scope `customer_code`.
 **Request:** `{ "challenge_id": "<uuid>", "device_id": "web-chrome" }`
 **Response:** 202, message-only.
-**Error codes:** `CUSTOMERS_CHALLENGE_INVALID` (400).
-**Business rules:** queues another `customer.code` for the same challenge; the worker mints a new code (the old one stops matching). `attempts` and `expires_at` are unchanged. The notifications per-recipient cap (5 security emails an hour) also applies.
+**Error codes:** `CUSTOMERS_CHALLENGE_INVALID` (400); `CUSTOMERS_OTP_RATE_LIMITED` (429 — this code was already resent 3 times, or 5 codes were already sent this hour); `VALIDATION_ERROR` (400); `RATE_LIMIT_EXCEEDED` (429).
+**Business rules:** queues another `customer.code` for the same challenge; the worker mints a new code (the old one stops matching). `attempts` and `expires_at` are unchanged. A challenge is resent at most `MAX_RESENDS_PER_CHALLENGE` (3) times, and each resend spends one of the account's `CHALLENGES_PER_HOUR` (5) codes, the same budget §1.2, §11.4 and §11.5 draw on (since 2026-09-27; before, resends were capped only by the per-IP throttle). Counted in the cache with atomic `add` slots (per challenge for the challenge's lifetime; per customer for an hour). The challenge is checked first, so a dead one still answers `CUSTOMERS_CHALLENGE_INVALID`. The notifications per-recipient cap (5 security emails an hour) also applies.
 
 ---
 
@@ -156,10 +157,11 @@ The refresh credential is an **opaque** 48-byte token (never a JWT); only its SH
 ### 2.3 Change my password — `POST /api/v1/customers/me/password/`
 
 **Policy key(s):** `customers.customer.change_password` (risk: high)
+**Access:** customer. Throttle scope `customer_password_check` — 10/hour per customer, shared with §11.2 and the §11.5 request (every request counts, right password or wrong): a stolen access token is not an unlimited password-guessing oracle.
 **Request:** `{ "current_password": "…", "new_password": "…" }`
 **Response:** `{ "success": true, "message": "Password changed. Please log in again." }`
 **Validation rules:** `new_password` through the same Django validators as registration.
-**Error codes:** `CUSTOMERS_PASSWORD_INCORRECT` (400 — `current_password` wrong); `CUSTOMERS_PASSWORD_WEAK` (400); `VALIDATION_ERROR` (400); global auth failures.
+**Error codes:** `CUSTOMERS_PASSWORD_INCORRECT` (400 — `current_password` wrong); `CUSTOMERS_PASSWORD_WEAK` (400); `VALIDATION_ERROR` (400); `RATE_LIMIT_EXCEEDED` (429); global auth failures.
 **Business rules:** on success, **every session is revoked** (reason `password_change`), including the calling one — the message means it. `password_changed_at` is stamped; the authenticator additionally rejects any session created before it (belt-and-braces, `SECURITY.md` §3). The client must log in again on every device. Trusted devices are forgotten, links and codes die (`_after_credential_event`), a `password_changed` notice goes to a verified address, and the refresh cookie is cleared.
 
 ---
@@ -421,9 +423,9 @@ All links are minted by `email_handlers.py` at send time; only SHA-256 hashes li
 
 ### 11.2 Change email — `POST /api/v1/customers/me/email/`
 
-**Policy key(s):** `customers.customer.change_email` (risk: high).
+**Policy key(s):** `customers.customer.change_email` (risk: high). Throttles `customer_password_check` 10/hour per customer (shared, §2.3) and `customer_email_change` 5/hour per customer (each request mails the new and the old address).
 **Request:** `{ "new_email": "…", "current_password": "…" }`. **Response:** 202, Profile (§2.1).
-**Error codes:** `CUSTOMERS_PASSWORD_INCORRECT` (400, `details.current_password`); `VALIDATION_ERROR` (400).
+**Error codes:** `CUSTOMERS_PASSWORD_INCORRECT` (400, `details.current_password`); `VALIDATION_ERROR` (400); `RATE_LIMIT_EXCEEDED` (429).
 **Business rules:** never reveals whether the address is taken: `pending_email` is set either way, and at send time `render_verify_email` sends a `customer_email_in_use` notice (no link) instead of a link when another account holds it. Old unused verify tokens and queued verify mail are cancelled first. A verified current address gets `customer.email_change_notice` (revert link). The current address again clears `pending_email`.
 
 ### 11.3 Trusted devices — `GET /api/v1/customers/me/devices/`, `DELETE …/me/devices/<pk>/`
@@ -449,10 +451,10 @@ All links are minted by `email_handlers.py` at send time; only SHA-256 hashes li
 
 ### 11.5 Delete my account — `POST /api/v1/customers/me/delete/`, `…/confirm/`
 
-**Policy key(s):** `customers.customer.request_deletion` (critical), `customers.customer.confirm_deletion` (critical; throttle `customer_code`).
+**Policy key(s):** `customers.customer.request_deletion` (critical; throttle `customer_password_check` 10/hour per customer, shared with §2.3), `customers.customer.confirm_deletion` (critical; throttle `customer_code`).
 **Request:** `{ "password": "…" }`; then `{ "challenge_id", "code" }`.
 **Response:** 202 `{ challenge_id, expires_at }`; confirm → 200 message-only (refresh cookie cleared).
-**Error codes:** `CUSTOMERS_PASSWORD_INCORRECT` (400); `CUSTOMERS_DELETION_BLOCKED` (409, `details.order_numbers`); code errors as §11.4.
+**Error codes:** `CUSTOMERS_PASSWORD_INCORRECT` (400); `CUSTOMERS_DELETION_BLOCKED` (409, `details.order_numbers`); `RATE_LIMIT_EXCEEDED` (429 — request); code errors as §11.4.
 **Business rules:** blockers come from guards registered with `services.register_deletion_guard` — the orders module registers `orders.selectors.open_order_numbers_for_customer` (non-terminal orders; delivered with a non-zero balance; cancelled/returned still holding money). Checked at request and again at confirm. `confirm_account_deletion` anonymizes in one transaction (email `deleted-<hex>@invalid`, name "Former customer", phone/birth date/consents cleared, unusable password, `is_active=False`, `deleted_at`), deletes addresses, wishlist, stock alerts, activity events, tokens, challenges and trusted devices, revokes sessions (`account_deleted`), cancels every queued email for the account, and writes an `account_deleted` audit event (actor `system`; there is no customer actor type). Orders and reviews are kept.
 
 ---
@@ -477,7 +479,7 @@ All `CUSTOMERS_*` codes are defined in `customers/constants.py` (`ErrorCode`). D
 | `CUSTOMERS_EMAIL_TAKEN` | 409 | Verifying a pending address another account took meanwhile (§10.1). No longer returned by registration (since 2.0.0) |
 | `CUSTOMERS_OTP_REQUIRED` | 401 | Login needs the emailed code; `details.challenge_id` |
 | `CUSTOMERS_OTP_INVALID` | 400 | Wrong code |
-| `CUSTOMERS_OTP_RATE_LIMITED` | 429 | More than 5 codes requested in an hour |
+| `CUSTOMERS_OTP_RATE_LIMITED` | 429 | 5 codes already sent this hour (new challenges and resends together), or this code already resent 3 times |
 | `CUSTOMERS_CHALLENGE_INVALID` | 400 | Challenge unknown, expired, used, out of tries, or another device's |
 | `CUSTOMERS_TOKEN_INVALID` | 400 | Emailed link unknown, used, expired or stale |
 | `CUSTOMERS_EMAIL_NOTHING_TO_VERIFY` | 400 | Resend with nothing unverified |
@@ -485,7 +487,7 @@ All `CUSTOMERS_*` codes are defined in `customers/constants.py` (`ErrorCode`). D
 | `CUSTOMERS_CUSTOMER_DELETED` | 409 | Block/restore on a deleted account |
 | `CUSTOMERS_ORIGIN_NOT_ALLOWED` | 403 | Refresh/logout from a disallowed origin (staging/production) |
 | `CUSTOMERS_CREDENTIALS_INVALID` | 401 | Unknown email or wrong password — deliberately indistinguishable |
-| `CUSTOMERS_ACCOUNT_LOCKED` | 429 | Login during the 15-minute lockout window (5 failures) |
+| `CUSTOMERS_ACCOUNT_LOCKED` | 429 | Login during the 15-minute lockout window (5 failures) — for an address with no account too, identically |
 | `CUSTOMERS_ACCOUNT_BLOCKED` | 401 | Login/refresh on a staff-blocked account |
 | `CUSTOMERS_REFRESH_INVALID` | 401 | Unknown refresh token, or session past idle/absolute expiry |
 | `CUSTOMERS_REFRESH_REUSED` | 401 | Retired refresh token presented — the session family is revoked |

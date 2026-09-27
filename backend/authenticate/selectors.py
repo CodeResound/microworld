@@ -191,8 +191,20 @@ def get_session_by_refresh_hash(refresh_hash: str) -> AuthSession | None:
 
 
 def get_session_by_id(session_id: str) -> AuthSession | None:
-    """Session by primary key (the JWT ``sid``), or None."""
-    return AuthSession.objects.select_related("user", "user__security_state").filter(pk=session_id).first()
+    """Session by primary key (the JWT ``sid``), or None.
+
+    Carries everything the authenticator checks on every request in the one
+    query: the user, their security state, and ``user_has_confirmed_mfa`` (the
+    ``has_confirmed_mfa`` rule as an ``Exists`` subquery), which the
+    superadmin enrolment gate needs. A separate device lookup would add a
+    query to every superadmin request in the project.
+    """
+    return (
+        AuthSession.objects.select_related("user", "user__security_state")
+        .annotate(user_has_confirmed_mfa=Exists(TOTPDevice.objects.filter(user=OuterRef("user_id"), confirmed=True)))
+        .filter(pk=session_id)
+        .first()
+    )
 
 
 def get_confirmed_totp_devices(user: User) -> QuerySet[TOTPDevice]:

@@ -1,11 +1,11 @@
 # API Documentation — Authenticate
 
 **App:** `authenticate`
-**Version:** 1.5.1
+**Version:** 1.6.0
 **Base prefix:** `/api/v1/auth/`
 **Auth:** Mixed. `login`/`refresh` and the four emailed-link endpoints (§6) are public; `logout`/`me`/`password/change` require a Bearer access token validated by `authenticate.authentication.SessionBoundJWTAuthentication` (see `SECURITY.md` §1). No `is_staff` gate — the three protected endpoints are self-service (any authenticated user acting on their own account).
-**Throttle:** Custom scopes — `login` uses `LoginIPThrottle` + `LoginUsernameThrottle` (`auth_login_ip` 20/min, `auth_login_user` 10/min); `refresh` uses `RefreshThrottle` (`auth_refresh` 60/min). §6: `password/reset/` uses `PasswordResetIPThrottle` (`auth_password_reset_ip` 20/hour) + `PasswordResetIdentifierThrottle` (`auth_password_reset_identifier` 5/hour, keyed on the submitted identifier before any lookup). The two per-name throttles key only a text (or numeric) value inside a JSON object body; any other body or value is left unkeyed for the serializer to answer `VALIDATION_ERROR` (400); the three link-confirm endpoints use `TokenConfirmThrottle` (`auth_token_confirm` 20/min per IP); `me/email/verify/resend/` uses `EmailResendThrottle` (`auth_email_resend` 5/hour per user). Stateful account lockout is handled by django-axes (see `SECURITY.md` §3), not DRF.
-**Access level:** Public (`login`, `refresh`, `password/reset/*`, `email/verify/`, `email/revert/`); authenticated self-service (`logout`, `me` GET/PATCH, `password/change`, `mfa/*`, own `sessions/*`); superadmin only (`users/*`).
+**Throttle:** Custom scopes — `login` uses `LoginIPThrottle` + `LoginUsernameThrottle` (`auth_login_ip` 20/min, `auth_login_user` 10/min); `refresh` uses `RefreshThrottle` (`auth_refresh` 60/min). §6: `password/reset/` uses `PasswordResetIPThrottle` (`auth_password_reset_ip` 20/hour) + `PasswordResetIdentifierThrottle` (`auth_password_reset_identifier` 5/hour, keyed on the submitted identifier before any lookup). The two per-name throttles key only a text (or numeric) value inside a JSON object body; any other body or value is left unkeyed for the serializer to answer `VALIDATION_ERROR` (400); the three link-confirm endpoints use `TokenConfirmThrottle` (`auth_token_confirm` 20/min per IP); `me/email/verify/resend/` uses `EmailResendThrottle` (`auth_email_resend` 5/hour per user). The five password re-checks after login share `PasswordCheckThrottle` (`auth_password_check` 10/hour per user, on top of the project's default anon/user throttles): `password/change`, `mfa/enroll`, `mfa/disable`, `mfa/backup-codes/` POST, and `PATCH me/` through `ProfilePasswordCheckThrottle`, which counts only a body carrying `email` or `current_password`; `GET` is never counted. Stateful account lockout is handled by django-axes (see `SECURITY.md` §3), not DRF.
+**Access level:** Public (`login`, `refresh`, `password/reset/*`, `email/verify/`, `email/revert/`); authenticated self-service (`logout`, `me` GET/PATCH, `password/change`, `mfa/*`, own `sessions/*`); superadmin only (`users/*`). Every authenticated endpoint, here and in every staff app, is behind the two credential gates (§0).
 
 ---
 
@@ -19,6 +19,7 @@
 | 1.3.0 | 2026-07-25 | AI (Claude Opus 4.8) | **Breaking:** English-only names — dropped the `_np`/`_romanized` columns and renamed `_en` fields to bare (User `full_name`). Taken in place on `/api/v1/`; see the iterations log 20260725_0037 |
 | 1.5.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §17 Phase 2. New §6 (email reset, verification, revert, resend) and §3.4 (backup codes). Login accepts `backup_code`; a shared second-factor limit answers `AUTH_MFA_LOCKED` (429). `mfa/verify` returns `backup_codes`. Email set through `me` or `users/*` is held as `pending_email` until verified; `AUTH_EMAIL_TAKEN` (409). User gains `email_verified`, `pending_email` |
 | 1.4.0 | 2026-09-26 | AI (Claude Opus 5.5) | §2.3 `PATCH /me/` (self-profile edit; email needs `current_password`). §4 now superadmin-only: `core.permissions.require_superadmin` runs first in all eleven handlers, so an admin gets `403 PERMISSION_DENIED` everywhere (was `404` on `users/<id>/*`); all eleven keys declare `requires_superadmin` at registry version 1.1.0. §4 read shape is now AccountAdmin (User + `blocked_at`, `blocked_reason`) |
+| 1.6.0 | 2026-09-27 | AI (Claude Opus 5.5) | Auth hardening, owner-approved (`DEBUG_HISTORY.md` 2026-09-27). New §0 credential gates: `AUTH_PASSWORD_CHANGE_REQUIRED` and `AUTH_MFA_ENROLLMENT_REQUIRED` (403) raised by `SessionBoundJWTAuthentication` on every staff endpoint outside a declared allow-list. §3.1 `mfa/enroll` requires `current_password` (`AUTH_PASSWORD_INCORRECT`). §3.2 `mfa/verify` revokes the user's other sessions. `auth_password_check` 10/hour per user on the five password re-checks. Axes locks the (username, IP) pair and the IP, never the username alone |
 | 1.5.1 | 2026-09-27 | AI (Claude Opus 5.5) | Fixes, no shape change (`DEBUG_HISTORY.md` 2026-09-27): the device cap and both session lists count only live sessions; a refused refresh now really revokes its session; `users/` create answers a bad `username` with `VALIDATION_ERROR` (was a 500); `login` and `password/reset/` answer a non-object body or a non-text `username`/`identifier` with `VALIDATION_ERROR` (was a 500) |
 
 ---
@@ -35,7 +36,24 @@
 { "success": false, "error": { "code": "...", "message": "...", "details": {} }, "meta": {} }
 ```
 
-**AI debugging notes (app-wide):** All protected endpoints re-load the `AuthSession` named by the access token's `sid` claim and reject revoked/expired sessions with `AUTHENTICATION_REQUIRED` (401) — a valid-looking JWT is never sufficient. Login errors are intentionally uniform (no enumeration); when debugging a "wrong" login, check `AuthEvent` rows and the axes `AccessAttempt` table, not the API response.
+**AI debugging notes (app-wide):** All protected endpoints re-load the `AuthSession` named by the access token's `sid` claim and reject revoked/expired sessions with `AUTHENTICATION_REQUIRED` (401) — a valid-looking JWT is never sufficient. Login errors are intentionally uniform (no enumeration); when debugging a "wrong" login, check `AuthEvent` rows and the axes `AccessAttempt` table, not the API response. A 403 `AUTH_PASSWORD_CHANGE_REQUIRED`/`AUTH_MFA_ENROLLMENT_REQUIRED` from an endpoint that "should work" is §0: check `UserSecurityState.must_change_password` and the user's confirmed `TOTPDevice`, and the view's `allowed_during_credential_setup`.
+
+---
+
+## 0. Credential gates (all staff endpoints)
+
+Enforced in `authenticate.authentication.SessionBoundJWTAuthentication.authenticate`, after the session checks, so it covers every view in every app that authenticates through it (the project default): inventory, orders, company, notifications, audit, customers' staff routes, policy, and this app. `services.pending_credential_setup` names the step; `authenticate.exceptions.CredentialSetupRequired` (a DRF `PermissionDenied` carrying `error_code`) is rendered by `core.exceptions.global_exception_handler` in the standard envelope.
+
+| Order | State | Code (403) | Open endpoints (`allowed_during_credential_setup`) |
+|---|---|---|---|
+| 1 | `UserSecurityState.must_change_password` | `AUTH_PASSWORD_CHANGE_REQUIRED` | `GET me/`, `POST logout/`, `POST password/change/` |
+| 2 | superadmin with no confirmed `TOTPDevice` (any name) | `AUTH_MFA_ENROLLMENT_REQUIRED` | the three above + `POST mfa/enroll/`, `POST mfa/verify/` |
+
+- A view opts in with a class attribute mapping an HTTP method to the steps it serves (`HEAD` counts as `GET`). No attribute, or no entry for the method, means closed; a request with no view in `parser_context` is closed too.
+- `refresh/`, `login/` and the emailed-link endpoints are public (`authentication_classes = []`) and never see the gate. `OptionalStaffJWTAuthentication` (inventory's image routes) treats a gated session as anonymous rather than answering 403.
+- The confirmed-device check is an `Exists` annotation on `selectors.get_session_by_id`, so the authenticator still costs two queries per request.
+- The Django admin is not affected (it is OTP-gated separately, `SECURITY.md` §11).
+- `seed_demo_staff` accounts start with `must_change_password=false` (admins, no MFA mandate). A `bootstrap_superadmin` account meets gate 1 and then gate 2, by design.
 
 ---
 
@@ -52,7 +70,7 @@
 **Response:** `data` = `{ access, must_change_password, mfa_enrollment_required, user }` (+ `refresh` in the body in development only; HttpOnly cookie in production). `user` is the **User** read shape — see `DATA_CONTRACT.md §1`.
 **Validation rules:** `username`, `password`, `device_id` required; `device_name`, `otp_code`, `backup_code` optional. `backup_code` is used in place of `otp_code` when present (case, spaces and the dash are ignored).
 **Error codes:**
-- `AUTH_CREDENTIALS_INVALID` (401) — wrong password, unknown user, blocked, or axes lockout (uniform, no enumeration).
+- `AUTH_CREDENTIALS_INVALID` (401) — wrong password, unknown user, blocked, or axes lockout (uniform, no enumeration). Axes locks the `(username, ip)` pair and the IP alone after five failures, never the username alone (`SECURITY.md` §3).
 - `AUTH_MFA_REQUIRED` (401) — password correct, account has MFA enabled, neither `otp_code` nor `backup_code` supplied (only reachable after a correct password).
 - `AUTH_MFA_INVALID` (401) — supplied `otp_code` is wrong or expired, or `backup_code` is unknown or already used.
 - `AUTH_MFA_LOCKED` (429, no `Retry-After`) — five wrong second-factor codes within 15 minutes locked the step for 15 minutes; even a right code is refused until it lifts.
@@ -78,7 +96,7 @@
 **Request:** none.
 **Response:** empty `data`.
 **Error codes:** `AUTHENTICATION_REQUIRED` (401) — no/invalid access token.
-**Business rules:** Revokes the current session (`revoked_reason=logout`), clears the refresh cookie (prod), writes a `logout` `AuthEvent`. Idempotent.
+**Business rules:** Revokes the current session (`revoked_reason=logout`), clears the refresh cookie (prod), writes a `logout` `AuthEvent`. Idempotent. Open at both credential gates (§0).
 
 ## 2. User
 
@@ -88,23 +106,25 @@
 **Access:** Authenticated (self).
 **Response:** the **User** read shape — see `DATA_CONTRACT.md §1`; adds `must_change_password` (from `UserSecurityState`), `mfa_enabled` and `mfa_enrollment_required` (derived live from django-otp `TOTPDevice.confirmed`), and `email_verified` (derived: `email` set and `email_verified_at` not null).
 **Error codes:** `AUTHENTICATION_REQUIRED` (401).
+**Business rules:** Open at both credential gates (§0): it is how a client learns which step is pending.
 
 ### 2.2 Change own password — `POST /api/v1/auth/password/change/`
 
 **Policy key(s):** `authenticate.user.change_password` (risk: high)
-**Access:** Authenticated (self); permitted while `must_change_password` is set (this is how a user clears it).
+**Access:** Authenticated (self); open at both credential gates (§0) — this is how a user clears `must_change_password`. Throttle: `auth_password_check` (10/hour per user, shared).
 **Request:** `{ "current_password": "…", "new_password": "…" }`
 **Response:** empty `data`, message "Password changed. Please log in again."
 **Error codes:**
 - `AUTH_PASSWORD_INCORRECT` (400) — `current_password` did not match.
 - `AUTH_PASSWORD_WEAK` (400) — `new_password` failed Django's strength validators; messages in `error.details.new_password`.
 - `AUTHENTICATION_REQUIRED` (401).
+- `RATE_LIMIT_EXCEEDED` (429) — `auth_password_check`.
 **Business rules:** Verifies the current password, validates new-password strength, stamps `password_changed_at`, clears `must_change_password`, then **revokes ALL of the user's sessions** — the client must log in again. Deletes every outstanding reset/verify link and cancels queued ones (revert links survive), and queues a "password changed" notice to a verified address. Writes `password_change`/`forced_password_change` `AuthEvent`.
 
 ### 2.3 Edit own profile — `PATCH /api/v1/auth/me/`
 
 **Policy key(s):** `authenticate.user.update_self` (risk: medium; requires `authenticate.user.me`)
-**Access:** Authenticated (self), any authority.
+**Access:** Authenticated (self), any authority; closed at both credential gates (§0). Throttle: `auth_password_check` via `ProfilePasswordCheckThrottle`, counting only a body that carries `email` or `current_password` (the only edits that can check the password).
 **Request:** partial `{ display_name?, full_name?, email?, phone?, current_password? }`. Other keys are ignored. `current_password` is required only when `email` changes to a different value.
 **Response:** User (as §2.1), message "Profile updated."
 **Error codes:**
@@ -112,6 +132,8 @@
 - `AUTH_EMAIL_TAKEN` (409) — another staff account holds that address (case-insensitive); `error.details.email`.
 - `VALIDATION_ERROR` (400) — invalid email or over-long field.
 - `AUTHENTICATION_REQUIRED` (401).
+- `AUTH_PASSWORD_CHANGE_REQUIRED` / `AUTH_MFA_ENROLLMENT_REQUIRED` (403) — §0.
+- `RATE_LIMIT_EXCEEDED` (429) — `auth_password_check`.
 **Business rules:** A new email **does not replace `email`**: `services.request_email_change` lowercases it and holds it as `pending_email`, queues a verification link to it, and — when the current address is verified — queues a notice to the current address with a 7-day revert link (§6.4). An empty string removes the address at once (still telling a verified old address). `services.update_own_profile` checks the password for an email change, then delegates to `update_managed_account(actor=user, target=user)`: the same allow-listed fields, Unicode normalization (§39.2) and `account_updated` event as an administrative edit. A refused email change writes `account_updated` with `success=false`, `reason=current_password_incorrect`. The service is deliberately not `atomic`, so that event survives the error. The write itself is atomic. Sessions are untouched.
 
 ## 3. MFA
@@ -121,16 +143,22 @@ TOTP-based multi-factor auth via `django-otp` (`TOTPDevice`), with ten single-us
 ### 3.1 Begin enrollment — `POST /api/v1/auth/mfa/enroll/`
 
 **Policy key(s):** `authenticate.mfa.enroll` (risk: medium)
-**Access:** Authenticated (self).
-**Request:** none.
+**Access:** Authenticated (self). Open at the MFA enrolment gate, closed at the password-change gate (§0). Throttle: `auth_password_check` (10/hour per user, shared).
+**Request:** `{ "current_password": "…" }`
 **Response:** `data` = `{ secret, otpauth_url }` — base32 secret (manual entry) + `otpauth://totp/…` URL (QR). Returned once.
-**Error codes:** `AUTH_MFA_ALREADY_ENROLLED` (409) — MFA already active; `AUTHENTICATION_REQUIRED` (401).
-**Business rules:** Deletes any stale pending device, creates a fresh unconfirmed `TOTPDevice`. Not active until confirmed via 3.2.
+**Error codes:**
+- `AUTH_MFA_ALREADY_ENROLLED` (409) — MFA already active (checked before the password).
+- `AUTH_PASSWORD_INCORRECT` (400) — wrong `current_password`; no device is created.
+- `VALIDATION_ERROR` (400) — `current_password` missing; `error.details.current_password`.
+- `AUTH_PASSWORD_CHANGE_REQUIRED` (403) — §0.
+- `RATE_LIMIT_EXCEEDED` (429) — `auth_password_check`.
+- `AUTHENTICATION_REQUIRED` (401).
+**Business rules:** Checks the password (since 2026-09-27: a session alone must not be able to bind an authenticator), then deletes any stale pending device and creates a fresh unconfirmed `TOTPDevice`. Not active until confirmed via 3.2. A wrong password writes no `AuthEvent` (as `mfa/disable` and backup-code regeneration).
 
 ### 3.2 Confirm enrollment — `POST /api/v1/auth/mfa/verify/`
 
 **Policy key(s):** `authenticate.mfa.verify` (risk: medium)
-**Access:** Authenticated (self).
+**Access:** Authenticated (self). Open at the MFA enrolment gate (§0).
 **Request:** `{ "code": "123456" }`
 **Response:** `data` = `{ backup_codes: [10 × "xxxxx-xxxxx"] }`, message "MFA enabled." The codes are returned **this once**; only their HMAC-SHA256 under `MFA_BACKUP_CODE_KEY` is stored.
 **Error codes:**
@@ -138,12 +166,12 @@ TOTP-based multi-factor auth via `django-otp` (`TOTPDevice`), with ten single-us
 - `AUTH_MFA_NOT_ENROLLED` (400) — no pending enrollment to confirm.
 - `AUTH_MFA_INVALID` (400) — code wrong or expired.
 - `AUTHENTICATION_REQUIRED` (401).
-**Business rules:** Verifies the code against the pending device and marks it confirmed, issues ten backup codes, and queues an "authenticator added" notice. Writes `mfa_enabled`, `backup_codes_issued` (or `mfa_verification_failure`) `AuthEvent`. Subsequent logins then require `otp_code` or `backup_code`.
+**Business rules:** Verifies the code against the pending device and marks it confirmed, issues ten backup codes, **revokes every other session of the user** (`revoked_reason=mfa_change`; the calling session is kept), and queues an "authenticator added" notice, in one transaction. Writes `mfa_enabled` (`metadata.sessions_revoked`), `backup_codes_issued` (or `mfa_verification_failure`) `AuthEvent`. Subsequent logins then require `otp_code` or `backup_code`. A wrong code revokes nothing.
 
 ### 3.3 Disable MFA — `POST /api/v1/auth/mfa/disable/`
 
 **Policy key(s):** `authenticate.mfa.disable` (risk: high)
-**Access:** Authenticated (self). Superadmin MFA is mandatory and cannot be self-disabled.
+**Access:** Authenticated (self). Superadmin MFA is mandatory and cannot be self-disabled. Throttle: `auth_password_check` (10/hour per user, shared).
 **Request:** `{ "current_password": "…", "code": "123456" }`
 **Response:** empty `data`, message "MFA disabled. Please log in again."
 **Error codes:**
@@ -152,13 +180,14 @@ TOTP-based multi-factor auth via `django-otp` (`TOTPDevice`), with ten single-us
 - `AUTH_PASSWORD_INCORRECT` (400) — wrong `current_password`.
 - `AUTH_MFA_INVALID` (400) — code wrong or expired. A backup code is not accepted here.
 - `AUTH_MFA_LOCKED` (429) — the shared second-factor limit.
+- `RATE_LIMIT_EXCEEDED` (429) — `auth_password_check`.
 - `AUTHENTICATION_REQUIRED` (401).
 **Business rules:** Requires password + a live authenticator code (counted toward the second-factor limit). Deletes the TOTP device and the backup codes, kills outstanding email links, queues an "authenticator removed" notice, and **revokes all sessions** (`revoked_reason=mfa_change`); clears the refresh cookie. Writes `mfa_disabled`/`mfa_verification_failure` `AuthEvent`. Superadmin recovery (lost authenticator) is a backup code at login, or else the `reset_superadmin_mfa` management command.
 
 ### 3.4 Backup codes — `GET|POST /api/v1/auth/mfa/backup-codes/`
 
 **Policy key(s):** `authenticate.mfa.backup_codes_status` (GET, low), `authenticate.mfa.backup_codes_regenerate` (POST, high)
-**Access:** Authenticated (self).
+**Access:** Authenticated (self). Throttle (POST only): `auth_password_check` (10/hour per user, shared).
 **Request (POST):** `{ "current_password": "…", "code": "123456" }` — `code` must be a live authenticator code.
 **Response:** GET → `{ remaining:int }` (unused codes under the current key id; never the codes). POST → `{ backup_codes: [10] }`, returned once.
 **Error codes (POST):**
@@ -166,6 +195,7 @@ TOTP-based multi-factor auth via `django-otp` (`TOTPDevice`), with ten single-us
 - `AUTH_PASSWORD_INCORRECT` (400).
 - `AUTH_MFA_INVALID` (400) — wrong code; a backup code is refused, so a leftover code cannot mint a fresh set.
 - `AUTH_MFA_LOCKED` (429).
+- `RATE_LIMIT_EXCEEDED` (429) — `auth_password_check`.
 **Business rules:** POST replaces the whole set (old codes stop working), queues a "new backup codes" notice, writes `backup_codes_issued` (`reason=regenerated`). Codes are 10 base32 characters (50 bits) shown as `xxxxx-xxxxx`, stored as HMAC-SHA256 under `settings.MFA_BACKUP_CODE_KEY` with its `key_id`; changing `MFA_BACKUP_CODE_KEY_ID` retires every set (remaining becomes 0).
 
 ## 4. Account management
