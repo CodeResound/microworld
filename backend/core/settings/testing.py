@@ -46,6 +46,7 @@ REST_FRAMEWORK = {
         "auth_password_reset_identifier": None,
         "auth_token_confirm": None,
         "auth_email_resend": None,
+        "auth_password_check": None,
         "customer_register": None,
         "customer_login_ip": None,
         "customer_password_reset_ip": None,
@@ -53,6 +54,8 @@ REST_FRAMEWORK = {
         "customer_token_confirm": None,
         "customer_code": None,
         "customer_email_resend": None,
+        "customer_password_check": None,
+        "customer_email_change": None,
         "notifications_unsubscribe": None,
         "storefront_view": None,
         # The public storefront reads (120 and 60 per minute per IP): every
