@@ -113,7 +113,7 @@ def _check_address(to_email: str) -> None:
     try:
         validate_email(to_email)
     except ValidationError as exc:
-        raise UndeliverableAddressError(f"Not a deliverable address: {to_email!r}") from exc
+        raise UndeliverableAddressError("Not a deliverable email address.") from exc
 
 
 # ---------------------------------------------------------------------------
@@ -394,18 +394,26 @@ def release_claims(email_ids: Iterable[Any]) -> int:
 def _finish(email: OutboundEmail, status: str, outcome: str, detail: str = "", **fields: Any) -> str:
     """Record the outcome of one try and return the row's status afterwards.
 
-    The row changes only if it is still ``sending``: an account event may have
-    cancelled it while the SMTP send was in flight (``cancel_queued_for_account``
-    also cancels ``sending`` rows), and that decision must stand. It is never
-    put back in the queue or marked sent, and no recipient address is written
-    back onto it. The ``DeliveryAttempt`` is recorded either way, because the try
-    happened: the log must show that a message reached the relay even if its row
-    ended up cancelled.
+    The row changes only if it is still ``sending`` under this worker's claim
+    (``email.claimed_at``, the value ``deliver`` loaded, which is the time
+    ``claim_due`` stamped). Two things can take it away mid-send, and each
+    decision must stand:
+
+    * an account event cancelled it (``cancel_queued_for_account`` also cancels
+      ``sending`` rows). It is never put back in the queue or marked sent, and
+      no recipient address is written back onto it;
+    * the send outlasted ``STUCK_AFTER``, ``requeue_stuck`` handed the row back
+      and another worker claimed it (a new ``claimed_at``). The row is that
+      worker's now; this one must not record its outcome over it.
+
+    The ``DeliveryAttempt`` is recorded either way, because the try happened:
+    the log must show that a message reached the relay even if its row ended up
+    cancelled or re-claimed.
     """
     values = {"status": status, "last_error": detail[:255], "attempts": email.attempts, **fields}
-    applied = OutboundEmail.objects.filter(pk=email.pk, status=EmailStatus.SENDING).update(
-        updated_at=timezone.now(), **values
-    )
+    applied = OutboundEmail.objects.filter(
+        pk=email.pk, status=EmailStatus.SENDING, claimed_at=email.claimed_at
+    ).update(updated_at=timezone.now(), **values)
     if applied:
         for name, value in values.items():
             setattr(email, name, value)
@@ -414,7 +422,8 @@ def _finish(email: OutboundEmail, status: str, outcome: str, detail: str = "", *
         if current is None:  # the row is gone; there is nothing to attach the attempt to
             return email.status
         email.status = current
-        detail = f"{detail}; row was {email.status}" if detail else f"row was {email.status}"
+        note = "row was re-claimed" if current == EmailStatus.SENDING else f"row was {current}"
+        detail = f"{detail}; {note}" if detail else note
     DeliveryAttempt.objects.create(email=email, attempt_number=email.attempts, outcome=outcome, detail=detail[:255])
     return email.status
 
@@ -455,7 +464,11 @@ def _headers(email: OutboundEmail) -> dict[str, str]:
 
 
 def deliver(email_id: Any) -> str:
-    """Send one claimed row and record the attempt; returns the resulting status."""
+    """Send one claimed row and record the attempt; returns the resulting status.
+
+    The row's ``claimed_at`` as loaded here is this worker's claim; ``_finish``
+    writes the outcome only while the row still carries it.
+    """
     email = OutboundEmail.objects.get(pk=email_id)
     if email.status != EmailStatus.SENDING:
         return email.status
