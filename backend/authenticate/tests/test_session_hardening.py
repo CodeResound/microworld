@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 
+from core.security import hash_opaque_token
 from django.db import connection
 from django.test import RequestFactory, TestCase, override_settings
 from django.urls import reverse
@@ -72,7 +73,7 @@ class RefreshRotationLockTests(TestCase):
         user = make_user()
         session, raw = services.issue_session(user=user, device_id="dev-1")
 
-        found = get_active_session_by_refresh_hash_for_update(services.hash_token(raw))
+        found = get_active_session_by_refresh_hash_for_update(hash_opaque_token(raw))
 
         self.assertIsNotNone(found)
         self.assertEqual(found.pk, session.pk)

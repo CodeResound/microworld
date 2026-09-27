@@ -15,6 +15,12 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from core.nepal.text import normalize_unicode
+from core.security import (
+    credentials_predate_password_change,
+    hash_opaque_token,
+    new_opaque_token,
+    session_lifetimes,
+)
 from django.conf import settings
 from django.contrib.auth import authenticate as django_authenticate
 from django.core.exceptions import PermissionDenied
@@ -106,19 +112,13 @@ logger = logging.getLogger(__name__)
 
 
 def generate_refresh_token() -> str:
-    """Return a fresh opaque URL-safe refresh token (never stored raw)."""
-    return secrets.token_urlsafe(REFRESH_TOKEN_BYTES)
+    """Return a fresh opaque URL-safe refresh token (never stored raw).
 
-
-def hash_token(raw_token: str) -> str:
-    """SHA-256 hex digest of a raw opaque token — the only form persisted.
-
-    One helper for both kinds this app stores by hash: refresh tokens
+    Both kinds this app stores by hash — refresh tokens
     (``AuthSession.refresh_token_hash``) and emailed-link tokens
-    (``UserToken.token_hash``). Both are high-entropy random values, so a plain
-    digest is enough; a keyed hash is for low-entropy secrets (backup codes).
+    (``UserToken.token_hash``) — are hashed with ``core.security.hash_opaque_token``.
     """
-    return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+    return new_opaque_token(REFRESH_TOKEN_BYTES)
 
 
 # ---------------------------------------------------------------------------
@@ -284,11 +284,6 @@ def authenticate_user(request: Any, username: str, password: str) -> User | None
     return user
 
 
-def _session_lifetimes() -> tuple[Any, Any]:
-    now = timezone.now()
-    return now + settings.AUTH_SESSION_IDLE_LIFETIME, now + settings.AUTH_SESSION_ABSOLUTE_LIFETIME
-
-
 def build_access_token(user: User, session: AuthSession, must_change_password: bool) -> str:
     """Build a signed access JWT bound to a session (carries sid + authority claims)."""
     from rest_framework_simplejwt.tokens import AccessToken
@@ -394,12 +389,12 @@ def _issue_session_locked(
         raise DeviceLimitError
 
     raw_token = generate_refresh_token()
-    idle_expires_at, expires_at = _session_lifetimes()
+    idle_expires_at, expires_at = session_lifetimes()
     session = AuthSession.objects.create(
         user=user,
         device_id=device_id,
         device_name=device_name,
-        refresh_token_hash=hash_token(raw_token),
+        refresh_token_hash=hash_opaque_token(raw_token),
         ip_address=ip_address,
         user_agent=user_agent,
         auth_time=timezone.now(),
@@ -438,9 +433,11 @@ def session_predates_password_change(session: AuthSession, state: UserSecuritySt
     closes the race where a refresh commits just after a reset revoked every
     session it could see.
     """
-    if state is None or state.password_changed_at is None:
-        return False
-    return (session.auth_time or session.created_at) < state.password_changed_at
+    return credentials_predate_password_change(
+        auth_time=session.auth_time,
+        created_at=session.created_at,
+        password_changed_at=None if state is None else state.password_changed_at,
+    )
 
 
 def login(
@@ -583,7 +580,7 @@ def refresh_session(
     ``customers.services.refresh_customer_session``). Until 2026-09-27 the
     raise came from inside the block and rolled the revocation back.
     """
-    token_hash = hash_token(raw_token)
+    token_hash = hash_opaque_token(raw_token)
 
     # The rotation runs inside one transaction holding a row lock on the session
     # (see ``get_active_session_by_refresh_hash_for_update``). The audit write
@@ -688,7 +685,7 @@ def _rotate_locked_session(
         user=session.user,
         device_id=session.device_id,
         device_name=session.device_name,
-        refresh_token_hash=hash_token(new_raw),
+        refresh_token_hash=hash_opaque_token(new_raw),
         family_id=session.family_id,
         previous_session=session,
         ip_address=ip_address,
@@ -1711,14 +1708,14 @@ def mint_email_token(*, user: User, purpose: str, target_email: str, ttl: timede
     """
     if purpose != TokenPurpose.EMAIL_REVERT:
         UserToken.objects.filter(user=user, purpose=purpose, used_at__isnull=True).delete()
-    raw = secrets.token_urlsafe(EMAIL_TOKEN_BYTES)
+    raw = new_opaque_token(EMAIL_TOKEN_BYTES)
     epoch = None
     if purpose != TokenPurpose.EMAIL_REVERT:
         epoch = _get_or_create_security_state(user).password_changed_at
     UserToken.objects.create(
         user=user,
         purpose=purpose,
-        token_hash=hash_token(raw),
+        token_hash=hash_opaque_token(raw),
         target_email=target_email,
         credential_epoch=epoch,
         expires_at=timezone.now() + ttl,
@@ -1744,7 +1741,7 @@ def _token_matches_account(token: UserToken) -> bool:
 
 def _current_token(raw_token: str, purpose: str) -> UserToken:
     """Lock and return a live, matching token, or raise ``TokenInvalidError``. Call inside atomic."""
-    token = get_email_token_for_update(hash_token(raw_token), purpose)
+    token = get_email_token_for_update(hash_opaque_token(raw_token), purpose)
     if token is None or token.used_at is not None or token.expires_at <= timezone.now():
         raise TokenInvalidError
     if not _token_matches_account(token):
