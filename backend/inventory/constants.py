@@ -75,6 +75,16 @@ CATEGORY_IMAGE_MAX_BYTES = 5 * 1024 * 1024
 IMAGE_DERIVATIVE_WIDTHS = (320, 640, 1024)
 IMAGE_DERIVATIVE_QUALITY = 80
 IMAGE_ALLOWED_FORMATS = ("JPEG", "PNG", "WEBP")
+# Decompression-bomb guard: width x height read from the header, before any
+# full decode. Far above any real product photo (a 24 MP camera frame is
+# 6000 x 4000) and well under Pillow's own 89 MP warning threshold.
+IMAGE_MAX_PIXELS = 40_000_000
+
+# Public listing / search input caps (a bounded query per request).
+PUBLIC_QUERY_MAX_LENGTH = 200
+# ?values= attribute value ids per request (each distinct attribute is one
+# Exists() group in the listing query).
+PUBLIC_VALUES_MAX = 50
 
 # Structural limits.
 CATEGORY_MAX_DEPTH = 3

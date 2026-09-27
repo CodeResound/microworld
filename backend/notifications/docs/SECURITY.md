@@ -1,7 +1,7 @@
 # Security — Notifications
 
 **Owner app:** `notifications`
-**Version:** 1.1.0
+**Version:** 1.2.0
 **Status:** Active
 **Created:** 2026-09-26
 
@@ -11,6 +11,7 @@ This document is required per project rulebook §19 because `notifications` make
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
+| 1.2.0 | 2026-09-27 | AI (Claude Opus 5.5) | §7 delivery guarantees corrected (SKIP LOCKED prevents simultaneous claims, not every duplicate send); security mail is claimed first; a cancel during a send stands; a stopping worker releases its claims |
 | 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | §8 marketing mail and one-click unsubscribe (ROADMAP.md §17 Phase 5) |
 | 1.0.0 | 2026-09-26 | AI (Claude Opus 5.5) | Initial security decisions for the email outbox (ROADMAP.md §17 Phase 1; adversarial review folded into the plan) |
 
@@ -59,7 +60,12 @@ The worker sends at most 5 security messages per recipient account per rolling h
 
 ## §7 Delivery guarantees
 
-Delivery is at-least-once. A worker that crashes after the relay accepted a message but before the status update leaves the row in `sending`; after 10 minutes it is requeued and may be sent again. Rows are claimed with `SELECT … FOR UPDATE SKIP LOCKED`, so parallel workers never send the same row concurrently (`tests/test_transaction_safety.py`, PostgreSQL-only).
+Delivery is at-least-once. A worker that crashes after the relay accepted a message but before the status update leaves the row in `sending`; after 10 minutes it is requeued and may be sent again. Rows are claimed with `SELECT … FOR UPDATE SKIP LOCKED`, so two workers never claim the same row at the same moment (`tests/test_transaction_safety.py`, PostgreSQL-only). That is not exactly-once: a worker still holding a row after 10 minutes (for example, a batch of slow SMTP timeouts) can lose it to `requeue_stuck`, and a second worker may then send it too.
+
+- **Security mail is claimed first**, then transactional, then marketing. A large announcement cannot delay a login code (10-minute lifetime) or reset link until it expires.
+- **A cancel during a send stands.** The worker's final update applies only to a row still `sending`. A row that an unsubscribe, account deletion or credential event cancelled while its SMTP call was in flight is never requeued, marked sent, or given back a recipient address. The attempt is still logged.
+- **A stopped worker hands its claims back.** On SIGTERM or SIGINT it finishes the current message and returns the rest of its batch to `queued` straight away, rather than leaving them for the 10-minute stuck window.
+- **One failing step does not stop mail.** Recovery resolution, announcement fan-out, the stuck-row requeue, and each send are isolated. A failure is logged with its traceback, and the cycle still claims and sends.
 
 ## §8 Marketing mail and one-click unsubscribe
 

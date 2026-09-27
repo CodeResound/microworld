@@ -1,4 +1,5 @@
 from django.db import OperationalError, connection
+from django.http import HttpRequest, JsonResponse
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes, throttle_classes
 from rest_framework.permissions import AllowAny
@@ -6,6 +7,7 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 
 from core import __version__
+from core.constants import ErrorCode
 
 
 @api_view(["GET"])
@@ -25,3 +27,35 @@ def ready(request: Request) -> Response:
     except OperationalError:
         return Response({"status": "not ready"}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
     return Response({"status": "ready"}, status=status.HTTP_200_OK)
+
+
+# ---------------------------------------------------------------------------
+# Django-level error handlers (named by core/urls.py as handler404/handler500)
+# ---------------------------------------------------------------------------
+#
+# ``core.exceptions.global_exception_handler`` only sees exceptions raised inside
+# a DRF view. An unrouted URL and an exception from middleware or a non-DRF view
+# reach Django's own handlers instead, which rendered HTML pages. These return the
+# same standard error envelope (§7) the DRF handler builds — same codes, messages,
+# empty ``details`` and ``meta`` — so a client never has to parse HTML. Django
+# applies them only when DEBUG is False. Plain ``JsonResponse`` rather than a DRF
+# ``Response``: they run outside DRF's rendering, and a 500 handler must not be
+# able to fail itself. Django has already logged the exception by the time
+# ``server_error`` runs; the body never carries it.
+
+
+def _django_error(code: str, message: str, http_status: int) -> JsonResponse:
+    return JsonResponse(
+        {"success": False, "error": {"code": code, "message": message, "details": {}}, "meta": {}},
+        status=http_status,
+    )
+
+
+def not_found(request: HttpRequest, exception: Exception | None = None) -> JsonResponse:
+    return _django_error(ErrorCode.NOT_FOUND, "Not found.", status.HTTP_404_NOT_FOUND)
+
+
+def server_error(request: HttpRequest) -> JsonResponse:
+    return _django_error(
+        ErrorCode.INTERNAL_SERVER_ERROR, "An unexpected error occurred.", status.HTTP_500_INTERNAL_SERVER_ERROR
+    )

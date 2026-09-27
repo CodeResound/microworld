@@ -334,7 +334,8 @@ class Command(BaseCommand):
             # same compensating ledger entry a cancellation writes, so re-seeding
             # starts from the catalogue's stock levels.
             if order.status not in STOCK_RESTORING_STATUSES:
-                for item in order.items.all():
+                # Lock order shared with placement and cancellation (deadlock-safe).
+                for item in sorted(order.items.all(), key=lambda item: services.variant_lock_key(item.variant_id)):
                     restore_stock(variant=item.variant, quantity=item.quantity, order_reference=order.order_number)
             order.delete()  # cascades items, status logs, payments
             count += 1

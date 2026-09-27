@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from unittest import mock
+
 from django.urls import reverse
 from rest_framework import status
 from rest_framework.test import APITestCase
@@ -192,3 +194,71 @@ class TestSessionLifecycleEndpoints(APITestCase):
         resp = self.client.post(reverse("v1:auth:refresh"), {"refresh": ""}, format="json")
         self.assertEqual(resp.status_code, status.HTTP_401_UNAUTHORIZED)
         self.assertEqual(resp.data["error"]["code"], ErrorCode.REFRESH_INVALID)
+
+
+class TestThrottleKeysSurviveMalformedBodies(APITestCase):
+    """Regression (2026-09-27): the per-username and per-identifier throttles
+    read ``request.data`` before the serializer ran. A JSON array body raised
+    ``AttributeError`` (``list.get``) and a non-string username a ``TypeError`` —
+    an unauthenticated 500 on ``login/`` and ``password/reset/``. They are live
+    rates in production, so the test turns them on.
+    """
+
+    def setUp(self) -> None:
+        from django.core.cache import cache
+
+        from authenticate.throttling import LoginUsernameThrottle, PasswordResetIdentifierThrottle
+
+        cache.clear()
+        self.addCleanup(cache.clear)
+        for throttle, scope in (
+            (LoginUsernameThrottle, "auth_login_user"),
+            (PasswordResetIdentifierThrottle, "auth_password_reset_identifier"),
+        ):
+            rates = {**throttle.THROTTLE_RATES, scope: "100/minute"}
+            patcher = mock.patch.object(throttle, "THROTTLE_RATES", rates)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _assert_validation_error(self, resp: object) -> None:
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(resp.data["success"])
+        self.assertEqual(resp.data["error"]["code"], "VALIDATION_ERROR")
+
+    def test_login_with_a_json_array_body(self) -> None:
+        self._assert_validation_error(self.client.post(reverse("v1:auth:login"), ["username"], format="json"))
+
+    def test_login_with_a_non_string_username(self) -> None:
+        for username in (["a"], {"a": 1}, None, True):
+            resp = self.client.post(
+                reverse("v1:auth:login"),
+                {"username": username, "password": STRONG_PW, "device_id": "dev-a"},
+                format="json",
+            )
+            self._assert_validation_error(resp)
+
+    def test_login_with_a_numeric_username_is_an_ordinary_failed_login(self) -> None:
+        """The serializer reads 5 as "5", so the throttle keys it as "5" too."""
+        resp = self.client.post(
+            reverse("v1:auth:login"), {"username": 5, "password": STRONG_PW, "device_id": "dev-a"}, format="json"
+        )
+        self.assertEqual(resp.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(resp.data["error"]["code"], ErrorCode.CREDENTIALS_INVALID)
+
+    def test_password_reset_with_a_json_array_body(self) -> None:
+        self._assert_validation_error(self.client.post(reverse("v1:auth:password-reset"), [1, 2], format="json"))
+
+    def test_password_reset_with_a_non_string_identifier(self) -> None:
+        for identifier in (["a"], {"a": 1}):
+            resp = self.client.post(reverse("v1:auth:password-reset"), {"identifier": identifier}, format="json")
+            self._assert_validation_error(resp)
+
+    def test_a_valid_username_is_still_throttled(self) -> None:
+        from authenticate.throttling import LoginUsernameThrottle
+
+        rates = {**LoginUsernameThrottle.THROTTLE_RATES, "auth_login_user": "1/minute"}
+        with mock.patch.object(LoginUsernameThrottle, "THROTTLE_RATES", rates):
+            payload = {"username": "someone", "password": "wrong-password", "device_id": "dev-a"}
+            self.client.post(reverse("v1:auth:login"), payload, format="json")
+            resp = self.client.post(reverse("v1:auth:login"), payload, format="json")
+        self.assertEqual(resp.status_code, status.HTTP_429_TOO_MANY_REQUESTS)

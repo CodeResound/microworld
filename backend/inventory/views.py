@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 import uuid
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from typing import Any
 
 from authenticate.authentication import OptionalStaffJWTAuthentication
@@ -19,10 +19,11 @@ from core.pagination import StandardPagination
 from core.permissions import require_superadmin
 from core.querying import parse_date_window
 from core.responses import PublicCacheMixin, error_response, success_response
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db.models import QuerySet
 from django.http import FileResponse
 from rest_framework import status
-from rest_framework.exceptions import NotAuthenticated, NotFound, PermissionDenied
+from rest_framework.exceptions import NotAuthenticated, NotFound, PermissionDenied, ValidationError
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -33,6 +34,8 @@ from inventory import selectors, services
 from inventory.constants import (
     IMAGE_DERIVATIVE_WIDTHS,
     PUBLIC_ORDERINGS,
+    PUBLIC_QUERY_MAX_LENGTH,
+    PUBLIC_VALUES_MAX,
     ErrorCode,
     ProductStatus,
     StockMovementReason,
@@ -75,6 +78,7 @@ from inventory.serializers import (
     VariantAdminReadSerializer,
     VariantWriteSerializer,
 )
+from inventory.validators import parse_decimal_bound, parse_uuid, validate_query_text
 
 
 def _require_staff(request: Request) -> None:
@@ -111,6 +115,27 @@ def _get_from_or_404(queryset: QuerySet, pk: str) -> Any:
     if instance is None:
         raise NotFound
     return instance
+
+
+def _uuid_param(request: Request, key: str) -> uuid.UUID | None:
+    """An optional UUID query parameter; a malformed one is a 400 VALIDATION_ERROR, never a 500."""
+    raw = request.query_params.get(key)
+    if not raw:
+        return None
+    try:
+        return parse_uuid(raw)
+    except DjangoValidationError as exc:
+        raise ValidationError({key: exc.messages}) from exc
+
+
+def _checked_text(params: Any, key: str, errors: dict[str, list[str]], *, max_length: int | None = None) -> str:
+    """A text query parameter run through ``validate_query_text``; on failure the
+    message goes to ``errors[key]`` and an empty string comes back."""
+    try:
+        return validate_query_text(params.get(key, ""), max_length=max_length)
+    except DjangoValidationError as exc:
+        errors[key] = exc.messages
+        return ""
 
 
 def _parse_bool(raw: str | None) -> bool | None:
@@ -282,7 +307,7 @@ class AttributeAdminView(_TaxonomyListCreateView):
         return selectors.get_attributes_admin()
 
     def get_queryset(self, request: Request) -> QuerySet:
-        product_type_id = request.query_params.get("product_type")
+        product_type_id = _uuid_param(request, "product_type")
         if product_type_id:
             return selectors.get_attributes_for_type(product_type_id)
         return self.base_queryset()
@@ -299,7 +324,7 @@ class AttributeValueAdminView(_TaxonomyListCreateView):
         return selectors.get_attribute_values_admin()
 
     def get_queryset(self, request: Request) -> QuerySet:
-        return selectors.get_attribute_values_admin(attribute_id=request.query_params.get("attribute") or None)
+        return selectors.get_attribute_values_admin(attribute_id=_uuid_param(request, "attribute"))
 
 
 class AttributeValueAdminDetailView(_TaxonomyDetailView):
@@ -333,7 +358,7 @@ class ProductAdminView(APIView):
         rows = selectors.list_products_admin(
             status=request.query_params.get("status"),
             category=category,
-            brand_id=request.query_params.get("brand") or None,
+            brand_id=_uuid_param(request, "brand"),
             query=request.query_params.get("q", "").strip(),
             is_featured=None if featured is None else featured.lower() in ("true", "1"),
             ordering=ordering,
@@ -439,8 +464,16 @@ class ProductAttributeSetView(APIView):
                 "Invalid input.",
                 details={"attribute_value_ids": ["Must be a list of AttributeValue ids."]},
             )
-        values = list(AttributeValue.objects.select_related("attribute").filter(pk__in=value_ids))
-        if len(values) != len(set(value_ids)):
+        try:
+            parsed_ids = {parse_uuid(value_id) for value_id in value_ids}
+        except DjangoValidationError:
+            return error_response(
+                "VALIDATION_ERROR",
+                "Invalid input.",
+                details={"attribute_value_ids": ["Must be a list of AttributeValue ids."]},
+            )
+        values = selectors.get_attribute_values_by_ids(parsed_ids)
+        if len(values) != len(parsed_ids):
             return error_response(
                 "VALIDATION_ERROR",
                 "Invalid input.",
@@ -701,13 +734,17 @@ def _parse_public_filters(request: Request) -> tuple[dict[str, Any], str | None,
     kwargs: dict[str, Any] = {}
     errors: dict[str, list[str]] = {}
     category = None
-    if params.get("category"):
-        category = selectors.get_category_by_slug_public(params["category"])
+    # Text reaches a query only after validate_query_text: a NUL byte is a
+    # PostgreSQL DataError (500) otherwise (DEBUG_HISTORY.md 2026-09-27).
+    category_slug = _checked_text(params, "category", errors)
+    if category_slug:
+        category = selectors.get_category_by_slug_public(category_slug)
         if category is None:
             errors["category"] = ["Unknown category."]
     kwargs["category"] = category
-    if params.get("department"):
-        kwargs["department"] = selectors.get_department_by_slug_public(params["department"])
+    department_slug = _checked_text(params, "department", errors)
+    if department_slug:
+        kwargs["department"] = selectors.get_department_by_slug_public(department_slug)
         if kwargs["department"] is None:
             errors["department"] = ["Unknown department."]
     for key in ("release_year", "release_year_min"):
@@ -717,22 +754,23 @@ def _parse_public_filters(request: Request) -> tuple[dict[str, Any], str | None,
                 kwargs[key] = int(raw)
             else:
                 errors[key] = ["Must be a four-digit year."]
-    if params.get("brands"):
-        kwargs["brand_slugs"] = [slug.strip() for slug in params["brands"].split(",") if slug.strip()]
+    brands = _checked_text(params, "brands", errors)
+    if brands:
+        kwargs["brand_slugs"] = [slug.strip() for slug in brands.split(",") if slug.strip()]
+    price_field = ProductVariant._meta.get_field("price")
     for bound in ("price_min", "price_max"):
         raw = params.get(bound)
         if raw:
             try:
-                value = Decimal(raw)
-                if value < 0:
-                    raise InvalidOperation
-                kwargs[bound] = value
-            except InvalidOperation:
-                errors[bound] = ["Must be a non-negative number."]
+                kwargs[bound] = parse_decimal_bound(
+                    raw, max_digits=price_field.max_digits, decimal_places=price_field.decimal_places
+                )
+            except DjangoValidationError as exc:
+                errors[bound] = exc.messages
     kwargs["in_stock_only"] = params.get("in_stock", "").lower() in ("true", "1")
     kwargs["featured_only"] = params.get("featured", "").lower() in ("true", "1")
     kwargs["on_sale_only"] = params.get("on_sale", "").lower() in ("true", "1")
-    kwargs["query"] = params.get("q", "").strip()
+    kwargs["query"] = _checked_text(params, "q", errors, max_length=PUBLIC_QUERY_MAX_LENGTH).strip()
     ordering = params.get("ordering") or None  # absent: newest, or relevance for a typo-tolerant match
     if ordering is not None and ordering not in PUBLIC_ORDERINGS:
         errors["ordering"] = [f"Must be one of: {', '.join(PUBLIC_ORDERINGS)}."]
@@ -749,6 +787,8 @@ def _parse_public_filters(request: Request) -> tuple[dict[str, Any], str | None,
             except ValueError:
                 errors["values"] = ["Must be a comma-separated list of attribute value ids."]
                 break
+        if "values" not in errors and len(value_ids) > PUBLIC_VALUES_MAX:
+            errors["values"] = [f"At most {PUBLIC_VALUES_MAX} attribute value ids."]
         if "values" not in errors and value_ids:
             kwargs["attribute_filters"] = selectors.group_attribute_value_ids(value_ids)
     ranges = _parse_attribute_ranges(params, category, errors)
@@ -766,17 +806,21 @@ def _parse_attribute_ranges(
 ) -> list[tuple[list[Any], Decimal | None, Decimal | None]]:
     """``?attr.<code>_min=`` / ``?attr.<code>_max=`` on numeric attributes (inclusive bounds)."""
     bounds: dict[str, dict[str, Decimal]] = {}
+    number_field = AttributeValue._meta.get_field("value_number")
     for key in params:
         match = _ATTR_RANGE_PARAM.match(key)
         if match is None:
             continue
         code, side = match.groups()
         try:
-            value = Decimal(params[key])
-            if not value.is_finite():
-                raise InvalidOperation
-        except InvalidOperation:
-            errors[key] = ["Must be a number."]
+            value = parse_decimal_bound(
+                params[key],
+                max_digits=number_field.max_digits,
+                decimal_places=number_field.decimal_places,
+                allow_negative=True,
+            )
+        except DjangoValidationError as exc:
+            errors[key] = exc.messages
             continue
         bounds.setdefault(code, {})[side] = value
     if len(bounds) > _ATTR_RANGE_LIMIT:
@@ -873,7 +917,10 @@ class SearchAutocompleteView(PublicCacheMixin, APIView):
     throttle_scope = "storefront_search"
 
     def get(self, request: Request) -> Response:
-        query = request.query_params.get("q", "").strip()
+        errors: dict[str, list[str]] = {}
+        query = _checked_text(request.query_params, "q", errors, max_length=PUBLIC_QUERY_MAX_LENGTH).strip()
+        if errors:
+            return error_response("VALIDATION_ERROR", "Invalid input.", details=errors)
         if len(query) < 2:
             return success_response({"products": [], "categories": [], "brands": []})
         found = selectors.search_autocomplete(query)
@@ -897,10 +944,11 @@ class ProductImageFileView(APIView):
             allowed = ", ".join(str(width) for width in IMAGE_DERIVATIVE_WIDTHS)
             return error_response("VALIDATION_ERROR", "Invalid input.", details={"w": [f"Must be one of: {allowed}."]})
         image = _get_or_404(ProductImage, pk)
-        if image.product.status != ProductStatus.PUBLISHED and not (
-            request.user.is_authenticated and request.user.is_staff
-        ):
-            # Staff may preview drafts/archived; the public cannot tell them from absent.
+        is_staff = request.user.is_authenticated and request.user.is_staff
+        if not is_staff and not selectors.is_product_publicly_visible(image.product_id):
+            # The storefront's own rule (publicly_visible_q): a draft, an archived
+            # product, or one under an inactive brand/category/department. Staff
+            # may preview; the public cannot tell them from absent.
             raise NotFound
         storage = image.image.storage
         derivative = services.image_derivative_name(image.image.name, int(raw_width)) if raw_width else None

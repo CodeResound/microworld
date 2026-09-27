@@ -8,7 +8,7 @@ from typing import Any
 from core.querying import narrow_to_window
 from django.db.models import Count, QuerySet
 
-from notifications.constants import EmailStatus
+from notifications.constants import EmailCategory, EmailStatus
 from notifications.models import Announcement, OutboundEmail
 
 
@@ -40,6 +40,15 @@ def list_emails(
 
 def get_email(email_id: Any) -> OutboundEmail | None:
     return OutboundEmail.objects.prefetch_related("delivery_attempts").filter(pk=email_id).first()
+
+
+def count_queued_marketing() -> int:
+    """Marketing rows waiting in the queue (due now or waiting for a retry).
+
+    The announcement fan-out reads it to pace itself against the worker. Uses the
+    ``idx_email_due`` index's leading ``status`` column.
+    """
+    return OutboundEmail.objects.filter(status=EmailStatus.QUEUED, category=EmailCategory.MARKETING).count()
 
 
 _COUNT_FIELDS = {

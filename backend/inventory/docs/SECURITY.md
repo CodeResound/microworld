@@ -1,7 +1,7 @@
 # Security — Inventory
 
 **Owner app:** `inventory`
-**Version:** 1.4.0
+**Version:** 1.5.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -16,12 +16,13 @@
 | 1.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | §1 public views run no authentication (a sent token is ignored, never refused); the media routes' optional staff authenticator |
 | 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | §3 the `storefront_view` scope; §6 the public product-view beacon, the only unauthenticated write in the app |
 | 1.4.0 | 2026-09-27 | AI (Claude Opus 5.5) | §2 the category image stream, the WebP copies behind `?w=`, and `video_url` (https only, never fetched) |
+| 1.5.0 | 2026-09-27 | AI (Claude Opus 5.5) | §1 the visibility rule includes the department, and the product image stream uses it; §2 a 40-megapixel cap read from the header (decompression bombs); new §7 public input bounds |
 
 ---
 
 ## §1 Two surfaces, one app
 
-Inventory deliberately carries both portals: staff admin endpoints and the public storefront. The split is per-endpoint, not per-app. Admin surfaces use the interim §9 gate (`is_authenticated` + `is_staff`); public surfaces are explicitly `AllowAny` and are the **only** unauthenticated API surface in the project. They also declare `authentication_classes = []`: a header is never read, so a shopper's customer token (or garbage) cannot turn a public read into a 401, and no public response depends on who asked. The three media routes are the exception: they use `authenticate.authentication.OptionalStaffJWTAuthentication`, which recognises a valid staff session (to preview unpublished images) and treats every other token as anonymous. A token that fails there gets the public answer, never an error that would reveal why it failed. A public endpoint never serializes: `cost_price`, raw `stock_cached` (only the derived `in_stock`/`low_stock`/`out_of_stock` signal), draft/archived products, inactive variants/brands/departments, `created_by`, or the admin-only coordinates internals. The public serializers are separate classes, not filtered admin serializers — a field added to an admin serializer cannot leak into the storefront by default.
+Inventory deliberately carries both portals: staff admin endpoints and the public storefront. The split is per-endpoint, not per-app. Admin surfaces use the interim §9 gate (`is_authenticated` + `is_staff`); public surfaces are explicitly `AllowAny` and are the **only** unauthenticated API surface in the project. They also declare `authentication_classes = []`: a header is never read, so a shopper's customer token (or garbage) cannot turn a public read into a 401, and no public response depends on who asked. The three media routes are the exception: they use `authenticate.authentication.OptionalStaffJWTAuthentication`, which recognises a valid staff session (to preview unpublished images) and treats every other token as anonymous. A token that fails there gets the public answer, never an error that would reveal why it failed. A public endpoint never serializes: `cost_price`, raw `stock_cached` (only the derived `in_stock`/`low_stock`/`out_of_stock` signal), draft/archived products, inactive variants/brands/departments, `created_by`, or the admin-only coordinates internals. Product visibility is one rule, `selectors.publicly_visible_q`: published, under an active brand, an active category and an active department. The listing, detail, beacon, autocomplete, facets, related products and the product image stream all apply it, and so do the customers and notifications apps. The department check was missing until 2026-09-27, as was the image stream's use of the rule (`DEBUG_HISTORY.md`). The public serializers are separate classes, not filtered admin serializers — a field added to an admin serializer cannot leak into the storefront by default.
 
 Both staff tiers (`superadmin`, `admin`) carry Django `is_staff` and pass the interim gate; the eight structural deletes are additionally superadmin-only. (A third `staff` tier, which lacked `is_staff`, was removed on 2026-08-18.) Finer per-key access is an authorization change (§28 item 5) awaiting the owner's authority design.
 
@@ -29,11 +30,11 @@ Both staff tiers (`superadmin`, `admin`) carry Django `is_staff` and pass the in
 
 The legacy system validated uploads by filename extension (accepted PDFs on ImageFields) and stored raw HTML spec sheets that rendered unsanitized on the public product page (stored XSS). The rebuild:
 
-- validates every upload by **decoding it with Pillow** (`validators.validate_image_upload`) — format allowlist JPEG/PNG/WEBP, size caps (5 MB product and category images, 2 MB logos) enforced before decode;
+- validates every upload by **decoding it with Pillow** (`validators.validate_image_upload`) — format allowlist JPEG/PNG/WEBP, size caps (5 MB product and category images, 2 MB logos) enforced before decode, and a 40-megapixel cap (`IMAGE_MAX_PIXELS`) on width × height read from the header before any pixel is decoded. A small, highly compressed file that declares a huge canvas (a decompression bomb) is refused at upload. Pillow's `DecompressionBombWarning` is escalated to the same rejection;
 - stores files under server-generated UUID names (`product_image_path`) — the client's filename never touches the filesystem;
 - keeps specifications as structured plain-text rows; no HTML is accepted or emitted anywhere in this app;
-- never web-serves `MEDIA_ROOT`. Public image bytes leave only through the three registered streaming endpoints (`inventory.image.file`, `inventory.brand.logo`, `inventory.category.image`), which refuse unpublished products' images and inactive brands' logos and categories' images with 404. `?w=` selects one of three server-written WebP copies by a fixed width list; no client value ever reaches a file path or a resize size.
-- decodes a product image a second time to write its WebP copies (after commit, from staff uploads only). Pillow's decompression-bomb limit (`Image.MAX_IMAGE_PIXELS`) stays at its default, and a decode or resize failure is logged and ends the attempt without affecting the upload.
+- never web-serves `MEDIA_ROOT`. Public image bytes leave only through the three registered streaming endpoints (`inventory.image.file`, `inventory.brand.logo`, `inventory.category.image`), which refuse with 404 the images of products the storefront does not show (§1), and inactive brands' logos and categories' images. `?w=` selects one of three server-written WebP copies by a fixed width list; no client value ever reaches a file path or a resize size.
+- decodes a product image a second time to write its WebP copies (after commit, from staff uploads only). Only an image that passed the 40-megapixel cap reaches this step, so the full decode is bounded. Pillow's own `Image.MAX_IMAGE_PIXELS` stays at its default, and a decode or resize failure is logged and ends the attempt without affecting the upload.
 - accepts `Product.video_url` only as an `https://` link and never fetches it. The storefront must still embed it safely (an allow-listed player domain, or a plain link), since the URL is staff-entered text. The volume itself stays unmapped (guarded by `core/tests/test_media_is_not_served.py`).
 
 ## §3 Public throttling
@@ -59,3 +60,14 @@ Public product lookups are by slug and return 404 for anything not published —
 - **No enumeration gain.** It answers 404 for exactly the slugs the public detail endpoint already 404s (§5), and a 404 or 429 writes nothing.
 - **Concurrency.** The increment is one `UPDATE … SET count = count + 1`; the day's first views race on the `(product, day)` unique constraint and the loser falls back to the update, so no view is lost or double-counted (PostgreSQL race test).
 
+## §7 Public input bounds
+
+Every public listing and autocomplete parameter is validated before it reaches a query, so no anonymous input can produce a 500 or an unbounded query:
+
+- **No NUL characters** in `q`, `category`, `department` or `brands`. PostgreSQL refuses a NUL byte in a text value with a `DataError`.
+- **`q` at most 200 characters** (`PUBLIC_QUERY_MAX_LENGTH`), on the listing and on autocomplete.
+- **Numeric bounds fit their column.** `price_min`/`price_max` must be finite, non-negative and at most 9999999999.99 (`ProductVariant.price`). `attr.<code>_min`/`_max` must be finite and at most 999999999.999 in magnitude (`AttributeValue.value_number`). `Infinity` used to raise Django's own `ValidationError`, and `1e999999` a numeric overflow.
+- **`values` at most 50 ids** (`PUBLIC_VALUES_MAX`). Each attribute group is an `Exists()` subquery, so the outer listing query joins nothing per group. Until 2026-09-27 every group added a join set that multiplied rows.
+- `attr.*` ranges were already capped at 10 codes.
+
+Each violation is a 400 `VALIDATION_ERROR` naming the parameter. The regression tests are `inventory/tests/test_security_hardening.py`.

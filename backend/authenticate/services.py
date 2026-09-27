@@ -78,6 +78,7 @@ from authenticate.selectors import (
     get_active_sessions_for_user,
     get_confirmed_totp_device,
     get_confirmed_totp_devices,
+    get_live_sessions_for_user,
     get_manageable_user,
     get_session_by_refresh_hash,
     get_unconfirmed_totp_device,
@@ -325,13 +326,16 @@ def issue_session(
 
     - Re-login from the same device revokes that device's active session.
     - A new device beyond ``AUTH_MAX_ACTIVE_DEVICES`` raises ``DeviceLimitError``.
+      Only live sessions count: one past either expiry cannot be refreshed, and
+      before 2026-09-27 such rows (which stay ``is_active`` until revoked) filled
+      the limit until every new device was refused.
     Returns ``(session, raw_refresh_token)``; the raw token is returned once only.
     """
     active = list(AuthSession.objects.select_for_update().filter(user=user, is_active=True))
     same_device = next((s for s in active if s.device_id == device_id), None)
     if same_device is not None:
         revoke_session(same_device, SessionRevocationReason.REPLACED_SAME_DEVICE)
-    elif len(active) >= settings.AUTH_MAX_ACTIVE_DEVICES:
+    elif get_live_sessions_for_user(user).count() >= settings.AUTH_MAX_ACTIVE_DEVICES:
         raise DeviceLimitError
 
     raw_token = generate_refresh_token()
@@ -469,6 +473,14 @@ def refresh_session(
     """Rotate a refresh session: issue a new access + refresh, retire the old.
 
     Reuse of a retired token revokes the whole family (``RefreshTokenReuseError``).
+    A session past either expiry, of a blocked user, or older than the last
+    password change is revoked and refused (``InvalidRefreshTokenError``).
+
+    The refusal's revocation must COMMIT even though the call ends in a raise,
+    so nothing is raised inside the ``atomic()`` block after a write: the
+    refusal is recorded there and raised after it commits (the pattern of
+    ``customers.services.refresh_customer_session``). Until 2026-09-27 the
+    raise came from inside the block and rolled the revocation back.
     """
     token_hash = hash_refresh_token(raw_token)
 
@@ -477,13 +489,17 @@ def refresh_session(
     # and the token build are deliberately left outside it: neither needs the
     # lock, and holding a row lock across them would serialize every refresh for
     # a device behind an ``AuthEvent`` insert.
+    refused = False
     with transaction.atomic():
         session = get_active_session_by_refresh_hash_for_update(token_hash)
         if session is None:
             rotated = _handle_missing_active_session(token_hash)
         else:
             rotated = _rotate_locked_session(session, ip_address=ip_address, user_agent=user_agent)
+            refused = rotated is None
 
+    if refused:
+        raise InvalidRefreshTokenError
     if rotated is None:
         # ``_handle_missing_active_session`` decided this is a reuse; the family
         # is already dead. Audited out here so the write is not holding a lock.
@@ -544,18 +560,20 @@ def _rotate_locked_session(
     *,
     ip_address: str | None,
     user_agent: str,
-) -> tuple[AuthSession, AuthSession, str]:
+) -> tuple[AuthSession, AuthSession, str] | None:
     """Retire ``session`` and insert its replacement. Caller holds the row lock.
 
-    Returns ``(old_session, new_session, raw_refresh_token)``.
+    Returns ``(old_session, new_session, raw_refresh_token)``, or ``None`` when
+    the session is refused: it has then been revoked, and the caller raises
+    ``InvalidRefreshTokenError`` once the transaction has committed.
     """
     now = timezone.now()
     if now >= session.expires_at or now >= session.idle_expires_at or not session.user.is_active:
         revoke_session(session, SessionRevocationReason.ADMIN_REVOKED)
-        raise InvalidRefreshTokenError
+        return None
     if session_predates_password_change(session, getattr(session.user, "security_state", None)):
         revoke_session(session, SessionRevocationReason.PASSWORD_CHANGE)
-        raise InvalidRefreshTokenError
+        return None
 
     # Retire the old session FIRST so the one-active-session-per-device unique
     # constraint is never momentarily violated by two active rows.

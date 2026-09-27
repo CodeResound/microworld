@@ -1,7 +1,7 @@
 # Integration — Customers
 
 **Owner app:** `customers`
-**Version:** 2.6.0
+**Version:** 2.6.1
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -23,6 +23,7 @@
 | 2.4.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 2: embedded ProductCards gain `default_variant`, `price_min`, `price_max`, `rating_average`, `rating_count`; review edit, delete and moderation also update the product cards' rating in inventory (§2 service call); `meta.rating.average` rounds halves up |
 | 2.5.0 | 2026-09-27 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 5 (storefront 1.2, 1.6, 6.1–6.6): new Session model and the signed-in sessions endpoints; `CUSTOMERS_ACCOUNT_LOCKED` carries `details.locked_until`; ReviewPublic gains `is_verified_purchase`; public reviews take `?ordering=` and `?rating=` and `meta.rating` gains `breakdown`; `?product=` on my reviews and my wishlist; WishlistItem gains `variant` (new `CUSTOMERS_WISHLIST_VARIANT_INVALID`). §2 inbound note: orders' purchase checker. §9 review sort gap retired |
 | 2.6.0 | 2026-09-27 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 6 (storefront 6.7): the StockAlert model and the back-in-stock alert endpoints; deletion also deletes alerts; §2 notifications row names the new template |
+| 2.6.1 | 2026-09-27 | AI (Claude Opus 5.5) | Fixes, no shape change: refresh keeps the sign-in's 7-day absolute expiry (it restarted on every rotation, so a session refreshed at least every 12 hours never expired); racing duplicate wishlist saves and reviews answer the documented duplicate codes instead of a 500; `password/reset/` answers a non-object body with `VALIDATION_ERROR` instead of a 500; the wishlist and recently-viewed reads also hide products under an inactive department (inventory's storefront visibility rule gained that check) |
 
 ---
 
@@ -39,7 +40,7 @@
 |------------|------|-----|------------------------|
 | `core` | framework | Response envelope, pagination, global exception handler, throttle scopes (`customer_register` 10/hour/IP, `customer_login_ip` 20/min/IP, `customer_refresh` 60/min/IP, `customer_activity` 120/min, and inventory's `storefront_read` 120/min reused on public reviews), Unicode normalization of user-entered text | Responses lose the `{ success, message, data, meta }` shape; pagination meta and the 401/403/404/429 codes disappear; the account endpoints lose their anti-abuse rate limits |
 | `authenticate` | framework | Supplies the staff request user for the admin-oversight gate (`is_authenticated` + `is_staff`); FK target for `Review.moderated_by` (which staff account moderated a review) | Every `/admin/…` endpoint returns 401/403 for everyone; moderation verdicts lose their author attribution |
-| `inventory` | FK, selector call, service call | Wishlist items (CASCADE), reviews (PROTECT — review history outlives catalogue edits), and activity events (SET_NULL) all reference inventory products; wishlist and recently-viewed responses embed inventory's public **ProductCard** shape; wishlist add and review submit require the product to be `published`; the wishlist and recently-viewed reads apply inventory's storefront visibility rule (`inventory.selectors.publicly_visible_q`: published, active brand, active category) so they show exactly what the storefront shows; every review edit, deletion and moderation rewrites the product's rating copy through `inventory.services.refresh_product_rating` | Wishlist, reviews, and product-scoped activity cannot exist at all; the storefront product cards inside wishlist/recently-viewed responses have no source |
+| `inventory` | FK, selector call, service call | Wishlist items (CASCADE), reviews (PROTECT — review history outlives catalogue edits), and activity events (SET_NULL) all reference inventory products; wishlist and recently-viewed responses embed inventory's public **ProductCard** shape; wishlist add and review submit require the product to be `published`; the wishlist and recently-viewed reads apply inventory's storefront visibility rule (`inventory.selectors.publicly_visible_q`: published, active brand, active category, active department) so they show exactly what the storefront shows; every review edit, deletion and moderation rewrites the product's rating copy through `inventory.services.refresh_product_rating` | Wishlist, reviews, and product-scoped activity cannot exist at all; the storefront product cards inside wishlist/recently-viewed responses have no source |
 | `notifications` | service call | Every email this module causes — back-in-stock alerts (template `customer_back_in_stock`), verification links, login and confirmation codes, reset links, the "this wasn't me" notice, security notices — is queued in the notifications outbox and sent by its worker; this module registers the renderers that create each link or code at send time | No email is ever sent: nobody can verify an address, finish a login from a new device, reset a password, change email or delete an account. Trusted-device logins and everything else keep working |
 | `audit` | service call | Staff actions — block, restore, review moderation — and a customer's own account deletion or email-change revert emit one central audit event through the audit module's `record_event` service | Those admin mutations fail (the emit is synchronous inside the write path); oversight actions lose their accountability trail |
 
@@ -445,7 +446,7 @@
 **Errors:**
 - `CUSTOMERS_WISHLIST_PRODUCT_UNAVAILABLE` (400) — the product is not published.
 - `CUSTOMERS_WISHLIST_VARIANT_INVALID` (400) — the `variant` is not an active variant of the `product`.
-- `CUSTOMERS_WISHLIST_DUPLICATE` (400) — that product (or that variant) is already wishlisted; treat as success in the UI.
+- `CUSTOMERS_WISHLIST_DUPLICATE` (400) — that product (or that variant) is already wishlisted, also when two identical saves race; treat as success in the UI.
 - `VALIDATION_ERROR` (400) — `product` or `variant` is not a UUID.
 - `NOT_FOUND` (404) — no such product or variant (add) / not the caller's item (remove).
 
@@ -467,7 +468,7 @@
 - Nothing a customer writes is publicly visible until a moderator approves it.
 **Errors:**
 - `CUSTOMERS_REVIEW_PRODUCT_UNAVAILABLE` (400) — the product is not published.
-- `CUSTOMERS_REVIEW_DUPLICATE` (400) — a review for this product already exists; offer the edit flow.
+- `CUSTOMERS_REVIEW_DUPLICATE` (400) — a review for this product already exists (also when two submissions race); offer the edit flow.
 - `NOT_FOUND` (404) — no such product / not the caller's review.
 
 ### Activity — `/api/v1/customers/me/activity/`, `…/me/recently-viewed/`
@@ -625,7 +626,7 @@
 3. `GET /api/v1/customers/admin/<id>/wishlist/` → saved products; `POST /api/v1/customers/admin/<id>/block/` `{ reason }` → all sessions revoked, audit event `(audit module)`.
 4. Later: `POST /api/v1/customers/admin/<id>/restore/` → the customer may log in again.
 
-**Session numbers (stated here because the §19.5 review could not find them):** customer sessions share the staff lifetimes — 7-day absolute, 12-hour idle (pushed forward on refresh); access tokens live 15 minutes (24 hours in development); at most **5** active devices per customer, the least-recently-used evicted on the 6th. The login lockout is **per account** (5 consecutive failures → 15 minutes), independent of the per-IP throttle, and its 429 carries **no** `Retry-After`. Password rules: minimum 12 characters, not entirely numeric, not a common password, not similar to the account's attributes. `device_id` is a client-chosen stable string (≤ 100 chars); re-login with the same id replaces that device's session. **Serialize refresh calls (single-flight)** — there is no grace window for concurrent rotation, and a race trips reuse detection, revoking the whole family. In `meta`, `rating.count` is the aggregate's own count of published reviews; `meta.count` is the paginator's row count — they coincide on page requests but only `rating.count` is the aggregate.
+**Session numbers (stated here because the §19.5 review could not find them):** customer sessions share the staff lifetimes — 7-day absolute (counted from sign-in; a refresh never extends it), 12-hour idle (pushed forward on refresh); access tokens live 15 minutes (24 hours in development); at most **5** active devices per customer, the least-recently-used evicted on the 6th. The login lockout is **per account** (5 consecutive failures → 15 minutes), independent of the per-IP throttle, and its 429 carries **no** `Retry-After`. Password rules: minimum 12 characters, not entirely numeric, not a common password, not similar to the account's attributes. `device_id` is a client-chosen stable string (≤ 100 chars); re-login with the same id replaces that device's session. **Serialize refresh calls (single-flight)** — there is no grace window for concurrent rotation, and a race trips reuse detection, revoking the whole family. In `meta`, `rating.count` is the aggregate's own count of published reviews; `meta.count` is the paginator's row count — they coincide on page requests but only `rating.count` is the aggregate.
 
 ## 9. Gaps
 

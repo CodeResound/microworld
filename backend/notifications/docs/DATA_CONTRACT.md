@@ -1,7 +1,7 @@
 # Data Contract — Notifications
 
 **Owner app:** `notifications`
-**Version:** 1.1.0
+**Version:** 1.1.1
 **Status:** Active
 **Created:** 2026-09-26
 **Purpose:** The one outbound email channel. Owns the outbox (`OutboundEmail`), its append-only delivery log (`DeliveryAttempt`), and the non-revealing recovery-request queue (`RecoveryRequest`). Other apps queue mail through its services; none of them talk to a mail server or own a template.
@@ -12,6 +12,7 @@
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
+| 1.1.1 | 2026-09-27 | AI (Claude Opus 5.5) | §1 lifecycle: a row cancelled while being sent stays cancelled; a stopping worker returns its unsent claims to `queued`; the claim query sorts by category priority. No schema change |
 | 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | `Announcement` (§4, migration `0002_announcements`); `OutboundEmail.context` also holds a marketing row's `list_unsubscribe` URL |
 | 1.0.0 | 2026-09-26 | AI (Claude Opus 5.5) | Initial contract (concepts/notifications.txt, ROADMAP.md §17 Phase 1). Migration `notifications.0001_initial` |
 
@@ -62,11 +63,11 @@
 - The subject is collapsed to one line, so no template can add a header.
 
 **Indexes:**
-- `idx_email_due` (`status`, `next_attempt_at`) — the worker's claim query.
+- `idx_email_due` (`status`, `next_attempt_at`) — the worker's claim query. It narrows the scan to `queued` rows; the claim then sorts the due rows by category (`security`, `transactional`, `marketing`) and `next_attempt_at`.
 - `idx_email_account` (`account_type`, `account_id`, `category`) — the per-recipient security cap and the account-scoped cancel.
 - `idx_email_created` (`created_at`) — delivery-log date windows and pruning.
 
-**Lifecycle:** `queued` → `sending` (claimed) → `sent`; or → `queued` again with a later `next_attempt_at` (retry at 1 min, 5 min, 30 min, 2 h, 6 h); or → `failed` (permanent refusal, sixth failure, or any security failure); or → `cancelled` (expired, cap reached, renderer declined, deleted recipient, account event). A row stuck in `sending` for 10 minutes returns to `queued`.
+**Lifecycle:** `queued` → `sending` (claimed) → `sent`; or → `queued` again with a later `next_attempt_at` (retry at 1 min, 5 min, 30 min, 2 h, 6 h); or → `failed` (permanent refusal, sixth failure, or any security failure); or → `cancelled` (expired, cap reached, renderer declined, deleted recipient, account event). A row stuck in `sending` for 10 minutes returns to `queued`. A worker that is stopped returns the rows it claimed but did not reach to `queued` at once. A row cancelled while the worker was sending it stays `cancelled`: the worker never overwrites it, though its `DeliveryAttempt` is still recorded (with `row was cancelled` in `detail`).
 
 **Soft Delete:** N/A — the delivery log is kept 12 months, then finished rows are hard-deleted by `prune_email_log`. Queued rows are never pruned.
 

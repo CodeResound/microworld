@@ -1,7 +1,7 @@
 # Integration — Microworld Backend
 
 **Owner app:** `core`
-**Version:** 1.20.0
+**Version:** 1.21.0
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** The entry point for anyone — human or AI — integrating a client against this backend from outside the repository. Read this file first, then the per-app `INTEGRATION.md` for each app you consume.
@@ -14,6 +14,7 @@
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial project-level integration entry point for the Microworld remake: platform infrastructure ported (core + policy engine) with `authenticate` and `audit`; inventory reset to those three apps. The commerce apps (`inventory`, `customers`, `orders`, `company`) are rebuilt in subsequent sessions and join this inventory as they ship |
 | 1.1.0 | 2026-08-18 | AI (Claude Fable 5) | Added `inventory` (`/api/v1/inventory/`) to the app inventory and dependency graph — the first commerce app, and **the first app with a public (unauthenticated) surface**: the storefront endpoints under `/api/v1/inventory/public/` plus two media-streaming routes. §10's "no public API surface" gap is corrected accordingly |
+| 1.21.0 | 2026-09-27 | AI (Claude Opus 5.5) | §3 Error codes: an unrouted URL and a server error outside a DRF view now return the standard error envelope (`NOT_FOUND` 404 / `INTERNAL_SERVER_ERROR` 500) instead of an HTML page |
 | 1.20.0 | 2026-09-27 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 6: §7 `customers` → `notifications` also carries back-in-stock alerts |
 | 1.19.0 | 2026-09-27 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 5: §7 `orders` → `customers` gains the verified-buyer purchase checker |
 | 1.18.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 4: §7 `orders` → `inventory` selector call for cart and order line pictures |
@@ -103,6 +104,8 @@ Every app follows these unless its own `INTEGRATION.md` §3 explicitly states a 
 ```
 
 **Error codes.** `APP_RESOURCE_REASON` in upper snake case (e.g. `AUTH_CREDENTIALS_INVALID`). Codes are stable — treat them as part of the contract. Global codes: `AUTHENTICATION_REQUIRED` (401 — no/malformed credentials), `AUTHENTICATION_FAILED` (401 — credentials presented but rejected: expired/revoked/stale session; the one global code that predates the `APP_RESOURCE_REASON` convention; `error.details.reason` names why — each app's contract lists its values (e.g. `token_not_valid`, `session_revoked`, `session_expired`, `session_stale`, `account_blocked`, `wrong_token_kind`); only `token_not_valid` (an expired access token) is fixed by a refresh — an addition, the code itself is unchanged), `PERMISSION_DENIED` (403), `NOT_FOUND` (404), `VALIDATION_ERROR` (400), `METHOD_NOT_ALLOWED` (405), `RATE_LIMIT_EXCEEDED` (429), `INTERNAL_SERVER_ERROR` (500). `message` strings are informative, never contractual — branch on `error.code` only.
+
+**Unrouted URLs and server errors use the same envelope.** A path that matches no route — e.g. `GET /api/v1/does-not-exist/` — returns 404 with `{ "success": false, "error": { "code": "NOT_FOUND", "message": "Not found.", "details": {} }, "meta": {} }`, and an unexpected failure anywhere, including before a request reaches an endpoint, returns 500 with code `INTERNAL_SERVER_ERROR` in the same shape. No error response carries HTML, exception text or a traceback.
 
 > **An app may replace a global code with its own — do not write a single global handler and assume it fires.** Check each app's `INTEGRATION.md` §3 for the codes it actually emits, and branch on `error.code` per app rather than globally.
 

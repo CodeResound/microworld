@@ -47,6 +47,18 @@ from orders.models import Cart, CartItem, Order, OrderCounter, OrderItem, OrderS
 _TWO_PLACES = Decimal("0.01")
 
 
+def variant_lock_key(variant_id: Any) -> str:
+    """The one order every multi-variant stock path locks variant rows in.
+
+    Each inventory stock hook takes the variant's row lock, so a transaction
+    that touches several variants acquires them in the order it calls the hook.
+    Placement, cancel/return restock, and any future path must all sort by this
+    key; two paths that disagree deadlock against each other on PostgreSQL
+    (``docs/DEBUG_HISTORY.md``, 2026-09-27).
+    """
+    return str(variant_id)
+
+
 def _staff_audit(actor: Any, action: str, order: Order, summary: str, **extra: Any) -> None:
     record_event(
         app_label="orders",
@@ -213,8 +225,8 @@ def _build_order(
     actor_label: str,
 ) -> Order:
     """Shared placement core (checkout + staff-placed orders). Caller-validated
-    lines; runs inside one transaction; variants locked in stable id order by
-    the per-line stock consumption (inventory's row lock)."""
+    lines; runs inside one transaction; variants locked in ``variant_lock_key``
+    order by the per-line stock consumption (inventory's row lock)."""
     subtotal = Decimal("0.00")
     for variant, quantity in lines:
         subtotal += (variant.price * quantity).quantize(_TWO_PLACES)
@@ -231,8 +243,8 @@ def _build_order(
         customer_note=customer_note,
         placed_by=placed_by,
     )
-    # Stable lock order prevents deadlock between concurrent placements.
-    for variant, quantity in sorted(lines, key=lambda pair: str(pair[0].id)):
+    # Stable lock order prevents deadlock with concurrent placements and restocks.
+    for variant, quantity in sorted(lines, key=lambda pair: variant_lock_key(pair[0].id)):
         try:
             consume_stock_for_sale(variant=variant, quantity=quantity, order_reference=order.order_number)
         except StockError as exc:
@@ -435,7 +447,10 @@ def transition_order(
         update_fields.append("closed_at")
     order.save(update_fields=update_fields)
     if to_status in STOCK_RESTORING_STATUSES:
-        for item in order.items.select_related("variant"):
+        # Same lock order as placement, not cart order: a restock walking items
+        # B-then-A against a checkout locking A-then-B deadlocks.
+        items = sorted(order.items.select_related("variant"), key=lambda item: variant_lock_key(item.variant_id))
+        for item in items:
             restore_stock(variant=item.variant, quantity=item.quantity, order_reference=order.order_number)
         _derive_payment_status(order)
     log = _log(

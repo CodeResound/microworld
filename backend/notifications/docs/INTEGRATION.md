@@ -1,7 +1,7 @@
 # Integration — Notifications
 
 **Owner app:** `notifications`
-**Version:** 1.4.0
+**Version:** 1.5.0
 **Status:** Active
 **Created:** 2026-09-26
 
@@ -16,6 +16,7 @@
 | 1.0.0 | 2026-09-26 | AI (Claude Opus 5.5) | Initial integration contract — 4 staff endpoints: the delivery log (list, detail), retry of a failed message, and the superadmin test email |
 | 1.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | §4 Announcement `products`: snapshots taken from 2026-09-26 carry the inventory ProductCard's newer fields (`default_variant`, `price_min`, `price_max`, `rating_average`, `rating_count`); older ones do not (ROADMAP.md §18 Phase 2) |
 | 1.4.0 | 2026-09-27 | AI (Claude Opus 5.5) | §2 inbound note: customers queues back-in-stock alerts (template `customer_back_in_stock`). No endpoint change |
+| 1.5.0 | 2026-09-27 | AI (Claude Opus 5.5) | Worker behaviour behind existing endpoints: account and order mail is sent ahead of announcement mail; announcement fan-out is paced by the marketing backlog; a customer whose stored address is undeliverable is skipped; an email cancelled while being sent stays `cancelled`. No shape change |
 
 ---
 
@@ -80,7 +81,7 @@
 
 **Announcement** — `{ id, subject, intro, products:[ProductCard], status:[enum], audience_size, queued_count, pending_count, sent_count, failed_count, cancelled_count, created_by_username?, created_at, completed_at?, cancelled_at? }`
 - `products` is a list of the inventory module's public **ProductCard** shape — `{ id, name, slug, brand_name, category_slug, short_description, is_featured, price?, compare_at_price?, availability, primary_image?:{ url, alt_text } }` — snapshotted when the announcement was created (a later price change or archive does not alter the email). Announcements created from 2026-09-26 also carry the card's newer fields (`default_variant`, `price_min`, `price_max`, `rating_average`, `rating_count`); older snapshots do not, so treat those as optional.
-- `audience_size` is how many customers qualified at creation (0 is accepted: the announcement completes on the worker's next cycle with no email). `queued_count` is how many emails the worker has created so far; the other four count those emails by delivery status now (`pending` = queued or sending) and add up to `queued_count`. An email stopped because its customer unsubscribed mid-send, or by a cancel, counts as `cancelled`.
+- `audience_size` is how many customers qualified at creation (0 is accepted: the announcement completes on the worker's next cycle with no email). `queued_count` is how many emails the worker has created so far; the other four count those emails by delivery status now (`pending` = queued or sending) and add up to `queued_count`. An email stopped because its customer unsubscribed mid-send, or by a cancel, counts as `cancelled`, even if the relay had already been handed it at that moment. A customer whose stored address is not a valid email address is skipped and never counted, so `queued_count` can finish below `audience_size`.
 - `completed_at` is when every recipient had an email created, not when they were delivered; delivery continues after it (watch `pending_count`).
 - `created_by_username` is null only if the announcing account was removed.
 - Each announcement email appears in the delivery log with `category` `marketing`, `template_key` `announcement`, `entity_type` `announcement` and `entity_id` = the announcement id (filter the log by `?template=announcement`).
@@ -149,7 +150,7 @@
 - `EmailRow.status: queued | sending | sent | failed | cancelled`
 - `EmailDetail.account_type: staff | customer` (or empty)
 - `DeliveryAttempt.outcome: sent | retry | failed | skipped`
-- `Announcement.status: queued | sending | completed | cancelled` — `queued` until the worker's first cycle, `sending` while the audience is being turned into emails (200 per cycle), `completed` once every recipient has an email (delivery continues; watch the counts), `cancelled` when staff stopped it
+- `Announcement.status: queued | sending | completed | cancelled` — `queued` until the worker's first cycle, `sending` while the audience is being turned into emails (200 per cycle, pausing while 400 announcement emails are still waiting to be sent, so a large audience stays `sending` for as long as the send rate needs), `completed` once every recipient has an email (delivery continues; watch the counts), `cancelled` when staff stopped it
 
 Status meanings: `queued` — waiting for the worker (or for its next retry time); `sending` — claimed by the worker now; `sent` — the relay accepted it (not proof of inbox delivery); `failed` — the relay refused it permanently, or six tries failed, or a security send failed once; `cancelled` — not sent on purpose (expired, recipient cap reached, account changed or deleted).
 
@@ -224,7 +225,7 @@ Status meanings: `queued` — waiting for the worker (or for its next retry time
 - create: `product_ids` (1–12 product UUIDs, required; repeats are ignored); `subject` (optional string, ≤ 120 — line breaks and repeated spaces become single spaces; blank becomes "New at <store name>"; `null` is a `VALIDATION_ERROR`); `intro` (optional plain text, ≤ 1000, line breaks kept)
 **Returns:** paginated list[Announcement] | Announcement (201 on create).
 **Requires state:** an administrator token; every product published `(inventory module)`.
-**Side effects:** create records the announcement and one central audit event `(audit module)`; within seconds the worker turns the audience into marketing emails, 200 recipients per cycle, and sends them. Each email lists the products (linked to the storefront's `/products/<slug>`, with the primary image), carries the store's footer, an unsubscribe link to the storefront's `/unsubscribe#token=…` page, and one-click `List-Unsubscribe` headers.
+**Side effects:** create records the announcement and one central audit event `(audit module)`; within seconds the worker starts turning the audience into marketing emails, 200 recipients per cycle, and sends them at the store's configured send rate. It adds more only while fewer than 400 are waiting, and account and order emails are always sent first, so a large announcement takes a while and never delays a login code. Each email lists the products (linked to the storefront's `/products/<slug>`, with the primary image), carries the store's footer, an unsubscribe link to the storefront's `/unsubscribe#token=…` page, and one-click `List-Unsubscribe` headers.
 **Notes:**
 - Announcing is never automatic on publish; each announcement is a deliberate staff action. Nothing limits how often staff announce: agree a cadence.
 - Poll the detail for progress: `status`, then the counts.

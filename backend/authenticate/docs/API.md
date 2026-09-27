@@ -1,10 +1,10 @@
 # API Documentation — Authenticate
 
 **App:** `authenticate`
-**Version:** 1.5.0
+**Version:** 1.5.1
 **Base prefix:** `/api/v1/auth/`
 **Auth:** Mixed. `login`/`refresh` and the four emailed-link endpoints (§6) are public; `logout`/`me`/`password/change` require a Bearer access token validated by `authenticate.authentication.SessionBoundJWTAuthentication` (see `SECURITY.md` §1). No `is_staff` gate — the three protected endpoints are self-service (any authenticated user acting on their own account).
-**Throttle:** Custom scopes — `login` uses `LoginIPThrottle` + `LoginUsernameThrottle` (`auth_login_ip` 20/min, `auth_login_user` 10/min); `refresh` uses `RefreshThrottle` (`auth_refresh` 60/min). §6: `password/reset/` uses `PasswordResetIPThrottle` (`auth_password_reset_ip` 20/hour) + `PasswordResetIdentifierThrottle` (`auth_password_reset_identifier` 5/hour, keyed on the submitted identifier before any lookup); the three link-confirm endpoints use `TokenConfirmThrottle` (`auth_token_confirm` 20/min per IP); `me/email/verify/resend/` uses `EmailResendThrottle` (`auth_email_resend` 5/hour per user). Stateful account lockout is handled by django-axes (see `SECURITY.md` §3), not DRF.
+**Throttle:** Custom scopes — `login` uses `LoginIPThrottle` + `LoginUsernameThrottle` (`auth_login_ip` 20/min, `auth_login_user` 10/min); `refresh` uses `RefreshThrottle` (`auth_refresh` 60/min). §6: `password/reset/` uses `PasswordResetIPThrottle` (`auth_password_reset_ip` 20/hour) + `PasswordResetIdentifierThrottle` (`auth_password_reset_identifier` 5/hour, keyed on the submitted identifier before any lookup). The two per-name throttles key only a text (or numeric) value inside a JSON object body; any other body or value is left unkeyed for the serializer to answer `VALIDATION_ERROR` (400); the three link-confirm endpoints use `TokenConfirmThrottle` (`auth_token_confirm` 20/min per IP); `me/email/verify/resend/` uses `EmailResendThrottle` (`auth_email_resend` 5/hour per user). Stateful account lockout is handled by django-axes (see `SECURITY.md` §3), not DRF.
 **Access level:** Public (`login`, `refresh`, `password/reset/*`, `email/verify/`, `email/revert/`); authenticated self-service (`logout`, `me` GET/PATCH, `password/change`, `mfa/*`, own `sessions/*`); superadmin only (`users/*`).
 
 ---
@@ -19,6 +19,7 @@
 | 1.3.0 | 2026-07-25 | AI (Claude Opus 4.8) | **Breaking:** English-only names — dropped the `_np`/`_romanized` columns and renamed `_en` fields to bare (User `full_name`). Taken in place on `/api/v1/`; see the iterations log 20260725_0037 |
 | 1.5.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §17 Phase 2. New §6 (email reset, verification, revert, resend) and §3.4 (backup codes). Login accepts `backup_code`; a shared second-factor limit answers `AUTH_MFA_LOCKED` (429). `mfa/verify` returns `backup_codes`. Email set through `me` or `users/*` is held as `pending_email` until verified; `AUTH_EMAIL_TAKEN` (409). User gains `email_verified`, `pending_email` |
 | 1.4.0 | 2026-09-26 | AI (Claude Opus 5.5) | §2.3 `PATCH /me/` (self-profile edit; email needs `current_password`). §4 now superadmin-only: `core.permissions.require_superadmin` runs first in all eleven handlers, so an admin gets `403 PERMISSION_DENIED` everywhere (was `404` on `users/<id>/*`); all eleven keys declare `requires_superadmin` at registry version 1.1.0. §4 read shape is now AccountAdmin (User + `blocked_at`, `blocked_reason`) |
+| 1.5.1 | 2026-09-27 | AI (Claude Opus 5.5) | Fixes, no shape change (`DEBUG_HISTORY.md` 2026-09-27): the device cap and both session lists count only live sessions; a refused refresh now really revokes its session; `users/` create answers a bad `username` with `VALIDATION_ERROR` (was a 500); `login` and `password/reset/` answer a non-object body or a non-text `username`/`identifier` with `VALIDATION_ERROR` (was a 500) |
 
 ---
 
@@ -55,9 +56,9 @@
 - `AUTH_MFA_REQUIRED` (401) — password correct, account has MFA enabled, neither `otp_code` nor `backup_code` supplied (only reachable after a correct password).
 - `AUTH_MFA_INVALID` (401) — supplied `otp_code` is wrong or expired, or `backup_code` is unknown or already used.
 - `AUTH_MFA_LOCKED` (429, no `Retry-After`) — five wrong second-factor codes within 15 minutes locked the step for 15 minutes; even a right code is refused until it lifts.
-- `AUTH_DEVICE_LIMIT_REACHED` (409) — new device while 3 devices already active.
+- `AUTH_DEVICE_LIMIT_REACHED` (409) — new device while 3 other devices hold a live session (not revoked, within the idle and absolute expiry; an expired session holds no slot).
 - `VALIDATION_ERROR` (400) — missing/blank required field.
-**Business rules:** Credentials verified via `django.contrib.auth.authenticate()` (axes observes the attempt). If the account has a confirmed TOTP device, an `otp_code` is required and verified BEFORE a session is issued — the MFA check is unreachable without a correct password, so MFA status never leaks to an unauthenticated attacker. On success, `issue_session()` enforces one-session-per-device (same `device_id` replaces its prior session) and the ≤3 active-device cap, inside `atomic()`. Sets `last_login`; writes a `login_success`/`login_failure`/`mfa_verification_failure` `AuthEvent`. Second factor (`services.check_second_factor`): authenticator and backup-code failures share one database counter on `UserSecurityState` (`mfa_failures`, `mfa_failures_since`, `mfa_locked_until`), counted under a row lock; the lock is not cleared by a password reset. A backup code is spent by a conditional update (works once under a race), writes `backup_code_used` with `{remaining}`, and queues a notice with the count.
+**Business rules:** Credentials verified via `django.contrib.auth.authenticate()` (axes observes the attempt). If the account has a confirmed TOTP device, an `otp_code` is required and verified BEFORE a session is issued — the MFA check is unreachable without a correct password, so MFA status never leaks to an unauthenticated attacker. On success, `issue_session()` enforces one-session-per-device (same `device_id` replaces its prior session) and the ≤3 live-device cap (expired sessions do not count), inside `atomic()`. Sets `last_login`; writes a `login_success`/`login_failure`/`mfa_verification_failure` `AuthEvent`. Second factor (`services.check_second_factor`): authenticator and backup-code failures share one database counter on `UserSecurityState` (`mfa_failures`, `mfa_failures_since`, `mfa_locked_until`), counted under a row lock; the lock is not cleared by a password reset. A backup code is spent by a conditional update (works once under a race), writes `backup_code_used` with `{remaining}`, and queues a notice with the count.
 
 ### 1.2 Refresh — `POST /api/v1/auth/refresh/`
 
@@ -68,7 +69,7 @@
 **Error codes:**
 - `AUTH_REFRESH_INVALID` (401) — missing, unknown, or expired (idle 12h / absolute 7d) refresh credential.
 - `AUTH_REFRESH_REUSED` (401) — a retired (already-rotated) token was replayed; the whole device family is revoked.
-**Business rules:** Rotation — a new session row is created in the same `family_id` with `previous_session` set and the same `auth_time`; the old row is retired (`revoked_reason=rotated`). Reuse detection keys off the retired row. A session whose `auth_time` is before `password_changed_at` is refused (`AUTH_REFRESH_INVALID`), which closes the race of a refresh committing just after a reset.
+**Business rules:** Rotation — a new session row is created in the same `family_id` with `previous_session` set and the same `auth_time`; the old row is retired (`revoked_reason=rotated`). Reuse detection keys off the retired row. A session whose `auth_time` is before `password_changed_at` is refused (`AUTH_REFRESH_INVALID`), which closes the race of a refresh committing just after a reset. A refused session (expired, blocked user, or predating a password change) is revoked, and the revocation commits before the error is raised.
 
 ### 1.3 Logout — `POST /api/v1/auth/logout/`
 
@@ -182,7 +183,7 @@ Cross-user account administration, **superadmin only**. Every handler calls `cor
 - `AUTH_INVALID_AUTHORITY` (403) — `authority_type` is not the tier the caller may create.
 - `AUTH_USERNAME_TAKEN` (409) — username already used.
 - `AUTH_EMAIL_TAKEN` (409) — another account holds that email (checked before anything is created).
-- `VALIDATION_ERROR` (400) — missing/invalid fields.
+- `VALIDATION_ERROR` (400) — missing/invalid fields, including a `username` that breaks the format rule (checked after trimming and lowercasing: ASCII letters, digits and `. _ -`, starting and ending with a letter or digit), in `error.details.username`.
 **Business rules:** Created accounts are `must_change_password=true`; a temp password is generated (returned once) when `password` is omitted. Writes `account_created`.
 **Query access pattern:** `select_related("security_state")` plus an `Exists` annotation for the confirmed-TOTP flag — the two MFA fields previously cost up to two device queries per row (2026-08-17 audit, P2). Fixed query count asserted by `tests/test_accounts.py::TestAccountListQueryCount`.
 
@@ -210,7 +211,7 @@ Cross-user account administration, **superadmin only**. Every handler calls `cor
 ### 4.5 Account sessions & activity — `GET /users/<id>/sessions/`, `POST /users/<id>/sessions/revoke/`, `GET /users/<id>/events/`
 
 **Policy key(s):** `authenticate.user.list_sessions` (low), `authenticate.user.revoke_sessions` (high), `authenticate.user.list_events` (low)
-**Request (revoke):** `{ session_id? }` (omit to revoke all). **Response:** `sessions` → list[Session] (`DATA_CONTRACT.md` §3-style shape); `revoke` → `{ revoked:int }`; `events` → paginated list[AuthEvent].
+**Request (revoke):** `{ session_id? }` (omit to revoke all). **Response:** `sessions` → list[Session] of the target's live sessions (not revoked, within the idle and absolute expiry; `DATA_CONTRACT.md` §3-style shape); `revoke` → `{ revoked:int }`; `events` → paginated list[AuthEvent].
 **Error codes:** `PERMISSION_DENIED` (403); `AUTH_USER_NOT_FOUND` (404); `AUTH_SESSION_NOT_FOUND` (404, revoke with a foreign `session_id`).
 **Business rules:** revoke writes `session_revoked`. `events` lists the target's `AuthEvent` rows (auth-activity review; no secrets).
 
@@ -219,7 +220,7 @@ Cross-user account administration, **superadmin only**. Every handler calls `cor
 ### 5.1 List own sessions — `GET /api/v1/auth/sessions/`
 
 **Policy key(s):** `authenticate.session.list` (low)
-**Access:** Authenticated (self). **Response:** list[Session] of the caller's active sessions.
+**Access:** Authenticated (self). **Response:** list[Session] of the caller's live sessions (not revoked, within the idle and absolute expiry).
 **Error codes:** `AUTHENTICATION_REQUIRED` (401).
 
 ### 5.2 Revoke own sessions — `POST /api/v1/auth/sessions/revoke/`

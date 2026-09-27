@@ -164,6 +164,12 @@ def get_product_types_admin() -> QuerySet[ProductType]:
     return ProductType.objects.all()
 
 
+def get_attribute_values_by_ids(value_ids: set[uuid.UUID]) -> list[AttributeValue]:
+    """The attribute values among ``value_ids``, attribute joined; unknown ids are
+    left out (the caller compares lengths to tell)."""
+    return list(AttributeValue.objects.select_related("attribute").filter(pk__in=value_ids))
+
+
 def get_attribute_values_admin(*, attribute_id: Any | None = None) -> QuerySet[AttributeValue]:
     """Attribute values with ``usage_count``: how many products use each value.
 
@@ -269,16 +275,25 @@ def primary_image_ref(product: Product) -> dict[str, Any] | None:
 
 
 def publicly_visible_q(prefix: str = "") -> Q:
-    """What the storefront may show: a published product under an active brand
-    and an active category. ``prefix`` reaches it through a relation, e.g.
-    ``"product__"`` from a wishlist row, so other apps apply the same rule."""
+    """What the storefront may show: a published product under an active brand,
+    an active category and an active department (DATA_CONTRACT §1: an inactive
+    department takes everything under it off the public surface). ``prefix``
+    reaches it through a relation, e.g. ``"product__"`` from a wishlist row, so
+    other apps apply the same rule."""
     return Q(
         **{
             f"{prefix}status": ProductStatus.PUBLISHED,
             f"{prefix}brand__is_active": True,
             f"{prefix}category__is_active": True,
+            f"{prefix}category__department__is_active": True,
         }
     )
+
+
+def is_product_publicly_visible(product_id: Any) -> bool:
+    """Whether the storefront may show this product (``publicly_visible_q``):
+    the gate of its public image stream."""
+    return Product.objects.filter(publicly_visible_q(), pk=product_id).exists()
 
 
 def _public_product_base() -> QuerySet[Product]:
@@ -367,12 +382,17 @@ def _filter_public_products(
                 ProductVariant.objects.filter(product=OuterRef("pk"), is_active=True, compare_at_price__gt=F("price"))
             )
         )
+    # One Exists() pair per attribute group, like the ranges below. A chained
+    # .filter() on the multi-valued attribute_links / variants__coordinates
+    # relations opened a fresh set of LEFT JOINs per group, multiplying rows
+    # with every attribute ticked (docs/DEBUG_HISTORY.md, 2026-09-27).
     for value_ids in (attribute_filters or {}).values():
         queryset = queryset.filter(
-            Q(attribute_links__attribute_value_id__in=value_ids)
-            | Q(
-                variants__is_active=True,
-                variants__coordinates__attribute_value_id__in=value_ids,
+            Exists(ProductAttributeValue.objects.filter(product=OuterRef("pk"), attribute_value_id__in=value_ids))
+            | Exists(
+                VariantAttributeValue.objects.filter(
+                    variant__product=OuterRef("pk"), variant__is_active=True, attribute_value_id__in=value_ids
+                )
             )
         )
     for attribute_ids, low, high in attribute_ranges or []:

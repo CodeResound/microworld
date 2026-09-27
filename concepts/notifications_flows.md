@@ -1,7 +1,7 @@
 # FLOWS — Notifications
 
 **Owner app:** `notifications`
-**Updated:** 2026-09-26
+**Updated:** 2026-09-27
 **Purpose:** The user-flow binding layer for the notifications app — connects the product intent in
 `concepts/notifications.txt` to the callable endpoints in `backend/notifications/docs/INTEGRATION.md`.
 Authored and updated by the backend author in the same commit as any endpoint change (CLAUDE.md §36).
@@ -69,7 +69,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 1. **Admin / Products** — select 1–12 published products, "Announce", optional subject and intro, then confirm →
    `POST /api/v1/notifications/admin/announcements/` (`notifications.announcement.create`)
    - **Requires state:** an administrator token; every product published **(cross-app: inventory)**.
-   - **Side effects:** an audit event **(cross-app: audit)**; the worker emails every verified, newsletter-opted-in customer **(cross-app: customers)** over the next minutes. Show `audience_size` ("will reach N subscribers") on the confirmation.
+   - **Side effects:** an audit event **(cross-app: audit)**; the worker emails every verified, newsletter-opted-in customer **(cross-app: customers)** at the store's send rate. A few hundred subscribers take minutes and thousands take hours, and account and order mail always goes first. A customer whose stored address is not a valid email is skipped. Show `audience_size` ("will reach N subscribers") on the confirmation.
    - *Failure — `NOTIFICATIONS_ANNOUNCEMENT_PRODUCTS_INVALID`:* deselect the products in `details.product_ids` (not published) and retry.
 2. **Admin / Announcements** — list with progress, open one →
    `GET /api/v1/notifications/admin/announcements/` (`notifications.announcement.list`), `GET /api/v1/notifications/admin/announcements/<id>/` (`notifications.announcement.read`)

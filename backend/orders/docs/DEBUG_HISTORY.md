@@ -1,5 +1,18 @@
 # Debug History — Orders
 
+## 2026-09-27 — A cancel/return and a concurrent checkout over the same variants could deadlock
+
+**Endpoint/module:** `orders.services.transition_order` (the `cancelled`/`returned` restock), behind `POST /api/v1/orders/mine/<pk>/cancel/` and `POST /api/v1/orders/admin/<pk>/transition/`; also `seed_demo_orders --remove`
+**Problem:** Placement locked variant rows in ascending `str(variant.id)` order. The restock on cancel/return walked `order.items` in `created_at` (cart) order. Take an order carted B-then-A. Its cancel held B's row lock and wanted A, while a concurrent checkout of A and B held A and wanted B. PostgreSQL aborted one of them with a deadlock, which surfaced as a 500.
+**Root cause:** Two paths that take the same row locks did not agree on the order to take them in. The sort key lived inline in `_build_order` only.
+**Changed files:** `orders/services.py`, `orders/management/commands/seed_demo_orders.py`, `orders/tests/test_orders.py`, `orders/tests/test_transaction_safety.py`, `orders/docs/API.md`
+**Fix summary:** `services.variant_lock_key(variant_id)` (`str(variant_id)`) is the one lock order. Placement sorts its lines by it. The cancel/return restock sorts the order's items by it before calling `restore_stock`. The demo seed's `--remove` restock does the same. These are the only multi-variant stock paths in `orders`: payments, fees and notes move no stock, and there is no partial return or staff line edit.
+**Contract impact:** None. The same ledger rows are written, only in a deterministic order. `API.md` 1.8.1 notes the lock order.
+**Tests added/updated:** `orders/tests/test_orders.py::TestStockLockOrder` places an order whose cart order is descending by variant id and asserts the order of the inventory hook calls. The cancel and return restock tests failed against the old code, and the placement one guards the existing sort. PostgreSQL only: `orders/tests/test_transaction_safety.py::ConcurrentCancelAndCheckoutTests` pauses a cancel after its first restock lock, starts a placement of the same two variants, waits until the placement is blocked on a row lock, then releases. Both must succeed, and both variants must end at 9.
+**Notes for future AI:** Any new code in any app that takes row locks on several variants in one transaction (partial returns, staff line edits, bulk stock adjustments) must sort by `orders.services.variant_lock_key` or by the same `str(id)` key. SQLite cannot show a deadlock, so pair the SQLite call-order test with a `test_transaction_safety.py` race.
+
+---
+
 ## 2026-09-26 — The customer's order timeline exposed staff usernames; an empty cart total was "0"
 
 **Endpoint/module:** `GET /api/v1/orders/mine/<pk>/` (`OrderDetailSerializer.timeline`); `GET /api/v1/orders/cart/` (`CartView`)

@@ -1,7 +1,7 @@
 # FLOWS — Customers
 
 **Owner app:** `customers`
-**Updated:** 2026-09-26
+**Updated:** 2026-09-27
 **Purpose:** The user-flow binding layer for the customers app — connects the product intent in
 `concepts/customers.txt` to the callable endpoints in `backend/customers/docs/INTEGRATION.md`.
 Authored and updated by the backend author in the same commit as any endpoint change (CLAUDE.md §36).
@@ -40,8 +40,8 @@ Authored and updated by the backend author in the same commit as any endpoint ch
    - *Failure — `CUSTOMERS_OTP_INVALID`:* let them retype. *`CUSTOMERS_CHALLENGE_INVALID`:* back to step 3.
 5. **(background, any screen)** — access token expired (401) →
    `POST /api/v1/customers/refresh/` (`customers.session.refresh`)
-   - **Requires state:** a live session; in staging/production the refresh cookie and an allowed `Origin`.
-   - **Side effects:** the old refresh token is retired and replaced.
+   - **Requires state:** a live session (within 12 hours of its last use and 7 days of sign-in); in staging/production the refresh cookie and an allowed `Origin`.
+   - **Side effects:** the old refresh token is retired and replaced. The 7-day limit runs from sign-in and refreshing never extends it — a week after sign-in the shopper signs in again.
    - *Failure — `CUSTOMERS_REFRESH_INVALID` / `CUSTOMERS_REFRESH_REUSED`:* clear stored tokens, redirect to Store / Auth screens (login).
 6. **Store / Account** — sign out →
    `POST /api/v1/customers/logout/` (`customers.session.logout`)

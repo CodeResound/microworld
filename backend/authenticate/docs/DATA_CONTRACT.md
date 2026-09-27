@@ -1,7 +1,7 @@
 # Data Contract — Authenticate
 
 **Owner app:** `authenticate`
-**Version:** 1.5.0
+**Version:** 1.5.1
 **Status:** Active
 **Created:** 2026-07-22
 **Purpose:** Owns platform identity: the login account (`User`), its non-identity security state (`UserSecurityState`), revocable device-bound refresh sessions (`AuthSession`), and an append-only authentication audit log (`AuthEvent`). It establishes *who* is calling and *which authority level* applies. It does NOT own authorization decisions (which products/orders/customer records a user may touch — those stay with operational apps), the failed-login counter (owned by `django-axes`), or MFA device secrets (owned by `django-otp`, MFA phase).
@@ -18,6 +18,7 @@
 | 1.3.0 | 2026-07-25 | AI (Claude Opus 4.8) | **Breaking:** English-only names — dropped the `_np`/`_romanized` columns and renamed `_en` fields to bare (User `full_name`). Taken in place on `/api/v1/`; see the iterations log 20260725_0037 |
 | 1.5.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §17 Phase 2, migration `0007_staff_email_recovery_backup_codes`: User `email` lowercased and unique (case-insensitive, when set), `email_verified_at`, `pending_email`; UserSecurityState second-factor limit (`mfa_failures`, `mfa_failures_since`, `mfa_locked_until`); AuthSession `auth_time`; new `UserToken` (§6) and `MfaBackupCode` (§7); 8 new event types; derived `email_verified` on the User read shape |
 | 1.4.0 | 2026-09-26 | AI (Claude Opus 5.5) | Two payload contracts, no schema change: **AccountAdmin** (the `users/*` read shape, User + block metadata) and **Own profile update** (`PATCH /me/` input) |
+| 1.5.1 | 2026-09-27 | AI (Claude Opus 5.5) | AuthSession validation rules: the device cap counts live sessions only; `expires_at` wording. No schema change |
 
 ---
 
@@ -159,13 +160,13 @@ A third value, `staff`, existed until 2026-08-18 and was removed: the store owne
 | last_used_at | DateTime | — | No | Yes | Last successful use (login/refresh) |
 | auth_time | DateTime | No | Yes | Yes | When the credentials behind the session were proven (login). Copied unchanged through rotation. A session whose `auth_time` (or, for rows before 2026-09-26, `created_at`) precedes `password_changed_at` is refused by the authenticator and by refresh |
 | idle_expires_at | DateTime | — | No | No | Sliding idle expiry (extended on refresh) |
-| expires_at | DateTime | — | No | No | Absolute expiry (fixed at issue) |
+| expires_at | DateTime | — | No | No | Absolute expiry (fixed at login, carried unchanged through every rotation) |
 | created_at | DateTime | — | No | Yes | Issue timestamp |
 | updated_at | DateTime | — | No | Yes | Last update timestamp |
 
 **Validation Rules:**
 - At most one **active** session per `(user, device_id)` — DB `UniqueConstraint` with `condition=Q(is_active=True)`.
-- At most `AUTH_MAX_ACTIVE_DEVICES` (default 3) active sessions per user — enforced in the service inside `atomic()`; a new device beyond the cap is rejected (`AUTH_DEVICE_LIMIT_REACHED`).
+- At most `AUTH_MAX_ACTIVE_DEVICES` (default 3) live sessions per user — enforced in the service inside `atomic()`; a new device beyond the cap is rejected (`AUTH_DEVICE_LIMIT_REACHED`). Live = `is_active` and within both expiries: an expired row keeps `is_active=True` until something revokes it, and holds no slot.
 - A session is valid only while `is_active` and `now < idle_expires_at` and `now < expires_at`.
 - On refresh: the presented token's hash must match an active session; a match on an already-rotated (inactive) token revokes every session sharing `family_id` (`rotated_reuse`).
 

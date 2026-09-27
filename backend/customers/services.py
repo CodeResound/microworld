@@ -268,10 +268,15 @@ def issue_customer_session(
     user_agent: str = "",
     family_id: Any | None = None,
     auth_time: datetime | None = None,
+    expires_at: datetime | None = None,
 ) -> tuple[CustomerSession, str]:
     """Create a device-bound session. Re-login on a device replaces its session;
     a device beyond ``CUSTOMER_MAX_ACTIVE_DEVICES`` evicts the least-recently
-    used one (shoppers are never refused a new phone)."""
+    used one (shoppers are never refused a new phone).
+
+    ``expires_at`` is passed by rotation to carry the sign-in's absolute expiry
+    forward; a new sign-in leaves it out and gets a fresh one. The idle expiry
+    is always renewed."""
     existing = CustomerSession.objects.filter(customer=customer, device_id=device_id, is_active=True).first()
     if existing is not None:
         revoke_session(existing, SessionRevocationReason.REPLACED_SAME_DEVICE)
@@ -281,7 +286,9 @@ def issue_customer_session(
         for stale in active[:overflow]:
             revoke_session(stale, SessionRevocationReason.DEVICE_LIMIT)
     raw_refresh = secrets.token_urlsafe(REFRESH_TOKEN_BYTES)
-    idle_expires_at, expires_at = _session_lifetimes()
+    idle_expires_at, fresh_expires_at = _session_lifetimes()
+    if expires_at is None:
+        expires_at = fresh_expires_at
     now = timezone.now()
     session_kwargs: dict[str, Any] = {
         "customer": customer,
@@ -479,6 +486,11 @@ def refresh_customer_session(*, raw_refresh: str) -> tuple[Customer, CustomerSes
                     user_agent=session.user_agent,
                     family_id=session.family_id,
                     auth_time=session.auth_time or session.created_at,
+                    # The absolute limit runs from sign-in, not from the last
+                    # rotation (as on staff: authenticate._rotate_locked_session).
+                    # Until 2026-09-27 each rotation restarted it, so a session
+                    # refreshed within every idle window never expired.
+                    expires_at=session.expires_at,
                 )
                 return (
                     customer,
@@ -593,7 +605,14 @@ def add_to_wishlist(*, customer: Customer, product: Product, variant: ProductVar
         raise RuleError("That variant is not on sale for this product.", code=ErrorCode.WISHLIST_VARIANT_INVALID)
     if customer.wishlist_items.filter(product=product, variant=variant).exists():
         raise RuleError("Already on the wishlist.", code=ErrorCode.WISHLIST_DUPLICATE)
-    item = WishlistItem.objects.create(customer=customer, product=product, variant=variant)
+    # The check above answers the common case; the unique constraints answer
+    # the race where two requests pass it together (2026-09-27: that was a 500).
+    # The savepoint keeps PostgreSQL's transaction usable after the failed insert.
+    try:
+        with transaction.atomic():
+            item = WishlistItem.objects.create(customer=customer, product=product, variant=variant)
+    except IntegrityError:
+        raise RuleError("Already on the wishlist.", code=ErrorCode.WISHLIST_DUPLICATE) from None
     log_activity(customer=customer, event_type=ActivityEventType.WISHLIST_ADDED, product=product)
     return item
 
@@ -683,12 +702,19 @@ def send_stock_alerts(*, now: datetime | None = None) -> int:
 def submit_review(*, customer: Customer, product: Product, **data: Any) -> Review:
     if product.status != ProductStatus.PUBLISHED:
         raise RuleError("This product cannot be reviewed.", code=ErrorCode.REVIEW_PRODUCT_UNAVAILABLE)
+    duplicate = RuleError(
+        "You have already reviewed this product — edit your review instead.",
+        code=ErrorCode.REVIEW_DUPLICATE,
+    )
     if customer.reviews.filter(product=product).exists():
-        raise RuleError(
-            "You have already reviewed this product — edit your review instead.",
-            code=ErrorCode.REVIEW_DUPLICATE,
-        )
-    review = Review.objects.create(customer=customer, product=product, **data)
+        raise duplicate
+    # As in ``add_to_wishlist``: the unique constraint settles a concurrent
+    # duplicate that passed the check (2026-09-27: that was a 500).
+    try:
+        with transaction.atomic():
+            review = Review.objects.create(customer=customer, product=product, **data)
+    except IntegrityError:
+        raise duplicate from None
     log_activity(customer=customer, event_type=ActivityEventType.REVIEW_SUBMITTED, product=product)
     return review
 

@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from decimal import Decimal
+from unittest import mock
 
 from authenticate.constants import AuthorityType
 from customers.models import ActivityEvent
 from customers.services import create_address
 from customers.tests.factories import customer_client, make_customer
 from django.urls import reverse
+from django.utils import timezone
 from inventory.models import StockMovement
 from inventory.tests.factories import make_product, make_taxonomy
 from inventory.tests.factories import make_user as make_staff_user
@@ -16,9 +19,10 @@ from inventory.tests.factories import token_for as staff_token
 from rest_framework import status
 from rest_framework.test import APITestCase
 
+from orders import services
 from orders.constants import ErrorCode, LogActorType, OrderStatus, PaymentStatus
-from orders.models import Order
-from orders.services import record_payment, transition_order
+from orders.models import Order, OrderItem
+from orders.services import place_order_for_customer, record_payment, snapshot_address, transition_order
 
 
 class OrdersBase(APITestCase):
@@ -435,3 +439,71 @@ class EmailGateAndDeletionGuardTests(OrdersBase):
         self.assertEqual(open_order_numbers_for_customer(self.customer), [order.order_number])  # refund due
         record_payment(actor=self.staff, order=order, amount=Decimal("-1000.00"), method="cash")
         self.assertEqual(open_order_numbers_for_customer(self.customer), [])
+
+
+class TestStockLockOrder(OrdersBase):
+    """Regression (2026-09-27): every multi-variant stock path locks variants in
+    one global order — ascending ``str(variant.id)`` — or two transactions can
+    lock the same pair in opposite orders and deadlock.
+
+    Placement already sorted its lines; the cancel/return restock walked
+    ``order.items`` in ``created_at`` (cart) order. A cancel of an order carted
+    B-then-A racing a checkout of A and B then held B wanting A while the
+    checkout held A wanting B — a PostgreSQL deadlock, surfaced as a 500. The
+    real race is ``test_transaction_safety.ConcurrentCancelAndCheckoutTests``;
+    this asserts the order the inventory hooks are called in, on any backend.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        _other_product, self.other_variant = make_product(
+            self.taxonomy, self.staff, name="Strix", slug="strix", sku="STRIX-1", stock=10
+        )
+        # Lines deliberately in *descending* id order, so cart order ≠ lock order.
+        self.lines = sorted(
+            [(self.variant, 1), (self.other_variant, 1)], key=lambda pair: str(pair[0].id), reverse=True
+        )
+        self.expected = sorted(str(variant.id) for variant, _ in self.lines)
+
+    def _place(self) -> Order:
+        order = place_order_for_customer(
+            actor=self.staff,
+            customer=self.customer,
+            items=self.lines,
+            shipping_address=snapshot_address(self.address),
+            channel="phone",
+        )
+        # Pin the items' created_at to the descending cart order, independent of clock resolution.
+        base = timezone.now()
+        for offset, (variant, _quantity) in enumerate(self.lines):
+            OrderItem.objects.filter(order=order, variant=variant).update(created_at=base + timedelta(seconds=offset))
+        self.assertEqual(
+            [str(item.variant_id) for item in order.items.all()],
+            [str(variant.id) for variant, _ in self.lines],
+        )
+        return order
+
+    def test_placement_consumes_stock_in_ascending_variant_id_order(self) -> None:
+        with mock.patch("orders.services.consume_stock_for_sale", wraps=services.consume_stock_for_sale) as consume:
+            self._place()
+        self.assertEqual([str(call.kwargs["variant"].id) for call in consume.call_args_list], self.expected)
+
+    def _restocked_ids(self, order: Order, to_status: str) -> list[str]:
+        with mock.patch("orders.services.restore_stock", wraps=services.restore_stock) as restore:
+            transition_order(
+                order=order, to_status=to_status, actor_type=LogActorType.STAFF, actor_label="t", actor=self.staff
+            )
+        return [str(call.kwargs["variant"].id) for call in restore.call_args_list]
+
+    def test_cancel_restocks_in_the_same_order_as_placement(self) -> None:
+        order = self._place()
+        self.assertEqual(self._restocked_ids(order, OrderStatus.CANCELLED), self.expected)
+
+    def test_return_restocks_in_the_same_order_as_placement(self) -> None:
+        order = self._place()
+        for step in (OrderStatus.CONFIRMED, OrderStatus.PROCESSING, OrderStatus.SHIPPED, OrderStatus.DELIVERED):
+            transition_order(order=order, to_status=step, actor_type=LogActorType.STAFF, actor_label="t")
+        transition_order(
+            order=order, to_status=OrderStatus.RETURN_REQUESTED, actor_type=LogActorType.CUSTOMER, actor_label="c"
+        )
+        self.assertEqual(self._restocked_ids(order, OrderStatus.RETURNED), self.expected)

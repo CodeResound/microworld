@@ -44,3 +44,41 @@ Recently viewed filtered on `status` only, so a product under a deactivated bran
 **Tests added/updated:** `test_email_security.SessionAgeTests`; `PasswordResetTests.test_old_access_token_and_refresh_die`.
 **Notes for future AI:** Keep the customer and staff session designs in step; this bug existed in both because the customer surface mirrored the staff one.
 
+---
+
+## 2026-09-27 — Refreshing restarted the 7-day absolute session limit
+
+**Endpoint/module:** `POST /api/v1/customers/refresh/` (`services.refresh_customer_session`, `services.issue_customer_session`)
+**Problem:** Found by the 2026-09-27 security audit. The docs promise a 7-day absolute session limit, but each rotation built the replacement session through `issue_customer_session`, which stamped `expires_at = now + AUTH_SESSION_ABSOLUTE_LIFETIME`. A session refreshed at least once per 12-hour idle window therefore never expired — a stolen refresh token stayed usable indefinitely.
+**Root cause:** Rotation reused the sign-in helper, which always computes fresh lifetimes. The staff side (`authenticate.services._rotate_locked_session`) had always copied `expires_at` forward; the customer mirror did not.
+**Changed files:** `customers/services.py`, `customers/tests/test_auth.py`, `docs/API.md`, `docs/INTEGRATION.md`, `docs/DATA_CONTRACT.md`, `concepts/customers_flows.md`
+**Fix summary:** `issue_customer_session` takes an optional `expires_at`; rotation passes the old session's, so the absolute limit runs from sign-in. The idle expiry is still renewed on every refresh (uncapped, as on staff — the refresh and the authenticator check both expiries, so an idle expiry past the absolute one has no effect). A sign-in still gets a fresh 7 days.
+**Contract impact:** No shape change; the endpoint now enforces the limit it documented. A shopper is asked to sign in again 7 days after sign-in (`CUSTOMERS_REFRESH_INVALID`).
+**Tests added/updated:** `test_auth.RefreshRotationTests.test_rotation_keeps_the_absolute_expiry` — refreshes every 11 hours under a patched clock, asserting each replacement keeps the sign-in's `expires_at`, then that a refresh past it is refused and the session revoked. Failed on the pre-fix code at the first rotation.
+**Notes for future AI:** Keep the customer and staff session designs in step — this is the second defect (after `auth_time`, 2026-09-26) that existed because the customer surface copied the staff one incompletely.
+
+---
+
+## 2026-09-27 — A duplicate wishlist save or review racing the first returned a 500
+
+**Endpoint/module:** `POST /api/v1/customers/me/wishlist/` (`services.add_to_wishlist`), `POST /api/v1/customers/me/reviews/` (`services.submit_review`)
+**Problem:** Found by the 2026-09-27 security audit. Both checked for an existing row and then inserted. Two identical requests passing the check together (a double-tap on the heart, a retried submit) sent the second insert into the unique constraint; the `IntegrityError` escaped as a 500 instead of `CUSTOMERS_WISHLIST_DUPLICATE` / `CUSTOMERS_REVIEW_DUPLICATE`, and on PostgreSQL it aborted the request's transaction.
+**Root cause:** Check-then-insert with no handling for the constraint that actually guarantees uniqueness. `create_stock_alert` already handled it.
+**Changed files:** `customers/services.py`, `customers/tests/test_account_sessions_reviews.py`, `customers/tests/test_transaction_safety.py`, `docs/API.md`, `docs/INTEGRATION.md`
+**Fix summary:** As in `create_stock_alert`: the insert runs in its own savepoint (`transaction.atomic()`), and an `IntegrityError` becomes the existing duplicate `RuleError`. The pre-check stays for the common case. The savepoint is what keeps the surrounding `@transaction.atomic` usable on PostgreSQL.
+**Contract impact:** None beyond the 500 becoming the documented duplicate code (400).
+**Tests added/updated:** `test_account_sessions_reviews.DuplicateInsertRaceTests` (every backend: the pre-check is made to miss an existing row so the insert collides; failed on the pre-fix code with `IntegrityError`); `test_transaction_safety.ConcurrentDuplicateInsertTests` (PostgreSQL only: two threads held at a barrier after the pre-check, asserting one success and one duplicate code).
+**Notes for future AI:** A uniqueness pre-check is a courtesy, never the guarantee. Wherever a unique constraint backs a rule, catch `IntegrityError` on the insert inside a savepoint.
+
+---
+
+## 2026-09-27 — A non-object password-reset body crashed the per-email throttle (unauthenticated 500)
+
+**Endpoint/module:** `POST /api/v1/customers/password/reset/` (`views._ResetEmailThrottle`)
+**Problem:** Found by the 2026-09-27 security audit. A JSON array body made `get_cache_key` call `list.get` — an `AttributeError` and a 500 for an anonymous caller, before the serializer ran.
+**Root cause:** DRF runs throttles before the view, so the throttle reads the raw body. The staff surface had the same defect (`authenticate/docs/DEBUG_HISTORY.md` 2026-09-27).
+**Changed files:** `customers/views.py`, `customers/tests/test_auth.py`, `docs/API.md`
+**Fix summary:** The key is taken only from a `Mapping` body with a text `email`; anything else gives no key, the throttle skips, and the serializer answers `VALIDATION_ERROR` (400). A non-text email can never be a valid address, so ignoring it opens no bypass.
+**Contract impact:** None beyond the 500 becoming the documented `VALIDATION_ERROR`.
+**Tests added/updated:** `test_auth.ResetThrottleKeyTests` (rate switched on; array body failed on the pre-fix code with a 500; non-text emails).
+**Notes for future AI:** Test settings disable this rate, which makes DRF skip `get_cache_key` altogether; patch a rate in to test a throttle key. The customers views also read `request.data.get(...)` directly on authenticated routes (wishlist, reviews, stock alerts, staff restore) — an array body there is still a 500, reported for a later fix.

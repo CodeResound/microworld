@@ -14,38 +14,41 @@ Preserved (never touched):
   detected generically (type(model.objects.all()).delete is not
   django.db.models.QuerySet.delete), not by a hardcoded per-app list. Several
   apps independently implement this same append-only audit-log pattern
-  (authenticate.AuthEvent, organization.OrganizationEventLog, every
+  (authenticate.AuthEvent, audit.AuditEvent, every
   policy_engine append-only model) and each would raise its own app-specific
   ImmutabilityError if a bulk delete were attempted — this command treats
   that as an authoritative "do not touch" signal from the model itself, so it
   never needs updating when a new app adds its own append-only log.
 
 Cleared: everything else — authenticate (including the superadmin User row),
-organization, permissions, and per-session/per-user dev artifacts (axes
-lockout tracking, django_otp devices, Django sessions, admin log entries).
-axes.AccessAttempt/AccessLog/AccessFailureLog have no FK to User (tracked by
-username/IP string), so they would not be cleaned up by cascading from User
-deletion and must be cleared explicitly.
+company, customers, inventory, orders, notifications, and per-session/per-user
+dev artifacts (axes lockout tracking, django_otp devices, Django sessions, admin
+log entries). axes.AccessAttempt/AccessLog/AccessFailureLog have no FK to User
+(tracked by username/IP string), so they would not be cleaned up by cascading
+from User deletion and must be cleared explicitly.
 
-Deletion order does not matter: there are no on_delete=PROTECT relationships
-anywhere outside policy_engine, so Model.objects.all().delete() on each
-targeted model, in any order, is safe (cascades and double-deletes of
-already-empty querysets are no-ops).
+Known gap: deletion is not dependency-ordered, and on_delete=PROTECT
+relationships do exist outside policy_engine (ROADMAP.md §3.13, item 6), so a
+--force run on a populated database can stop partway with ProtectedError.
 
-Refuses to run unless ENVIRONMENT=development (or unset, which defaults to
-development) — the same check core/settings/__init__.py uses to select the
-settings module.
+Refuses to run unless the loaded settings are development settings
+(settings.DEBUG is True) — the same guard every seed_demo_* command uses
+(core.demo_seed.require_development). It deliberately does not read the
+ENVIRONMENT variable: a process started with
+DJANGO_SETTINGS_MODULE=core.settings.production and no ENVIRONMENT exported
+used to pass an ENVIRONMENT-based guard and wipe production (2026-09-27, see
+core/docs/DEBUG_HISTORY.md).
 
 Usage:
     python manage.py reset_dev_data --dry-run
     python manage.py reset_dev_data --force
 """
 
-import os
-
 from django.apps import apps
 from django.core.management.base import BaseCommand, CommandError
 from django.db.models import QuerySet
+
+from core.demo_seed import require_development
 
 PRESERVED_APP_LABELS = {"policy_engine"}
 PRESERVED_MODELS = {
@@ -80,11 +83,9 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args, **options):
-        environment = os.environ.get("ENVIRONMENT", "development")
-        if environment != "development":
-            raise CommandError(
-                f"Refusing to run: ENVIRONMENT={environment!r}. reset_dev_data only runs when ENVIRONMENT=development."
-            )
+        # Fail closed on the settings actually loaded, never on an env var that a
+        # production process may simply not export.
+        require_development("reset_dev_data")
 
         dry_run = options["dry_run"]
         force = options["force"]

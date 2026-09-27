@@ -199,3 +199,45 @@ class WishlistVariantTests(APITestCase):
             self._add(variant="4b0a1a3c-0000-4000-8000-000000000000").status_code, status.HTTP_404_NOT_FOUND
         )
         self.assertEqual(self._add(variant="nope").status_code, status.HTTP_400_BAD_REQUEST)
+
+
+class DuplicateInsertRaceTests(APITestCase):
+    """Regression (2026-09-27): the wishlist and review writes checked for a
+    duplicate and then inserted. Two requests passing the check together sent
+    the second insert into the unique constraint — an ``IntegrityError`` and a
+    500. The race is simulated by making the pre-check miss a row that exists;
+    the real concurrent run is ``test_transaction_safety.ConcurrentDuplicateInsertTests``.
+    """
+
+    def setUp(self) -> None:
+        self.staff = make_staff_user("adm-race", AuthorityType.ADMIN)
+        self.taxonomy = make_taxonomy()
+        self.product, self.variant = make_product(self.taxonomy, self.staff)
+        self.customer = make_customer()
+
+    def _precheck_misses(self):
+        from unittest import mock
+
+        from django.db.models import QuerySet
+
+        return mock.patch.object(QuerySet, "exists", return_value=False)
+
+    def test_a_wishlist_insert_losing_the_race_is_a_duplicate(self) -> None:
+        from customers.exceptions import RuleError
+
+        for variant in (None, self.variant):
+            services.add_to_wishlist(customer=self.customer, product=self.product, variant=variant)
+            with self._precheck_misses(), self.assertRaises(RuleError) as caught:
+                services.add_to_wishlist(customer=self.customer, product=self.product, variant=variant)
+            self.assertEqual(caught.exception.code, ErrorCode.WISHLIST_DUPLICATE)
+        self.assertEqual(WishlistItem.objects.filter(customer=self.customer).count(), 2)
+
+    def test_a_review_insert_losing_the_race_is_a_duplicate(self) -> None:
+        from customers.exceptions import RuleError
+        from customers.models import Review
+
+        services.submit_review(customer=self.customer, product=self.product, rating=5, body="Great")
+        with self._precheck_misses(), self.assertRaises(RuleError) as caught:
+            services.submit_review(customer=self.customer, product=self.product, rating=4, body="Again")
+        self.assertEqual(caught.exception.code, ErrorCode.REVIEW_DUPLICATE)
+        self.assertEqual(Review.objects.filter(customer=self.customer).count(), 1)

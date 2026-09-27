@@ -364,6 +364,34 @@ tag (§41.2).
 
 ### Fixed
 
+- Security and correctness batch from the 2026-09-27 code audit (each app's
+  `DEBUG_HISTORY.md`, 2026-09-27):
+  - A shopper session refreshed at least every 12 hours never expired: each
+    refresh restarted the 7-day absolute limit. It now counts from sign-in.
+  - The email worker sent oldest-first and kept expanding announcements, so
+    login codes and resets could expire behind marketing mail. Security mail
+    now goes first, transactional second; fan-out pauses on a backlog; one
+    bad address no longer stops all mail; a mail cancelled mid-send stays
+    cancelled; a stopping worker returns its unsent claims to the queue.
+  - The public listing's `values` filter multiplied joins per attribute (a
+    database-load risk); it is one `EXISTS` per attribute, capped at 50 ids.
+  - Products under an inactive department stayed public (listing, detail,
+    image stream, wishlist, recently viewed); they are hidden now.
+  - `reset_dev_data` passed its guard when `ENVIRONMENT` was unset, even under
+    production settings; it now refuses unless `DEBUG` is on.
+  - Cancelling or returning an order while a checkout ran over the same
+    variants could deadlock on PostgreSQL.
+  - Expired staff sessions filled `AUTH_MAX_ACTIVE_DEVICES`, eventually
+    refusing every new device; a refused staff refresh rolled back its own
+    revocation.
+  - The append-only audit log accepted `update()` and `save()` on existing rows.
+  - Uploads over 40 megapixels are refused before decoding.
+  - Malformed input that answered 500 now answers the documented 400: login
+    and reset bodies that are not objects, NUL bytes and out-of-range numbers
+    in storefront filters, SKU case collisions, malformed staff UUID filters,
+    racing duplicate wishlist saves and reviews. Unrouted URLs and errors
+    outside DRF answer the JSON error envelope instead of HTML.
+
 - `sync_policy_registry` no longer slows to minutes on a database without
   planner statistics (a test run or a first sync): the dependency walk uses
   flat, join-free queries. The PostgreSQL CI job returns from 27 minutes to
@@ -456,5 +484,31 @@ leaves it, or retires it with a reason. Silent deletion is forbidden.
   **retired 2026-09-26:** shipped as a daily snapshot (ROADMAP §17, Phase 6).
   Product views from anonymous visitors, the related §16.3 item, shipped with
   it.
+
+- 2026-09-27 code audit, **Batch B** (auth hardening; needs §28 items 4–5
+  approval): the API does not enforce `must_change_password` or superadmin
+  MFA (clients are only told); MFA enrolment needs no password; post-login
+  password re-checks have no lockout or throttle; shopper login reveals which
+  emails exist (timing, lockout); staff lockout by username alone lets anyone
+  keep an account locked; login-code resend and email change can flood an
+  inbox. Deferred pending owner approval. (MINOR)
+- 2026-09-27 code audit, **Batch C** (migrations): missing indexes on the
+  outbox `(entity_type, entity_id, status)`, `CustomerSession.family_id`,
+  `Order.payment_status`; shopper session rows are never purged. Deferred
+  pending approval of the batch. (PATCH)
+- 2026-09-27 code audit, **Batch D** (refactor; needs §28 item 13): the
+  staff and shopper session/token code is duplicated and has drifted (the
+  cause of the shopper-session fix above); the orderability rule is written
+  four times and orders do not use the storefront visibility rule; the Django
+  admin edits orders, product status and category parents around the
+  services. Deferred pending approval. (PATCH)
+- 2026-09-27 code audit, other open items: review moderation can approve text
+  edited after it was read; category moves bypass the depth and department
+  rules; deleting a variant deletes its images without removing the files;
+  signed-in shopper endpoints still answer a JSON array body with a 500;
+  product images share the 120/min storefront throttle; no database
+  `statement_timeout` (production settings, §28 item 11); owner decisions
+  pending on a return window, the "this wasn't me" revert link's lifetime,
+  requiring `expected_total` at checkout, and capping refunds. (PATCH)
 
 [Unreleased]: https://github.com/CodeResound/microworld/compare/main...dev

@@ -44,8 +44,8 @@ from authenticate.exceptions import (
     UsernameTakenError,
 )
 from authenticate.selectors import (
-    get_active_sessions_for_user,
     get_events_for_user,
+    get_live_sessions_for_user,
     get_manageable_users,
 )
 from authenticate.serializers import (
@@ -856,7 +856,7 @@ class AccountResetMfaView(APIView):
 
 
 class AccountSessionListView(APIView):
-    """GET /api/v1/auth/users/<id>/sessions/ — list a managed account's active sessions."""
+    """GET /api/v1/auth/users/<id>/sessions/ — list a managed account's live sessions."""
 
     permission_classes = [IsAuthenticated]
 
@@ -865,7 +865,7 @@ class AccountSessionListView(APIView):
         target, err = _resolve_target(request, user_id)
         if err:
             return err
-        sessions = get_active_sessions_for_user(target)
+        sessions = get_live_sessions_for_user(target)
         return success_response(data=SessionSerializer(sessions, many=True).data, message="Sessions retrieved.")
 
 
@@ -919,12 +919,12 @@ class AccountEventsView(APIView):
 
 
 class OwnSessionListView(APIView):
-    """GET /api/v1/auth/sessions/ — list your own active sessions."""
+    """GET /api/v1/auth/sessions/ — list your own live sessions."""
 
     permission_classes = [IsAuthenticated]
 
     def get(self, request: Request) -> Response:
-        sessions = get_active_sessions_for_user(request.user)
+        sessions = get_live_sessions_for_user(request.user)
         return success_response(data=SessionSerializer(sessions, many=True).data, message="Sessions retrieved.")
 
 

@@ -1,7 +1,7 @@
 # API Documentation — Notifications
 
 **Owner app:** `notifications`
-**Version:** 1.2.0
+**Version:** 1.2.1
 **Status:** Active
 **Created:** 2026-09-26
 **Base prefix:** `/api/v1/notifications/`
@@ -15,6 +15,7 @@
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
+| 1.2.1 | 2026-09-27 | AI (Claude Opus 5.5) | §3.3 fan-out: pauses while two chunks of marketing mail are queued, skips a recipient whose stored address is undeliverable; the worker claims security, then transactional, then marketing mail. No endpoint change |
 | 1.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | §3 announcements and §4 one-click unsubscribe (ROADMAP.md §17 Phase 5); marketing mail carries `List-Unsubscribe` + `List-Unsubscribe-Post`; migration `0002_announcements` |
 | 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | §2.2: the test email needs a verified address (staff email verification shipped, ROADMAP.md §17 Phase 2) |
 | 1.0.0 | 2026-09-26 | AI (Claude Opus 5.5) | Initial API: the delivery log (list, detail), retry of a failed message, and the superadmin test email (ROADMAP.md §17, Phase 1) |
@@ -119,7 +120,7 @@ The delivery-log list is paginated with the standard `meta` (`count`, `page`, `p
 **Error codes:** `NOTIFICATIONS_ANNOUNCEMENT_NOT_CANCELLABLE` (409 — already cancelled, or completed with no queued email left); `NOT_FOUND` (404).
 **Business rules:** under a row lock: status `cancelled`, `cancelled_at`, and every `queued` outbox row of the announcement set `cancelled` (rows already `sending` finish). The worker's fan-out skips cancelled announcements. Audit event `announcement_cancelled`.
 
-**Fan-out (worker):** `services.expand_announcements` runs each worker cycle before claiming mail. For each `queued`/`sending` announcement (row-locked, `skip_locked`), it reads the next 200 recipients after `cursor` (`customers.selectors.get_newsletter_recipients`, primary-key order) and queues one marketing email each (`template_key` `announcement`, idempotency `announce:<announcement id>:<customer id>`, `entity_type` `announcement`, `account_type` `customer`), storing the one-click URL in the row's `context.list_unsubscribe`. Fewer than 200 → `completed`. The cursor and idempotency keys make a crashed or repeated cycle harmless.
+**Fan-out (worker):** `services.expand_announcements` runs each worker cycle before claiming mail. For each `queued`/`sending` announcement (row-locked, `skip_locked`), it reads the next 200 recipients after `cursor` (`customers.selectors.get_newsletter_recipients`, primary-key order) and queues one marketing email each (`template_key` `announcement`, idempotency `announce:<announcement id>:<customer id>`, `entity_type` `announcement`, `account_type` `customer`), storing the one-click URL in the row's `context.list_unsubscribe`. Fewer than 200 → `completed`. The cursor and idempotency keys make a crashed or repeated cycle harmless. The fan-out does nothing in a cycle while `ANNOUNCEMENT_BACKLOG_CHUNKS` (2) × 200 marketing rows are already `queued` (due or waiting for a retry), so a large audience goes out at the worker's send rate instead of flooding the outbox. The worker claims security mail first, then transactional, then marketing, so an announcement never delays a login code or reset. A recipient whose stored address fails `validate_email` is skipped in its own savepoint and logged by customer id, never by address. The cursor moves past them, and they are not counted in `queued_count`.
 
 ## 4. Unsubscribe (public)
 
