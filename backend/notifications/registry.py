@@ -242,3 +242,24 @@ for _declaration in POLICY_ENDPOINTS:
     if _declaration["permission_key"] in _SF2_REVISIONS:
         _version, _summary = _SF2_REVISIONS[_declaration["permission_key"]]
         _declaration.update(version=_version, change_summary=_summary, change_reason=_SF2_REASON)
+
+# Security and correctness hardening (2026-09-27 audit, Batch A).
+_HARDEN_REASON = "Security and correctness hardening (2026-09-27 audit, Batch A): fixes defects found by a code audit; no response shape, route or error-code change except where stated (§22: new input bounds replace 500s with the documented 400)."
+_HARDEN_REVISIONS: dict[str, tuple[str, str]] = {
+    "notifications.announcement.create": (
+        "1.1.1",
+        "Fan-out is paced (pauses while two chunks of marketing mail are queued) and runs behind security and transactional mail; a recipient whose stored address is undeliverable is skipped, so queued_count can end below audience_size.",
+    ),
+    "notifications.announcement.read": (
+        "1.1.1",
+        "An email cancelled while being sent stays counted as cancelled (it was requeued or counted as sent).",
+    ),
+    "notifications.announcement.list": (
+        "1.1.1",
+        "An email cancelled while being sent stays counted as cancelled (it was requeued or counted as sent).",
+    ),
+}
+for _declaration in POLICY_ENDPOINTS:
+    if _declaration["permission_key"] in _HARDEN_REVISIONS:
+        _version, _summary = _HARDEN_REVISIONS[_declaration["permission_key"]]
+        _declaration.update(version=_version, change_summary=_summary, change_reason=_HARDEN_REASON)

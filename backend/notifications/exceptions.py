@@ -25,3 +25,12 @@ class DeliveryError(Exception):
         super().__init__(detail)
         self.detail = detail[:255]
         self.retryable = retryable
+
+
+class UndeliverableAddressError(ValueError):
+    """``queue_email`` was given an address that is not a valid email address.
+
+    A ``ValueError`` so existing callers that catch ``ValueError`` are unchanged;
+    the announcement fan-out catches this narrower type to skip one recipient
+    without also swallowing unrelated errors.
+    """

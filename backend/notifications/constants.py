@@ -86,6 +86,9 @@ ANNOUNCEMENT_SUBJECT_MAX = 120
 ANNOUNCEMENT_INTRO_MAX = 1000
 # Recipients turned into outbox rows per announcement per worker cycle.
 ANNOUNCEMENT_CHUNK = 200
+# Fan-out waits while this many chunks of marketing mail are already queued, so
+# an announcement never floods the outbox faster than the worker can send it.
+ANNOUNCEMENT_BACKLOG_CHUNKS = 2
 ANNOUNCEMENT_TEMPLATE = "announcement"
 # Salt for the signed one-click unsubscribe token (django.core.signing).
 UNSUBSCRIBE_SALT = "notifications.unsubscribe.newsletter"

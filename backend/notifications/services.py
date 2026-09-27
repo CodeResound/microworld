@@ -25,13 +25,15 @@ from django.core import signing
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.db import IntegrityError, transaction
+from django.db.models import Case, IntegerField, Value, When
 from django.template import Context
 from django.template.loader import get_template, render_to_string
 from django.utils import timezone
 
-from notifications import handlers
+from notifications import handlers, selectors
 from notifications.clients import smtp
 from notifications.constants import (
+    ANNOUNCEMENT_BACKLOG_CHUNKS,
     ANNOUNCEMENT_CHUNK,
     ANNOUNCEMENT_INTRO_MAX,
     ANNOUNCEMENT_MAX_PRODUCTS,
@@ -50,7 +52,7 @@ from notifications.constants import (
     ErrorCode,
     RecoveryStatus,
 )
-from notifications.exceptions import DeliveryError, NotificationsError
+from notifications.exceptions import DeliveryError, NotificationsError, UndeliverableAddressError
 from notifications.handlers import RenderedEmail
 from notifications.models import Announcement, DeliveryAttempt, OutboundEmail, RecoveryRequest
 
@@ -78,13 +80,21 @@ def _base_context() -> dict[str, Any]:
     }
 
 
-def render_email(template_key: str, to_email: str, context: dict[str, Any]) -> RenderedEmail:
+def render_email(
+    template_key: str,
+    to_email: str,
+    context: dict[str, Any],
+    *,
+    base_context: dict[str, Any] | None = None,
+) -> RenderedEmail:
     """Render ``<key>/subject.txt``, ``body.txt`` and ``body.html`` into a message.
 
     The subject is collapsed to one line, so no template output can add a header.
     The HTML is autoescaped; the text body is not, by design, since it is not HTML.
+    ``base_context`` lets a caller rendering many messages at once pass
+    ``_base_context()`` in once instead of reading the company profile per message.
     """
-    full = {**_base_context(), **context}
+    full = {**(base_context if base_context is not None else _base_context()), **context}
     subject = " ".join(_render_plain(f"{_TEMPLATE_DIR}/{template_key}/subject.txt", full).split())
     return RenderedEmail(
         to_email=to_email,
@@ -103,7 +113,7 @@ def _check_address(to_email: str) -> None:
     try:
         validate_email(to_email)
     except ValidationError as exc:
-        raise ValueError(f"Not a deliverable address: {to_email!r}") from exc
+        raise UndeliverableAddressError(f"Not a deliverable address: {to_email!r}") from exc
 
 
 # ---------------------------------------------------------------------------
@@ -135,6 +145,7 @@ def queue_email(
     entity_type: str = "",
     entity_id: str = "",
     delivery: dict[str, Any] | None = None,
+    base_context: dict[str, Any] | None = None,
 ) -> OutboundEmail | None:
     """Queue a rendered transactional or marketing message; ``None`` if already queued.
 
@@ -142,11 +153,12 @@ def queue_email(
     Security mail must use ``queue_security_email``, which stores no body.
     ``delivery`` holds non-secret parameters the worker needs when sending, such
     as the one-click ``list_unsubscribe`` URL of a marketing message.
+    ``base_context`` is passed to ``render_email`` (see there).
     """
     if category == EmailCategory.SECURITY:
         raise ValueError("Security mail stores no body; use queue_security_email.")
     _check_address(to_email)
-    rendered = render_email(template_key, to_email, context)
+    rendered = render_email(template_key, to_email, context, base_context=base_context)
     return _insert_once(
         category=category,
         template_key=template_key,
@@ -334,18 +346,33 @@ def requeue_stuck() -> int:
     )
 
 
+# Claim order: security mail (login codes and links expire in minutes) first,
+# then transactional, then marketing, so an announcement backlog never delays them.
+_CLAIM_PRIORITY = Case(
+    When(category=EmailCategory.SECURITY, then=Value(0)),
+    When(category=EmailCategory.TRANSACTIONAL, then=Value(1)),
+    default=Value(2),
+    output_field=IntegerField(),
+)
+
+
 def claim_due(limit: int) -> list[Any]:
     """Claim up to ``limit`` due rows for this worker and return their ids.
 
-    ``SKIP LOCKED`` lets several workers run side by side: a row locked by one is
-    invisible to the others, so no message is sent twice.
+    Rows are taken by category priority (security, transactional, marketing),
+    then oldest ``next_attempt_at`` first. ``SKIP LOCKED`` lets several workers
+    run side by side: a row being claimed by one is invisible to the others, so
+    two workers never claim the same row at once. It does not make delivery
+    exactly-once: a row still ``sending`` after ``STUCK_AFTER`` (a crashed or
+    very slow worker) is requeued by ``requeue_stuck`` and can be claimed and
+    sent again. Delivery is at-least-once.
     """
     now = timezone.now()
     with transaction.atomic():
         ids = list(
             OutboundEmail.objects.select_for_update(skip_locked=True)
             .filter(status=EmailStatus.QUEUED, next_attempt_at__lte=now)
-            .order_by("next_attempt_at")
+            .order_by(_CLAIM_PRIORITY, "next_attempt_at")
             .values_list("id", flat=True)[:limit]
         )
         if ids:
@@ -353,13 +380,43 @@ def claim_due(limit: int) -> list[Any]:
     return ids
 
 
-def _finish(email: OutboundEmail, status: str, outcome: str, detail: str = "", **fields: Any) -> None:
-    email.status = status
-    email.last_error = detail[:255]
-    for name, value in fields.items():
-        setattr(email, name, value)
-    email.save()
+def release_claims(email_ids: Iterable[Any]) -> int:
+    """Hand claimed but unsent rows back to the queue, for a worker that is stopping.
+
+    Only rows still ``sending`` move, so a row cancelled meanwhile stays
+    cancelled. Returns how many were released.
+    """
+    return OutboundEmail.objects.filter(id__in=list(email_ids), status=EmailStatus.SENDING).update(
+        status=EmailStatus.QUEUED, claimed_at=None, updated_at=timezone.now()
+    )
+
+
+def _finish(email: OutboundEmail, status: str, outcome: str, detail: str = "", **fields: Any) -> str:
+    """Record the outcome of one try and return the row's status afterwards.
+
+    The row changes only if it is still ``sending``: an account event may have
+    cancelled it while the SMTP send was in flight (``cancel_queued_for_account``
+    also cancels ``sending`` rows), and that decision must stand. It is never
+    put back in the queue or marked sent, and no recipient address is written
+    back onto it. The ``DeliveryAttempt`` is recorded either way, because the try
+    happened: the log must show that a message reached the relay even if its row
+    ended up cancelled.
+    """
+    values = {"status": status, "last_error": detail[:255], "attempts": email.attempts, **fields}
+    applied = OutboundEmail.objects.filter(pk=email.pk, status=EmailStatus.SENDING).update(
+        updated_at=timezone.now(), **values
+    )
+    if applied:
+        for name, value in values.items():
+            setattr(email, name, value)
+    else:
+        current = OutboundEmail.objects.filter(pk=email.pk).values_list("status", flat=True).first()
+        if current is None:  # the row is gone; there is nothing to attach the attempt to
+            return email.status
+        email.status = current
+        detail = f"{detail}; row was {email.status}" if detail else f"row was {email.status}"
     DeliveryAttempt.objects.create(email=email, attempt_number=email.attempts, outcome=outcome, detail=detail[:255])
+    return email.status
 
 
 def _security_cap_reached(email: OutboundEmail) -> bool:
@@ -405,43 +462,35 @@ def deliver(email_id: Any) -> str:
     now = timezone.now()
     email.attempts += 1
     if email.expires_at is not None and email.expires_at <= now:
-        _finish(email, EmailStatus.CANCELLED, AttemptOutcome.SKIPPED, "expired before it could be sent")
-        return email.status
+        return _finish(email, EmailStatus.CANCELLED, AttemptOutcome.SKIPPED, "expired before it could be sent")
     if email.category == EmailCategory.SECURITY and _security_cap_reached(email):
         logger.warning("notifications: security cap reached for %s:%s", email.account_type, email.account_id)
-        _finish(email, EmailStatus.CANCELLED, AttemptOutcome.SKIPPED, "recipient security cap reached")
-        return email.status
+        return _finish(email, EmailStatus.CANCELLED, AttemptOutcome.SKIPPED, "recipient security cap reached")
     try:
         message = _message_for(email)
     except Exception:
         logger.exception("notifications: renderer failed for email %s", email.id)
-        _finish(email, EmailStatus.FAILED, AttemptOutcome.FAILED, "renderer error")
-        return email.status
+        return _finish(email, EmailStatus.FAILED, AttemptOutcome.FAILED, "renderer error")
     if message is None:
-        _finish(email, EmailStatus.CANCELLED, AttemptOutcome.SKIPPED, "not applicable at send time")
-        return email.status
+        return _finish(email, EmailStatus.CANCELLED, AttemptOutcome.SKIPPED, "not applicable at send time")
     if message.to_email.endswith(DELETED_ADDRESS_SUFFIX):
-        _finish(email, EmailStatus.CANCELLED, AttemptOutcome.SKIPPED, "recipient account deleted")
-        return email.status
+        return _finish(email, EmailStatus.CANCELLED, AttemptOutcome.SKIPPED, "recipient account deleted")
     try:
         smtp.send(message, headers=_headers(email))
     except DeliveryError as exc:
         final = email.category == EmailCategory.SECURITY or not exc.retryable or email.attempts > len(RETRY_BACKOFF)
         if final:
-            _finish(email, EmailStatus.FAILED, AttemptOutcome.FAILED, exc.detail, to_email=message.to_email)
-        else:
-            _finish(
-                email,
-                EmailStatus.QUEUED,
-                AttemptOutcome.RETRY,
-                exc.detail,
-                to_email=message.to_email,
-                claimed_at=None,
-                next_attempt_at=now + RETRY_BACKOFF[email.attempts - 1],
-            )
-        return email.status
-    _finish(email, EmailStatus.SENT, AttemptOutcome.SENT, sent_at=timezone.now(), to_email=message.to_email)
-    return email.status
+            return _finish(email, EmailStatus.FAILED, AttemptOutcome.FAILED, exc.detail, to_email=message.to_email)
+        return _finish(
+            email,
+            EmailStatus.QUEUED,
+            AttemptOutcome.RETRY,
+            exc.detail,
+            to_email=message.to_email,
+            claimed_at=None,
+            next_attempt_at=now + RETRY_BACKOFF[email.attempts - 1],
+        )
+    return _finish(email, EmailStatus.SENT, AttemptOutcome.SENT, sent_at=timezone.now(), to_email=message.to_email)
 
 
 def resolve_recovery_requests(limit: int = 50) -> int:
@@ -623,7 +672,7 @@ def _announcement_context(announcement: Announcement, token: str) -> dict[str, A
     }
 
 
-def _queue_announcement_email(announcement: Announcement, customer: Any) -> bool:
+def _queue_announcement_email(announcement: Announcement, customer: Any, base_context: dict[str, Any]) -> bool:
     token = unsubscribe_token(customer.pk)
     row = queue_email(
         template_key=ANNOUNCEMENT_TEMPLATE,
@@ -636,22 +685,53 @@ def _queue_announcement_email(announcement: Announcement, customer: Any) -> bool
         entity_type=_ANNOUNCEMENT,
         entity_id=str(announcement.id),
         delivery={"list_unsubscribe": f"{settings.PUBLIC_API_BASE_URL}/api/v1/notifications/unsubscribe/{token}/"},
+        base_context=base_context,
     )
     return row is not None
+
+
+def _queue_announcement_chunk(announcement: Announcement, recipients: list[Any]) -> int:
+    """Queue one email per recipient; a recipient whose address is not deliverable is skipped.
+
+    Each recipient gets its own savepoint, so one bad address costs that
+    recipient only, not the chunk (which would otherwise roll back and fail the
+    same way every cycle). The address is never logged, only the customer id.
+    """
+    base_context = _base_context()
+    added = 0
+    for customer in recipients:
+        try:
+            with transaction.atomic():
+                added += _queue_announcement_email(announcement, customer, base_context)
+        except UndeliverableAddressError:
+            logger.warning(
+                "notifications: announcement %s skipped customer %s: address is not deliverable",
+                announcement.id,
+                customer.pk,
+            )
+    return added
 
 
 def expand_announcements(*, chunk: int = ANNOUNCEMENT_CHUNK) -> int:
     """Worker side: turn the next chunk of each live announcement's audience into outbox rows.
 
-    One chunk per announcement per call keeps a large audience from starving
-    other mail; the cursor makes it resumable after a crash, and the per-row
-    idempotency key makes a repeated chunk harmless. Returns the rows queued.
+    At most one chunk per announcement per call, and none at all while
+    ``ANNOUNCEMENT_BACKLOG_CHUNKS`` chunks of marketing mail are already queued:
+    the fan-out waits for the worker to catch up rather than filling the outbox
+    faster than it can send. Security and transactional mail are claimed ahead of
+    marketing regardless (``claim_due``). The cursor makes the fan-out resumable
+    after a crash, and the per-row idempotency key makes a repeated chunk
+    harmless. Returns the rows queued.
     """
     from customers.selectors import get_newsletter_recipients
 
+    backlog_limit = chunk * ANNOUNCEMENT_BACKLOG_CHUNKS
+    backlog = selectors.count_queued_marketing()
     queued = 0
     live = [AnnouncementStatus.QUEUED, AnnouncementStatus.SENDING]
     for announcement_id in Announcement.objects.filter(status__in=live).values_list("id", flat=True):
+        if backlog >= backlog_limit:
+            break
         with transaction.atomic():
             announcement = (
                 Announcement.objects.select_for_update(skip_locked=True)
@@ -661,7 +741,7 @@ def expand_announcements(*, chunk: int = ANNOUNCEMENT_CHUNK) -> int:
             if announcement is None:
                 continue
             recipients = get_newsletter_recipients(after_pk=announcement.cursor or None, limit=chunk)
-            added = sum(_queue_announcement_email(announcement, customer) for customer in recipients)
+            added = _queue_announcement_chunk(announcement, recipients)
             if recipients:
                 announcement.cursor = str(recipients[-1].pk)
             announcement.queued_count += added
@@ -672,4 +752,5 @@ def expand_announcements(*, chunk: int = ANNOUNCEMENT_CHUNK) -> int:
                 announcement.status = AnnouncementStatus.SENDING
             announcement.save(update_fields=["cursor", "queued_count", "status", "completed_at", "updated_at"])
             queued += added
+            backlog += added
     return queued

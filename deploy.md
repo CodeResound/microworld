@@ -336,7 +336,7 @@ Unit files: `deploy/systemd/`, installed by `deploy/install-units.sh`. The scrip
 | Unit | User | Command | Copies | Restart | Stops by |
 |---|---|---|---|---|---|
 | `microworld-web.service` | `microworld` | gunicorn with `deploy/gunicorn.conf.py`: `core.wsgi:application` on `127.0.0.1:8000`, `WEB_CONCURRENCY` sync workers, 30 s request timeout, workers recycled every ~1000 requests | 1 unit | on failure | SIGTERM, 30 s graceful |
-| `microworld-email-worker.service` | `microworld-mail` | `manage.py run_email_worker` | 1 (more are safe: each message is claimed by one worker) | always | SIGTERM: finishes the message in hand, then exits |
+| `microworld-email-worker.service` | `microworld-mail` | `manage.py run_email_worker` | 1 (more are safe: a message is claimed by one worker at a time; delivery is at-least-once after the 10-minute stuck window) | always | SIGTERM: finishes the message in hand, returns the rest of its claimed batch to the queue, then exits |
 | `microworld-job@<command>.service` | `microworld` | `manage.py <command>`, one run | — | no (oneshot) | runs to completion |
 | `microworld-*.timer` | — | start the jobs (§13) and the backup (§17) | — | — | — |
 | `microworld-backup.service` | root | `deploy/backup.sh` | — | no | runs to completion |
@@ -767,7 +767,7 @@ Run §16, then `rm /var/backups/microworld/upgrade_state /var/backups/microworld
    - deleting anything under `/var/lib/microworld` or `/var/backups/microworld`;
    - any action not in this document.
 4. **Never run in production:**
-   - `seed_demo_data`, `seed_demo_*` or `reset_dev_data` (the seeds refuse anyway);
+   - `seed_demo_data`, `seed_demo_*` or `reset_dev_data` (each refuses unless `DEBUG` is on);
    - `flush`;
    - `makemigrations`;
    - `migrate <app> zero`;

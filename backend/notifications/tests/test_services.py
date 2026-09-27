@@ -228,3 +228,108 @@ class PruneTests(TestCase):
         OutboundEmail.objects.filter(pk=fresh_queued.pk).update(created_at=timezone.now() - timedelta(days=400))
         call_command("prune_email_log", stdout=StringIO())
         self.assertEqual(list(OutboundEmail.objects.values_list("idempotency_key", flat=True)), ["fresh"])
+
+
+class ClaimPriorityTests(TestCase):
+    """N1: security and transactional mail must not queue behind a marketing backlog."""
+
+    def test_security_then_transactional_are_claimed_before_an_older_marketing_backlog(self) -> None:
+        handlers.register_security_renderer(PURPOSE, lambda email: None)
+        earlier = timezone.now() - timedelta(minutes=5)
+        for index in range(3):
+            row = services.queue_email(
+                template_key="system_test",
+                category=EmailCategory.MARKETING,
+                to_email=f"fan{index}@example.com",
+                context={},
+                idempotency_key=f"m{index}",
+            )
+            OutboundEmail.objects.filter(pk=row.pk).update(next_attempt_at=earlier)
+        transactional = _queue("t1")
+        security = services.queue_security_email(purpose=PURPOSE, account_type="customer", account_id="1")
+        self.assertEqual(services.claim_due(2), [security.pk, transactional.pk])
+
+
+class CancelledDuringSendTests(TestCase):
+    """N3: a row cancelled while its SMTP send was in flight must stay cancelled."""
+
+    def _claimed(self) -> OutboundEmail:
+        email = _queue()
+        self.assertEqual(services.claim_due(10), [email.pk])
+        return email
+
+    @staticmethod
+    def _cancel_then(error: DeliveryError | None):
+        def send(message: RenderedEmail, headers: dict[str, str]) -> None:
+            services.cancel_queued_for_account(account_type="customer", account_id="42")
+            if error is not None:
+                raise error
+
+        return send
+
+    def test_a_retryable_failure_does_not_requeue_a_row_cancelled_mid_send(self) -> None:
+        email = self._claimed()
+        failure = DeliveryError("timeout", retryable=True)
+        with mock.patch("notifications.services.smtp.send", side_effect=self._cancel_then(failure)):
+            self.assertEqual(services.deliver(email.pk), EmailStatus.CANCELLED)
+        email.refresh_from_db()
+        self.assertEqual(email.status, EmailStatus.CANCELLED)
+        OutboundEmail.objects.filter(pk=email.pk).update(next_attempt_at=timezone.now() - timedelta(hours=1))
+        self.assertEqual(services.claim_due(10), [])  # never resent
+        self.assertEqual(email.delivery_attempts.get().outcome, "retry")  # the try itself is still logged
+
+    def test_a_send_that_raced_a_cancel_is_logged_but_the_row_stays_cancelled(self) -> None:
+        email = self._claimed()
+        with mock.patch("notifications.services.smtp.send", side_effect=self._cancel_then(None)):
+            self.assertEqual(services.deliver(email.pk), EmailStatus.CANCELLED)
+        email.refresh_from_db()
+        self.assertEqual((email.status, email.sent_at), (EmailStatus.CANCELLED, None))
+        self.assertEqual(email.delivery_attempts.get().outcome, "sent")
+
+
+class WorkerLoopTests(TestCase):
+    """N4: one failing step must not stop delivery; a stop hands claimed rows back."""
+
+    LOGGER = "notifications.management.commands.run_email_worker"
+
+    def test_a_failing_step_is_logged_and_mail_still_goes_out(self) -> None:
+        _queue()
+        with (
+            mock.patch("notifications.services.resolve_recovery_requests", side_effect=RuntimeError("boom")),
+            mock.patch("notifications.services.expand_announcements", side_effect=RuntimeError("boom")),
+            self.assertLogs(self.LOGGER, level="ERROR") as logs,
+        ):
+            call_command("run_email_worker", "--once", stdout=StringIO(), stderr=StringIO())
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(len(logs.records), 2)
+        self.assertTrue(all(record.exc_info for record in logs.records))  # tracebacks are kept
+
+    def test_rows_claimed_but_not_sent_are_released_when_stopping(self) -> None:
+        from notifications.management.commands import run_email_worker
+
+        for index in range(3):
+            _queue(f"k{index}", to=f"p{index}@example.com")
+        command = run_email_worker.Command()
+        real_deliver = services.deliver
+
+        def deliver_then_stop(email_id: object) -> str:
+            result = real_deliver(email_id)
+            command._stop()  # as if SIGTERM arrived during this send
+            return result
+
+        with mock.patch("notifications.services.deliver", side_effect=deliver_then_stop):
+            call_command(command, "--once", stdout=StringIO(), stderr=StringIO())
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(OutboundEmail.objects.filter(status=EmailStatus.SENDING).count(), 0)
+        self.assertEqual(OutboundEmail.objects.filter(status=EmailStatus.QUEUED, claimed_at=None).count(), 2)
+
+    def test_releasing_claims_never_resurrects_a_cancelled_row(self) -> None:
+        kept = _queue("a")
+        cancelled = _queue("b", to="other@example.com")
+        ids = services.claim_due(10)
+        OutboundEmail.objects.filter(pk=cancelled.pk).update(status=EmailStatus.CANCELLED)
+        self.assertEqual(services.release_claims(ids), 1)
+        kept.refresh_from_db()
+        cancelled.refresh_from_db()
+        self.assertEqual((kept.status, kept.claimed_at), (EmailStatus.QUEUED, None))
+        self.assertEqual(cancelled.status, EmailStatus.CANCELLED)

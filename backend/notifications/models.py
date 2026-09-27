@@ -50,7 +50,7 @@ class OutboundEmail(BaseModel):
     class Meta:
         ordering = ["-created_at"]
         indexes = [
-            # The worker's claim query: due rows, oldest first.
+            # The worker's claim query: due queued rows (then sorted by category priority).
             models.Index(fields=["status", "next_attempt_at"], name="idx_email_due"),
             # The per-account security cap and the account-scoped cancel.
             models.Index(fields=["account_type", "account_id", "category"], name="idx_email_account"),

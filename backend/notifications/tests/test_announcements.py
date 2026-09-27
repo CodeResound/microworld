@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from io import StringIO
+from unittest import mock
 
 from authenticate.constants import AuthorityType
+from company.selectors import get_company
 from customers.constants import ActivityEventType
 from customers.models import ActivityEvent, Customer
 from customers.tests.factories import customer_client, make_customer
@@ -20,7 +22,7 @@ from rest_framework import status
 from rest_framework.test import APIClient, APITestCase
 
 from notifications import services
-from notifications.constants import AnnouncementStatus, EmailCategory, EmailStatus
+from notifications.constants import ANNOUNCEMENT_BACKLOG_CHUNKS, AnnouncementStatus, EmailCategory, EmailStatus
 from notifications.models import Announcement, OutboundEmail
 
 
@@ -86,6 +88,10 @@ class AnnounceTests(_Base):
         announcement.refresh_from_db()
         self.assertEqual((announcement.status, announcement.queued_count), (AnnouncementStatus.SENDING, 1))
         services.expand_announcements(chunk=1)
+        # Fan-out pauses while ANNOUNCEMENT_BACKLOG_CHUNKS chunks of marketing mail
+        # are queued (FanOutPacingTests); send them, as the worker would, to go on.
+        for email_id in services.claim_due(100):
+            services.deliver(email_id)
         services.expand_announcements(chunk=1)
         announcement.refresh_from_db()
         self.assertEqual((announcement.status, announcement.queued_count), (AnnouncementStatus.COMPLETED, 2))
@@ -199,3 +205,42 @@ class ArchivedProductTests(_Base):
         services.expand_announcements()
         self.assertEqual(Announcement.objects.get(pk=announcement.pk).products[0]["name"], self.product.name)
         self.assertEqual(OutboundEmail.objects.filter(category=EmailCategory.MARKETING).count(), 2)
+
+
+class FanOutPacingTests(_Base):
+    """N2: fan-out is paced by the marketing backlog and survives one bad address."""
+
+    def _marketing_backlog(self, size: int) -> None:
+        for index in range(size):
+            services.queue_email(
+                template_key="system_test",
+                category=EmailCategory.MARKETING,
+                to_email=f"backlog{index}@example.com",
+                context={},
+                idempotency_key=f"backlog-{index}",
+            )
+
+    def test_fan_out_pauses_while_the_marketing_backlog_is_full(self) -> None:
+        announcement = services.create_announcement(actor=self.staff, product_ids=[self.product.pk])
+        self._marketing_backlog(ANNOUNCEMENT_BACKLOG_CHUNKS)  # a full backlog for chunk=1
+        self.assertEqual(services.expand_announcements(chunk=1), 0)
+        announcement.refresh_from_db()
+        self.assertEqual((announcement.status, announcement.cursor), (AnnouncementStatus.QUEUED, ""))
+        OutboundEmail.objects.filter(category=EmailCategory.MARKETING).update(status=EmailStatus.SENT)
+        self.assertEqual(services.expand_announcements(chunk=1), 1)  # drained: fan-out resumes
+
+    def test_a_malformed_address_skips_that_recipient_only(self) -> None:
+        Customer.objects.filter(pk=self.fan.pk).update(email="not an address")
+        announcement = services.create_announcement(actor=self.staff, product_ids=[self.product.pk])
+        with self.assertLogs("notifications.services", level="WARNING") as logs:
+            self.assertEqual(services.expand_announcements(), 1)
+        announcement.refresh_from_db()
+        self.assertEqual((announcement.status, announcement.queued_count), (AnnouncementStatus.COMPLETED, 1))
+        self.assertEqual(list(OutboundEmail.objects.values_list("to_email", flat=True)), ["fan2@example.com"])
+        self.assertNotIn("not an address", "\n".join(logs.output))  # the address is never logged
+
+    def test_the_store_profile_is_read_once_per_chunk(self) -> None:
+        services.create_announcement(actor=self.staff, product_ids=[self.product.pk])
+        with mock.patch("company.selectors.get_company", wraps=get_company) as spy:
+            self.assertEqual(services.expand_announcements(), 2)
+        self.assertEqual(spy.call_count, 1)
