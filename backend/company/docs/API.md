@@ -1,7 +1,7 @@
 # API Documentation — Company
 
 **Owner app:** `company`
-**Version:** 1.4.0
+**Version:** 1.4.1
 **Status:** Active
 **Created:** 2026-08-18
 **Base prefix:** `/api/v1/company/`
@@ -19,6 +19,7 @@
 | 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | §1.2/§1.3: the admin profile response includes `hours`. Media paths carry `?v=<version>` so replaced images are never served stale from the day-long cache (admin-portal requests 5.2, 5.3) |
 | 1.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §17 Phase 7: §1.3 an image field sent as `null` clears it, and a cleared or replaced file is deleted after commit (the doc wrongly said `null` was rejected; clearing already worked but left the file); §1.1 successful public reads carry `Cache-Control: public, max-age=60` |
 | 1.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 1 (storefront 0.1, 0.5): the public routes run no authentication, so a sent token is ignored instead of refused with 401; before the first save the public profile returns every field with its default instead of only `hours` and `is_open_now` |
+| 1.4.1 | 2026-09-27 | AI (Claude Opus 5.5) | Fix, no contract change: the singleton is a database constraint (migration `0003`), so concurrent first reads of the admin profile create one row; §1.3 locks the row and writes only the sent fields; §2.1 locks it too, so two concurrent PUTs no longer end in a 500. The stale note that public GETs could create the row is corrected |
 | 1.4.0 | 2026-09-27 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 7 (storefront 7.1, 7.3, 7.4): the profile gains `whatsapp_number`, `map_url`, `vat_registered`; `pan_number` and `vat_registered` are public |
 
 ---
@@ -38,7 +39,7 @@
 Nothing here paginates — every JSON response is a single object or a small fixed array (7 hours rows). The media endpoint (§3.1) returns **raw file bytes**, not the envelope.
 
 **AI debugging notes (app-wide):**
-- **Singleton semantics.** There is no create, list, or delete endpoint for the profile — `services.get_or_create_company()` is the **only** accessor anywhere in the codebase, and it lazily creates the one row (`name: "Microworld"`) on first touch. That means even the public GET and the media GET can perform a first-time row insert (a write on a read path — harmless, but it shows up in query logs).
+- **Singleton semantics.** There is no create, list, or delete endpoint for the profile. The database allows one row (`uniq_company_singleton` on `singleton_key`, `DATA_CONTRACT.md §1`). `services.get_or_create_company()` is the only writer's accessor and lazily creates the row (`name: "Microworld"`) on the first admin touch, with `get_or_create`, so two concurrent first calls end with one row. The public GETs read through `selectors.get_company()` and never write (§1.1 serves an unsaved default before the first save).
 - Business logic lives in `services.py`; the only domain error type is `CompanyError` (`company/exceptions.py`), mapped to the error envelope with HTTP 400 in `BusinessHoursAdminView.put`. Serializer failures surface as the generic `VALIDATION_ERROR` (400) with per-field messages in `error.details`.
 - Admin-surface auth failures: `AUTHENTICATION_REQUIRED` (401 — no token), `AUTHENTICATION_FAILED` (401 — bad/expired token, revoked session, wrong token kind), `PERMISSION_DENIED` (403 — authenticated but not `is_staff`).
 - User-entered text (`name`, `tagline`, `description`, `address`, `traffic_note`) is Unicode-normalized (§39.2) in `CompanyAdminSerializer.validate()`. `services.update_company` mirrors the same normalization, so a direct service caller cannot bypass it (§39.2).
@@ -76,7 +77,7 @@ Nothing here paginates — every JSON response is a single object or a small fix
 **Response:** `data` = the updated admin profile (§1.2 shape — uploaded images appear only as their `media` paths).
 **Validation rules:** text fields normalized (§39.2); emails/URLs by field type; `whatsapp_number` empty or `+` then 8–15 digits with no leading zero (spaces and dashes dropped first, e.g. `+977 980-1234567` → `+9779801234567`); `map_url` empty or an `https://` URL; `latitude`/`longitude` decimal (9,6); each sent image content-validated by `inventory.validators.validate_image_upload` — decoded with **Pillow** (never trusted by extension), format must be JPEG/PNG/WEBP, `logo_light`/`logo_dark` ≤ **2 MB** (`LOGO_MAX_BYTES`), `hero_image` ≤ **5 MB** (`IMAGE_MAX_BYTES`).
 **Error codes:** `VALIDATION_ERROR` (400 — oversize/undecodable/unsupported image, bad email/URL/decimal, a local or malformed `whatsapp_number`, a non-https `map_url`; per-field messages in `error.details`); auth codes.
-**Business rules:** runs in one transaction via `services.update_company`; emits one central audit event (`company_updated`, actor recorded) through the audit app's `record_event`. An image field sent as `null` (JSON body) **clears** that image; its `media` path becomes `null`. A cleared or replaced file is deleted from storage in `transaction.on_commit`, so a rolled-back update keeps both the reference and the file.
+**Business rules:** runs in one transaction via `services.update_company`, which locks the profile row first and saves only the fields sent (`update_fields`), so two admins saving different fields at once both keep their change; emits one central audit event (`company_updated`, actor recorded) through the audit app's `record_event`. An image field sent as `null` (JSON body) **clears** that image; its `media` path becomes `null`. A cleared or replaced file is deleted from storage in `transaction.on_commit`, so a rolled-back update keeps both the reference and the file.
 
 **File uploads (§14 block — applies to `logo_light`, `logo_dark`, `hero_image`):**
 - **Allowed file types:** JPEG, PNG, WEBP — by decoded format (`IMAGE_ALLOWED_FORMATS`), never by filename extension.
@@ -101,7 +102,7 @@ Nothing here paginates — every JSON response is a single object or a small fix
 **Response:** `data` = the 7 stored rows (`DATA_CONTRACT.md §2` shape), weekday-ordered.
 **Validation rules (service, in order):** the 7 weekdays must be exactly `0–6` (0=Monday), each once; on a closed row the times are **coerced to null** server-side; on an open row both times are required and `closes_at` must be strictly after `opens_at` (no overnight spans).
 **Error codes:** `COMPANY_HOURS_INVALID` (400 — wrong weekday set, missing time on an open row, or `closes_at <= opens_at`; the message names the offending weekday); `VALIDATION_ERROR` (400 — malformed row or time value); auth codes.
-**Business rules:** wholesale replacement in one transaction — delete all rows, bulk-create the 7 sent rows; no per-day PATCH exists. Emits one audit event (`hours_updated`). The new rows take effect on the public profile's `hours` and `is_open_now` immediately.
+**Business rules:** wholesale replacement in one transaction — lock the profile row, delete all rows, bulk-create the 7 sent rows; no per-day PATCH exists. The lock makes concurrent replacements run one after the other (the last one wins); without it the second collided with the first's new rows on the unique weekday and failed with a 500. Emits one audit event (`hours_updated`). The new rows take effect on the public profile's `hours` and `is_open_now` immediately.
 
 ---
 
