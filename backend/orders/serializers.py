@@ -8,24 +8,32 @@ placement/delivery times are user-facing dates, so they carry BS twins
 
 from __future__ import annotations
 
-from decimal import Decimal
+import uuid
 from typing import Any
 
 from core.nepal.calendar import to_bs
 from core.nepal.text import normalize_unicode
-from inventory.constants import ProductStatus
+from core.querying import parse_date_window
 from inventory.selectors import primary_image_ref
 from rest_framework import serializers
 
 from orders.constants import (
+    REPORT_DAYS_DEFAULT,
+    REPORT_DAYS_MAX,
+    REPORT_PRODUCT_IDS_MAX,
     STAFF_ACTOR_PUBLIC_LABEL,
+    TOP_SELLERS_LIMIT_DEFAULT,
+    TOP_SELLERS_LIMIT_MAX,
     CartAddMode,
     CartLineUnavailableReason,
     LogActorType,
     OrderChannel,
+    OrderStatus,
     PaymentMethod,
+    PaymentStatus,
 )
 from orders.models import CartItem, Order, OrderItem, OrderStatusLog, PaymentRecord
+from orders.services import line_total, lines_total, unorderable_reason
 
 
 def _bs(value: Any) -> dict[str, Any] | None:
@@ -42,13 +50,15 @@ def _normalize(value: str | None) -> str | None:
 
 
 def cart_line_unavailable_reason(item: CartItem) -> str | None:
-    """Why checkout would refuse this line now, or None when it can be ordered."""
-    variant = item.variant
-    if not variant.is_active:
-        return CartLineUnavailableReason.INACTIVE
-    if variant.product.status != ProductStatus.PUBLISHED:
-        return CartLineUnavailableReason.UNPUBLISHED
-    if variant.stock_cached < item.quantity:
+    """Why checkout would refuse this line now, or None when it can be ordered.
+
+    ``item.product_on_sale`` is annotated by the cart selectors
+    (``selectors.get_cart_with_items`` / ``get_cart_item``).
+    """
+    reason = unorderable_reason(item.variant, product_on_sale=item.product_on_sale)
+    if reason is not None:
+        return reason
+    if item.variant.stock_cached < item.quantity:
         return CartLineUnavailableReason.INSUFFICIENT_STOCK
     return None
 
@@ -92,7 +102,7 @@ class CartItemSerializer(serializers.ModelSerializer):
         return primary_image_ref(obj.variant.product)
 
     def get_line_total(self, obj: CartItem) -> str:
-        return str(obj.variant.price * obj.quantity)
+        return str(line_total(obj.variant.price, obj.quantity))
 
     def get_is_available(self, obj: CartItem) -> bool:
         return cart_line_unavailable_reason(obj) is None
@@ -111,10 +121,9 @@ class CartItemSerializer(serializers.ModelSerializer):
 def cart_payload(items: list[CartItem]) -> dict[str, Any]:
     """The cart response: lines, the live ``total`` over every line, and the
     ``orderable_total`` over the lines checkout would accept now."""
-    total = sum((item.variant.price * item.quantity for item in items), Decimal("0.00"))
-    orderable = sum(
-        (item.variant.price * item.quantity for item in items if cart_line_unavailable_reason(item) is None),
-        Decimal("0.00"),
+    total = lines_total((item.variant.price, item.quantity) for item in items)
+    orderable = lines_total(
+        (item.variant.price, item.quantity) for item in items if cart_line_unavailable_reason(item) is None
     )
     return {
         "items": CartItemSerializer(items, many=True).data,
@@ -154,9 +163,8 @@ class CheckoutSerializer(serializers.Serializer):
     # means "same as shipping" (stored as null).
     billing_address = serializers.UUIDField(required=False, allow_null=True, default=None)
     customer_note = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
-    expected_total = serializers.DecimalField(
-        max_digits=12, decimal_places=2, required=False, allow_null=True, default=None
-    )
+    # Required (owner decision 2026-09-27): the cart total the shopper was shown.
+    expected_total = serializers.DecimalField(max_digits=12, decimal_places=2)
 
     def validate_customer_note(self, value: str) -> str:
         return _normalize(value) if value else value
@@ -249,7 +257,8 @@ class OrderDetailSerializer(OrderRowSerializer):
 
     items = OrderItemSerializer(many=True, read_only=True)
     timeline = CustomerStatusLogSerializer(source="status_logs", many=True, read_only=True)
-    amount_paid = serializers.SerializerMethodField()
+    # Annotated by every order selector (selectors._with_amount_paid) — the one net-paid figure.
+    amount_paid = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
     delivered_at_bs = serializers.SerializerMethodField()
     closed_at_bs = serializers.SerializerMethodField()
 
@@ -271,12 +280,6 @@ class OrderDetailSerializer(OrderRowSerializer):
             "amount_paid",
         ]
         read_only_fields = fields
-
-    def get_amount_paid(self, obj: Order) -> str:
-        from decimal import Decimal
-
-        net = sum((payment.amount for payment in obj.payments.all()), start=Decimal("0.00"))
-        return str(net.quantize(Decimal("0.01")))
 
     def get_delivered_at_bs(self, obj: Order) -> dict[str, Any] | None:
         return _bs(obj.delivered_at)
@@ -424,6 +427,137 @@ class AdminPlaceSerializer(serializers.Serializer):
         if attrs.get("customer") is None and attrs.get("channel") != OrderChannel.WALK_IN:
             raise serializers.ValidationError({"customer": ["Required unless the channel is walk_in."]})
         return attrs
+
+
+# ---------------------------------------------------------------------------
+# Query-string validation (GET filters; §6 — views never parse params inline)
+# ---------------------------------------------------------------------------
+
+
+class _QueryParamsSerializer(serializers.Serializer):
+    """Validates a query string. Every bad parameter is reported at once, each
+    under its own key in ``details`` (field errors and date-window errors
+    together). ``date_window`` adds ``date_from``/``date_to``/``fiscal_year``
+    through ``core.querying.parse_date_window`` (the project-wide messages)."""
+
+    date_window = False
+
+    def to_internal_value(self, data: Any) -> dict[str, Any]:
+        errors: dict[str, Any] = {}
+        attrs: dict[str, Any] = {}
+        try:
+            attrs = super().to_internal_value(data)
+        except serializers.ValidationError as exc:
+            errors.update(exc.detail)
+        attrs.update(self.extra_params(data, errors))
+        if self.date_window:
+            window, window_errors = parse_date_window(data)
+            errors.update(window_errors)
+            attrs.update(window)
+        if errors:
+            raise serializers.ValidationError(errors)
+        return attrs
+
+    def extra_params(self, data: Any, errors: dict[str, Any]) -> dict[str, Any]:
+        """Parameters a field cannot express (repeated keys); problems go into ``errors``."""
+        return {}
+
+
+def _one_of(value: str, choices: list[str]) -> str | None:
+    if value and value not in choices:
+        raise serializers.ValidationError(f"Must be one of: {', '.join(choices)}.")
+    return value or None
+
+
+def _optional_uuid(value: str) -> uuid.UUID | None:
+    if not value:
+        return None
+    try:
+        return uuid.UUID(value)
+    except ValueError as exc:
+        raise serializers.ValidationError("Must be a UUID.") from exc
+
+
+def _bounded_int(value: str, *, default: int, maximum: int) -> int:
+    """A positive whole number in ``1..maximum``, or ``default`` when omitted."""
+    if value in (None, ""):
+        return default
+    try:
+        number = int(value)
+    except ValueError:
+        number = 0
+    if not 1 <= number <= maximum:
+        raise serializers.ValidationError(f"Must be a whole number from 1 to {maximum}.")
+    return number
+
+
+class MyOrdersQuerySerializer(_QueryParamsSerializer):
+    """``GET mine/``: ``?status=`` and the placement date window."""
+
+    date_window = True
+    status = serializers.CharField(required=False, allow_blank=True, default="")
+
+    def validate_status(self, value: str) -> str | None:
+        return _one_of(value, OrderStatus.values)
+
+
+class AdminOrderQuerySerializer(_QueryParamsSerializer):
+    """``GET admin/``: the queue filters (``API.md`` §4.1)."""
+
+    date_window = True
+    status = serializers.CharField(required=False, allow_blank=True, default="")
+    payment_status = serializers.CharField(required=False, allow_blank=True, default="")
+    q = serializers.CharField(required=False, allow_blank=True, default="")
+    variant = serializers.CharField(required=False, allow_blank=True, default="")
+    product = serializers.CharField(required=False, allow_blank=True, default="")
+
+    def validate_status(self, value: str) -> str | None:
+        return _one_of(value, OrderStatus.values)
+
+    def validate_payment_status(self, value: str) -> str | None:
+        return _one_of(value, PaymentStatus.values)
+
+    def validate_variant(self, value: str) -> uuid.UUID | None:
+        return _optional_uuid(value)
+
+    def validate_product(self, value: str) -> uuid.UUID | None:
+        return _optional_uuid(value)
+
+
+class ReportDaysQuerySerializer(_QueryParamsSerializer):
+    """``?days=`` (1–90, default 14) on the windowed reports."""
+
+    days = serializers.CharField(required=False, allow_blank=True, default="")
+
+    def validate_days(self, value: str) -> int:
+        return _bounded_int(value, default=REPORT_DAYS_DEFAULT, maximum=REPORT_DAYS_MAX)
+
+
+class TopSellersQuerySerializer(ReportDaysQuerySerializer):
+    limit = serializers.CharField(required=False, allow_blank=True, default="")
+
+    def validate_limit(self, value: str) -> int:
+        return _bounded_int(value, default=TOP_SELLERS_LIMIT_DEFAULT, maximum=TOP_SELLERS_LIMIT_MAX)
+
+
+class ProductSalesQuerySerializer(ReportDaysQuerySerializer):
+    """Adds ``?product=`` — 1–100 product ids, repeated or comma-separated, duplicates ignored."""
+
+    def extra_params(self, data: Any, errors: dict[str, Any]) -> dict[str, Any]:
+        values = data.getlist("product") if hasattr(data, "getlist") else [data.get("product") or ""]
+        product_ids: list[uuid.UUID] = []
+        for raw in filter(None, (chunk.strip() for value in values for chunk in value.split(","))):
+            try:
+                product_id = uuid.UUID(raw)
+            except ValueError:
+                errors["product"] = ["Must be product ids (UUIDs), repeated or comma-separated."]
+                return {}
+            if product_id not in product_ids:
+                product_ids.append(product_id)
+        if not 1 <= len(product_ids) <= REPORT_PRODUCT_IDS_MAX:
+            errors["product"] = [f"Send between 1 and {REPORT_PRODUCT_IDS_MAX} product ids."]
+            return {}
+        return {"product_ids": product_ids}
 
 
 # ---------------------------------------------------------------------------

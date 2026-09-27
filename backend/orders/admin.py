@@ -1,4 +1,9 @@
-"""Django admin registrations for the orders app (§13). Ledger-like rows are read-only."""
+"""Django admin registrations for the orders app (§13). Ledger-like rows are read-only.
+
+An order is read-only here in full: every change to it goes through
+``orders.services`` (totals, payment status, the timeline, the audit and stock
+all follow from those paths), and none of them can run from an admin form.
+"""
 
 from django.contrib import admin
 
@@ -8,9 +13,13 @@ from orders.models import Cart, CartItem, Order, OrderCounter, OrderItem, OrderS
 class OrderItemInline(admin.TabularInline):
     model = OrderItem
     extra = 0
+    can_delete = False
     readonly_fields = [field.name for field in OrderItem._meta.fields]
 
     def has_add_permission(self, request, obj=None) -> bool:
+        return False
+
+    def has_delete_permission(self, request, obj=None) -> bool:
         return False
 
 
@@ -19,21 +28,17 @@ class OrderAdmin(admin.ModelAdmin):
     list_display = ("order_number", "customer", "status", "payment_status", "grand_total", "channel", "created_at")
     search_fields = ("order_number", "customer__email", "customer__name")
     list_filter = ("status", "payment_status", "channel")
-    readonly_fields = (
-        "order_number",
-        "customer",
-        "status",
-        "payment_status",
-        "subtotal",
-        "vat_amount",
-        "grand_total",
-        "shipping_address",
-        "billing_address",
-        "placed_by",
-        "delivered_at",
-        "closed_at",
-    )
+    # Every field, including delivery_fee, channel and both notes: the fee
+    # recomputes grand_total and payment_status and emails the customer, and the
+    # staff note is audited — only the services do that.
+    readonly_fields = [field.name for field in Order._meta.fields]
     inlines = [OrderItemInline]
+
+    def has_add_permission(self, request) -> bool:
+        return False
+
+    def has_delete_permission(self, request, obj=None) -> bool:
+        return False
 
 
 @admin.register(OrderStatusLog)

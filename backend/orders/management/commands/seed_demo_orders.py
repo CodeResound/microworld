@@ -246,7 +246,12 @@ class Command(BaseCommand):
                 services.remove_cart_item(item=item)  # start from an empty cart
             for variant, quantity in lines:
                 services.add_cart_item(customer=customer, variant=variant, quantity=quantity)
-            order = services.checkout(customer=customer, address=address, customer_note=spec.get("note", ""))
+            order = services.checkout(
+                customer=customer,
+                address=address,
+                customer_note=spec.get("note", ""),
+                expected_total=services.lines_total((variant.price, quantity) for variant, quantity in lines),
+            )
         else:
             order = services.place_order_for_customer(
                 actor=self.staff,
@@ -259,6 +264,12 @@ class Command(BaseCommand):
 
         if spec.get("fee"):
             order = services.set_delivery_fee(actor=self.staff, order=order, delivery_fee=Decimal(spec["fee"]))
+        # Money received is recorded before the walk (a cancelled or returned
+        # order takes no further payments), refunds after it. The derived payment
+        # status depends only on the final status and the payment sum, and the
+        # timestamps are backdated below.
+        payments = spec.get("payments", [])
+        self._record_payments(order, [p for p in payments if p[0] != "refund"])
         for step in spec.get("path", []):
             to_status, who, note = step if isinstance(step, tuple) else (step, "staff", "")
             if who == "customer":
@@ -278,15 +289,16 @@ class Command(BaseCommand):
                     actor=self.staff,
                     note=note,
                 )
-        # Payments after the walk: the derived payment status depends only on the
-        # final status and the payment sum, and the timestamps are backdated below.
-        order.refresh_from_db()
-        for amount, method, reference in sorted(spec.get("payments", []), key=lambda p: p[0] == "refund"):
-            value = {"full": order.grand_total, "refund": -order.grand_total}.get(amount) or Decimal(amount)
-            services.record_payment(actor=self.staff, order=order, amount=value, method=method, reference=reference)
+        self._record_payments(order, [p for p in payments if p[0] == "refund"])
 
         self._backdate(order, spec["days"], spec["key"])
         return True
+
+    def _record_payments(self, order: Order, payments: list[tuple[str, str, str]]) -> None:
+        order.refresh_from_db()
+        for amount, method, reference in payments:
+            value = {"full": order.grand_total, "refund": -order.grand_total}.get(amount) or Decimal(amount)
+            services.record_payment(actor=self.staff, order=order, amount=value, method=method, reference=reference)
 
     def _backdate(self, order: Order, days: float, key: str) -> None:
         """Place the order ``days`` ago and space its history out over the following days."""
@@ -337,6 +349,8 @@ class Command(BaseCommand):
                 # Lock order shared with placement and cancellation (deadlock-safe).
                 for item in sorted(order.items.all(), key=lambda item: services.variant_lock_key(item.variant_id)):
                     restore_stock(variant=item.variant, quantity=item.quantity, order_reference=order.order_number)
+            # A linked refund PROTECTs the payment it reverses, so it goes first.
+            PaymentRecord.objects.filter(order=order, reverses__isnull=False).delete()
             order.delete()  # cascades items, status logs, payments
             count += 1
         self.stdout.write(f"  orders: removed {count} demo order(s) and returned their stock.")

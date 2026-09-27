@@ -25,6 +25,7 @@ from django.conf import settings
 from notifications.constants import EmailCategory
 from notifications.services import queue_email
 
+from orders import selectors
 from orders.constants import OrderStatus, PaymentMethod
 from orders.models import Order, PaymentRecord
 
@@ -102,7 +103,7 @@ def _context(order: Order, event: str, *, note: str = "", payment: PaymentRecord
             "quantity": item.quantity,
             "total": item.line_total,
         }
-        for item in order.items.all()
+        for item in selectors.get_order_lines(order)
     ]
     context: dict[str, Any] = {
         "headline": headline,

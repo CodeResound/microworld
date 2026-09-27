@@ -1,5 +1,83 @@
 # Debug History — Orders
 
+## 2026-09-27 — Checkout could place an order on an account being deleted
+
+- **Endpoint/module:** `POST /api/v1/orders/checkout/` (`orders.services.checkout`).
+- **Problem:** account deletion checked the customer's open orders, then anonymized the account; checkout locked only the cart. A checkout committing between the two left an open order on an anonymized account, and a checkout whose request authenticated before a deletion committed still placed its order.
+- **Root cause:** the two paths shared no lock.
+- **Changed files:** `orders/services.py`; tests in `orders/tests/test_audit_fixes.py`. The customers side (`lock_customer_for_update`, the deletion guards re-run under it) is in `customers/docs/DEBUG_HISTORY.md`.
+- **Fix summary:** checkout locks the customer row first, before the cart and any stock row, reads the locked row, and refuses a blocked or deleted account with `ORDERS_PLACE_CUSTOMER_INACTIVE`.
+- **Contract impact:** a new documented 400 on checkout; no shape change.
+- **Tests added/updated:** `CheckoutDeletedAccountTests.test_checkout_refuses_an_account_deleted_after_the_request_began` (red: `CheckoutError not raised`; green after); customers' Postgres `DeletionVersusCheckoutTests`.
+- **Notes for future AI:** lock order is customer, then cart, then variants (`variant_lock_key`). Any new path that touches a customer's orders and cart must take them in that order.
+
+---
+
+## 2026-09-27 — Checkout deleted cart lines it had not ordered, and a quantity change during checkout was a 500
+
+**Endpoint/module:** `POST /api/v1/orders/checkout/`, `POST /api/v1/orders/cart/items/`, `PATCH /api/v1/orders/cart/items/<id>/`, `POST /api/v1/orders/mine/<id>/reorder/` (`orders.services.checkout`, `add_cart_item`, `update_cart_item`, `reorder`)
+**Problem:** Checkout locked the cart row, read its lines, placed the order, then ran `cart.items.all().delete()`. A line added from another tab after the read was deleted without being ordered. A quantity change to a line checkout had just ordered failed its save with "Save with update_fields did not affect any rows" — a 500.
+**Root cause:** Only checkout took the cart row lock; the cart writes did not, so they ran inside checkout's window. And the final delete removed whatever the cart held at that moment rather than what was ordered.
+**Changed files:** `orders/services.py`, `orders/views.py`, `orders/exceptions.py`, `orders/selectors.py`, `orders/tests/test_audit_fixes.py`, `orders/tests/test_transaction_safety.py`
+**Fix summary:** Checkout deletes only the ordered line ids. `add_cart_item`, `update_cart_item` and `reorder` take the cart row lock first (`services._lock_cart`), so they queue behind a running checkout. `update_cart_item` re-reads the line under the lock and raises `CartItemGoneError` when it is gone; the view answers `NOT_FOUND` (404).
+**Contract impact:** No shape change. A vanished line's quantity change is now 404, not 500; checkout's side effect reads "removes the ordered lines". `API.md` §1.2/§1.3/§2.1 and `INTEGRATION.md` §7.
+**Tests added/updated:** `test_audit_fixes.py::CheckoutCartRaceTests` (both failed before the fix: the added line was deleted; `NotUpdated` raised). PostgreSQL-only `test_transaction_safety.py::CartWritesDuringCheckoutTests` (a real second connection parks on the cart lock).
+**Notes for future AI:** A lock only serializes the paths that take it. When one path locks a parent row to protect its children, every writer of those children must take the same lock.
+
+---
+
+## 2026-09-27 — Staff could place orders for blocked or deleted customers
+
+**Endpoint/module:** `POST /api/v1/orders/admin/` (`orders.services.place_order_for_customer`)
+**Problem:** A phone order could be placed for a customer the store had blocked, or one who had deleted the account. It consumed stock and emailed nobody.
+**Root cause:** The view resolves the customer with `customers.selectors.get_customer_by_id`, which filters nothing, and the service checked neither `is_active` nor `deleted_at`.
+**Changed files:** `orders/services.py`, `orders/constants.py`, `orders/tests/test_audit_fixes.py`
+**Fix summary:** The service refuses such a customer with the new `ORDERS_PLACE_CUSTOMER_INACTIVE` (400, `details.customer`) before anything is written.
+**Contract impact:** One new error code. `API.md` §4.2 and the error table; `INTEGRATION.md` §6/§7.
+**Tests added/updated:** `InactiveCustomerPlacementTests` (blocked; deleted) — both placed an order before the fix.
+**Notes for future AI:** Checkout never needed this: the customer authenticator already refuses blocked and deleted accounts. A staff path that takes a customer id has no such gate.
+
+---
+
+## 2026-09-27 — Products under an inactive brand, category or department could still be ordered
+
+**Endpoint/module:** cart add and view, reorder, checkout, staff placement (`orders.services`, `orders.serializers.cart_line_unavailable_reason`)
+**Problem:** The storefront hides a product whose brand, category or department is inactive, but orders only checked "variant active and product published". Such a product could be carted, shown as available and ordered.
+**Root cause:** Four copies of a narrower orderability test instead of inventory's rule (`inventory.selectors.publicly_visible_q`).
+**Changed files:** `orders/services.py`, `orders/selectors.py`, `orders/serializers.py`, `orders/tests/test_audit_fixes.py`
+**Fix summary:** One rule, `services.unorderable_reason(variant, product_on_sale=…)`, where `product_on_sale` is inventory's `publicly_visible_q`: annotated on cart and order lines by the selectors (no query per line), or read with `is_product_publicly_visible` for add and staff placement. Such a line reports `unpublished`.
+**Contract impact:** No new value: `unpublished` now also covers an inactive brand, category or department. `API.md`, `INTEGRATION.md` §2/§4/§6/§7, `DATA_CONTRACT.md` §2/§3.
+**Tests added/updated:** `StorefrontOrderabilityTests` (add, cart line + checkout, staff placement, reorder) — all four failed before the fix.
+**Notes for future AI:** When another app owns a visibility rule and exports it as a `Q`, use the `Q`. A local restatement drifts the day the rule gains a condition.
+
+---
+
+## 2026-09-27 — The Django admin could edit an order's fee, channel and notes, and delete its lines
+
+**Endpoint/module:** `orders/admin.py` (`OrderAdmin`, `OrderItemInline`)
+**Problem:** `delivery_fee`, `channel`, `customer_note` and `staff_note` were editable, and order lines deletable, in the Django admin. A fee edited there left `grand_total` and `payment_status` stale and wrote no timeline row, audit event or email; a deleted line left the order's totals and the stock ledger wrong.
+**Root cause:** The read-only list was written field by field and missed four fields; the inline blocked adding but not deleting.
+**Changed files:** `orders/admin.py`, `orders/tests/test_audit_fixes.py`
+**Fix summary:** Every `Order` field is read-only, orders cannot be added or deleted in the admin, and the line inline cannot add or delete.
+**Contract impact:** None to the API.
+**Tests added/updated:** `AdminLockdownTests` (failed before: four editable fields).
+**Notes for future AI:** Derive admin read-only lists from `_meta.fields` for models whose every change must go through a service.
+
+---
+
+## 2026-09-27 — `seed_demo_orders --remove` crashed on an order with a linked refund
+
+**Endpoint/module:** `orders/management/commands/seed_demo_orders.py`
+**Problem:** Removing the demo orders raised `ProtectedError` when a demo shopper's order held a linked reversal (added by hand while testing).
+**Root cause:** `PaymentRecord.reverses` is `PROTECT`. Deleting the order cascades to both payments, but Django refuses to delete the reversed payment while a reversal still points at it, even when the reversal is being deleted too.
+**Changed files:** `orders/management/commands/seed_demo_orders.py`, `orders/tests/test_audit_fixes.py`
+**Fix summary:** The removal deletes the order's reversing records first, then the order. The seed also checks out with `expected_total` and records money received before walking the status path (refunds after), since a returned order no longer accepts a positive payment.
+**Contract impact:** None.
+**Tests added/updated:** `SeedRemoveTests` (failed with `ProtectedError` before the fix).
+**Notes for future AI:** `PROTECT` is checked per relation, not per deletion set; `RESTRICT` would allow it. Delete the protecting rows first.
+
+---
+
 ## 2026-09-27 — A cancel/return and a concurrent checkout over the same variants could deadlock
 
 **Endpoint/module:** `orders.services.transition_order` (the `cancelled`/`returned` restock), behind `POST /api/v1/orders/mine/<pk>/cancel/` and `POST /api/v1/orders/admin/<pk>/transition/`; also `seed_demo_orders --remove`

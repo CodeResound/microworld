@@ -35,8 +35,8 @@ from inventory.tests.factories import make_user as make_staff_user
 
 from orders import services
 from orders.constants import ErrorCode, LogActorType
-from orders.exceptions import CheckoutError, TransitionError
-from orders.models import Order, OrderItem, PaymentRecord
+from orders.exceptions import CartItemGoneError, CheckoutError, TransitionError
+from orders.models import CartItem, Order, OrderItem, PaymentRecord
 
 requires_postgres = skipUnless(
     connection.vendor == "postgresql",
@@ -89,7 +89,9 @@ class ConcurrentCheckoutTests(TransactionTestCase):
 
         def first_checkout() -> None:
             try:
-                results["first"] = services.checkout(customer=self.customer, address=self.address)
+                results["first"] = services.checkout(
+                    customer=self.customer, address=self.address, expected_total=Decimal("500000.00")
+                )
             except Exception as exc:  # noqa: BLE001 — recorded, asserted on below
                 results["first"] = exc
             finally:
@@ -97,7 +99,9 @@ class ConcurrentCheckoutTests(TransactionTestCase):
 
         def second_checkout() -> None:
             try:
-                results["second"] = services.checkout(customer=self.customer, address=self.address)
+                results["second"] = services.checkout(
+                    customer=self.customer, address=self.address, expected_total=Decimal("500000.00")
+                )
             except Exception as exc:  # noqa: BLE001 — recorded, asserted on below
                 results["second"] = exc
             finally:
@@ -415,3 +419,108 @@ class ConcurrentCancelAndCheckoutTests(TransactionTestCase):
         # 10 stocked, 1 consumed by the first order, restored by its cancel, 1 consumed by the second.
         for variant in (self.low, self.high):
             self.assertEqual(ProductVariant.objects.get(pk=variant.pk).stock_cached, 9)
+
+
+@requires_postgres
+class CartWritesDuringCheckoutTests(TransactionTestCase):
+    """Cart writes queue behind a running checkout (2026-09-27, ``docs/DEBUG_HISTORY.md``).
+
+    Checkout locks the cart row, reads its lines, places the order, then removes
+    the lines. Add and quantity-update did not take that lock: a line added from
+    another tab in between was deleted unordered, and a quantity change to a line
+    checkout had just removed failed its save (a 500). Both now lock the cart
+    row first, so they wait for the checkout and then act on the emptied cart.
+    """
+
+    def setUp(self) -> None:
+        self.customer = make_customer()
+        self.staff = make_staff_user("admincartlock", AuthorityType.ADMIN)
+        self.taxonomy = make_taxonomy()
+        _p1, self.variant = make_product(self.taxonomy, self.staff, stock=10)
+        _p2, self.other = make_product(self.taxonomy, self.staff, name="Strix", slug="strix", sku="STRIX-1", stock=10)
+        self.address = create_address(
+            customer=self.customer,
+            label="Home",
+            recipient_name="Sita Sharma",
+            phone="9800000000",
+            street="Baluwatar-4",
+            city="Kathmandu",
+            district="Kathmandu",
+        )
+        self.line = services.add_cart_item(customer=self.customer, variant=self.variant, quantity=1)
+
+    def _blocked_backend_count(self) -> int:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
+            )
+            return cursor.fetchone()[0]
+
+    def _race(self, cart_write: object) -> dict[str, object]:
+        """Run ``cart_write`` while a checkout holds the cart lock; return both results."""
+        holder_has_lock = threading.Event()
+        release_holder = threading.Event()
+        results: dict[str, object] = {}
+        real_build_order = services._build_order
+
+        def paused_build_order(**kwargs: object) -> object:
+            holder_has_lock.set()
+            release_holder.wait(timeout=10)
+            return real_build_order(**kwargs)
+
+        def run(label: str, call: object) -> None:
+            try:
+                results[label] = call()
+            except Exception as exc:  # noqa: BLE001 — asserted by the caller
+                results[label] = exc
+            finally:
+                connections.close_all()
+
+        patcher = mock.patch.object(services, "_build_order", paused_build_order)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+        checkout = threading.Thread(
+            target=run,
+            args=(
+                "checkout",
+                lambda: services.checkout(
+                    customer=self.customer, address=self.address, expected_total=Decimal("250000.00")
+                ),
+            ),
+        )
+        checkout.start()
+        self.assertTrue(holder_has_lock.wait(timeout=10), "checkout never reached placement")
+        writer = threading.Thread(target=run, args=("write", cart_write))
+        writer.start()
+        for _ in range(100):
+            if self._blocked_backend_count() > 0:
+                break
+            writer.join(timeout=0.1)
+        else:
+            release_holder.set()
+            checkout.join(timeout=10)
+            writer.join(timeout=10)
+            self.fail("the cart write never waited on the cart row lock")
+        release_holder.set()
+        checkout.join(timeout=15)
+        writer.join(timeout=15)
+        self.assertIsInstance(results.get("checkout"), Order, repr(results.get("checkout")))
+        return results
+
+    def test_a_line_added_during_checkout_stays_in_the_cart(self) -> None:
+        results = self._race(lambda: services.add_cart_item(customer=self.customer, variant=self.other, quantity=1))
+        self.assertIsInstance(results.get("write"), CartItem, repr(results.get("write")))
+        order = results["checkout"]
+        self.assertEqual(
+            list(OrderItem.objects.filter(order=order).values_list("variant_id", flat=True)), [self.variant.id]
+        )
+        self.assertEqual(
+            list(CartItem.objects.filter(cart__customer=self.customer).values_list("variant_id", flat=True)),
+            [self.other.id],
+        )
+
+    def test_a_quantity_change_to_a_line_checkout_ordered_is_not_found(self) -> None:
+        results = self._race(lambda: services.update_cart_item(item=self.line, quantity=3))
+        self.assertIsInstance(results.get("write"), CartItemGoneError, repr(results.get("write")))
+        self.assertFalse(CartItem.objects.filter(cart__customer=self.customer).exists())

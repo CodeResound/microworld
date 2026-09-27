@@ -37,7 +37,12 @@ class PaymentMethod(models.TextChoices):
 
 
 class CartLineUnavailableReason(models.TextChoices):
-    """Why a cart line cannot be ordered right now (checkout would refuse it)."""
+    """Why a cart line cannot be ordered right now (checkout would refuse it).
+
+    ``unpublished`` covers every way a product leaves the storefront: not
+    published, or its brand, category or department is inactive
+    (``inventory.selectors.publicly_visible_q``).
+    """
 
     INACTIVE = "inactive", "Variant withdrawn"
     UNPUBLISHED = "unpublished", "Product not on sale"
@@ -78,6 +83,10 @@ STATUS_MACHINE: dict[str, dict[str, str]] = {
 # Statuses whose entry restores stock (compensating inventory movements).
 STOCK_RESTORING_STATUSES = (OrderStatus.CANCELLED, OrderStatus.RETURNED)
 
+# Closed orders: they take refunds but no further payments, and derive
+# ``refunded`` once the net paid is back to zero.
+CLOSED_STATUSES = (OrderStatus.CANCELLED, OrderStatus.RETURNED)
+
 
 class ErrorCode:
     """`APP_RESOURCE_REASON` error codes for the orders app (§7)."""
@@ -95,6 +104,8 @@ class ErrorCode:
     PAYMENT_AMOUNT_INVALID = "ORDERS_PAYMENT_AMOUNT_INVALID"
     PLACE_ITEMS_INVALID = "ORDERS_PLACE_ITEMS_INVALID"
     PLACE_CUSTOMER_REQUIRED = "ORDERS_PLACE_CUSTOMER_REQUIRED"
+    PLACE_CUSTOMER_INACTIVE = "ORDERS_PLACE_CUSTOMER_INACTIVE"
+    RETURN_WINDOW_CLOSED = "ORDERS_RETURN_WINDOW_CLOSED"
     PAYMENT_REVERSAL_INVALID = "ORDERS_PAYMENT_REVERSAL_INVALID"
 
 
@@ -103,6 +114,11 @@ class ErrorCode:
 VAT_RATE = Decimal("0.13")
 
 CART_ITEM_MAX_QUANTITY = 20
+
+# A shopper may request a return only within this many days after the order
+# was marked delivered (owner decision 2026-09-27). Staff may still record a
+# return request later (a phoned-in exception).
+RETURN_WINDOW_DAYS = 7
 ORDER_NUMBER_PREFIX = "MW"
 
 # DRF throttle scope (rate in settings DEFAULT_THROTTLE_RATES). Checkout is the
