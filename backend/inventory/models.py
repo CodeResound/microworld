@@ -320,7 +320,11 @@ class ProductSpecification(BaseModel):
 
 
 def product_image_path(instance: ProductImage, filename: str) -> str:
-    """`inventory/products/<product_id>/<uuid>.<ext>` — never the client's filename (§14)."""
+    """`inventory/products/<product_id>/<uuid>.<ext>` — never the client's filename (§14).
+
+    ``filename`` is already the sanitized upload's (``validators.sanitized_image_upload``),
+    so ``<ext>`` is the detected format's extension, not the client's.
+    """
     extension = filename.rsplit(".", 1)[-1].lower() if "." in filename else "bin"
     return f"inventory/products/{instance.product_id}/{uuid.uuid4().hex}.{extension}"
 

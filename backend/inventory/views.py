@@ -27,7 +27,7 @@ from rest_framework.exceptions import NotAuthenticated, NotFound, PermissionDeni
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
-from rest_framework.throttling import ScopedRateThrottle
+from rest_framework.throttling import ScopedRateThrottle, SimpleRateThrottle
 from rest_framework.views import APIView
 
 from inventory import selectors, services
@@ -65,12 +65,15 @@ from inventory.serializers import (
     ImageReadSerializer,
     ImageUpdateSerializer,
     ImageUploadSerializer,
+    ListingFacetsSerializer,
     ProductAdminDetailSerializer,
     ProductAdminListSerializer,
+    ProductAttributeSetSerializer,
     ProductCardSerializer,
     ProductDetailPublicSerializer,
     ProductTypeSerializer,
     ProductWriteSerializer,
+    RelatedLinkCreateSerializer,
     RelatedLinkSerializer,
     SpecificationRowSerializer,
     StockMovementCreateSerializer,
@@ -79,6 +82,12 @@ from inventory.serializers import (
     VariantWriteSerializer,
 )
 from inventory.validators import parse_decimal_bound, parse_uuid, validate_query_text
+
+# Media stream caching: a public image may sit in any cache for a day (its URL
+# is versioned or immutable); a staff preview of something the storefront does
+# not show must never be stored by a shared cache.
+PUBLIC_MEDIA_CACHE_CONTROL = "public, max-age=86400"
+PREVIEW_MEDIA_CACHE_CONTROL = "private, no-store"
 
 
 def _require_staff(request: Request) -> None:
@@ -98,7 +107,7 @@ def _domain_error(exc: InventoryError) -> Response:
         http = status.HTTP_409_CONFLICT
     if exc.code == ErrorCode.VARIANT_DELETE_BLOCKED:
         http = status.HTTP_409_CONFLICT
-    return error_response(exc.code, exc.message, http_status=http)
+    return error_response(exc.code, exc.message, details=exc.details or None, http_status=http)
 
 
 def _get_or_404(model: type, pk: str) -> Any:
@@ -148,6 +157,40 @@ def _parse_bool(raw: str | None) -> bool | None:
     if lowered in ("false", "0"):
         return False
     raise ValueError(raw)
+
+
+def _checked_flag(params: Any, key: str, errors: dict[str, list[str]]) -> bool | None:
+    """A boolean query parameter through ``_parse_bool``, the one parser every list uses;
+    an unrecognised value goes to ``errors[key]`` (a 400) instead of silently meaning false."""
+    try:
+        return _parse_bool(params.get(key))
+    except ValueError:
+        errors[key] = ["Must be 'true' or 'false' (or '1' / '0')."]
+        return None
+
+
+def _is_staff(request: Request) -> bool:
+    return bool(request.user.is_authenticated and request.user.is_staff)
+
+
+class ListingSearchThrottle(ScopedRateThrottle):
+    """The ``storefront_search`` bucket, spent only by listing requests that carry ``?q=``.
+
+    A listing search runs the substring match, possibly the fuzzy fallback and
+    the facets over it, so it counts against the search rate as well as
+    ``storefront_read``; a plain browse spends only the read bucket. The bucket
+    is shared with autocomplete (same scope, same per-IP key).
+    """
+
+    search_scope = "storefront_search"
+
+    def allow_request(self, request: Request, view: Any) -> bool:
+        if not request.query_params.get("q", "").strip():
+            return True
+        self.scope = self.search_scope
+        self.rate = self.get_rate()
+        self.num_requests, self.duration = self.parse_rate(self.rate)
+        return SimpleRateThrottle.allow_request(self, request, view)
 
 
 # ---------------------------------------------------------------------------
@@ -344,23 +387,30 @@ class ProductAdminView(APIView):
 
     def get(self, request: Request) -> Response:
         _require_staff(request)
+        params = request.query_params
         category = None
-        category_id = request.query_params.get("category")
+        category_id = params.get("category")
         if category_id:
             category = _get_or_404(Category, category_id)
-        featured = request.query_params.get("featured")
-        ordering = request.query_params.get("ordering", "-created_at")
+        errors: dict[str, list[str]] = {}
+        is_featured = _checked_flag(params, "featured", errors)
+        # Text reaches a query only after validate_query_text: a NUL byte is a
+        # PostgreSQL DataError (500) otherwise (DEBUG_HISTORY.md 2026-09-27).
+        query = _checked_text(params, "q", errors).strip()
+        product_status = params.get("status") or None
+        if product_status and product_status not in ProductStatus.values:
+            errors["status"] = [f"Must be one of: {', '.join(ProductStatus.values)}."]
+        ordering = params.get("ordering", "-created_at")
         if ordering not in selectors.ADMIN_PRODUCT_ORDERING:
-            allowed = ", ".join(selectors.ADMIN_PRODUCT_ORDERING)
-            return error_response(
-                "VALIDATION_ERROR", "Invalid input.", details={"ordering": [f"Must be one of: {allowed}."]}
-            )
+            errors["ordering"] = [f"Must be one of: {', '.join(selectors.ADMIN_PRODUCT_ORDERING)}."]
+        if errors:
+            return error_response("VALIDATION_ERROR", "Invalid input.", details=errors)
         rows = selectors.list_products_admin(
-            status=request.query_params.get("status"),
+            status=product_status,
             category=category,
             brand_id=_uuid_param(request, "brand"),
-            query=request.query_params.get("q", "").strip(),
-            is_featured=None if featured is None else featured.lower() in ("true", "1"),
+            query=query,
+            is_featured=is_featured,
             ordering=ordering,
         )
         paginator = StandardPagination()
@@ -457,28 +507,9 @@ class ProductAttributeSetView(APIView):
     def put(self, request: Request, pk: str) -> Response:
         _require_staff(request)
         product = _get_or_404(Product, pk)
-        value_ids = request.data.get("attribute_value_ids")
-        if not isinstance(value_ids, list):
-            return error_response(
-                "VALIDATION_ERROR",
-                "Invalid input.",
-                details={"attribute_value_ids": ["Must be a list of AttributeValue ids."]},
-            )
-        try:
-            parsed_ids = {parse_uuid(value_id) for value_id in value_ids}
-        except DjangoValidationError:
-            return error_response(
-                "VALIDATION_ERROR",
-                "Invalid input.",
-                details={"attribute_value_ids": ["Must be a list of AttributeValue ids."]},
-            )
-        values = selectors.get_attribute_values_by_ids(parsed_ids)
-        if len(values) != len(parsed_ids):
-            return error_response(
-                "VALIDATION_ERROR",
-                "Invalid input.",
-                details={"attribute_value_ids": ["One or more ids do not exist."]},
-            )
+        serializer = ProductAttributeSetSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        values = serializer.validated_data["attribute_value_ids"]
         try:
             services.set_product_attribute_values(actor=request.user, product=product, attribute_values=values)
         except InventoryError as exc:
@@ -492,16 +523,15 @@ class RelatedProductView(APIView):
     def post(self, request: Request, pk: str) -> Response:
         _require_staff(request)
         product = _get_or_404(Product, pk)
-        to_product_id = request.data.get("to_product")
-        relation = request.data.get("relation", "similar")
-        if relation not in ("accessory", "similar"):
-            return error_response(
-                "VALIDATION_ERROR", "Invalid input.", details={"relation": ["Must be 'accessory' or 'similar'."]}
-            )
-        to_product = _get_or_404(Product, to_product_id)
+        serializer = RelatedLinkCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        to_product = _get_or_404(Product, str(serializer.validated_data["to_product"]))
         try:
             link = services.link_related(
-                actor=request.user, from_product=product, to_product=to_product, relation=relation
+                actor=request.user,
+                from_product=product,
+                to_product=to_product,
+                relation=serializer.validated_data["relation"],
             )
         except InventoryError as exc:
             return _domain_error(exc)
@@ -554,19 +584,15 @@ class VariantListView(APIView):
         _require_staff(request)
         params = request.query_params
         errors: dict[str, list[str]] = {}
-        flags: dict[str, bool | None] = {}
-        for key in ("active", "on_offer"):
-            try:
-                flags[key] = _parse_bool(params.get(key))
-            except ValueError:
-                errors[key] = ["Must be 'true' or 'false'."]
+        flags = {key: _checked_flag(params, key, errors) for key in ("active", "on_offer")}
+        query = _checked_text(params, "q", errors).strip()
         product_status = params.get("product_status") or None
         if product_status and product_status not in ProductStatus.values:
             errors["product_status"] = [f"Must be one of: {', '.join(ProductStatus.values)}."]
         if errors:
             return error_response("VALIDATION_ERROR", "Invalid input.", details=errors)
         rows = selectors.list_variants_admin(
-            query=params.get("q", "").strip(),
+            query=query,
             is_active=flags.get("active"),
             product_status=product_status,
             on_offer=bool(flags.get("on_offer")),
@@ -767,9 +793,10 @@ def _parse_public_filters(request: Request) -> tuple[dict[str, Any], str | None,
                 )
             except DjangoValidationError as exc:
                 errors[bound] = exc.messages
-    kwargs["in_stock_only"] = params.get("in_stock", "").lower() in ("true", "1")
-    kwargs["featured_only"] = params.get("featured", "").lower() in ("true", "1")
-    kwargs["on_sale_only"] = params.get("on_sale", "").lower() in ("true", "1")
+    kwargs["in_stock_only"] = bool(_checked_flag(params, "in_stock", errors))
+    kwargs["featured_only"] = bool(_checked_flag(params, "featured", errors))
+    kwargs["on_sale_only"] = bool(_checked_flag(params, "on_sale", errors))
+    _checked_flag(params, "include_facets", errors)  # read by the view; validated with the rest
     kwargs["query"] = _checked_text(params, "q", errors, max_length=PUBLIC_QUERY_MAX_LENGTH).strip()
     ordering = params.get("ordering") or None  # absent: newest, or relevance for a typo-tolerant match
     if ordering is not None and ordering not in PUBLIC_ORDERINGS:
@@ -846,7 +873,7 @@ class ProductListPublicView(PublicCacheMixin, APIView):
 
     authentication_classes: list = []  # public: a sent token is ignored, never refused
     permission_classes = [AllowAny]
-    throttle_classes = [ScopedRateThrottle]
+    throttle_classes = [ScopedRateThrottle, ListingSearchThrottle]
     throttle_scope = "storefront_read"
 
     def get(self, request: Request) -> Response:
@@ -858,25 +885,9 @@ class ProductListPublicView(PublicCacheMixin, APIView):
         paginator = StandardPagination()
         page = paginator.paginate_queryset(rows, request)
         response = paginator.get_paginated_response(ProductCardSerializer(page, many=True).data)
-        if request.query_params.get("include_facets", "").lower() in ("true", "1"):
+        if _parse_bool(request.query_params.get("include_facets")):
             facets = selectors.get_listing_facets(filters, fuzzy=fuzzy)
-            two_places = Decimal("0.01")
-            facets["price"] = {
-                bound: (str(value.quantize(two_places)) if value is not None else None)
-                for bound, value in facets["price"].items()
-            }
-            for brand_row in facets["brands"]:
-                brand_row["id"] = str(brand_row["id"])
-            for attribute_facet in facets["attributes"]:
-                attribute_facet["attribute_id"] = str(attribute_facet["attribute_id"])
-                for value_row in attribute_facet["values"]:
-                    value_row["id"] = str(value_row["id"])
-                    if value_row["value_number"] is not None:
-                        value_row["value_number"] = str(value_row["value_number"])
-                for bound in ("min", "max"):
-                    if attribute_facet.get(bound) is not None:
-                        attribute_facet[bound] = str(attribute_facet[bound])
-            response.data["meta"]["facets"] = facets
+            response.data["meta"]["facets"] = ListingFacetsSerializer(facets).data
         return response
 
 
@@ -928,15 +939,28 @@ class SearchAutocompleteView(PublicCacheMixin, APIView):
         return success_response(found)
 
 
-class ProductImageFileView(APIView):
-    """Streams one product image. Public by design — product imagery is public
-    data; the storage volume itself is never web-served (core settings NOTE)."""
+class _PublicMediaView(APIView):
+    """Raw-bytes media streams (§13). Public, but a staff session may preview what
+    the storefront does not show; any other token is ignored."""
 
-    # Public, but staff may preview a draft's image; any other token is ignored.
     authentication_classes = [OptionalStaffJWTAuthentication]
     permission_classes = [AllowAny]
     throttle_classes = [ScopedRateThrottle]
-    throttle_scope = "storefront_read"
+    # Their own per-IP bucket: one listing page loads up to 100 images, which
+    # would otherwise spend the page-read budget (storefront_read).
+    throttle_scope = "storefront_media"
+
+
+def _stream(handle: Any, *, is_public: bool, content_type: str | None = None) -> FileResponse:
+    """A file response; publicly cacheable only when the storefront shows the file."""
+    response = FileResponse(handle, content_type=content_type)
+    response["Cache-Control"] = PUBLIC_MEDIA_CACHE_CONTROL if is_public else PREVIEW_MEDIA_CACHE_CONTROL
+    return response
+
+
+class ProductImageFileView(_PublicMediaView):
+    """Streams one product image. Public by design — product imagery is public
+    data; the storage volume itself is never web-served (core settings NOTE)."""
 
     def get(self, request: Request, pk: str) -> FileResponse | Response:
         raw_width = request.query_params.get("w")
@@ -944,8 +968,8 @@ class ProductImageFileView(APIView):
             allowed = ", ".join(str(width) for width in IMAGE_DERIVATIVE_WIDTHS)
             return error_response("VALIDATION_ERROR", "Invalid input.", details={"w": [f"Must be one of: {allowed}."]})
         image = _get_or_404(ProductImage, pk)
-        is_staff = request.user.is_authenticated and request.user.is_staff
-        if not is_staff and not selectors.is_product_publicly_visible(image.product_id):
+        is_public = selectors.is_product_publicly_visible(image.product_id)
+        if not is_public and not _is_staff(request):
             # The storefront's own rule (publicly_visible_q): a draft, an archived
             # product, or one under an inactive brand/category/department. Staff
             # may preview; the public cannot tell them from absent.
@@ -953,47 +977,33 @@ class ProductImageFileView(APIView):
         storage = image.image.storage
         derivative = services.image_derivative_name(image.image.name, int(raw_width)) if raw_width else None
         if derivative and storage.exists(derivative):
-            response = FileResponse(storage.open(derivative, "rb"), content_type="image/webp")
-        else:
-            # No such width (the original is narrower, or not built yet): the original.
-            response = FileResponse(image.image.open("rb"))
-        response["Cache-Control"] = "public, max-age=86400"
-        return response
+            return _stream(storage.open(derivative, "rb"), is_public=is_public, content_type="image/webp")
+        # No such width (the original is narrower, or not built yet): the original.
+        return _stream(image.image.open("rb"), is_public=is_public)
 
 
-class CategoryImageFileView(APIView):
-    """Streams one category's header image. Public for an active category; a
-    staff session may also preview an inactive one."""
+class _RecordImageFileView(_PublicMediaView):
+    """Streams the image field of a brand (logo) or a category (header image):
+    public while the record is active; a staff session may preview an inactive one."""
 
-    authentication_classes = [OptionalStaffJWTAuthentication]
-    permission_classes = [AllowAny]
-    throttle_classes = [ScopedRateThrottle]
-    throttle_scope = "storefront_read"
+    model: type[Brand] | type[Category]
+    file_field: str
 
     def get(self, request: Request, pk: str) -> FileResponse:
-        category = _get_or_404(Category, pk)
-        if not category.image:
+        record = _get_or_404(self.model, pk)
+        stored = getattr(record, self.file_field)
+        if not stored or (not record.is_active and not _is_staff(request)):
             raise NotFound
-        if not category.is_active and not (request.user.is_authenticated and request.user.is_staff):
-            raise NotFound
-        response = FileResponse(category.image.open("rb"))
-        response["Cache-Control"] = "public, max-age=86400"
-        return response
+        return _stream(stored.open("rb"), is_public=record.is_active)
 
 
-class BrandLogoFileView(APIView):
-    # Public, but staff may preview a draft's image; any other token is ignored.
-    authentication_classes = [OptionalStaffJWTAuthentication]
-    permission_classes = [AllowAny]
-    throttle_classes = [ScopedRateThrottle]
-    throttle_scope = "storefront_read"
+class CategoryImageFileView(_RecordImageFileView):
+    """Streams one category's header image."""
 
-    def get(self, request: Request, pk: str) -> FileResponse:
-        brand = _get_or_404(Brand, pk)
-        if not brand.logo:
-            raise NotFound
-        if not brand.is_active and not (request.user.is_authenticated and request.user.is_staff):
-            raise NotFound
-        response = FileResponse(brand.logo.open("rb"))
-        response["Cache-Control"] = "public, max-age=86400"
-        return response
+    model, file_field = Category, "image"
+
+
+class BrandLogoFileView(_RecordImageFileView):
+    """Streams one brand's logo."""
+
+    model, file_field = Brand, "logo"

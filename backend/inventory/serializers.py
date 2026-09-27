@@ -13,6 +13,7 @@ from typing import Any
 
 from core.media import versioned_media_url
 from core.nepal.text import normalize_unicode
+from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 
 from inventory.constants import (
@@ -22,6 +23,7 @@ from inventory.constants import (
     TAG_MAX_LENGTH,
     TAGS_MAX_COUNT,
     Availability,
+    RelatedProductRelation,
 )
 from inventory.models import (
     Attribute,
@@ -37,12 +39,31 @@ from inventory.models import (
     RelatedProduct,
     StockMovement,
 )
-from inventory.selectors import image_file_url, primary_image_ref
-from inventory.validators import validate_image_upload
+from inventory.selectors import get_attribute_values_by_ids, image_file_url, primary_image_ref
+from inventory.validators import parse_uuid, sanitized_image_upload, validate_image_upload
 
 
 def _normalize(value: str | None) -> str | None:
     return normalize_unicode(value) if value else value
+
+
+def _clean_image_upload(value: Any, *, max_bytes: int) -> Any:
+    """Validate an uploaded image, then hand back its sanitized re-encode (§14):
+    no EXIF/metadata, orientation applied, a UUID name with the detected format's
+    extension (``validators.sanitized_image_upload``)."""
+    image_format = validate_image_upload(value, max_bytes=max_bytes)
+    return sanitized_image_upload(value, image_format)
+
+
+def _admin_value_ref(link: Any) -> dict[str, Any]:
+    """``{attribute_id, attribute_name, value_id, value}`` for a variant coordinate or a
+    product-level link, read from the prefetched value and attribute."""
+    return {
+        "attribute_id": str(link.attribute_value.attribute_id),
+        "attribute_name": link.attribute_value.attribute.name,
+        "value_id": str(link.attribute_value_id),
+        "value": link.attribute_value.value_text,
+    }
 
 
 def display_rating(average: Decimal | None) -> float | None:
@@ -147,9 +168,7 @@ class CategorySerializer(NormalizedTextMixin, serializers.ModelSerializer):
         return category_image_url(obj)
 
     def validate_image(self, value: Any) -> Any:
-        if value is not None:
-            validate_image_upload(value, max_bytes=CATEGORY_IMAGE_MAX_BYTES)
-        return value
+        return _clean_image_upload(value, max_bytes=CATEGORY_IMAGE_MAX_BYTES) if value is not None else value
 
 
 class BrandSerializer(NormalizedTextMixin, serializers.ModelSerializer):
@@ -185,9 +204,7 @@ class BrandSerializer(NormalizedTextMixin, serializers.ModelSerializer):
         return brand_logo_url(obj)
 
     def validate_logo(self, value: Any) -> Any:
-        if value is not None:
-            validate_image_upload(value, max_bytes=LOGO_MAX_BYTES)
-        return value
+        return _clean_image_upload(value, max_bytes=LOGO_MAX_BYTES) if value is not None else value
 
 
 class ProductTypeSerializer(NormalizedTextMixin, serializers.ModelSerializer):
@@ -362,8 +379,7 @@ class ImageUploadSerializer(NormalizedTextMixin, serializers.ModelSerializer):
         read_only_fields = ["id"]
 
     def validate_image(self, value: Any) -> Any:
-        validate_image_upload(value, max_bytes=IMAGE_MAX_BYTES)
-        return value
+        return _clean_image_upload(value, max_bytes=IMAGE_MAX_BYTES)
 
 
 class ImageUpdateSerializer(NormalizedTextMixin, serializers.ModelSerializer):
@@ -389,6 +405,32 @@ class StockMovementCreateSerializer(NormalizedTextMixin, serializers.ModelSerial
         if value in ("sale", "cancellation_return"):
             raise serializers.ValidationError("This reason is reserved for order-driven movements.")
         return value
+
+
+class ProductAttributeSetSerializer(serializers.Serializer):
+    """``PUT products/<pk>/attributes/``: the product-level AttributeValue ids, resolved."""
+
+    attribute_value_ids = serializers.JSONField()
+
+    def validate_attribute_value_ids(self, value: Any) -> list[AttributeValue]:
+        invalid = "Must be a list of AttributeValue ids."
+        if not isinstance(value, list):
+            raise serializers.ValidationError(invalid)
+        try:
+            parsed = {parse_uuid(item) for item in value}
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(invalid) from exc
+        values = get_attribute_values_by_ids(parsed)
+        if len(values) != len(parsed):
+            raise serializers.ValidationError("One or more ids do not exist.")
+        return values
+
+
+class RelatedLinkCreateSerializer(serializers.Serializer):
+    """``POST products/<pk>/related/``: the target product and the relation (default ``similar``)."""
+
+    to_product = serializers.UUIDField()
+    relation = serializers.ChoiceField(choices=RelatedProductRelation.choices, default=RelatedProductRelation.SIMILAR)
 
 
 class RelatedLinkSerializer(serializers.ModelSerializer):
@@ -447,15 +489,7 @@ class VariantAdminReadSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
     def get_coordinates(self, obj: ProductVariant) -> list[dict[str, Any]]:
-        return [
-            {
-                "attribute_id": str(link.attribute_value.attribute_id),
-                "attribute_name": link.attribute_value.attribute.name,
-                "value_id": str(link.attribute_value_id),
-                "value": link.attribute_value.value_text,
-            }
-            for link in obj.coordinates.all()
-        ]
+        return [_admin_value_ref(link) for link in obj.coordinates.all()]
 
     def get_availability(self, obj: ProductVariant) -> str:
         return variant_availability(obj)
@@ -522,11 +556,8 @@ class ProductAdminListSerializer(serializers.ModelSerializer):
         return len(obj.variants.all())
 
     def get_primary_image_url(self, obj: Product) -> str | None:
-        images = list(obj.images.all())  # prefetched, display_order
-        if not images:
-            return None
-        primary = next((image for image in images if image.is_primary), images[0])
-        return image_file_url(primary.id)
+        ref = primary_image_ref(obj)  # prefetched images; primary, else the first
+        return ref["url"] if ref else None
 
     def _active_prices(self, obj: Product) -> list[Any]:
         return [variant.price for variant in obj.variants.all() if variant.is_active]
@@ -572,15 +603,7 @@ class ProductAdminDetailSerializer(ProductAdminListSerializer):
         read_only_fields = fields
 
     def get_attribute_links(self, obj: Product) -> list[dict[str, Any]]:
-        return [
-            {
-                "attribute_id": str(link.attribute_value.attribute_id),
-                "attribute_name": link.attribute_value.attribute.name,
-                "value_id": str(link.attribute_value_id),
-                "value": link.attribute_value.value_text,
-            }
-            for link in obj.attribute_links.all()
-        ]
+        return [_admin_value_ref(link) for link in obj.attribute_links.all()]
 
     def get_related(self, obj: Product) -> list[dict[str, Any]]:
         return [
@@ -814,3 +837,55 @@ class ProductDetailPublicSerializer(ProductCardSerializer):
             }
             for link in obj.related_links.all()
         ]
+
+
+# ---------------------------------------------------------------------------
+# Public listing facets (``meta.facets``; the rows come from selectors.get_listing_facets)
+# ---------------------------------------------------------------------------
+
+
+class FacetBrandSerializer(serializers.Serializer):
+    id = serializers.UUIDField()
+    name = serializers.CharField()
+    slug = serializers.CharField()
+    product_count = serializers.IntegerField()
+
+
+class FacetPriceSerializer(serializers.Serializer):
+    """Price bounds as decimal strings to two places, like every price."""
+
+    min = serializers.DecimalField(max_digits=12, decimal_places=2, allow_null=True)
+    max = serializers.DecimalField(max_digits=12, decimal_places=2, allow_null=True)
+
+
+class FacetValueSerializer(serializers.Serializer):
+    id = serializers.UUIDField()
+    value_text = serializers.CharField()
+    value_number = serializers.DecimalField(max_digits=12, decimal_places=3, allow_null=True)
+    product_count = serializers.IntegerField()
+
+
+class AttributeFacetSerializer(serializers.Serializer):
+    """One attribute's facet; ``min``/``max`` appear only on numeric attributes."""
+
+    attribute_id = serializers.UUIDField()
+    name = serializers.CharField()
+    code = serializers.CharField()
+    value_type = serializers.CharField()
+    unit = serializers.CharField()
+    values = FacetValueSerializer(many=True)
+    min = serializers.DecimalField(max_digits=12, decimal_places=3, allow_null=True, required=False)
+    max = serializers.DecimalField(max_digits=12, decimal_places=3, allow_null=True, required=False)
+
+    def to_representation(self, instance: dict[str, Any]) -> dict[str, Any]:
+        data = super().to_representation(instance)
+        for bound in ("min", "max"):
+            if bound not in instance:
+                data.pop(bound, None)
+        return data
+
+
+class ListingFacetsSerializer(serializers.Serializer):
+    brands = FacetBrandSerializer(many=True)
+    price = FacetPriceSerializer()
+    attributes = AttributeFacetSerializer(many=True)

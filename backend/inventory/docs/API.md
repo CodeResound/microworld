@@ -1,12 +1,12 @@
 # API Documentation — Inventory
 
 **Owner app:** `inventory`
-**Version:** 1.12.0
+**Version:** 1.13.0
 **Status:** Active
 **Created:** 2026-08-18
 **Base prefix:** `/api/v1/inventory/`
 **Auth:** Admin endpoints: Bearer access token AND `is_staff` — interim access pattern (`CLAUDE.md` §9). **The eight structural deletes are superadmin-only** (`department`, `category`, `brand`, `product_type`, `attribute`, `attribute_value`, `product`, `variant`): an admin receives `PERMISSION_DENIED` (403). Image delete and related-product unlink stay with admin as routine upkeep. Public storefront endpoints: no auth (`AllowAny`, no authentication class, so a sent token is ignored rather than refused), explicitly documented as public per endpoint below; the two media routes (§13) additionally recognise a staff session.
-**Throttle:** Admin endpoints: project defaults (`AnonRateThrottle`/`UserRateThrottle`). Public endpoints: `ScopedRateThrottle` — scope `storefront_read` (120/minute/IP) on browse/detail/media, `storefront_search` (60/minute/IP) on autocomplete, `storefront_view` (30/minute/IP) on the product-view beacon.
+**Throttle:** Admin endpoints: project defaults (`AnonRateThrottle`/`UserRateThrottle`). Public endpoints: `ScopedRateThrottle` — scope `storefront_read` (120/minute/IP) on navigation/brands/listing/detail, `storefront_search` (60/minute/IP) on autocomplete **and** on every listing request that carries `q` (in addition to `storefront_read`; `views.ListingSearchThrottle`), `storefront_media` (600/minute/IP) on the three media streams (§13), `storefront_view` (30/minute/IP) on the product-view beacon.
 **Access level:** Mixed — staff-only admin surface (with eight superadmin-only deletes) + public read-only storefront surface.
 
 ---
@@ -29,6 +29,7 @@
 | 1.9.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 2: §12.3 cards gain `default_variant`, `price_min`/`price_max` (active variants) and `rating_average`/`rating_count` (the rating copy); §12.4 variants gain `is_default` and `related` entries become full cards; §12.1/§12.2 categories and brands carry `description`; new §12.7 brand detail by slug; §12.5 autocomplete `data` becomes `{ products, categories, brands }` (was a list of names — changed in place, nothing released) |
 | 1.10.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 3: §12.3 gains `department`, `on_sale`, `release_year`/`release_year_min`, `ordering=rating`/`popular`; facets are disjunctive, numeric attribute facets carry `min`/`max`, and a category-less listing gets attribute facets when every result shares a product type |
 | 1.11.0 | 2026-09-27 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 7: categories carry `image` / `image_url` (new §13.3 stream), `meta_title`, `meta_description`; brands carry `meta_title`, `meta_description`; products carry `video_url` (https only); §13.1 `?w=320|640|1024` serves WebP copies written at upload (backfill: `build_image_derivatives`); the §14 upload block covers category images and the copies |
+| 1.13.0 | 2026-09-27 | AI (Claude Opus 5.5) | Integrity audit (`DEBUG_HISTORY.md` 2026-09-27). §13 media streams use their own `storefront_media` scope (600/minute/IP) and a staff preview of something the storefront does not show is `Cache-Control: private, no-store`; §12.3 a `q` search also spends `storefront_search`, tags match only tag text, and `in_stock`/`featured`/`on_sale`/`include_facets` reject values other than `true`/`false`/`1`/`0` (400). §14 uploads are re-encoded without metadata, orientation applied, and every file is stored under a UUID name with the detected format's extension. §2 a move counts the moved subtree's depth, and a category with children cannot change department. §5/§6 an attribute in use cannot change `product_type`/`is_variant_axis`, and a value in use cannot move (409 `*_IN_USE`); a moved value is validated against its new attribute. §7.1 `status`, `q`, `featured` validated (400); §7.4 a type-changing move drops the old type's product links; §7.5 a protected draft delete is `INVENTORY_PRODUCT_DELETE_BLOCKED`, not a 500; §7.9 and §8.1 validate the body in serializers (a missing or malformed `to_product` is 400, not 404). §9 the default stays on an active variant, a published product keeps an active variant and an image (`INVENTORY_PRODUCT_PUBLISH_BLOCKED` on deactivate/delete), a deleted variant's images are removed with their files, and a SKU taken concurrently is `VALIDATION_ERROR`. Files are purged only after the delete commits |
 | 1.12.0 | 2026-09-27 | AI (Claude Opus 5.5) | Security hardening (`DEBUG_HISTORY.md` 2026-09-27). §12 visibility adds the department: a product under an inactive department leaves listing, detail, beacon, autocomplete and facets, and §13.1 streams an image only for a product the storefront shows. §12.3 caps: `values` ≤ 50 ids, `q` ≤ 200 characters, no NUL in `q`/`category`/`department`/`brands`, price bounds within the price column (≤ 9999999999.99), `attr.*` bounds within the value column; attribute groups are `Exists()` subqueries. §12.5 `q` capped likewise. §14 images over 40 megapixels are refused. §9.1 SKU uniqueness is checked after uppercasing; a second coordinate-less variant is `INVENTORY_VARIANT_COORDINATES_TAKEN`. §5/§6/§7.1 malformed UUID filters and §7.9 non-UUID ids are `VALIDATION_ERROR`. Every change turns a 500 into a documented 400 or narrows public results to the stated rule |
 
 ---
@@ -69,15 +70,18 @@
 | Max size | 5 MB (`IMAGE_MAX_BYTES`) | 2 MB (`LOGO_MAX_BYTES`) | 5 MB (`CATEGORY_IMAGE_MAX_BYTES`) |
 | Max pixels | 40 megapixels, width × height (`IMAGE_MAX_PIXELS`), read from the file header before any decode; Pillow's decompression-bomb warning also rejects | same | same |
 | Storage location | `MEDIA_ROOT/inventory/products/<product_id>/`, and beside each original its WebP copies `<name>_w320.webp`, `_w640.webp`, `_w1024.webp` (only the widths narrower than the original) | `MEDIA_ROOT/inventory/brands/` | `MEDIA_ROOT/inventory/categories/` |
-| Filename rule | `<uuid4>.<ext>` (`models.product_image_path`) — the client's original filename is never stored or reused (only its extension, lowercased) | Django default name under the brands folder | Django default name under the categories folder |
+| Filename rule | `<uuid4>.<ext>` (`models.product_image_path`) — the client's original filename and extension are never stored; `<ext>` is the detected format's (`jpg`/`png`/`webp`) | `<uuid4 hex>.<ext>` under the brands folder, same rule | `<uuid4 hex>.<ext>` under the categories folder, same rule |
+| Metadata | Stripped: the original is re-encoded in its own format (`validators.sanitized_image_upload`: JPEG/WEBP quality 90, PNG lossless) after the EXIF orientation is applied to the pixels, so EXIF (GPS, camera, time), XMP, comments and PNG text never reach storage; the ICC colour profile is kept; an animated image keeps its first frame | same | same |
 | Ownership | `ProductImage` row (FK product, optional FK variant); the WebP copies have no row — their names derive from the original's (`services.image_derivative_name`) | `Brand.logo` field | `Category.image` field |
 | Access control | Upload/update/delete: staff-only. Read: public streaming endpoint (§13.1) — publicly for a product the storefront shows (published, under an active brand, category and department); any other additionally readable with an `is_staff` token (editor preview) | Upload via brand create/update (staff). Read: public streaming endpoint (§13.2) — active brands publicly; inactive additionally readable with an `is_staff` token | Upload via category create/update (staff). Read: public streaming endpoint (§13.3) — active categories publicly; inactive additionally readable with an `is_staff` token |
-| Deletion rule | Image delete removes the row AND the file bytes and its WebP copies (`services._delete_image_files`); draft-product hard delete removes all its image files and copies; a published product may never lose its last image (§10.3) | Logo replaced/cleared via brand update | Replaced/cleared via category update (`image: null`); the previous file and a deleted category's file are purged after commit |
+| Deletion rule | Image delete removes the row AND the file bytes and its WebP copies — the files after the delete commits (`services._purge_image_files_on_commit`); deleting a variant deletes its bound images the same way (§9.3); draft-product hard delete removes all its image files and copies after commit; a published product may never lose its last image (§10.3) | Logo replaced/cleared via brand update | Replaced/cleared via category update (`image: null`); the previous file and a deleted category's file are purged after commit |
 | Checksum | Not required | Not required | Not required |
 
 `MEDIA_ROOT` is never web-served (see the NOTE in `core/settings/base.py`); the three public streaming endpoints in §13 are the only read path.
 
-**Image widths (WebP copies).** After a product image upload commits, `services.build_image_derivatives` writes WebP copies 320, 640 and 1024 pixels wide (quality 80, EXIF orientation applied; only widths narrower than the original). A failed resize is logged and never fails the upload; the stream then serves the original, and `python manage.py build_image_derivatives` writes whatever is missing (run it once after upgrading to this release to cover existing images). All serialized image URLs are relative paths to those endpoints.
+**Existing files.** The metadata stripping and UUID naming apply to uploads from 2026-09-27 on. Files stored earlier are not rewritten: they keep their names and any metadata until replaced (re-upload the image, or send a new `logo`/`image`).
+
+**Image widths (WebP copies).** After a product image upload commits, `services.build_image_derivatives` writes WebP copies 320, 640 and 1024 pixels wide (quality 80, EXIF orientation applied; only widths narrower than the original). A failed resize is logged and never fails the upload; the stream then serves the original, and `python manage.py build_image_derivatives` writes whatever is missing (run it once after upgrading to this release to cover existing images). An original over the 40-megapixel upload cap (a file stored before the cap) is never decoded: the service raises `OversizeImageError`, and the command reports it as skipped (`… ; N skipped; M failed.`) without failing the run. All serialized image URLs are relative paths to those endpoints.
 
 ---
 
@@ -137,14 +141,14 @@ Same CRUD shape as §1 at `/api/v1/inventory/categories/` and `/api/v1/inventory
 - `product_count_total`: products in the category or any descendant. It equals `meta.count` of §7.1 filtered by `?category=<pk>`.
 
 Both counts include every product status. List returns the full tree (active and inactive) as a flat array; the tree is reassembled client-side from `parent`.
-**Validation rules:** tree rules enforced in the service (`validate_category_tree`): child's `department` must equal the parent's; depth ≤ 3; no cycles / self-parenting. Unique `(parent, name)` and globally unique `slug`.
+**Validation rules:** tree rules enforced in the service (`validate_category_tree`): child's `department` must equal the parent's; depth ≤ 3 counting the moved category's own subcategories (a category with children cannot move under a second-level one); a category with children cannot change `department`; no cycles / self-parenting. On update the tree is checked only when `department` or `parent` is sent. Unique `(parent, name)` and globally unique `slug`.
 **Error codes:**
-- `INVENTORY_CATEGORY_TREE_INVALID` (400) — department mismatch, depth > 3, cycle, or self-parent.
+- `INVENTORY_CATEGORY_TREE_INVALID` (400) — department mismatch, depth > 3 (including the subtree being moved), a department change on a category with children, cycle, or self-parent.
 - `INVENTORY_CATEGORY_TYPE_LOCKED` (400) — update changed `product_type` while products exist in the category.
 - `INVENTORY_CATEGORY_IN_USE` (409) — delete while children or products reference it (PROTECT).
 - `VALIDATION_ERROR` (400); `NOT_FOUND` (404); auth codes.
-**Business rules:** `image: null` removes the image; a removed or replaced image, and a deleted category's image, is purged from storage after commit (`services.update_category` / `delete_category`), as brand logos are. A category holds products only when bound to a `product_type` (a "leaf"); structural parents leave it null. Product creation enforces this (§7.2). Audit events `category_created`/`category_updated`/`category_deleted`.
-**Query access pattern:** `selectors.get_categories_admin` annotates both counts as correlated `COUNT(DISTINCT)` subqueries (`_product_count`). "Including descendants" is exactly three parent hops, because depth is at most 3. The query count is constant in the number of categories (asserted in `tests/test_admin_reads.py`).
+**Business rules:** `image: null` removes the image; a removed or replaced image, and a deleted category's image, is purged from storage after commit (`services.update_category` / `delete_category`), as brand logos are. An uploaded image is stored re-encoded without metadata under a UUID name (§14 block). A category holds products only when bound to a `product_type` (a "leaf"); structural parents leave it null. Product creation enforces this (§7.2). Audit events `category_created`/`category_updated`/`category_deleted`.
+**Query access pattern:** `selectors.get_categories_admin` annotates both counts as correlated `COUNT(DISTINCT)` subqueries (`_product_count`). "Including descendants" is exactly three parent hops, because depth is at most 3 — which the tree check guarantees for moved subtrees too since 2026-09-27 (before, a moved subtree could reach depth 5 and its lowest levels were missed here and by `?category=` filters). The query count is constant in the number of categories (asserted in `tests/test_admin_reads.py`).
 
 ---
 
@@ -155,7 +159,7 @@ Same CRUD shape as §1 at `/api/v1/inventory/brands/` and `/api/v1/inventory/bra
 
 **Request (create/update):** multipart when a `logo` file is included — `{ "name": "Asus", "slug": "asus", "logo": <file|null>, "description": "", "meta_title": "", "meta_description": "", "is_active": true }` — `meta_title` ≤ 70 and `meta_description` ≤ 160 characters, normalized
 **Response:** Brand row — `DATA_CONTRACT.md §3`, plus read-only `product_count` (products of the brand, any status; a correlated subquery in `selectors.get_brands_admin`).
-**Validation rules:** `logo` is content-validated per the §14 block above (2 MB limit); a rejected file surfaces as `VALIDATION_ERROR` with the reason in `error.details.logo`.
+**Validation rules:** `logo` is content-validated per the §14 block above (2 MB limit), then re-encoded without metadata and renamed `<uuid4 hex>.<ext>`; a rejected file surfaces as `VALIDATION_ERROR` with the reason in `error.details.logo`.
 **Error codes:** `INVENTORY_BRAND_IN_USE` (409 — products reference it); `VALIDATION_ERROR` (400); `NOT_FOUND` (404); auth codes.
 **Business rules:** the logo URL is `/api/v1/inventory/brands/<pk>/logo/?v=<version>` (§13.2), surfaced as `logo_url` on the admin and public brand serializers (`serializers.brand_logo_url`). `v` is `Brand.updated_at` in microseconds: it changes on every save, so a replaced logo gets a new URL under the day-long cache. The stream ignores the query string. `logo: null` on update removes the logo. When a logo is removed or replaced, `update_taxonomy_record` deletes the previous file from storage in a `transaction.on_commit` hook, so a rolled-back update never loses the file (`DEBUG_HISTORY.md`, 2026-09-26). Deleting a brand purges its logo file the same way, only after the row is actually gone: a refused (409) delete keeps both.
 
@@ -183,8 +187,9 @@ Same CRUD shape as §1 at `/api/v1/inventory/attributes/` and `/api/v1/inventory
 **Validation rules:** `code` ASCII snake_case (`validate_attribute_code`), unique per `product_type`; `value_type` one of `text`/`integer`/`decimal`/`boolean`.
 **Error codes:**
 - `INVENTORY_ATTRIBUTE_TYPE_LOCKED` (400) — update changed `value_type` after values exist.
-- `INVENTORY_ATTRIBUTE_IN_USE` (409) — delete while values exist (PROTECT).
+- `INVENTORY_ATTRIBUTE_IN_USE` (409) — delete while values exist (PROTECT); or update changed `product_type` or `is_variant_axis` while a product link or variant coordinate uses one of the attribute's values.
 - `VALIDATION_ERROR` (400); `NOT_FOUND` (404); auth codes.
+**Business rules:** an attribute's shape is locked once used: `value_type` once it has values, `product_type` and `is_variant_axis` once products or variants use them (a move or flip would leave links of another type or on the wrong side of the axis rule). An unused attribute can be reshaped freely.
 **Query access pattern:** the `?product_type=` list uses `selectors.get_attributes_for_type` — filtered on the `(product_type, display_order)` index with `values` prefetched (N+1-free).
 
 ---
@@ -196,11 +201,12 @@ Same CRUD shape as §1 at `/api/v1/inventory/attribute-values/` and `/api/v1/inv
 
 **Request (create/update):** `{ "attribute": "<uuid>", "value_text": "16", "display_order": 3 }`
 **Response:** AttributeValue row — `DATA_CONTRACT.md §6`, plus read-only `usage_count`: distinct products (any status) using the value through a product-level link or a variant coordinate. It comes from `selectors.get_attribute_values_admin`. `value_number` is read-only, derived by the service from `value_text` for `integer`/`decimal` attributes (null otherwise). **List filter:** `?attribute=<uuid>`; a malformed UUID is `VALIDATION_ERROR` (400, `error.details.attribute`).
-**Validation rules:** unique `(attribute, value_text)`; for numeric attributes `value_text` must parse as the attribute's type; for `boolean` it must be `true`/`false`.
+**Validation rules:** unique `(attribute, value_text)`; for numeric attributes `value_text` must parse as the attribute's type; for `boolean` it must be `true`/`false`. An update that sends `attribute` is validated, and `value_number` derived, against the **new** attribute, with the sent or the stored `value_text`.
 **Error codes:**
-- `INVENTORY_ATTRIBUTE_VALUE_INVALID` (400) — `value_text` does not parse as the attribute's `value_type`.
-- `INVENTORY_ATTRIBUTE_VALUE_IN_USE` (409) — delete while product/variant links reference it (PROTECT).
+- `INVENTORY_ATTRIBUTE_VALUE_INVALID` (400) — `value_text` does not parse as the (new) attribute's `value_type`.
+- `INVENTORY_ATTRIBUTE_VALUE_IN_USE` (409) — delete while product/variant links reference it (PROTECT); or an update moves a value that links reference to another attribute.
 - `VALIDATION_ERROR` (400); `NOT_FOUND` (404); auth codes.
+**Query access pattern:** `selectors.get_attribute_values_admin` computes `usage_count` from two correlated subqueries keyed on `attribute_value_id`: distinct products among the product links (`idx_pav_value_product`), plus distinct products among variant coordinates that have no product link to the same value (the `attribute_value` FK index, and the same PAV index for the `NOT EXISTS`). A product reaching a value both ways counts once. Until 2026-09-27 it was one subquery over every product with an OR across both join paths, per row of an unpaginated list.
 
 ---
 
@@ -214,18 +220,18 @@ Same CRUD shape as §1 at `/api/v1/inventory/attribute-values/` and `/api/v1/inv
 
 | Param | Form | Meaning |
 |-------|------|---------|
-| `status` | `draft`/`published`/`archived` | Exact match |
+| `status` | `draft`/`published`/`archived` | Exact match; any other value is a `VALIDATION_ERROR` |
 | `category` | UUID | The category **and all its descendants** |
 | `brand` | UUID | Exact match; a malformed UUID is a `VALIDATION_ERROR` |
-| `q` | string | Case-insensitive substring over product `name` OR any variant `sku` |
-| `featured` | `true`/`1`/other | Featured flag (any other value means false) |
+| `q` | string, no NUL character | Case-insensitive substring over product `name` OR any variant `sku` |
+| `featured` | `true`/`1` or `false`/`0` | Featured flag; any other value is a `VALIDATION_ERROR` (until 2026-09-27 it silently meant false) |
 | `ordering` | `name`, `-name`, `created_at`, `-created_at`, `updated_at`, `-updated_at` | Sort; default `-created_at`; ties broken by `id` |
 
 **Response:** paginated `data` = list of admin product rows (`ProductAdminListSerializer`): `id`, `name`, `slug`, `brand`, `brand_name`, `category`, `category_name`, `status`, `is_featured`, `variant_count`, `primary_image_url`, `price_min`, `price_max`, `stock_total`, `created_at`, `updated_at`. All statuses visible.
 - `primary_image_url`: relative path of the primary (else first) image, or null.
 - `price_min`/`price_max`: over **active** variants, or null when none is active.
 - `stock_total`: sum of `stock_cached` over **all** variants.
-**Error codes:** `VALIDATION_ERROR` (400 — unknown `ordering` or malformed `brand` UUID, under that key in `error.details`); `NOT_FOUND` (404 — unknown `category` UUID); auth codes.
+**Error codes:** `VALIDATION_ERROR` (400 — unknown `ordering` or `status`, a `featured` other than `true`/`false`/`1`/`0`, a NUL character in `q`, or a malformed `brand` UUID, under that key in `error.details`); `NOT_FOUND` (404 — unknown `category` UUID); auth codes.
 **Query access pattern:** `selectors.list_products_admin` — `select_related` brand/category/type/creator, `prefetch_related` variants and images. The row figures are computed in Python from those prefetches, so there is no N+1 and the `q` search join cannot inflate them; `q` search is `icontains` backed by the `idx_product_name_trgm` trigram GIN index (§39.6); category scoping expands descendants via `get_category_descendant_ids` (two child hops, depth ≤ 3); `distinct()` applied when searching across the variants join.
 
 ### 7.2 Create — `POST /api/v1/inventory/products/`
@@ -250,14 +256,14 @@ Same CRUD shape as §1 at `/api/v1/inventory/attribute-values/` and `/api/v1/inv
 **Request:** partial — any writable field from §7.2.
 **Response:** the full admin detail (§7.3).
 **Error codes:** `INVENTORY_PRODUCT_CATEGORY_INVALID` (400 — new category is not a leaf, or is bound to a different product type while variants carry attribute coordinates); `VALIDATION_ERROR` (400); `NOT_FOUND` (404); auth codes.
-**Business rules:** a category move re-copies `product_type` from the new category; the move is refused while any variant has coordinates on the old type's axes. Status is **not** writable here — use publish/archive (§7.6/§7.7). Emits `product_updated`.
+**Business rules:** a category move re-copies `product_type` from the new category; the move is refused while any variant has coordinates on the old type's axes. When an allowed move changes the type, the product-level attribute links (§7.9) of the old type are deleted — they cannot belong to the new type — and the audit summary counts them; re-set the new type's links with §7.9. Status is **not** writable here — use publish/archive (§7.6/§7.7). Emits `product_updated`.
 
 ### 7.5 Delete draft — `DELETE /api/v1/inventory/products/<pk>/`
 
 **Policy key(s):** `inventory.product.delete` (risk: high)
 **Response:** `{ "success": true, "message": "Deleted." }`
-**Error codes:** `INVENTORY_PRODUCT_DELETE_BLOCKED` (400 — not a never-published draft, or stock history exists); `NOT_FOUND` (404); auth codes.
-**Business rules:** hard delete exists **only** for drafts that never published and have no stock movements; everything else archives (§7.7). Deletes the product's image files from storage along with the rows. Emits `product_deleted`.
+**Error codes:** `INVENTORY_PRODUCT_DELETE_BLOCKED` (400 — not a never-published draft, stock history exists, or another app protects the product: a review or an order line); `NOT_FOUND` (404); auth codes.
+**Business rules:** hard delete exists **only** for drafts that never published and have no stock movements; everything else archives (§7.7). One transaction under the product row lock; the product's image files are purged from storage only after it commits, so a refused or rolled-back delete keeps them. Emits `product_deleted`.
 
 ### 7.6 Publish — `POST /api/v1/inventory/products/<pk>/publish/`
 
@@ -294,7 +300,7 @@ Same CRUD shape as §1 at `/api/v1/inventory/attribute-values/` and `/api/v1/inv
 **Request:** `{ "attribute_value_ids": ["<uuid>", …] }`
 **Response:** the full admin detail (§7.3).
 **Error codes:**
-- `VALIDATION_ERROR` (400) — not a list, an element that is not a UUID string, or an id does not exist (`error.details.attribute_value_ids`).
+- `VALIDATION_ERROR` (400) — not a list, an element that is not a UUID string, or an id does not exist (`error.details.attribute_value_ids`); a body that is not a JSON object (`error.details.non_field_errors`; it was a 500). Validated by `serializers.ProductAttributeSetSerializer`.
 - `INVENTORY_VARIANT_COORDINATES_INVALID` (400) — a value's attribute belongs to a different product type, or is a variant axis (variant-axis values live on variants, §9.1).
 - `NOT_FOUND` (404); auth codes.
 **Business rules:** wholesale replace of the product-level (non-variant-axis) attribute links that feed public facets (`DATA_CONTRACT.md §10`). Emits `product_attributes_set`.
@@ -311,7 +317,7 @@ Same CRUD shape as §1 at `/api/v1/inventory/attribute-values/` and `/api/v1/inv
 **Error codes:**
 - `INVENTORY_RELATED_SELF_LINK` (400) — `to_product` equals the product itself.
 - `INVENTORY_RELATED_DUPLICATE` (400) — the pair is already linked.
-- `VALIDATION_ERROR` (400 — bad `relation`); `NOT_FOUND` (404 — unknown product or `to_product`); auth codes.
+- `VALIDATION_ERROR` (400 — missing or non-UUID `to_product`, or a `relation` other than `accessory`/`similar`, per field; `serializers.RelatedLinkCreateSerializer`); `NOT_FOUND` (404 — unknown product, or a well-formed `to_product` that does not exist); auth codes. Until 2026-09-27 a missing or malformed `to_product` was a 404.
 **Business rules:** links are one-directional (only `from_product`'s storefront strip shows them). Emits `related_linked`.
 
 ### 8.2 Unlink — `DELETE /api/v1/inventory/related/<pk>/`
@@ -333,13 +339,13 @@ Same CRUD shape as §1 at `/api/v1/inventory/attribute-values/` and `/api/v1/inv
 
 | Param | Form | Meaning |
 |-------|------|---------|
-| `q` | string | Case-insensitive substring over `sku` OR the product's `name` |
+| `q` | string, no NUL character | Case-insensitive substring over `sku` OR the product's `name` |
 | `active` | `true`/`false` (or `1`/`0`) | Variant `is_active` |
 | `product_status` | `draft`/`published`/`archived` | The owning product's status |
 | `on_offer` | `true`/`false` | `true` keeps variants with a `compare_at_price` (always above `price`, by DB constraint) |
 
 **Response:** paginated `data` = list of admin variant shapes (§9.1), ordered by product name, then SKU.
-**Error codes:** `VALIDATION_ERROR` (400 — non-boolean flag or unknown `product_status`, per field); auth codes.
+**Error codes:** `VALIDATION_ERROR` (400 — non-boolean flag, unknown `product_status`, or a NUL character in `q`, per field); auth codes.
 **Query access pattern:** `selectors.list_variants_admin` — `select_related("product")`, coordinates prefetched with their attribute values and attributes. The query count is constant in the number of rows (asserted in `tests/test_admin_reads.py`). The `sku` search uses the unique btree index only, so it is a sequential `icontains` scan: fine at catalogue sizes, revisit with a trigram index past ~50k variants.
 
 ### 9.1 Create — `POST /api/v1/inventory/products/<pk>/variants/`
@@ -351,16 +357,16 @@ Same CRUD shape as §1 at `/api/v1/inventory/attribute-values/` and `/api/v1/inv
 **Error codes:**
 - `INVENTORY_VARIANT_COORDINATES_INVALID` (400) — a coordinate value's attribute is not a variant axis, belongs to a different product type, or the same axis appears twice.
 - `INVENTORY_VARIANT_COORDINATES_TAKEN` (400) — another variant of this product already uses the same value combination. The empty combination counts: a product can have only one variant without `attribute_value_ids`.
-- `VALIDATION_ERROR` (400); `NOT_FOUND` (404); auth codes.
-**Business rules:** the product's first variant is forced `is_default=true`; creating a later variant with `is_default=true` demotes the previous default atomically. `attribute_value_ids` set the variant's coordinates; `coordinates_key` is service-derived. Emits `variant_created`.
+- `VALIDATION_ERROR` (400); `NOT_FOUND` (404); auth codes. A SKU committed by a concurrent request after the uniqueness check is the same `VALIDATION_ERROR` under `error.details.sku`, not a 500.
+**Business rules:** the product's first variant is forced `is_default=true`; creating a later variant with `is_default=true` demotes the previous default atomically. Both decisions run under the product row lock, so concurrent creates cannot both become the default. An inactive variant created as the default hands the flag to the oldest active variant, when there is one. `attribute_value_ids` set the variant's coordinates; `coordinates_key` is service-derived. Emits `variant_created`.
 
 ### 9.2 Update — `PATCH /api/v1/inventory/variants/<pk>/`
 
 **Policy key(s):** `inventory.variant.update` (risk: medium)
 **Request:** partial — any §9.1 field. Passing `attribute_value_ids` replaces the coordinates wholesale; omitting it leaves them untouched.
 **Response:** the admin variant shape (§9.1).
-**Error codes:** as §9.1, plus `NOT_FOUND` (404).
-**Business rules:** `stock_cached` is never writable — stock changes only through the ledger (§11.2). Setting `is_default=true` demotes the previous default. Emits `variant_updated`.
+**Error codes:** as §9.1, plus `INVENTORY_PRODUCT_PUBLISH_BLOCKED` (400 — `is_active=false` on the last active variant of a published product; archive the product first) and `NOT_FOUND` (404).
+**Business rules:** `stock_cached` is never writable — stock changes only through the ledger (§11.2). Setting `is_default=true` demotes the previous default. Deactivating the default moves the flag to the oldest active variant, so the storefront's preselected variant is always one it shows. Emits `variant_updated`.
 
 ### 9.3 Delete — `DELETE /api/v1/inventory/variants/<pk>/`
 
@@ -368,9 +374,10 @@ Same CRUD shape as §1 at `/api/v1/inventory/attribute-values/` and `/api/v1/inv
 **Response:** `{ "success": true, "message": "Deleted." }`
 **Error codes:**
 - `INVENTORY_VARIANT_DELETE_BLOCKED` (409) — stock-movement history or a PROTECT reference blocks the delete; deactivate instead.
+- `INVENTORY_PRODUCT_PUBLISH_BLOCKED` (400) — the product is published and the delete would leave it without an active variant, or without an image (the variant's bound images are its last ones); archive the product first.
 - `NOT_FOUND` (404); auth codes.
-**Business rules:** hard delete only while nothing references the variant; otherwise deactivate (`PATCH is_active=false`, §9.2). Emits `variant_deleted`.
-**AI debugging notes:** the same code maps to two HTTP statuses — 400 from the app's own history check (`LifecycleError`), 409 from the DB-level PROTECT (`RecordInUseError`). Match on the code, not the status.
+**Business rules:** hard delete only while nothing references the variant; otherwise deactivate (`PATCH is_active=false`, §9.2). Images bound to the variant are deleted with it through the image-delete path (§10.3): their files and WebP copies are purged after commit, and the primary moves to the lowest-`display_order` survivor. Deleting the default moves the flag to the oldest remaining variant, active first. One transaction under the product row lock. Emits `variant_deleted`.
+**AI debugging notes:** `INVENTORY_VARIANT_DELETE_BLOCKED` is always 409 (`views._domain_error` maps the code), whether the app's history check or the DB-level PROTECT raised it.
 
 ### 9.4 Read — `GET /api/v1/inventory/variants/<pk>/`
 
@@ -390,9 +397,9 @@ See the §14 file-upload block above for formats, limits, storage, and filenames
 **Policy key(s):** `inventory.image.create` (risk: medium)
 **Request:** multipart form-data — `image` (file, required), `alt_text` (required), `variant` (UUID, optional), `display_order` (optional), `is_primary` (optional).
 **Response:** 201, the image shape: `{ "id", "variant", "url", "alt_text", "display_order", "is_primary" }` — `url` is the relative public streaming path (§13.1). Underlying row: `DATA_CONTRACT.md §12`.
-**Validation rules:** Pillow content validation (5 MB, 40 megapixels, JPEG/PNG/WEBP) — failures surface as `VALIDATION_ERROR` with the reason in `error.details.image`.
+**Validation rules:** Pillow content validation (5 MB, 40 megapixels, JPEG/PNG/WEBP) — failures surface as `VALIDATION_ERROR` with the reason in `error.details.image`. An accepted file is stored re-encoded without metadata, orientation applied, named for its detected format (§14 block).
 **Error codes:** `INVENTORY_IMAGE_VARIANT_MISMATCH` (400 — the `variant` belongs to a different product); `VALIDATION_ERROR` (400); `NOT_FOUND` (404); auth codes.
-**Business rules:** the product's first image is forced `is_primary=true`; a later upload with `is_primary=true` demotes the previous primary. Emits `image_added`.
+**Business rules:** the product's first image is forced `is_primary=true`; a later upload with `is_primary=true` demotes the previous primary. Both run under the product row lock (concurrent first uploads used to both become primary, a 500). Emits `image_added`.
 
 ### 10.2 Update metadata — `PATCH /api/v1/inventory/images/<pk>/`
 
@@ -407,7 +414,7 @@ See the §14 file-upload block above for formats, limits, storage, and filenames
 **Policy key(s):** `inventory.image.delete` (risk: medium)
 **Response:** `{ "success": true, "message": "Deleted." }`
 **Error codes:** `INVENTORY_PRODUCT_PUBLISH_BLOCKED` (400 — the product is published and this is its last image); `NOT_FOUND` (404); auth codes.
-**Business rules:** removes the row **and** the file bytes. If the deleted image was primary, the lowest-`display_order` survivor is promoted automatically. Emits `image_deleted`.
+**Business rules:** removes the row **and** the file bytes; the files go only after the delete commits. If the deleted image was primary, the lowest-`display_order` survivor is promoted automatically. The last-image check runs under the product row lock, so two concurrent deletes cannot empty a published product. Emits `image_deleted`.
 
 ---
 
@@ -448,7 +455,7 @@ See the §14 file-upload block above for formats, limits, storage, and filenames
 
 ## 12. Public Storefront
 
-All §12 endpoints are **public** (no auth) and throttled with scope `storefront_read` (120/minute/IP), except autocomplete (§12.5), which uses `storefront_search` (60/minute/IP), and the view beacon (§12.6), which uses `storefront_view` (30/minute/IP). They only ever expose published products under an active brand, an active category and an active department (`selectors.publicly_visible_q`, which customers also applies to the wishlist and recently-viewed reads), active variants/brands/departments/categories, and never `cost_price` or raw stock counts — availability is the three-state signal only. Throttle rejections return `RATE_LIMIT_EXCEEDED` (429) with a `Retry-After` header.
+All §12 endpoints are **public** (no auth) and throttled with scope `storefront_read` (120/minute/IP), except autocomplete (§12.5), which uses `storefront_search` (60/minute/IP), and the view beacon (§12.6), which uses `storefront_view` (30/minute/IP). A listing request with `q` (§12.3) spends `storefront_search` as well as `storefront_read`, sharing the bucket with autocomplete. They only ever expose published products under an active brand, an active category and an active department (`selectors.publicly_visible_q`, which customers also applies to the wishlist and recently-viewed reads), active variants/brands/departments/categories, and never `cost_price` or raw stock counts — availability is the three-state signal only. Throttle rejections return `RATE_LIMIT_EXCEEDED` (429) with a `Retry-After` header.
 
 **Tokens:** these views declare no authentication class, so a Bearer token (a shopper's customer JWT, an expired staff token, garbage) is never read and never causes a 401. Before 2026-09-26 they fell back to the project's staff authenticator and refused a customer token with 401 (`DEBUG_HISTORY.md`).
 
@@ -478,24 +485,24 @@ All §12 endpoints are **public** (no auth) and throttled with scope `storefront
 | `department` | department **slug** | Every product in a category of that (active) department; ANDs with `category`. Must not contain a NUL character |
 | `brands` | comma-separated brand **slugs** | OR within the list; inactive brands never match. Must not contain a NUL character |
 | `price_min` / `price_max` | non-negative, finite decimal, at most 9999999999.99 (the `price` column's range) | Bounds on an active variant's price — see the single-variant rule below |
-| `in_stock` | `true`/`1` | Only products with an active variant in stock — see the single-variant rule below |
-| `featured` | `true`/`1` | Featured products only |
-| `on_sale` | `true`/`1` | Products with an **active** variant carrying a `compare_at_price` (always above its `price` — `chk_variant_compare_at_above_price`). Independent of the single-variant price/stock rule |
+| `in_stock` | `true`/`1` (`false`/`0`: no filter) | Only products with an active variant in stock — see the single-variant rule below |
+| `featured` | `true`/`1` (`false`/`0`: no filter) | Featured products only |
+| `on_sale` | `true`/`1` (`false`/`0`: no filter) | Products with an **active** variant carrying a `compare_at_price` (always above its `price` — `chk_variant_compare_at_above_price`). Independent of the single-variant price/stock rule |
 | `release_year` / `release_year_min` | four-digit year | `release_year` equal to / at least the value; products without a year never match |
 | `values` | comma-separated AttributeValue UUIDs, at most 50 (`PUBLIC_VALUES_MAX`) | Attribute facet multiselect: OR within one attribute, AND across attributes (grouped server-side by attribute). A product matches via its product-level links OR any active variant's coordinates |
 | `attr.<code>_min` / `attr.<code>_max` | finite number, magnitude at most 999999999.999 (the `value_number` column's range) | Inclusive bounds on a numeric (integer/decimal), filterable attribute's `value_number`, e.g. `?attr.ram_min=16`. A product matches when one product-level value or one **active** variant's coordinate of that attribute is in range. Several codes AND. `<code>` resolves across product types unless `category` is bound to one, which narrows it to that type. At most 10 codes |
-| `q` | string, at most 200 characters (`PUBLIC_QUERY_MAX_LENGTH`), no NUL character | Substring search over product name, brand name, category name, tags. When that matches nothing, a typo-tolerant fallback matches product or brand names whose trigram word similarity to `q` is at least 0.5 (`SEARCH_SIMILARITY_THRESHOLD`), e.g. `thinkpda` → ThinkPad (PostgreSQL only) |
+| `q` | string, at most 200 characters (`PUBLIC_QUERY_MAX_LENGTH`), no NUL character | Substring search over product name, brand name, category name, tags. Tags are matched only when `q` has a letter or digit and no `"` or `\` (`selectors._searchable_as_tag_text`), so JSON punctuation such as `[` or `"` never matches the tag list itself. Also spends the `storefront_search` throttle. When that matches nothing, a typo-tolerant fallback matches product or brand names whose trigram word similarity to `q` is at least 0.5 (`SEARCH_SIMILARITY_THRESHOLD`), e.g. `thinkpda` → ThinkPad (PostgreSQL only) |
 | `ordering` | `newest` / `price_asc` / `price_desc` / `featured` / `name` / `rating` / `popular` | Sort. Absent: `newest`, except that a typo-tolerant `q` result is ranked by similarity. `rating`: rated products first by `rating_average`, then `rating_count`, unrated last. `popular`: product-page views over the last 30 Nepal-time days, today included (`POPULARITY_WINDOW_DAYS`, the anonymous view counter) |
-| `include_facets` | `true`/`1` | Adds `meta.facets` (below) |
+| `include_facets` | `true`/`1` (`false`/`0`: none) | Adds `meta.facets` (below) |
 | `page` / `page_size` | int | Standard pagination |
 
 **Response:** paginated `data` = list of product cards: `{ "id", "name", "slug", "brand_name", "category_slug", "short_description", "is_featured", "default_variant", "price", "compare_at_price", "price_min", "price_max", "availability", "primary_image": { "url", "alt_text" } | null, "rating_average", "rating_count" }`. `default_variant` is the id of the variant the card shows (the active `is_default` variant, else the first active one; null with no active variant), so a card can add to cart directly. `price`/`compare_at_price` come from that variant (decimal strings, NPR); `price_min`/`price_max` span every **active** variant — the figures `price_asc`/`price_desc` sort by and `price_min`/`price_max` filter on. `availability` is the best across active variants. `rating_average` (a number to one place, halves up; null with no published review) and `rating_count` come from the product's rating copy (`DATA_CONTRACT.md` §7). Every card figure is computed from prefetched rows, so the same shape is embedded unchanged in related products (§12.4), the customers wishlist and recently viewed, and product announcements.
 **With `include_facets=true`,** `meta.facets` = `{ "brands": [ { "id", "name", "slug", "product_count" } ], "price": { "min", "max" }, "attributes": [ { "attribute_id", "name", "code", "value_type", "unit", "values": [ { "id", "value_text", "value_number", "product_count" } ] } ] }` — counted **disjunctively**: each group is computed over every filter except its own, so ticking a brand keeps the other brands (with their counts under the remaining filters), a ticked attribute value keeps its siblings, and `price` spans the result without the `price_min`/`price_max` bounds. Attribute facets cover the `is_filterable` attributes of the listing's product type — the `category`'s type, or, without `category`, the one type every result shares (none when results span several types) — with non-zero counts. A numeric (integer/decimal) attribute facet also carries `"min"` and `"max"`: the lowest and highest `value_number` among its listed values (strings, like `value_number`).
-**Error codes:** `VALIDATION_ERROR` (400 — unknown `category` or `department` slug, a NUL character in `q`/`category`/`department`/`brands`, `q` over 200 characters, a `release_year`/`release_year_min` that is not a four-digit year, a price bound that is negative, not a finite number, or above 9999999999.99, malformed `values` UUID list or more than 50 ids, unknown `ordering`; for ranges: a bound that is not a finite number or exceeds 999999999.999 in magnitude (key `attr.<code>_min`/`_max`), min greater than max (key `attr.<code>_min`), no numeric filterable attribute with that code (key `attr.<code>`), more than 10 codes (key `attr`); per-field messages in `error.details`); `RATE_LIMIT_EXCEEDED` (429).
+**Error codes:** `VALIDATION_ERROR` (400 — unknown `category` or `department` slug, an `in_stock`/`featured`/`on_sale`/`include_facets` value other than `true`/`false`/`1`/`0` (until 2026-09-27 it silently meant false), a NUL character in `q`/`category`/`department`/`brands`, `q` over 200 characters, a `release_year`/`release_year_min` that is not a four-digit year, a price bound that is negative, not a finite number, or above 9999999999.99, malformed `values` UUID list or more than 50 ids, unknown `ordering`; for ranges: a bound that is not a finite number or exceeds 999999999.999 in magnitude (key `attr.<code>_min`/`_max`), min greater than max (key `attr.<code>_min`), no numeric filterable attribute with that code (key `attr.<code>`), more than 10 codes (key `attr`); per-field messages in `error.details`); `RATE_LIMIT_EXCEEDED` (429).
 **Business rules:**
 - **The single-variant rule:** `price_min`, `price_max` and `in_stock` must all be satisfied by **one** variant, not by different variants of the same product. A product with a 50,000 variant and a 500,000 variant does **not** match `?price_min=100000&price_max=200000`, and a product whose cheap variant is out of stock does not match `?price_max=60000&in_stock=true` on the strength of an expensive in-stock variant. Enforced by an `Exists()` subquery correlated on the variant row (until 2026-08-18 these were three independent joins and the rule did not hold — see `DEBUG_HISTORY.md`).
 - Numeric attribute **ranges** (`attr.<code>_min`/`_max`) test each value on its own row, not across a product's variants: a range is met by one product-level value or one active variant's coordinate. They are independent of the single-variant price/stock rule, so `?attr.ram_min=32&price_max=100000` can match a product whose 32 GB variant costs more and whose cheaper variant has 16 GB. Parameters whose names do not match `attr.<lowercase code>_(min|max)` are ignored.
-**Query access pattern:** `selectors.list_products_public` — one composable SQL query over the published base (brand/category `select_related`, images + active variants prefetched, `Min`/`Max` price annotations); status/category/brand paths ride `idx_product_status_featured`, `idx_product_category_status`, `idx_product_brand_status`; search is one `icontains` pass; only when an `EXISTS` probe finds no substring match does the query switch to `GREATEST(word_similarity(q, name), word_similarity(q, brand.name)) >= 0.5` — a scan of the visible catalogue, acceptable at catalogue sizes and only on zero-hit searches (the GUC-bound `%>` operator would use the GIN indexes but fixes the threshold at 0.6, which misses `lenvo` → Lenovo); price/availability resolve through a correlated `Exists()` subquery on `inventory_productvariant` (riding `idx_variant_price`) rather than a join, so they add no result multiplication; each attribute group (`values`) is two `Exists()` subqueries — product links via `idx_pav_value_product`, and active variants' coordinates — so any number of groups adds no join to the outer query (until 2026-09-27 each group added its own join set — `DEBUG_HISTORY.md`); `distinct()` guards the remaining joins. Each numeric range adds two `Exists()` subqueries (product links, active variant coordinates), filtered on the denormalized `attribute` column and the value's `value_number`; the attribute codes resolve first in one query per code (`selectors.get_numeric_filter_attribute_ids`). `ordering=rating` sorts on the `rating_average` copy (nulls last); `ordering=popular` annotates a correlated `SUM(count)` subquery over `ProductViewDaily` (`uniq_product_view_day` covers `product, day`). The view decides once whether `q` needs the fuzzy fallback (`selectors.public_search_is_fuzzy`, one `EXISTS`) and passes that to both the rows and the facets. Facets (`selectors.get_listing_facets`) rebuild the filter set per group through `_filter_public_products` minus the group's own filter: one query for brands, one for price, one per filterable attribute (min/max come from the attribute's value rows, no extra query), plus one `DISTINCT product_type` probe when there is no `category` — the same count as before disjunction (ROADMAP.md §3.6). Live, uncached (one-level rule — revisit only if measured slow).
+**Query access pattern:** `selectors.list_products_public` — one composable SQL query over the published base (brand/category `select_related`, images + active variants prefetched, `Min`/`Max` price annotations); status/category/brand paths ride `idx_product_status_featured`, `idx_product_category_status`, `idx_product_brand_status`; search is one `icontains` pass; only when an `EXISTS` probe finds no substring match does the query switch to `GREATEST(word_similarity(q, name), word_similarity(q, brand.name)) >= 0.5` — a scan of the visible catalogue, acceptable at catalogue sizes and only on zero-hit searches (the GUC-bound `%>` operator would use the GIN indexes but fixes the threshold at 0.6, which misses `lenvo` → Lenovo); price/availability resolve through a correlated `Exists()` subquery on `inventory_productvariant` (riding `idx_variant_price`) rather than a join, so they add no result multiplication; each attribute group (`values`) is two `Exists()` subqueries — product links via `idx_pav_value_product`, and active variants' coordinates — so any number of groups adds no join to the outer query (until 2026-09-27 each group added its own join set — `DEBUG_HISTORY.md`); `distinct()` guards the remaining joins. Each numeric range adds two `Exists()` subqueries (product links, active variant coordinates), filtered on the denormalized `attribute` column and the value's `value_number`; the attribute codes resolve first in one query per code (`selectors.get_numeric_filter_attribute_ids`). `ordering=rating` sorts on the `rating_average` copy (nulls last); `ordering=popular` annotates a correlated `SUM(count)` subquery over `ProductViewDaily` (`uniq_product_view_day` covers `product, day`). The view decides once whether `q` needs the fuzzy fallback (`selectors.public_search_is_fuzzy`, one `EXISTS`) and passes that to both the rows and the facets. Facets (`selectors.get_listing_facets`) rebuild the filter set per group through `_filter_public_products` minus the group's own filter: one query for brands, one for price, one per filterable attribute (min/max come from the attribute's value rows, no extra query), plus one `DISTINCT product_type` probe when there is no `category` — the same count as before disjunction (ROADMAP.md §3.6). Live, uncached (one-level rule — revisit only if measured slow). The facet rows are shaped for JSON (ids and decimals as strings) by `serializers.ListingFacetsSerializer`. A tag match is `tags__icontains` (a `LIKE` over the JSON text), applied only to tag-shaped `q` (above).
 
 ### 12.4 Product detail — `GET /api/v1/inventory/public/products/<slug>/`
 
@@ -535,7 +542,7 @@ All §12 endpoints are **public** (no auth) and throttled with scope `storefront
 
 ## 13. Public Media Streaming
 
-Raw-bytes endpoints — they return the file with `Cache-Control: public, max-age=86400`, **not** the JSON envelope. Public, throttle scope `storefront_read`. Authentication is `authenticate.authentication.OptionalStaffJWTAuthentication`: a valid staff session authenticates (for previews), and any other token is ignored instead of refused. This is the only read path to `MEDIA_ROOT` (see the §14 block above).
+Raw-bytes endpoints — they return the file, **not** the JSON envelope, with `Cache-Control: public, max-age=86400` when the storefront shows it, and `Cache-Control: private, no-store` for a staff preview of anything it does not show (a draft's or archived product's image, an inactive brand's logo or category's image) so no shared cache keeps it. Public, throttle scope `storefront_media` (600/minute/IP — one listing page loads up to 100 images, so they do not spend `storefront_read`). The three share one view base (`views._PublicMediaView`). Authentication is `authenticate.authentication.OptionalStaffJWTAuthentication`: a valid staff session authenticates (for previews), and any other token is ignored instead of refused. This is the only read path to `MEDIA_ROOT` (see the §14 block above).
 
 ### 13.1 Product image file — `GET /api/v1/inventory/images/<pk>/file/`
 
@@ -566,18 +573,18 @@ All inventory codes are defined in `inventory/constants.py` (`ErrorCode`). Domai
 |---|---|---|
 | `INVENTORY_DEPARTMENT_IN_USE` | 409 | Delete blocked — categories reference the department (PROTECT) |
 | `INVENTORY_CATEGORY_IN_USE` | 409 | Delete blocked — children or products reference the category |
-| `INVENTORY_CATEGORY_TREE_INVALID` | 400 | Department mismatch, depth > 3, cycle, or self-parent |
+| `INVENTORY_CATEGORY_TREE_INVALID` | 400 | Department mismatch, depth > 3 (counting a moved subtree), department change on a category with children, cycle, or self-parent |
 | `INVENTORY_CATEGORY_TYPE_LOCKED` | 400 | `product_type` change while products exist in the category |
 | `INVENTORY_BRAND_IN_USE` | 409 | Delete blocked — products reference the brand |
 | `INVENTORY_PRODUCT_TYPE_IN_USE` | 409 | Delete blocked — categories/attributes/products reference the type |
 | `INVENTORY_ATTRIBUTE_TYPE_LOCKED` | 400 | `value_type` change after values exist |
-| `INVENTORY_ATTRIBUTE_IN_USE` | 409 | Delete blocked — values reference the attribute |
+| `INVENTORY_ATTRIBUTE_IN_USE` | 409 | Delete blocked — values reference the attribute; or `product_type`/`is_variant_axis` change while links use its values |
 | `INVENTORY_ATTRIBUTE_VALUE_INVALID` | 400 | `value_text` does not parse as the attribute's `value_type` |
-| `INVENTORY_ATTRIBUTE_VALUE_IN_USE` | 409 | Delete blocked — product/variant links reference the value |
+| `INVENTORY_ATTRIBUTE_VALUE_IN_USE` | 409 | Delete blocked — product/variant links reference the value; or a move of such a value to another attribute |
 | `INVENTORY_PRODUCT_CATEGORY_INVALID` | 400 | Category is not a leaf, or type-incompatible move with coordinated variants |
 | `INVENTORY_PRODUCT_STATUS_INVALID` | 400 | Illegal lifecycle transition (publish a published / archive a non-published) |
-| `INVENTORY_PRODUCT_PUBLISH_BLOCKED` | 400 | Publish without active variant/image; also deleting a published product's last image |
-| `INVENTORY_PRODUCT_DELETE_BLOCKED` | 400 | Hard delete of anything but a never-published, movement-free draft |
+| `INVENTORY_PRODUCT_PUBLISH_BLOCKED` | 400 | Publish without active variant/image; also, on a published product, deleting its last image, deactivating or deleting its last active variant, or deleting a variant whose bound images are its last ones |
+| `INVENTORY_PRODUCT_DELETE_BLOCKED` | 400 | Hard delete of anything but a never-published, movement-free draft, or of a draft another app protects (review, order line) |
 | `INVENTORY_VARIANT_COORDINATES_INVALID` | 400 | Non-axis attribute, wrong product type, duplicated axis, or variant-axis value sent to the product-level link endpoint |
 | `INVENTORY_VARIANT_COORDINATES_TAKEN` | 400 | Another variant already uses this value combination |
 | `INVENTORY_VARIANT_DELETE_BLOCKED` | 409 | Stock history or a PROTECT reference blocks the delete (deactivate instead) |
@@ -587,7 +594,7 @@ All inventory codes are defined in `inventory/constants.py` (`ErrorCode`). Domai
 | `INVENTORY_STOCK_QUANTITY_INVALID` | 400 | Movement quantity is 0 |
 | `INVENTORY_RELATED_SELF_LINK` | 400 | Product linked to itself |
 | `INVENTORY_RELATED_DUPLICATE` | 400 | The pair is already linked |
-| `VALIDATION_ERROR` | 400 | Serializer/filter validation failure; per-field messages in `error.details` |
+| `VALIDATION_ERROR` | 400 | Serializer/filter validation failure; per-field messages in `error.details` (also a SKU taken by a concurrent request, under `sku`) |
 | `AUTHENTICATION_REQUIRED` | 401 | No/invalid token on a staff endpoint |
 | `PERMISSION_DENIED` | 403 | Authenticated but not `is_staff` |
 | `NOT_FOUND` | 404 | Unknown/inaccessible record (including unpublished products on public surfaces) |

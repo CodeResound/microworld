@@ -13,23 +13,28 @@ import io
 import logging
 import os
 import uuid
-from collections.abc import Callable
+import warnings
+from collections.abc import Callable, Iterable
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from audit.services import record_event
+from core.constants import ErrorCode as CoreErrorCode
 from core.nepal.calendar import nepal_today
 from django.core.files.base import ContentFile
+from django.core.files.storage import Storage
 from django.db import IntegrityError, transaction
-from django.db.models import F, ProtectedError
+from django.db.models import F, Model, ProtectedError
 from django.utils import timezone
 from PIL import Image, ImageOps
 
+from inventory import selectors
 from inventory.constants import (
     CATEGORY_MAX_DEPTH,
     IMAGE_DERIVATIVE_QUALITY,
     IMAGE_DERIVATIVE_WIDTHS,
+    IMAGE_MAX_PIXELS,
     AttributeValueType,
     ErrorCode,
     ProductStatus,
@@ -39,6 +44,7 @@ from inventory.exceptions import (
     CoordinatesError,
     InventoryError,
     LifecycleError,
+    OversizeImageError,
     RecordInUseError,
     StockError,
     TreeInvalidError,
@@ -58,7 +64,6 @@ from inventory.models import (
     StockRiskSnapshot,
     VariantAttributeValue,
 )
-from inventory.selectors import count_stock_at_risk
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +83,45 @@ def _audit(actor: Any, action: str, entity_type: str, entity_id: Any, summary: s
     )
 
 
+def _purge_files_on_commit(storage: Storage, names: Iterable[str | None]) -> None:
+    """Delete stored files once the surrounding transaction commits.
+
+    Every path that ends a file's last reference (a replaced or cleared logo or
+    category image, a deleted brand, category, image, variant or draft) goes
+    through here, so a rolled-back write never points at a file that is gone.
+    Outside a transaction the delete has already committed and this runs at once.
+    """
+    doomed = [name for name in names if name]
+    if not doomed:
+        return
+
+    def purge() -> None:
+        for name in doomed:
+            storage.delete(name)
+
+    transaction.on_commit(purge)
+
+
+def _purge_image_files_on_commit(image: ProductImage) -> None:
+    """Purge a product image's original and its WebP copies after commit."""
+    name = image.image.name
+    _purge_files_on_commit(
+        image.image.storage, [name, *(image_derivative_name(name, width) for width in IMAGE_DERIVATIVE_WIDTHS)]
+    )
+
+
+def _lock_product(product: Product) -> Product:
+    """The product row, locked for the rest of the transaction.
+
+    Every write that decides something from a product's other variants or
+    images (the first variant is the default, the first image the primary, a
+    published product keeps one active variant and one image) takes this lock
+    first, so two such writes on one product run one after the other instead
+    of racing each other into a partial unique index (a 500) or past the rule.
+    """
+    return Product.objects.select_for_update().get(pk=product.pk)
+
+
 # ---------------------------------------------------------------------------
 # Taxonomy
 # ---------------------------------------------------------------------------
@@ -92,7 +136,7 @@ _TAXONOMY_IN_USE = {
 }
 
 
-def create_taxonomy_record(*, actor: Any, model: type, entity_type: str, **data: Any):
+def create_taxonomy_record(*, actor: Any, model: type[Model], entity_type: str, **data: Any) -> Model:
     """Create a simple taxonomy record (Department / Brand / ProductType / Attribute)."""
     instance = model.objects.create(**data)
     _audit(actor, f"{entity_type}_created", entity_type, instance.id, f"Created {entity_type} '{instance}'.")
@@ -104,15 +148,11 @@ def create_taxonomy_record(*, actor: Any, model: type, entity_type: str, **data:
 _TAXONOMY_FILE_FIELD = {"brand": "logo"}
 
 
-def update_taxonomy_record(*, actor: Any, instance: Any, entity_type: str, **data: Any):
-    """Update a simple taxonomy record. Attribute value_type is locked once values exist."""
-    if (
-        entity_type == "attribute"
-        and "value_type" in data
-        and data["value_type"] != instance.value_type
-        and instance.values.exists()
-    ):
-        raise LifecycleError("value_type cannot change once values exist.", code=ErrorCode.ATTRIBUTE_TYPE_LOCKED)
+@transaction.atomic
+def update_taxonomy_record(*, actor: Any, instance: Model, entity_type: str, **data: Any) -> Model:
+    """Update a simple taxonomy record (attribute edits are checked by ``_check_attribute_update``)."""
+    if entity_type == "attribute":
+        _check_attribute_update(instance, data)
     file_field = _TAXONOMY_FILE_FIELD.get(entity_type)
     stored = getattr(instance, file_field) if file_field else None
     replaced = stored.name if file_field and file_field in data and stored else None
@@ -121,12 +161,30 @@ def update_taxonomy_record(*, actor: Any, instance: Any, entity_type: str, **dat
     instance.save()
     current = getattr(instance, file_field) if file_field else None
     if replaced and replaced != (current.name if current else None):
-        # A removed or replaced logo is purged from storage,
-        # after commit, so a rolled-back update never points at a deleted file.
-        storage = stored.storage
-        transaction.on_commit(lambda: storage.delete(replaced))
+        _purge_files_on_commit(stored.storage, [replaced])  # a removed or replaced logo
     _audit(actor, f"{entity_type}_updated", entity_type, instance.id, f"Updated {entity_type} '{instance}'.")
     return instance
+
+
+def _check_attribute_update(attribute: Attribute, data: dict[str, Any]) -> None:
+    """An attribute's shape is locked once it is used (DATA_CONTRACT §5).
+
+    ``value_type`` is locked once any value exists. ``product_type`` and
+    ``is_variant_axis`` are locked while any product link or variant
+    coordinate uses one of its values: moving the attribute would leave links
+    on products of another type, and flipping the axis flag would leave
+    coordinates on a non-axis attribute (or product links on an axis), which
+    the link services refuse to create.
+    """
+    if "value_type" in data and data["value_type"] != attribute.value_type and attribute.values.exists():
+        raise LifecycleError("value_type cannot change once values exist.", code=ErrorCode.ATTRIBUTE_TYPE_LOCKED)
+    moves_type = "product_type" in data and data["product_type"].pk != attribute.product_type_id
+    flips_axis = "is_variant_axis" in data and data["is_variant_axis"] != attribute.is_variant_axis
+    if (moves_type or flips_axis) and selectors.is_attribute_in_use(attribute.pk):
+        raise RecordInUseError(
+            "product_type and is_variant_axis cannot change while products or variants use this attribute's values.",
+            code=ErrorCode.ATTRIBUTE_IN_USE,
+        )
 
 
 def delete_taxonomy_record(*, actor: Any, instance: Any, entity_type: str) -> None:
@@ -138,11 +196,9 @@ def delete_taxonomy_record(*, actor: Any, instance: Any, entity_type: str) -> No
     label, instance_id = str(instance), instance.id
     file_field = _TAXONOMY_FILE_FIELD.get(entity_type)
     stored = getattr(instance, file_field) if file_field else None
-    name = stored.name if stored else None
-    storage = stored.storage if name else None
     _delete_guarded(instance, code=_TAXONOMY_IN_USE[entity_type], label=entity_type.replace("_", " ").capitalize())
-    if name:
-        transaction.on_commit(lambda: storage.delete(name))
+    if stored:
+        _purge_files_on_commit(stored.storage, [stored.name])
     _audit(actor, f"{entity_type}_deleted", entity_type, instance_id, f"Deleted {entity_type} '{label}'.")
 
 
@@ -154,29 +210,43 @@ def _delete_guarded(instance: Any, *, code: str, label: str) -> None:
 
 
 def validate_category_tree(*, department: Any, parent: Category | None, instance: Category | None = None) -> None:
-    """Enforce the tree rules (DATA_CONTRACT §2): same department, depth ≤ 3, no cycles."""
-    if parent is None:
-        return
-    if parent.department_id != department.id:
+    """Enforce the tree rules (DATA_CONTRACT §2): same department, depth ≤ 3, no cycles.
+
+    For an existing category (``instance``) the depth counts its whole subtree
+    at the new position, not the node alone: moving a category that has
+    children under a second-level one would put them at depth 4 and 5, below
+    what ``get_category_descendant_ids`` and the admin counts walk. A category
+    with children cannot change department either, since its children would
+    keep the old one (``DEBUG_HISTORY.md`` 2026-09-27).
+    """
+    height = selectors.get_category_subtree_height(instance) if instance is not None else 0
+    if instance is not None and department.id != instance.department_id and height > 0:
         raise TreeInvalidError(
-            "A category's department must match its parent's department.",
+            "A category with subcategories cannot change department; move its subcategories first.",
             code=ErrorCode.CATEGORY_TREE_INVALID,
         )
-    depth, node = 2, parent
-    while node.parent_id is not None:
-        node = node.parent
-        depth += 1
-        if instance is not None and node.id == instance.id:
-            raise TreeInvalidError("A category cannot be its own ancestor.", code=ErrorCode.CATEGORY_TREE_INVALID)
-        if depth > CATEGORY_MAX_DEPTH:
-            break
-    if depth > CATEGORY_MAX_DEPTH:
+    depth = 1
+    if parent is not None:
+        if parent.department_id != department.id:
+            raise TreeInvalidError(
+                "A category's department must match its parent's department.",
+                code=ErrorCode.CATEGORY_TREE_INVALID,
+            )
+        if instance is not None and parent.id == instance.id:
+            raise TreeInvalidError("A category cannot be its own parent.", code=ErrorCode.CATEGORY_TREE_INVALID)
+        depth, node = 2, parent
+        while node.parent_id is not None:
+            node = node.parent
+            depth += 1
+            if instance is not None and node.id == instance.id:
+                raise TreeInvalidError("A category cannot be its own ancestor.", code=ErrorCode.CATEGORY_TREE_INVALID)
+            if depth > CATEGORY_MAX_DEPTH:
+                break
+    if depth + height > CATEGORY_MAX_DEPTH:
         raise TreeInvalidError(
-            f"Category tree depth is limited to {CATEGORY_MAX_DEPTH}.",
+            f"Category tree depth is limited to {CATEGORY_MAX_DEPTH}, counting the moved category's subcategories.",
             code=ErrorCode.CATEGORY_TREE_INVALID,
         )
-    if instance is not None and parent.id == instance.id:
-        raise TreeInvalidError("A category cannot be its own parent.", code=ErrorCode.CATEGORY_TREE_INVALID)
 
 
 @transaction.atomic
@@ -196,17 +266,19 @@ def update_category(*, actor: Any, category: Category, **data: Any) -> Category:
                 "product_type cannot change while products exist in this category.",
                 code=ErrorCode.CATEGORY_TYPE_LOCKED,
             )
-    department = data.get("department", category.department)
-    parent = data.get("parent", category.parent)
-    validate_category_tree(department=department, parent=parent, instance=category)
+    if "department" in data or "parent" in data:  # the tree is unchanged otherwise
+        validate_category_tree(
+            department=data.get("department", category.department),
+            parent=data.get("parent", category.parent),
+            instance=category,
+        )
     replaced = category.image.name if "image" in data and category.image else None
     storage = category.image.storage
     for field, value in data.items():
         setattr(category, field, value)
     category.save()
     if replaced and replaced != (category.image.name if category.image else None):
-        # A removed or replaced image is purged after commit, like a brand logo.
-        transaction.on_commit(lambda: storage.delete(replaced))
+        _purge_files_on_commit(storage, [replaced])  # a removed or replaced image, like a brand logo
     _audit(actor, "category_updated", "category", category.id, f"Updated category '{category.name}'.")
     return category
 
@@ -216,8 +288,7 @@ def delete_category(*, actor: Any, category: Category) -> None:
     image_name = category.image.name if category.image else None
     storage = category.image.storage
     _delete_guarded(category, code=ErrorCode.CATEGORY_IN_USE, label="Category")
-    if image_name:
-        transaction.on_commit(lambda: storage.delete(image_name))
+    _purge_files_on_commit(storage, [image_name])
     _audit(actor, "category_deleted", "category", category_id, f"Deleted category '{name}'.")
 
 
@@ -237,8 +308,21 @@ def create_attribute_value(*, actor: Any, **data: Any) -> AttributeValue:
 
 @transaction.atomic
 def update_attribute_value(*, actor: Any, value: AttributeValue, **data: Any) -> AttributeValue:
-    if "value_text" in data:
-        data["value_number"] = _numeric_twin(value.attribute, data["value_text"])
+    """Update a value; its numeric twin is re-derived against the attribute it ends up on.
+
+    A value used by a product link or a variant coordinate cannot move to
+    another attribute: the link rows carry the old attribute (denormalized for
+    their uniqueness rules) and would go stale.
+    """
+    attribute = data.get("attribute", value.attribute)
+    moves = attribute.pk != value.attribute_id
+    if moves and selectors.is_attribute_value_in_use(value.pk):
+        raise RecordInUseError(
+            "A value used by products or variants cannot move to another attribute.",
+            code=ErrorCode.ATTRIBUTE_VALUE_IN_USE,
+        )
+    if moves or "value_text" in data:
+        data["value_number"] = _numeric_twin(attribute, data.get("value_text", value.value_text))
     for field, item in data.items():
         setattr(value, field, item)
     value.save()
@@ -310,7 +394,14 @@ def update_product(*, actor: Any, product: Product, **data: Any) -> Product:
     for field, value in data.items():
         setattr(product, field, value)
     product.save()
-    _audit(actor, "product_updated", "product", product.id, f"Updated product '{product.name}'.")
+    summary = f"Updated product '{product.name}'."
+    # Product-level links must belong to the product's type (DATA_CONTRACT §10);
+    # a move to a category of another type drops the old type's links. They are
+    # re-set with the bulk endpoint alongside the edit, like the spec sheet.
+    dropped, _ = product.attribute_links.exclude(attribute__product_type_id=product.product_type_id).delete()
+    if dropped:
+        summary += f" Removed {dropped} attribute link(s) of the previous product type."
+    _audit(actor, "product_updated", "product", product.id, summary)
     return product
 
 
@@ -343,8 +434,15 @@ def archive_product(*, actor: Any, product: Product) -> Product:
     return product
 
 
+@transaction.atomic
 def delete_draft_product(*, actor: Any, product: Product) -> None:
-    """Hard delete — drafts never published and without stock movements only."""
+    """Hard delete — drafts never published and without stock movements only.
+
+    The image files go only after the delete commits; a delete refused by a
+    protected reference from another app (a review, an order line) keeps the
+    product and every file.
+    """
+    product = _lock_product(product)
     if product.status != ProductStatus.DRAFT or product.published_at is not None:
         raise LifecycleError(
             "Only never-published drafts can be deleted; archive instead.",
@@ -356,9 +454,16 @@ def delete_draft_product(*, actor: Any, product: Product) -> None:
             code=ErrorCode.PRODUCT_DELETE_BLOCKED,
         )
     name, product_id = product.name, product.id
-    for image in product.images.all():
-        _delete_image_files(image)
-    product.delete()
+    images = list(product.images.all())
+    try:
+        product.delete()
+    except ProtectedError as exc:
+        raise LifecycleError(
+            "This product is referenced elsewhere (reviews or order lines) and cannot be deleted; archive it instead.",
+            code=ErrorCode.PRODUCT_DELETE_BLOCKED,
+        ) from exc
+    for image in images:
+        _purge_image_files_on_commit(image)
     _audit(actor, "product_deleted", "product", product_id, f"Deleted draft product '{name}'.")
 
 
@@ -369,6 +474,66 @@ def delete_draft_product(*, actor: Any, product: Product) -> None:
 
 def _coordinates_key(value_ids: list[str]) -> str:
     return "|".join(sorted(value_ids))
+
+
+_COORDINATES_TAKEN_MESSAGE = "Another variant of this product already uses this attribute combination."
+# The message the write serializer's UniqueValidator gives, so a SKU that lost a
+# race past it reads the same as one it caught.
+_SKU_TAKEN_MESSAGE = "product variant with this sku already exists."
+
+
+def _write_variant[T](
+    write: Callable[[], T], *, variant_pk: Any, product_id: Any, sku: str, coordinates_key: str
+) -> T:
+    """Run one variant INSERT/UPDATE in a savepoint; a unique violation becomes its documented error.
+
+    The SKU and coordinate checks run before the write (the serializer's
+    UniqueValidator, ``selectors.variant_coordinates_taken``), but a concurrent
+    request can commit the same SKU or combination in between. That used to
+    reach the unique index as an IntegrityError, a 500. The savepoint keeps the
+    transaction usable, and a re-check names what was taken.
+    """
+    try:
+        with transaction.atomic():
+            return write()
+    except IntegrityError as exc:
+        if selectors.sku_taken(sku, exclude_pk=variant_pk):
+            raise InventoryError(
+                _SKU_TAKEN_MESSAGE, code=CoreErrorCode.VALIDATION_ERROR, details={"sku": [_SKU_TAKEN_MESSAGE]}
+            ) from exc
+        if selectors.variant_coordinates_taken(product_id, coordinates_key, exclude_pk=variant_pk):
+            raise CoordinatesError(_COORDINATES_TAKEN_MESSAGE, code=ErrorCode.VARIANT_COORDINATES_TAKEN) from exc
+        raise
+
+
+def _hand_default_to_another(product: Product, variant: ProductVariant, *, active_only: bool) -> None:
+    """Make another variant the product's default: the oldest active one, or,
+    unless ``active_only``, the oldest of any. Nothing changes when there is none.
+
+    Demote first, then promote: the partial unique index on ``is_default``
+    allows one default per product at every statement.
+    """
+    others = product.variants.exclude(pk=variant.pk)
+    if active_only:
+        others = others.filter(is_active=True)
+    successor = others.order_by("-is_active", "created_at").first()
+    if successor is None:
+        return
+    ProductVariant.objects.filter(pk=variant.pk).update(is_default=False)
+    variant.is_default = False
+    ProductVariant.objects.filter(pk=successor.pk).update(is_default=True)
+
+
+def _require_active_variant_remains(product: Product, variant: ProductVariant) -> None:
+    """A published product keeps at least one active variant (the publish rule, DATA_CONTRACT §7)."""
+    if (
+        product.status == ProductStatus.PUBLISHED
+        and not product.variants.filter(is_active=True).exclude(pk=variant.pk).exists()
+    ):
+        raise LifecycleError(
+            "A published product must keep at least one active variant; archive the product first.",
+            code=ErrorCode.PRODUCT_PUBLISH_BLOCKED,
+        )
 
 
 @transaction.atomic
@@ -401,21 +566,22 @@ def set_variant_coordinates(*, variant: ProductVariant, attribute_values: list[A
         ]
     )
     variant.coordinates_key = _coordinates_key([str(value.id) for value in attribute_values])
-    if (
-        ProductVariant.objects.filter(product=variant.product, coordinates_key=variant.coordinates_key)
-        .exclude(pk=variant.pk)
-        .exists()
-    ):
-        raise CoordinatesError(
-            "Another variant of this product already uses this attribute combination.",
-            code=ErrorCode.VARIANT_COORDINATES_TAKEN,
-        )
-    variant.save(update_fields=["coordinates_key", "updated_at"])
+    if selectors.variant_coordinates_taken(variant.product_id, variant.coordinates_key, exclude_pk=variant.pk):
+        raise CoordinatesError(_COORDINATES_TAKEN_MESSAGE, code=ErrorCode.VARIANT_COORDINATES_TAKEN)
+    _write_variant(
+        lambda: variant.save(update_fields=["coordinates_key", "updated_at"]),
+        variant_pk=variant.pk,
+        product_id=variant.product_id,
+        sku=variant.sku,
+        coordinates_key=variant.coordinates_key,
+    )
     return variant
 
 
 @transaction.atomic
 def create_variant(*, actor: Any, attribute_values: list[AttributeValue] | None = None, **data: Any) -> ProductVariant:
+    product: Product = data["product"]
+    _lock_product(product)  # serializes "the first variant is the default" and the default swap
     data["sku"] = data["sku"].upper()
     # The row is inserted with its final coordinates_key, and the key is
     # checked first, with or without coordinates: a second coordinate-less
@@ -423,18 +589,23 @@ def create_variant(*, actor: Any, attribute_values: list[AttributeValue] | None 
     # index as a 500, and so did any variant created beside a coordinate-less
     # one, because every insert started at key "" (DEBUG_HISTORY.md 2026-09-27).
     coordinates_key = _coordinates_key([str(value.id) for value in attribute_values or []])
-    if ProductVariant.objects.filter(product=data["product"], coordinates_key=coordinates_key).exists():
-        raise CoordinatesError(
-            "Another variant of this product already uses this attribute combination.",
-            code=ErrorCode.VARIANT_COORDINATES_TAKEN,
-        )
-    if not data["product"].variants.exists():
+    if selectors.variant_coordinates_taken(product.pk, coordinates_key):
+        raise CoordinatesError(_COORDINATES_TAKEN_MESSAGE, code=ErrorCode.VARIANT_COORDINATES_TAKEN)
+    if not product.variants.exists():
         data["is_default"] = True  # first variant is always the default
     elif data.get("is_default"):
-        data["product"].variants.filter(is_default=True).update(is_default=False)
-    variant = ProductVariant.objects.create(coordinates_key=coordinates_key, **data)
+        product.variants.filter(is_default=True).update(is_default=False)
+    variant = _write_variant(
+        lambda: ProductVariant.objects.create(coordinates_key=coordinates_key, **data),
+        variant_pk=None,
+        product_id=product.pk,
+        sku=data["sku"],
+        coordinates_key=coordinates_key,
+    )
     if attribute_values:
         set_variant_coordinates(variant=variant, attribute_values=attribute_values)
+    if variant.is_default and not variant.is_active:
+        _hand_default_to_another(product, variant, active_only=True)  # the default stays an active variant
     _audit(actor, "variant_created", "variant", variant.id, f"Created variant '{variant.sku}'.")
     return variant
 
@@ -443,26 +614,62 @@ def create_variant(*, actor: Any, attribute_values: list[AttributeValue] | None 
 def update_variant(
     *, actor: Any, variant: ProductVariant, attribute_values: list[AttributeValue] | None = None, **data: Any
 ) -> ProductVariant:
+    """Update a variant. Deactivating one keeps the product's rules: a published
+    product keeps an active variant, and the default moves to an active one."""
+    product = _lock_product(variant.product)
     if "sku" in data:
         data["sku"] = data["sku"].upper()
+    if data.get("is_active") is False and variant.is_active:
+        _require_active_variant_remains(product, variant)
     if data.get("is_default"):
-        variant.product.variants.exclude(pk=variant.pk).filter(is_default=True).update(is_default=False)
+        product.variants.exclude(pk=variant.pk).filter(is_default=True).update(is_default=False)
     for field, value in data.items():
         setattr(variant, field, value)
-    variant.save()
+    _write_variant(
+        variant.save,
+        variant_pk=variant.pk,
+        product_id=product.pk,
+        sku=variant.sku,
+        coordinates_key=variant.coordinates_key,
+    )
     if attribute_values is not None:
         set_variant_coordinates(variant=variant, attribute_values=attribute_values)
+    if variant.is_default and not variant.is_active:
+        _hand_default_to_another(product, variant, active_only=True)
     _audit(actor, "variant_updated", "variant", variant.id, f"Updated variant '{variant.sku}'.")
     return variant
 
 
+@transaction.atomic
 def delete_variant(*, actor: Any, variant: ProductVariant) -> None:
-    """Hard delete only while nothing references the variant; otherwise deactivate."""
+    """Hard delete only while nothing references the variant; otherwise deactivate.
+
+    Images bound to the variant go through the image-delete path (files purged
+    after commit, the primary reassigned); they used to vanish by CASCADE with
+    their files left on disk. A published product must keep an active variant
+    and an image, and a deleted default hands the flag to another variant.
+    """
+    product = _lock_product(variant.product)
     if variant.stock_movements.exists():
         raise LifecycleError(
             "A variant with stock history cannot be deleted; deactivate it instead.",
             code=ErrorCode.VARIANT_DELETE_BLOCKED,
         )
+    bound_images = list(variant.images.all())
+    if variant.is_active:
+        _require_active_variant_remains(product, variant)
+    if (
+        bound_images
+        and product.status == ProductStatus.PUBLISHED
+        and not product.images.exclude(variant=variant).exists()
+    ):
+        raise LifecycleError(
+            "Deleting this variant would remove the published product's last image; archive the product first.",
+            code=ErrorCode.PRODUCT_PUBLISH_BLOCKED,
+        )
+    if variant.is_default:
+        _hand_default_to_another(product, variant, active_only=False)
+    _remove_images(product, bound_images)
     sku, variant_id = variant.sku, variant.id
     try:
         variant.delete()
@@ -544,6 +751,7 @@ def add_image(*, actor: Any, product: Product, **data: Any) -> ProductImage:
     variant = data.get("variant")
     if variant is not None and variant.product_id != product.id:
         raise LifecycleError("Image variant must belong to the same product.", code=ErrorCode.IMAGE_VARIANT_MISMATCH)
+    _lock_product(product)  # serializes "the first image is the primary" and the primary swap
     if not product.images.exists():
         data["is_primary"] = True
     elif data.get("is_primary"):
@@ -568,10 +776,13 @@ def build_image_derivatives(image: ProductImage, *, force: bool = False) -> int:
     upscales; the image stream falls back to the original otherwise. Photo
     orientation from EXIF is applied first. Nothing is stored in the database:
     the names are derived from the original's (``image_derivative_name``).
+
+    An original over ``IMAGE_MAX_PIXELS`` (the upload cap) is never decoded:
+    ``OversizeImageError`` is raised and nothing is written.
     """
     storage = image.image.storage
     written = 0
-    with image.image.open("rb") as handle, Image.open(handle) as opened:
+    with image.image.open("rb") as handle, _open_within_pixel_cap(handle, image.image.name) as opened:
         source = ImageOps.exif_transpose(opened)
         if source.mode not in ("RGB", "RGBA"):
             source = source.convert("RGBA" if "A" in source.getbands() else "RGB")
@@ -591,26 +802,61 @@ def build_image_derivatives(image: ProductImage, *, force: bool = False) -> int:
     return written
 
 
+def _open_within_pixel_cap(handle: Any, name: str) -> Image.Image:
+    """Open a stored image, refusing one over ``IMAGE_MAX_PIXELS`` before any decode.
+
+    Uploads are capped at validation (``validate_image_upload``), but a file
+    stored before the cap, or restored from elsewhere, never passed it; the
+    derivative build would decode it whole. Raises ``OversizeImageError``.
+    """
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            opened = Image.open(handle)
+    except (Image.DecompressionBombWarning, Image.DecompressionBombError) as exc:
+        raise OversizeImageError(f"{name} is over the {IMAGE_MAX_PIXELS // 1_000_000} megapixel cap.") from exc
+    width, height = opened.size
+    if width * height > IMAGE_MAX_PIXELS:
+        opened.close()
+        raise OversizeImageError(
+            f"{name} is {width} x {height}, over the {IMAGE_MAX_PIXELS:,}-pixel cap; not decoded."
+        )
+    return opened
+
+
 def _build_derivatives_quietly(image: ProductImage) -> None:
     """After an upload commits: a failed resize never fails the upload (the
     original is served meanwhile; ``build_image_derivatives`` the command
     retries)."""
     try:
         build_image_derivatives(image)
+    except OversizeImageError as exc:
+        logger.warning("inventory: image derivatives skipped for %s: %s", image.pk, exc)
     except Exception:  # Pillow raises many types; the upload already succeeded
         logger.exception("inventory: image derivatives failed for %s", image.pk)
 
 
-def _delete_image_files(image: ProductImage) -> None:
-    """Delete a product image's file and its WebP copies from storage."""
-    storage, name = image.image.storage, image.image.name
-    image.image.delete(save=False)
-    for width in IMAGE_DERIVATIVE_WIDTHS:
-        storage.delete(image_derivative_name(name, width))
+def _remove_images(product: Product, images: list[ProductImage]) -> None:
+    """Delete image rows of one (locked) product; purge their files after commit.
+
+    When the primary goes, the lowest-``display_order`` survivor becomes primary.
+    """
+    if not images:
+        return
+    removed_primary = any(image.is_primary for image in images)
+    for image in images:
+        _purge_image_files_on_commit(image)
+    ProductImage.objects.filter(pk__in=[image.pk for image in images]).delete()
+    if removed_primary:
+        replacement = product.images.order_by("display_order", "created_at").first()
+        if replacement is not None:
+            replacement.is_primary = True
+            replacement.save(update_fields=["is_primary", "updated_at"])
 
 
 @transaction.atomic
 def update_image(*, actor: Any, image: ProductImage, **data: Any) -> ProductImage:
+    _lock_product(image.product)  # serializes the primary swap
     if data.get("is_primary"):
         image.product.images.exclude(pk=image.pk).filter(is_primary=True).update(is_primary=False)
     for field, value in data.items():
@@ -622,19 +868,15 @@ def update_image(*, actor: Any, image: ProductImage, **data: Any) -> ProductImag
 
 @transaction.atomic
 def delete_image(*, actor: Any, image: ProductImage) -> None:
-    product = image.product
+    # The row lock makes the last-image check and the delete one step: two
+    # deletes of a published product's last two images used to both pass it.
+    product = _lock_product(image.product)
     if product.status == ProductStatus.PUBLISHED and product.images.count() == 1:
         raise LifecycleError(
             "A published product must keep at least one image.", code=ErrorCode.PRODUCT_PUBLISH_BLOCKED
         )
-    was_primary = image.is_primary
-    _delete_image_files(image)
-    image.delete()
-    if was_primary:
-        replacement = product.images.order_by("display_order").first()
-        if replacement is not None:
-            replacement.is_primary = True
-            replacement.save(update_fields=["is_primary", "updated_at"])
+    image.refresh_from_db(fields=["is_primary"])
+    _remove_images(product, [image])
     _audit(actor, "image_deleted", "product", product.id, f"Deleted image from '{product.name}'.")
 
 
@@ -811,6 +1053,6 @@ def snapshot_stock_at_risk(*, day: date | None = None) -> StockRiskSnapshot:
     on the same day overwrites that day's figure, so the last run wins.
     """
     snapshot, _ = StockRiskSnapshot.objects.update_or_create(
-        day=day or nepal_today(), defaults={"count": count_stock_at_risk()}
+        day=day or nepal_today(), defaults={"count": selectors.count_stock_at_risk()}
     )
     return snapshot

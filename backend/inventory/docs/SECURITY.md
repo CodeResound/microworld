@@ -1,7 +1,7 @@
 # Security — Inventory
 
 **Owner app:** `inventory`
-**Version:** 1.5.0
+**Version:** 1.6.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -17,6 +17,7 @@
 | 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | §3 the `storefront_view` scope; §6 the public product-view beacon, the only unauthenticated write in the app |
 | 1.4.0 | 2026-09-27 | AI (Claude Opus 5.5) | §2 the category image stream, the WebP copies behind `?w=`, and `video_url` (https only, never fetched) |
 | 1.5.0 | 2026-09-27 | AI (Claude Opus 5.5) | §1 the visibility rule includes the department, and the product image stream uses it; §2 a 40-megapixel cap read from the header (decompression bombs); new §7 public input bounds |
+| 1.6.0 | 2026-09-27 | AI (Claude Opus 5.5) | §2 uploads re-encoded without metadata under UUID names with the detected extension; the derivative build applies the pixel cap; staff previews never publicly cached. §3 the `storefront_media` scope and the search scope on listing searches. §7 staff list params and boolean flags. New §8 the Django admin is read-only where services own the rules |
 
 ---
 
@@ -31,15 +32,16 @@ Both staff tiers (`superadmin`, `admin`) carry Django `is_staff` and pass the in
 The legacy system validated uploads by filename extension (accepted PDFs on ImageFields) and stored raw HTML spec sheets that rendered unsanitized on the public product page (stored XSS). The rebuild:
 
 - validates every upload by **decoding it with Pillow** (`validators.validate_image_upload`) — format allowlist JPEG/PNG/WEBP, size caps (5 MB product and category images, 2 MB logos) enforced before decode, and a 40-megapixel cap (`IMAGE_MAX_PIXELS`) on width × height read from the header before any pixel is decoded. A small, highly compressed file that declares a huge canvas (a decompression bomb) is refused at upload. Pillow's `DecompressionBombWarning` is escalated to the same rejection;
-- stores files under server-generated UUID names (`product_image_path`) — the client's filename never touches the filesystem;
+- stores every upload (product images, brand logos, category images) **re-encoded without metadata** (`validators.sanitized_image_upload`): the pixels are decoded (inside the pixel cap), the EXIF orientation applied, and the image saved again in its own format, so EXIF (a phone photo's GPS position, camera serial, time taken), XMP, comments and PNG text chunks never reach storage or the public stream. Only the ICC colour profile is kept. Files stored before 2026-09-27 were streamed byte for byte and are not rewritten; replace them to strip them;
+- stores files under server-generated UUID names with the extension of the **detected** format — the client's filename and extension never touch the filesystem (product images, and since 2026-09-27 brand logos and category images, which used to keep the uploaded filename);
 - keeps specifications as structured plain-text rows; no HTML is accepted or emitted anywhere in this app;
-- never web-serves `MEDIA_ROOT`. Public image bytes leave only through the three registered streaming endpoints (`inventory.image.file`, `inventory.brand.logo`, `inventory.category.image`), which refuse with 404 the images of products the storefront does not show (§1), and inactive brands' logos and categories' images. `?w=` selects one of three server-written WebP copies by a fixed width list; no client value ever reaches a file path or a resize size.
-- decodes a product image a second time to write its WebP copies (after commit, from staff uploads only). Only an image that passed the 40-megapixel cap reaches this step, so the full decode is bounded. Pillow's own `Image.MAX_IMAGE_PIXELS` stays at its default, and a decode or resize failure is logged and ends the attempt without affecting the upload.
+- never web-serves `MEDIA_ROOT`. Public image bytes leave only through the three registered streaming endpoints (`inventory.image.file`, `inventory.brand.logo`, `inventory.category.image`), which refuse with 404 the images of products the storefront does not show (§1), and inactive brands' logos and categories' images. A staff preview of such an image is sent `Cache-Control: private, no-store`: before 2026-09-27 it carried the public day-long header, so a shared cache (CDN, proxy) could keep a draft's image and serve it to anyone after the preview. `?w=` selects one of three server-written WebP copies by a fixed width list; no client value ever reaches a file path or a resize size.
+- decodes a product image a second time to write its WebP copies (after commit, from staff uploads only). The derivative build applies the same 40-megapixel cap to the stored file before decoding it (`services._open_within_pixel_cap`), so a file stored before the cap existed, or restored from elsewhere, is skipped and reported by `build_image_derivatives`, never decoded. Pillow's own `Image.MAX_IMAGE_PIXELS` stays at its default, and a decode or resize failure is logged and ends the attempt without affecting the upload.
 - accepts `Product.video_url` only as an `https://` link and never fetches it. The storefront must still embed it safely (an allow-listed player domain, or a plain link), since the URL is staff-entered text. The volume itself stays unmapped (guarded by `core/tests/test_media_is_not_served.py`).
 
 ## §3 Public throttling
 
-Storefront endpoints replace the default anon throttle (100/hour would break a shopper mid-browse) with scoped per-IP rates: `storefront_read` 120/minute (navigation, listing, detail, media) `storefront_search` 60/minute (autocomplete — debounce the search box) and `storefront_view` 30/minute (the product-view beacon, §6). Rates live in `core/settings/base.py` `DEFAULT_THROTTLE_RATES`. The throttle identity honors `NUM_PROXIES` like every other limit in the project.
+Storefront endpoints replace the default anon throttle (100/hour would break a shopper mid-browse) with scoped per-IP rates: `storefront_read` 120/minute (navigation, brands, listing, detail), `storefront_search` 60/minute (autocomplete — debounce the search box — and every listing request with `q`, on top of `storefront_read`: a search runs the substring match, possibly the trigram fallback and facets over it, so it costs what autocomplete does), `storefront_media` 600/minute (the three media streams: a 100-card page loads 100 images, and shoppers behind one carrier-grade NAT address share the limit) and `storefront_view` 30/minute (the product-view beacon, §6). Rates live in `core/settings/base.py` `DEFAULT_THROTTLE_RATES`. The throttle identity honors `NUM_PROXIES` like every other limit in the project.
 
 Successful public JSON reads carry `Cache-Control: public, max-age=60` so a CDN can absorb browsing load. It is safe because none of those responses depends on the caller: they never read the request user, and the mixin that adds the header never touches an error, a 429 or a non-GET.
 
@@ -71,3 +73,9 @@ Every public listing and autocomplete parameter is validated before it reaches a
 - `attr.*` ranges were already capped at 10 codes.
 
 Each violation is a 400 `VALIDATION_ERROR` naming the parameter. The regression tests are `inventory/tests/test_security_hardening.py`.
+
+The staff lists follow the same rule since 2026-09-27: `q` on the admin product and variant lists is checked for NUL characters (a 500 on PostgreSQL before), the admin product `status` must be a known status, and every boolean parameter, public or staff, goes through one parser that accepts `true`/`false`/`1`/`0` and refuses anything else, where `featured=yes` used to mean false without a word (`inventory/tests/test_integrity_audit.py`).
+
+## §8 The Django admin is an inspection surface
+
+The API services own every rule that spans rows or files: the category tree, a product's status and category, variant defaults, activation, SKU case and coordinates, attribute shapes and numeric twins, and every uploaded file (validation, metadata stripping, WebP copies, purges). The Django admin used to edit those fields directly, and to upload or delete images and logos without validation or file purges. It now shows them read-only, cannot add or delete the rows the services guard (categories, products, variants, coordinates, images, attribute values; brands cannot be deleted there either, since that would orphan the logo), and cannot change coordinates at all. Text that no rule depends on stays editable (`inventory/admin.py`).
