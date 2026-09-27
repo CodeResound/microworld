@@ -1,5 +1,31 @@
 # Debug History — Core
 
+## 2026-09-27 — Unrouted URLs and errors outside DRF returned Django's HTML pages
+
+**Endpoint/module:** `core/urls.py` (`handler404`, `handler500`), `core/views.py` (`not_found`, `server_error`)
+**Problem:** `GET /api/v1/does-not-exist/` (any unrouted path) returned Django's HTML "Not Found" page, and an exception raised in middleware or a non-DRF view returned the HTML "Server Error" page. A client branching on `error.code` got a body it could not parse (CLAUDE.md §7).
+**Root cause:** `core.exceptions.global_exception_handler` only runs for exceptions raised inside a DRF view. Requests that never reach one fall through to Django's own error handlers, and `core/urls.py` named none, so Django's HTML defaults applied.
+**Changed files:** `core/urls.py`, `core/views.py`, `core/tests/test_error_handlers.py`, `core/docs/API.md`, `core/docs/INTEGRATION.md`
+**Fix summary:** `core/urls.py` names `handler404 = "core.views.not_found"` and `handler500 = "core.views.server_error"`. Both return a plain `JsonResponse` with the envelope the DRF handler builds: `NOT_FOUND` / `Not found.` and `INTERNAL_SERVER_ERROR` / `An unexpected error occurred.`, `details: {}`, `meta: {}`. No new error code. The body never carries exception text; Django logs the exception itself.
+**Contract impact:** Error bodies for unrouted URLs and non-DRF 500s change from HTML to the documented JSON envelope. The status codes are unchanged. `API.md` 1.3.0 and `INTEGRATION.md` 1.21.0 §3 describe it. Django applies these handlers only when `DEBUG` is False, so development still shows the technical pages.
+**Tests added/updated:** `core/tests/test_error_handlers.py`: an unrouted `/api/v1/` path and a non-API path return the 404 envelope with `X-Request-ID`, and a view raising `RuntimeError` returns the 500 envelope with no exception text or traceback. All three failed against the old code (`text/html; charset=utf-8`).
+**Notes for future AI:** `handler400` and `handler403` are still Django's defaults. A `DisallowedHost` or `SuspiciousOperation` outside DRF still returns an HTML 400. The DRF exception map (`ParseError` etc.) is a separate path. `handler404` never fires in a DRF view: DRF turns `Http404` into `NOT_FOUND` itself.
+
+---
+
+## 2026-09-27 — `reset_dev_data --force` ran against production settings when `ENVIRONMENT` was unset
+
+**Endpoint/module:** `core/management/commands/reset_dev_data.py`
+**Problem:** With `DJANGO_SETTINGS_MODULE=core.settings.production` exported and no `ENVIRONMENT` variable, `reset_dev_data --force` passed its guard and deleted every non-append-only row in the database, every `User` included.
+**Root cause:** The guard read `os.environ.get("ENVIRONMENT", "development")`. An unset variable defaulted to `development`, even though the settings package had not been selected through it. Naming a settings module directly bypasses the `ENVIRONMENT` switch in `core/settings/__init__.py`, which is how deploy tooling usually runs it. The docstring said the check matched the settings selector's, but the selector no longer falls back to development and fails closed instead.
+**Changed files:** `core/management/commands/reset_dev_data.py`, `core/tests/test_reset_dev_data.py`
+**Fix summary:** The guard is now `core.demo_seed.require_development("reset_dev_data")`, which refuses unless `settings.DEBUG` is True. That is the loaded settings, the same check the `seed_demo_*` commands use. The `ENVIRONMENT` variable is no longer read. The docstring now states the real guard, names the real apps (it listed a non-existent `organization` app), and records the `PROTECT` known gap (ROADMAP.md §3.13 item 6) instead of claiming there is none.
+**Contract impact:** None to the API. The command's refusal condition changed from `ENVIRONMENT != development` to `settings.DEBUG is False`. `development.py` sets DEBUG True, and staging and production set it False.
+**Tests added/updated:** `core/tests/test_reset_dev_data.py`: with DEBUG False, the command refuses (`CommandError`) and deletes nothing, both when `ENVIRONMENT` is unset and when `ENVIRONMENT=development` is stale in the shell. With DEBUG True it still runs (`--dry-run`). The two refusal tests failed against the old code, and the command wiped the test database.
+**Notes for future AI:** Never gate a destructive command on an environment variable with a permissive default. Gate on the settings that are actually loaded, and fail closed. The command still is not dependency-ordered (`ProtectedError` partway on a populated database); that is a separate open item.
+
+---
+
 ## 2026-09-27 — Listing tests failed with 429 when the whole suite ran fast
 
 **Endpoint/module:** `core/settings/testing.py` (`REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"]`)
