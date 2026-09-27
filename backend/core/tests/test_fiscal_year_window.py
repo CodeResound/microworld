@@ -38,3 +38,43 @@ class FiscalYearRangeTests(SimpleTestCase):
             resolve_window(fiscal_year="2081/82"),
             (date(2024, 7, 16), date(2025, 7, 17)),
         )
+
+
+class FiscalYearLabelTests(SimpleTestCase):
+    """The part after "/" must name the year that follows the first part.
+
+    Regression: the helper read only the first part, so ``?fiscal_year=2082/99``
+    was accepted and silently answered as 2082/83.
+    """
+
+    def test_a_mismatched_suffix_is_refused(self) -> None:
+        for label in ("2082/99", "2082/82", "2082/3", "2082/083", "2082/8a", "02082/83"):
+            with self.subTest(label=label), self.assertRaises(ValueError):
+                fiscal_year_gregorian_range(label)
+
+    def test_the_matching_suffix_is_accepted(self) -> None:
+        self.assertEqual(fiscal_year_gregorian_range("2082/83")[0], fiscal_year_gregorian_range(" 2082/83 ")[0])
+
+    def test_the_shared_validator_refuses_a_mismatched_suffix(self) -> None:
+        from django.core.exceptions import ValidationError
+
+        from core.validators import validate_fiscal_year_label
+
+        validate_fiscal_year_label("2082/83")
+        with self.assertRaises(ValidationError):
+            validate_fiscal_year_label("2082/99")
+
+
+class ToBsNaiveDatetimeTests(SimpleTestCase):
+    """A naive datetime is read as UTC, as the docstring always said.
+
+    Regression: it was labelled NPT instead, so 20:00 UTC on 15 July 2025 (01:45
+    NPT on the 16th) rendered as the 15th's BS date.
+    """
+
+    def test_a_naive_datetime_is_treated_as_utc(self) -> None:
+        from datetime import UTC, datetime
+
+        naive = datetime(2025, 7, 15, 20, 0)
+        self.assertEqual(str(to_bs(naive)), str(to_bs(naive.replace(tzinfo=UTC))))
+        self.assertEqual((to_bs(naive).month, to_bs(naive).day), (3, 32))

@@ -11,7 +11,8 @@ Design rules:
 
 from __future__ import annotations
 
-from datetime import date, datetime
+import re
+from datetime import UTC, date, datetime
 
 from nepali.datetime import nepalidate
 
@@ -59,17 +60,16 @@ class BsDate:
 
 
 def to_bs(dt: datetime | date) -> BsDate:
-    """Convert a Gregorian datetime (UTC or naive) or date to a BsDate.
+    """Convert a Gregorian datetime or date to a BsDate.
 
     For datetimes, localizes to NPT first so the BS date reflects what the
-    calendar shows in Nepal — not the UTC calendar day.
+    calendar shows in Nepal — not the UTC calendar day. An aware datetime keeps
+    its own zone; a naive one is read as UTC, the zone every stored timestamp is
+    in (§39.5). A ``date`` is taken as already being the Nepal calendar day.
     """
     if isinstance(dt, datetime):
-        if dt.tzinfo is not None:
-            local_dt = dt.astimezone(NEPAL_TZ)
-        else:
-            local_dt = dt.replace(tzinfo=NEPAL_TZ)
-        d = local_dt.date()
+        aware = dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+        d = aware.astimezone(NEPAL_TZ).date()
     else:
         d = dt
     nd = nepalidate.from_date(d)
@@ -123,6 +123,9 @@ def fiscal_year_label(bs: BsDate) -> str:
     return f"{start}/{end_short:02d}"
 
 
+_FISCAL_YEAR_LABEL = re.compile(r"([0-9]{4})/([0-9]{2})")
+
+
 def fiscal_year_gregorian_range(fy_label: str) -> tuple[date, date]:
     """Return the Gregorian ``(start, end)`` range for a Nepal fiscal year label.
 
@@ -131,14 +134,21 @@ def fiscal_year_gregorian_range(fy_label: str) -> tuple[date, date]:
     31 or 32 days depending on the year, so the next year's first day is the one
     boundary that never needs the month length. Every caller compares with
     ``< end``.
+
+    The label is exactly ``YYYY/YY`` (ASCII digits) and the ``YY`` must be the
+    year after ``YYYY``, zero-padded (``2082/83``; ``2099/00`` has the right form) — the form
+    ``fiscal_year_label`` produces. Anything else raises ``ValueError`` rather
+    than being read as whatever year the first part names.
     """
-    try:
-        parts = fy_label.strip().split("/")
-        if len(parts) != 2:
-            raise ValueError
-        start_bs_year = int(parts[0])
-    except (ValueError, AttributeError) as exc:
-        raise ValueError(f"Invalid fiscal year format: '{fy_label}'. Expected 'YYYY/YY'.") from exc
+    match = _FISCAL_YEAR_LABEL.fullmatch(fy_label.strip()) if isinstance(fy_label, str) else None
+    if match is None:
+        raise ValueError(f"Invalid fiscal year format: '{fy_label}'. Expected 'YYYY/YY'.")
+    start_bs_year = int(match.group(1))
+    if match.group(2) != f"{(start_bs_year + 1) % 100:02d}":
+        raise ValueError(
+            f"Invalid fiscal year: '{fy_label}'. The part after '/' must be the following year, "
+            f"'{start_bs_year}/{(start_bs_year + 1) % 100:02d}'."
+        )
 
     end_bs_year = start_bs_year + 1
     fy_start = to_gregorian(start_bs_year, 4, 1)

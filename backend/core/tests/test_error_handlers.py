@@ -19,6 +19,7 @@ plus one that raises, and inherits whatever error handlers ``core.urls`` names.
 
 from __future__ import annotations
 
+from django.core.exceptions import PermissionDenied
 from django.http import HttpRequest, HttpResponse
 from django.test import Client, SimpleTestCase, override_settings
 from django.urls import path
@@ -33,9 +34,19 @@ def _explode(request: HttpRequest) -> HttpResponse:
     raise RuntimeError(_SECRET_DETAIL)
 
 
-urlpatterns = [*core_urls.urlpatterns, path("__explode__/", _explode)]
+def _forbid(request: HttpRequest) -> HttpResponse:
+    raise PermissionDenied(_SECRET_DETAIL)
+
+
+urlpatterns = [*core_urls.urlpatterns, path("__explode__/", _explode), path("__forbid__/", _forbid)]
+handler400 = getattr(core_urls, "handler400", None)
+handler403 = getattr(core_urls, "handler403", None)
 handler404 = getattr(core_urls, "handler404", None)
 handler500 = getattr(core_urls, "handler500", None)
+
+
+def _envelope(code: str, message: str) -> dict:
+    return {"success": False, "error": {"code": code, "message": message, "details": {}}, "meta": {}}
 
 
 @override_settings(DEBUG=False)
@@ -85,3 +96,27 @@ class TestServerErrorHandler(SimpleTestCase):
         self.assertNotIn(_SECRET_DETAIL, body)
         self.assertNotIn("Traceback", body)
         self.assertTrue(response.has_header("X-Request-ID"))
+
+
+@override_settings(DEBUG=False, ROOT_URLCONF=__name__, ALLOWED_HOSTS=["api.example.test"])
+class TestBadRequestHandler(SimpleTestCase):
+    """A request Django refuses before routing (here, a Host not in ALLOWED_HOSTS)."""
+
+    def test_disallowed_host_returns_the_standard_envelope(self) -> None:
+        response = self.client.get("/api/v1/does-not-exist/", HTTP_HOST="attacker.example")
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response["Content-Type"], "application/json")
+        self.assertEqual(response.json(), _envelope(ErrorCode.BAD_REQUEST, "Bad request."))
+        self.assertNotIn("attacker.example", response.content.decode())
+
+
+@override_settings(DEBUG=False, ROOT_URLCONF=__name__)
+class TestPermissionDeniedHandler(SimpleTestCase):
+    """Django's own PermissionDenied from a non-DRF view."""
+
+    def test_permission_denied_outside_drf_returns_the_standard_envelope(self) -> None:
+        response = self.client.get("/__forbid__/")
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response["Content-Type"], "application/json")
+        self.assertEqual(response.json(), _envelope(ErrorCode.PERMISSION_DENIED, "Permission denied."))
+        self.assertNotIn(_SECRET_DETAIL, response.content.decode())

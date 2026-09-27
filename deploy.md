@@ -223,6 +223,7 @@ Values are read from **`/srv/microworld/.env.production`**, the repository root 
 |---|---|---|
 | `ENVIRONMENT` | `Environment=ENVIRONMENT=production` in every application unit, and `deploy/manage.sh` | Selects the settings. Unset or unknown refuses to start (`ENVIRONMENT is unset or invalid`). When it is unset, a repo-root `.env` file would be consulted, so **never create `/srv/microworld/.env` on a server** |
 | `WEB_CONCURRENCY` | the web unit (default 3); change it with a drop-in (§10) | gunicorn worker count |
+| `DB_STATEMENT_TIMEOUT_MS` | the web unit (`25000`); change it with a drop-in (§10). Never in the env file, which every process reads | PostgreSQL cancels any statement running longer than this many milliseconds, just under gunicorn's 30 s worker timeout, so a killed worker's query does not keep running. `0` or unset = off (migrations, the email worker and scheduled jobs run without it); negative refuses to start. A cancelled query answers 500 `INTERNAL_SERVER_ERROR` |
 | `EMAIL_HOST_PASSWORD` | `/etc/microworld/worker.env` only (root, mode 600; read by systemd for the worker unit alone) | SMTP password. Never put it in the env file: the web process would then hold it |
 | `SUPERADMIN_USERNAME`, `SUPERADMIN_EMAIL`, `SUPERADMIN_PASSWORD`, `SUPERADMIN_DISPLAY_NAME` | nowhere by default | Fallbacks of the superadmin commands (§12, §19). Pass flags instead |
 
@@ -461,7 +462,7 @@ All times are Nepal time (`Asia/Kathmandu`, UTC+05:45). The timers name the zone
 
 - **Running by hand.** Each job is safe to run by hand: `systemctl start microworld-job@<command>.service`, which returns when the job finishes, or `/srv/microworld/deploy/manage.sh <command>`.
 - **The snapshot.** Run `snapshot_stock_at_risk` by hand only before midnight Nepal time. A second run the same day overwrites that day's figure.
-- **Image widths (not scheduled).** New product images get their WebP copies (`?w=`) at upload. After upgrading to the release that introduced them, or after restoring media (§17), run `/srv/microworld/deploy/manage.sh build_image_derivatives` once; it prints `Wrote <N> image cop(ies) for <M> image(s); 0 failed.` and is safe to repeat.
+- **Image widths (not scheduled).** New product images get their WebP copies (`?w=`) at upload. After upgrading to the release that introduced them, or after restoring media (§17), run `/srv/microworld/deploy/manage.sh build_image_derivatives` once; it prints `Wrote <N> image cop(ies) for <M> image(s); <S> skipped; 0 failed.` and is safe to repeat. Skipped images are over the 40-megapixel upload limit (older uploads); they are served without `?w=` copies.
 - **Checking the schedule.** `systemctl list-timers 'microworld-*'`.
 
 ## 14. Upgrade sequence

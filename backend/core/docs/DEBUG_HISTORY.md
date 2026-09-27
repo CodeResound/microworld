@@ -1,5 +1,44 @@
 # Debug History — Core
 
+## 2026-09-27 — Remaining HTML error pages, an undocumented `ERROR` code, and exception text in the log
+
+**Endpoint/module:** `core/urls.py` (`handler400`, `handler403`), `core/views.py` (`bad_request`, `permission_denied`), `core/exceptions.py` (`global_exception_handler`, `_FIXED_MESSAGE_MAP`, `_log_unhandled`), `core/constants.py` (`ErrorCode`)
+**Problem:** (1) A request Django refused before routing (a `Host` not in `ALLOWED_HOSTS`, any other `SuspiciousOperation`) and Django's own `PermissionDenied` outside a DRF view returned Django's HTML 400/403 pages. (2) DRF's `ParseError`, `UnsupportedMediaType` and `NotAcceptable` were not in `_EXCEPTION_MAP`, so they fell through to the code `ERROR`, documented nowhere, with DRF's message as the text (`JSON parse error - Expecting value: line 1 column 1 (char 0)`, or the client's own content type echoed back). (3) An unhandled exception was logged with `logger.exception(..., extra={"exception": str(exc)})`: the traceback's last line and the extra both carried the exception text, and a PostgreSQL `IntegrityError` repeats the conflicting row (`DETAIL: Key (email)=(...) already exists`).
+**Root cause:** (1) Only `handler404`/`handler500` were named. (2) The map listed the exceptions the project raised itself, not the ones DRF's parsers and content negotiation raise. (3) The log call was written for debugging, not for §17's "never log personal data".
+**Changed files:** `core/urls.py`, `core/views.py`, `core/exceptions.py`, `core/constants.py`, `core/tests/test_error_handlers.py`, `core/tests/test_error_codes.py`, `core/docs/API.md`, `core/docs/INTEGRATION.md`
+**Fix summary:** (1) `handler400 = "core.views.bad_request"` (`BAD_REQUEST`, `Bad request.`) and `handler403 = "core.views.permission_denied"` (`PERMISSION_DENIED`, `Permission denied.`), the same plain-`JsonResponse` envelope as the 404/500 handlers; neither echoes the exception. (2) `_FIXED_MESSAGE_MAP`: `ParseError` → 400 `MALFORMED_REQUEST` `The request body could not be parsed.`, `UnsupportedMediaType` → 415 `UNSUPPORTED_MEDIA_TYPE` `Unsupported media type.`, `NotAcceptable` → 406 `NOT_ACCEPTABLE` `The requested response format is not available.`; `details` is `{}`; an app subclass's `error_code` still wins. (3) `_log_unhandled` logs `Unhandled server error: <ExceptionType> (message omitted)` plus the stack frames (`traceback.format_tb`), with `extra={"exception_type": <name>}`. The frames keep where it failed; the message never reaches the log.
+**Contract impact:** Four new global error codes (API.md 1.4.0, INTEGRATION.md 1.23.0 §3). A client that matched on `ERROR` for these cases must match the new codes; `ERROR` was never documented. Status codes are unchanged (400/406/415 as DRF already returned). Operator-visible: the log line for a 500 names the exception type, not its message.
+**Tests added/updated:** `test_error_handlers.py`: `TestBadRequestHandler.test_disallowed_host_returns_the_standard_envelope`, `TestPermissionDeniedHandler.test_permission_denied_outside_drf_returns_the_standard_envelope` (both failed before: `text/html; charset=utf-8`). `test_error_codes.py`: `test_a_parse_error_has_a_named_code_and_a_fixed_message`, `test_an_unsupported_media_type_has_a_named_code_and_a_fixed_message`, `test_not_acceptable_has_a_named_code_and_a_fixed_message` (failed before: code `ERROR`), `test_an_unhandled_exception_logs_its_type_and_frames_but_never_its_message` (failed before: the address was in the formatted record).
+**Notes for future AI:** The generic fallback in `global_exception_handler` (code `ERROR`) is now reachable only by a bare `APIException` or a new DRF exception class; none is raised in this codebase. Django's own `django.request` logger still records the full exception for errors *outside* DRF (`handler500` path); that path is Django's and was not changed.
+
+---
+
+## 2026-09-27 — `?fiscal_year=2082/99` was answered as 2082/83; `to_bs` read a naive datetime as Nepal time
+
+**Endpoint/module:** `core/nepal/calendar.py` (`fiscal_year_gregorian_range`, `to_bs`), `core/validators.py` (`validate_fiscal_year_label`) — every `?fiscal_year=` filter (audit, orders, inventory, and any caller of `core.querying.parse_date_window`)
+**Problem:** (1) `fiscal_year_gregorian_range` parsed only the part before `/`, so `2082/99`, `2082/82` or `2082/x` were accepted and silently answered as 2082/83. (2) `to_bs` documented "UTC or naive" but attached `Asia/Kathmandu` to a naive datetime, so a naive UTC timestamp between 18:15 and 24:00 UTC got the previous BS day.
+**Root cause:** (1) The suffix was never compared with the prefix. (2) `dt.replace(tzinfo=NEPAL_TZ)` where the docstring promised UTC.
+**Changed files:** `core/nepal/calendar.py`, `core/validators.py` (docstring), `core/tests/test_fiscal_year_window.py`, `core/docs/INTEGRATION.md`
+**Fix summary:** (1) The label must fully match `[0-9]{4}/[0-9]{2}` (ASCII digits, surrounding whitespace ignored) and the two digits must equal `(start + 1) % 100`, zero-padded; otherwise `ValueError`, which `validate_fiscal_year_label` turns into the existing 400 `VALIDATION_ERROR`. (2) A naive datetime is made aware as UTC, then converted to NPT; aware datetimes and dates are unchanged. Every caller in the codebase passes an aware model timestamp or a date, so no rendered value changes.
+**Contract impact:** `?fiscal_year=` with a mismatched or non-padded suffix is now 400 `VALIDATION_ERROR` instead of a 200 for the wrong-looking-but-accepted label. Valid labels behave exactly as before.
+**Tests added/updated:** `test_fiscal_year_window.py`: `FiscalYearLabelTests` (three tests; the mismatched-suffix and validator tests failed before for `2082/99`, `2082/82`, `2082/3`, `2082/083`, `2082/8a`, `02082/83`), `ToBsNaiveDatetimeTests.test_a_naive_datetime_is_treated_as_utc` (failed before: day 31 instead of 32). `audit/tests/test_audit.py`: `test_a_suffix_that_is_not_the_next_year_is_400`.
+**Notes for future AI:** The `nepali` package's table ends in BS 2099, so `2099/00` has the right form but still fails (its end, Shrawan 1 2100, is out of range) — a 400, not a 500.
+
+---
+
+## 2026-09-27 — A query outlived the gunicorn worker that started it
+
+**Endpoint/module:** `core/settings/base.py` (`DB_STATEMENT_TIMEOUT_MS`), `deploy/systemd/microworld-web.service`
+**Problem:** gunicorn kills a worker after 30 s, but the statement that worker sent keeps running in PostgreSQL, holding its locks and a connection nobody reads from.
+**Root cause:** No server-side limit on statement duration.
+**Changed files:** `core/settings/base.py`, `core/tests/test_statement_timeout.py`, `deploy/systemd/microworld-web.service`, `deploy/env.production.example`
+**Fix summary:** `DB_STATEMENT_TIMEOUT_MS` (default `0` = off; negative refuses to start). When positive, `DATABASES["default"]["OPTIONS"] = {"options": "-c statement_timeout=<ms>"}`. The web unit sets `25000`, just under gunicorn's 30 s; the email worker, the `microworld-job@` units and `deploy/manage.sh` (migrations, one-off commands) do not, so they are unaffected. The example env file says not to put it there, since every process reads that file.
+**Contract impact:** None to the API. A request whose query runs past 25 s now fails as a 500 (`INTERNAL_SERVER_ERROR`) with the statement cancelled, instead of the worker being killed with the query left running. New environment variable for deploy.md §7 (Environment contract).
+**Tests added/updated:** `core/tests/test_statement_timeout.py` (subprocess boots of production and staging settings): unset and `0` leave `OPTIONS` absent; `25000` sets `-c statement_timeout=25000`; `-1` refuses to start. The positive and negative tests failed before (`'absent'`, exit 0).
+**Notes for future AI:** `core.settings.testing` and `testing_postgres` define their own `DATABASES`, so no test run is ever subject to the timeout.
+
+---
+
 ## 2026-09-27 — Unrouted URLs and errors outside DRF returned Django's HTML pages
 
 **Endpoint/module:** `core/urls.py` (`handler404`, `handler500`), `core/views.py` (`not_found`, `server_error`)
@@ -9,7 +48,7 @@
 **Fix summary:** `core/urls.py` names `handler404 = "core.views.not_found"` and `handler500 = "core.views.server_error"`. Both return a plain `JsonResponse` with the envelope the DRF handler builds: `NOT_FOUND` / `Not found.` and `INTERNAL_SERVER_ERROR` / `An unexpected error occurred.`, `details: {}`, `meta: {}`. No new error code. The body never carries exception text; Django logs the exception itself.
 **Contract impact:** Error bodies for unrouted URLs and non-DRF 500s change from HTML to the documented JSON envelope. The status codes are unchanged. `API.md` 1.3.0 and `INTEGRATION.md` 1.21.0 §3 describe it. Django applies these handlers only when `DEBUG` is False, so development still shows the technical pages.
 **Tests added/updated:** `core/tests/test_error_handlers.py`: an unrouted `/api/v1/` path and a non-API path return the 404 envelope with `X-Request-ID`, and a view raising `RuntimeError` returns the 500 envelope with no exception text or traceback. All three failed against the old code (`text/html; charset=utf-8`).
-**Notes for future AI:** `handler400` and `handler403` are still Django's defaults. A `DisallowedHost` or `SuspiciousOperation` outside DRF still returns an HTML 400. The DRF exception map (`ParseError` etc.) is a separate path. `handler404` never fires in a DRF view: DRF turns `Http404` into `NOT_FOUND` itself.
+**Notes for future AI:** *(Closed 2026-09-27, see the entry above: `handler400`/`handler403` and the DRF `ParseError`/`UnsupportedMediaType`/`NotAcceptable` codes.)* `handler400` and `handler403` were still Django's defaults when this entry was written. `handler404` never fires in a DRF view: DRF turns `Http404` into `NOT_FOUND` itself.
 
 ---
 

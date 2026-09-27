@@ -9,6 +9,7 @@ permission assignment UI.
 
 import json
 
+from authenticate.models import UserSecurityState
 from authenticate.services import build_access_token, issue_session
 from django.contrib.auth import get_user_model
 from rest_framework.test import APITestCase
@@ -22,6 +23,9 @@ User = get_user_model()
 
 def session_token(user) -> str:
     """Mint a session-bound access token (the project default auth requires a sid)."""
+    # A finished account: issue_session creates a missing security state with the
+    # model default (a forced password change), which the credential gate refuses.
+    UserSecurityState.objects.update_or_create(user=user, defaults={"must_change_password": False})
     session, _ = issue_session(user=user, device_id="test-device")
     return build_access_token(user, session, must_change_password=False)
 

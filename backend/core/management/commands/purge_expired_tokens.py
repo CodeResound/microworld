@@ -2,9 +2,12 @@
 
 Orchestration only (§12): each app owns its own purge rule; this command runs
 them in one daily timer. Staff (authenticate): expired email-link tokens.
-Customers: expired links, old code challenges, expired trusted devices, and
-accounts whose email was never verified, never signed in to, older than 7 days
-and without orders (an address registered by someone who could not prove it).
+Customers: expired links, old code challenges, expired trusted devices,
+sessions more than 90 days past expiry, and accounts whose email was never
+verified, never signed in to and older than 7 days (an address registered by
+someone who could not prove it) unless another app still needs the row: its
+registered guards name an open obligation, or a protected reference such as an
+order keeps it.
 """
 
 from __future__ import annotations
@@ -18,8 +21,9 @@ from django.core.management.base import BaseCommand
 
 class Command(BaseCommand):
     help = (
-        "Delete expired email-link tokens and login codes, expired trusted devices, and "
-        "unverified customer accounts nobody ever signed in to (older than 7 days, no orders). "
+        "Delete expired email-link tokens and login codes, expired trusted devices, customer "
+        "sessions 90 days past expiry, and unverified customer accounts nobody ever signed in to "
+        "(older than 7 days, not referenced by orders or open obligations). "
         "Idempotent; intended to run daily from a timer."
     )
 

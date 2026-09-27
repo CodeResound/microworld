@@ -137,6 +137,25 @@ DATABASES = {
 }
 
 # ---------------------------------------------------------------------------
+# Server-side statement timeout.
+#
+# gunicorn kills a worker that runs past its 30-second timeout, but the query
+# that worker started keeps running in PostgreSQL, holding locks and a
+# connection nobody is waiting for. A positive DB_STATEMENT_TIMEOUT_MS makes
+# the server cancel any statement that runs longer (libpq `options`).
+#
+# Off (0) by default, and set only on the web unit
+# (deploy/systemd/microworld-web.service): migrations, the email worker and the
+# scheduled jobs legitimately run long statements and never read it. Guarded by
+# core/tests/test_statement_timeout.py.
+# ---------------------------------------------------------------------------
+DB_STATEMENT_TIMEOUT_MS = config("DB_STATEMENT_TIMEOUT_MS", default=0, cast=int)
+if DB_STATEMENT_TIMEOUT_MS < 0:
+    raise ImproperlyConfigured("DB_STATEMENT_TIMEOUT_MS must be 0 (off) or a positive number of milliseconds.")
+if DB_STATEMENT_TIMEOUT_MS:
+    DATABASES["default"]["OPTIONS"] = {"options": f"-c statement_timeout={DB_STATEMENT_TIMEOUT_MS}"}
+
+# ---------------------------------------------------------------------------
 # Cache — the store behind DRF's rate limiting.
 #
 # This is not a performance cache; nothing in this project caches for speed. It
@@ -330,6 +349,11 @@ REST_FRAMEWORK = {
         # The product-page view beacon: one count per page open, so a tighter
         # per-IP rate than browsing keeps a refresh loop from inflating the figure.
         "storefront_view": "30/minute",
+        # Public media streams (product images, brand logos, category images):
+        # their own bucket, because one listing page loads up to 100 images and
+        # shoppers behind a shared (CGNAT) address would otherwise spend the
+        # page-read budget on pictures (2026-09-27 audit).
+        "storefront_media": "600/minute",
         # customers app: public account endpoints (per-IP) and the logged-in
         # activity tracker (per-customer bursts from page views).
         "customer_register": "10/hour",
