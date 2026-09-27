@@ -1,7 +1,7 @@
 # API Documentation — Customers
 
 **Owner app:** `customers`
-**Version:** 2.5.0
+**Version:** 2.5.1
 **Status:** Active
 **Created:** 2026-08-18
 **Base prefix:** `/api/v1/customers/`
@@ -23,6 +23,7 @@
 | 2.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 2: §5.3, §5.4 and §9.2 also rewrite inventory's rating copy on the product; §7.1 `meta.rating.average` rounds halves up (the card's rule, so the two never disagree); embedded ProductCards gain `default_variant`, `price_min`, `price_max`, `rating_average`, `rating_count` |
 | 2.4.0 | 2026-09-27 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 5: §1.2/§1.5 `CUSTOMERS_ACCOUNT_LOCKED` carries `details.locked_until`; new §11.6 signed-in sessions (list, sign out one, sign out others); §7.1 `?ordering=`, `?rating=`, `is_verified_purchase`, `meta.rating.breakdown`; §5.1 and §4.1 `?product=`; §4.2 optional `variant` (new `CUSTOMERS_WISHLIST_VARIANT_INVALID`) |
 | 2.5.0 | 2026-09-27 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 6: new §12 back-in-stock alerts (list, create, delete) and four `CUSTOMERS_STOCK_ALERT_*` codes; §11.5 deletion also deletes stock alerts |
+| 2.5.1 | 2026-09-27 | AI (Claude Opus 5.5) | Fixes, no shape change (`DEBUG_HISTORY.md` 2026-09-27): refresh keeps the sign-in's 7-day absolute expiry (each rotation restarted it); a concurrent duplicate wishlist save or review answers `CUSTOMERS_WISHLIST_DUPLICATE` / `CUSTOMERS_REVIEW_DUPLICATE` (was a 500); `password/reset/` answers a non-object body with `VALIDATION_ERROR` (was a 500); §4.1 and §6.2 also hide products under an inactive department (inventory's visibility rule) |
 
 ---
 
@@ -62,7 +63,7 @@ Customer access tokens are SimpleJWT `AccessToken`s (15-minute lifetime) carryin
 | `customer_id` | Customer UUID | Subject; cross-checked against the session's owner on every request |
 | `csid` | CustomerSession UUID | Server-side session binding — a valid signature is not sufficient; the session row is re-checked per request so logout, revocation, blocking, and password change take effect immediately |
 
-The refresh credential is an **opaque** 48-byte token (never a JWT); only its SHA-256 lands in `CustomerSession.refresh_token_hash`. Development returns it in the body; staging and production (`AUTH_REFRESH_COOKIE_ENABLED`) set it as the `microworld_customer_refresh` cookie (`Secure; HttpOnly; SameSite=Lax; Path=/api/v1/customers/`) and never put it in a body; the same applies to the trusted-device secret (`microworld_customer_device`, 90 days; body field `trust_token` in development). Each session carries `auth_time` (the login behind it), copied through rotation; a session whose `auth_time` precedes `password_changed_at` is refused by the authenticator (`session_stale`) and by refresh. Refresh rotates the token: the old session row is revoked (`rotated`) and a new row is created in the same `family_id`. Presenting a retired (already-rotated) refresh token revokes **every active session in the family** (`rotated_reuse`) — the stolen-token containment rule. Sessions reuse the staff lifetimes (`AUTH_SESSION_IDLE_LIFETIME` 12h idle, `AUTH_SESSION_ABSOLUTE_LIFETIME` 7d absolute); at most `CUSTOMER_MAX_ACTIVE_DEVICES` (5) active devices per customer — logging in on a sixth device evicts the least-recently-used session (`device_limit`) rather than refusing the login, and re-login on a known `device_id` replaces that device's session (`replaced_same_device`). Full field contract: `DATA_CONTRACT.md §2`; design rationale: `SECURITY.md` §3.
+The refresh credential is an **opaque** 48-byte token (never a JWT); only its SHA-256 lands in `CustomerSession.refresh_token_hash`. Development returns it in the body; staging and production (`AUTH_REFRESH_COOKIE_ENABLED`) set it as the `microworld_customer_refresh` cookie (`Secure; HttpOnly; SameSite=Lax; Path=/api/v1/customers/`) and never put it in a body; the same applies to the trusted-device secret (`microworld_customer_device`, 90 days; body field `trust_token` in development). Each session carries `auth_time` (the login behind it), copied through rotation; a session whose `auth_time` precedes `password_changed_at` is refused by the authenticator (`session_stale`) and by refresh. Refresh rotates the token: the old session row is revoked (`rotated`) and a new row is created in the same `family_id`. Presenting a retired (already-rotated) refresh token revokes **every active session in the family** (`rotated_reuse`) — the stolen-token containment rule. Sessions reuse the staff lifetimes (`AUTH_SESSION_IDLE_LIFETIME` 12h idle, renewed by each refresh; `AUTH_SESSION_ABSOLUTE_LIFETIME` 7d absolute, counted from sign-in and carried unchanged through every rotation); at most `CUSTOMER_MAX_ACTIVE_DEVICES` (5) active devices per customer — logging in on a sixth device evicts the least-recently-used session (`device_limit`) rather than refusing the login, and re-login on a known `device_id` replaces that device's session (`replaced_same_device`). Full field contract: `DATA_CONTRACT.md §2`; design rationale: `SECURITY.md` §3.
 
 ---
 
@@ -205,7 +206,7 @@ The refresh credential is an **opaque** 48-byte token (never a JWT); only its SH
 **Request:** optional `?product=<uuid>` — only the entries for that product (the product page's heart).
 **Response:** unpaginated `data` = WishlistItem rows, newest first: `{ "id", "product": { …inventory ProductCard… }, "variant", "created_at" }` — `variant` is the saved variant's id, or null for a product-level entry (then the card's `default_variant` is the one to add to the cart) — the embedded `product` is inventory's public **ProductCard** shape (`inventory/docs/INTEGRATION.md` §4): `id`, `name`, `slug`, `brand_name`, `category_slug`, `short_description`, `is_featured`, `price`, `compare_at_price`, `availability`, `primary_image`.
 **Error codes:** `VALIDATION_ERROR` (400 — `product` is not a UUID); global auth failures.
-**Business rules:** only items whose product the storefront still shows are listed — published, under an active brand and an active category (`inventory.selectors.publicly_visible_q`). Other items are hidden, not deleted, and reappear if the product returns.
+**Business rules:** only items whose product the storefront still shows are listed — published, under an active brand, an active category and an active department (`inventory.selectors.publicly_visible_q`). Other items are hidden, not deleted, and reappear if the product returns.
 **Query access pattern:** `selectors.get_wishlist` — filtered by `inventory.selectors.publicly_visible_q("product__")`, `select_related` product/brand/category, `prefetch_related` images + variants so the card serializes without N+1.
 
 ### 4.2 Add — `POST /api/v1/customers/me/wishlist/`
@@ -213,7 +214,7 @@ The refresh credential is an **opaque** 48-byte token (never a JWT); only its SH
 **Policy key(s):** `customers.wishlist_item.create` (risk: low)
 **Request:** `{ "product": "<product uuid>", "variant": "<variant uuid>" }` — `variant` optional: save one variant of the product so it can go straight to the cart.
 **Response:** 201, the created WishlistItem row (§4.1 shape).
-**Error codes:** `CUSTOMERS_WISHLIST_PRODUCT_UNAVAILABLE` (400 — the product exists but is not `published`); `CUSTOMERS_WISHLIST_VARIANT_INVALID` (400 — the variant is not an active variant of that product); `CUSTOMERS_WISHLIST_DUPLICATE` (400 — that product, or that variant, is already on the wishlist); `VALIDATION_ERROR` (400 — `product` or `variant` is not a UUID); `NOT_FOUND` (404 — no such product or variant); global auth failures.
+**Error codes:** `CUSTOMERS_WISHLIST_PRODUCT_UNAVAILABLE` (400 — the product exists but is not `published`); `CUSTOMERS_WISHLIST_VARIANT_INVALID` (400 — the variant is not an active variant of that product); `CUSTOMERS_WISHLIST_DUPLICATE` (400 — that product, or that variant, is already on the wishlist, including when two identical saves arrive at once: the unique constraint settles the race and the loser gets this code, not a 500); `VALIDATION_ERROR` (400 — `product` or `variant` is not a UUID); `NOT_FOUND` (404 — no such product or variant); global auth failures.
 **Business rules:** one entry per product and one per saved variant — the product-level entry and each variant entry are separate (partial unique constraints `uniq_wishlist_product` / `uniq_wishlist_variant`). Only **published** inventory products can be added; a product archived later (or whose brand or category is deactivated) stays on the wishlist but drops out of §4.1 until it is back on the storefront. Logs a `wishlist_added` activity event.
 
 ### 4.3 Remove — `DELETE /api/v1/customers/me/wishlist/<pk>/`
@@ -240,7 +241,7 @@ The refresh credential is an **opaque** 48-byte token (never a JWT); only its SH
 **Request:** `{ "product": "<product uuid>", "rating": 5, "title": "Great battery", "body": "Two days per charge." }` — `title` optional, `body` required.
 **Response:** 201, the created ReviewOwn row (§5.1) with `status: "pending"`.
 **Validation rules:** `rating` 1–5 (serializer validators + DB check constraint); `title` ≤ 100, `body` ≤ 2000, both normalized; plain text only.
-**Error codes:** `CUSTOMERS_REVIEW_PRODUCT_UNAVAILABLE` (400 — product not `published`); `CUSTOMERS_REVIEW_DUPLICATE` (400 — this customer already reviewed this product; edit that review instead); `VALIDATION_ERROR` (400); `NOT_FOUND` (404 — no such product); global auth failures.
+**Error codes:** `CUSTOMERS_REVIEW_PRODUCT_UNAVAILABLE` (400 — product not `published`); `CUSTOMERS_REVIEW_DUPLICATE` (400 — this customer already reviewed this product, including a second identical submission racing the first; edit that review instead); `VALIDATION_ERROR` (400); `NOT_FOUND` (404 — no such product); global auth failures.
 **Business rules:** one review per `(customer, product)` — a `rejected` review still occupies the slot (delete it to re-review). Every submission enters the moderation queue as `pending`; nothing is public until a moderator approves (§9.2). Logs a `review_submitted` activity event.
 
 ### 5.3 Edit — `PATCH /api/v1/customers/me/reviews/<pk>/`
@@ -277,7 +278,7 @@ The refresh credential is an **opaque** 48-byte token (never a JWT); only its SH
 **Policy key(s):** `customers.activity_event.recently_viewed` (risk: low)
 **Response:** unpaginated `data` = up to 20 rows, newest first: `{ "product": { …inventory ProductCard… }, "created_at" }` — `created_at` is the **most recent** view of that product; each product appears once.
 **Error codes:** none beyond the global auth failures.
-**Business rules:** the one slice of the activity log the customer themself can read (the concept's "recently viewed" answer) — the full timeline is admin-only (§8.5). Only products the storefront still shows are listed: published, under an active brand and an active category (`inventory.selectors.publicly_visible_q`). A product archived or hidden after the view drops out.
+**Business rules:** the one slice of the activity log the customer themself can read (the concept's "recently viewed" answer) — the full timeline is admin-only (§8.5). Only products the storefront still shows are listed: published, under an active brand, an active category and an active department (`inventory.selectors.publicly_visible_q`). A product archived or hidden after the view drops out.
 **Query access pattern:** `selectors.get_recently_viewed` — reads the customer's `product_viewed` events off the `idx_activity_recent_viewed` index (over-fetching 3× the limit, deduplicating by product in Python, stopping at 20).
 
 ---
@@ -391,7 +392,7 @@ All links are minted by `email_handlers.py` at send time; only SHA-256 hashes li
 
 ### 10.2 Request a reset — `POST /api/v1/customers/password/reset/`
 
-**Policy key(s):** `customers.customer.reset_password_request` (risk: medium). **Access:** public; throttles `customer_password_reset_ip` 20/hour/IP and `customer_password_reset_email` 5/hour per submitted email (applied before any lookup).
+**Policy key(s):** `customers.customer.reset_password_request` (risk: medium). **Access:** public; throttles `customer_password_reset_ip` 20/hour/IP and `customer_password_reset_email` 5/hour per submitted email (applied before any lookup; a body that is not a JSON object, or an `email` that is not text, is not keyed and gets the serializer's `VALIDATION_ERROR`).
 **Request:** `{ "email": "…" }`. **Response:** always **202**, message-only.
 **Error codes:** `VALIDATION_ERROR` (400); `RATE_LIMIT_EXCEEDED` (429).
 **Business rules:** only `notifications.services.record_recovery_request(kind="customer.password_reset")`; the worker's resolver (`resolve_password_reset_request`) queues `customer.password_reset` for an active, undeleted account with that current email — never a `pending_email`.

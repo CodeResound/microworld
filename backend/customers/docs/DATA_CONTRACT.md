@@ -1,7 +1,7 @@
 # Data Contract — Customers
 
 **Owner app:** `customers`
-**Version:** 2.3.0
+**Version:** 2.3.1
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** Owns the shopper: the public-portal identity (`Customer`, `CustomerSession` — deliberately separate from the staff `authenticate.User`), the address book (`Address`), wishlist (`WishlistItem`), product reviews with moderation (`Review`), and the append-only behaviour/preference log (`ActivityEvent`). It does NOT own products (`inventory`), orders (`orders`, future — orders will reference `Customer` and snapshot `Address` rows into its own tables), or staff identity (`authenticate`).
@@ -18,6 +18,7 @@
 | 2.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | §5 Review: the published-review summary is now also copied onto `inventory.Product` (`rating_average`, `rating_count`) by `services.refresh_rating_copy` after every edit, deletion and moderation; migration `0004_backfill_product_rating_copy` fills it for existing reviews. ROADMAP.md §18 Phase 2 |
 | 2.2.0 | 2026-09-27 | AI (Claude Opus 5.5) | §4 WishlistItem gains a nullable `variant` FK; the single unique pair becomes two partial unique constraints (migration `0005_wishlist_variant`). ROADMAP.md §18 Phase 5 |
 | 2.3.0 | 2026-09-27 | AI (Claude Opus 5.5) | New §10 StockAlert (migration `0006_stock_alert`): back-in-stock alerts, sent by the `send_stock_alerts` job. ROADMAP.md §18 Phase 6 |
+| 2.3.1 | 2026-09-27 | AI (Claude Opus 5.5) | §2 CustomerSession `expires_at`: fixed at sign-in and carried through rotation (fix — it was restarted on every refresh). No schema change |
 
 ---
 
@@ -100,7 +101,7 @@ Deviations from the legacy `customers` models (`LEGACY_ANALYSIS.md` §6), all de
 | refresh_token_hash | CharField(128), unique | Yes | No | Auto | SHA-256 of the opaque refresh token; raw token never stored |
 | family_id | UUID | Yes | No | Auto | Rotation family; reuse detection revokes the whole family |
 | is_active | BooleanField, default True | No | No | Auto | |
-| expires_at | DateTimeField | Yes | No | Auto | Absolute lifetime (reuses `AUTH_SESSION_ABSOLUTE_LIFETIME`) |
+| expires_at | DateTimeField | Yes | No | Auto | Absolute lifetime (reuses `AUTH_SESSION_ABSOLUTE_LIFETIME`), fixed at sign-in and copied unchanged to each rotated session |
 | idle_expires_at | DateTimeField | Yes | No | Auto | Idle lifetime (reuses `AUTH_SESSION_IDLE_LIFETIME`); pushed forward on refresh |
 | last_used_at | DateTimeField | Yes | No | Auto | |
 | auth_time | DateTimeField | No | Yes | Auto | When the login behind the session happened; copied through rotation; a session whose `auth_time` (or `created_at` on older rows) precedes `password_changed_at` is refused |

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+from unittest import mock
+
 from authenticate import services as staff_services
 from authenticate.constants import AuthorityType
 from django.urls import reverse
@@ -154,6 +157,27 @@ class RefreshRotationTests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
         self.assertEqual(response.data["error"]["code"], ErrorCode.REFRESH_INVALID)
 
+    def test_rotation_keeps_the_absolute_expiry(self) -> None:
+        """Regression (2026-09-27): each rotation issued the replacement with a
+        fresh 7-day absolute expiry, so a session refreshed at least every 12
+        hours never expired. The limit now runs from sign-in, as on staff."""
+        deadline = CustomerSession.objects.get(customer=self.customer, is_active=True).expires_at
+        refresh = self.refresh
+        moment = timezone.now()
+        with mock.patch("django.utils.timezone.now") as now:
+            while True:
+                moment += timedelta(hours=11)
+                now.return_value = moment
+                if moment >= deadline:
+                    break
+                _, session, _, refresh = refresh_customer_session(raw_refresh=refresh)
+                self.assertEqual(session.expires_at, deadline)
+                self.assertEqual(session.idle_expires_at, moment + timedelta(hours=12))
+            response = self.client.post(reverse("v1:customers:refresh"), {"refresh": refresh})
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(response.data["error"]["code"], ErrorCode.REFRESH_INVALID)
+        self.assertFalse(CustomerSession.objects.filter(customer=self.customer, is_active=True).exists())
+
     def test_password_change_revokes_sessions(self) -> None:
         change_password(customer=self.customer, current_password=STRONG_PW, new_password="An0ther-Strong-Pass-18")
         self.assertFalse(CustomerSession.objects.filter(customer=self.customer, is_active=True).exists())
@@ -195,3 +219,38 @@ class TokenIsolationTests(APITestCase):
         active = CustomerSession.objects.filter(customer=self.customer, is_active=True)
         self.assertEqual(active.count(), 5)
         self.assertFalse(active.filter(device_id="device-0").exists())
+
+
+class ResetThrottleKeyTests(APITestCase):
+    """Regression (2026-09-27): the per-email reset throttle read ``request.data``
+    before the serializer ran, so a JSON array body raised ``AttributeError``
+    (``list.get``) — an unauthenticated 500 on ``password/reset/``. The rate is
+    live in production, so the test turns it on.
+    """
+
+    def setUp(self) -> None:
+        from django.core.cache import cache
+
+        from customers.views import _ResetEmailThrottle
+
+        cache.clear()
+        self.addCleanup(cache.clear)
+        rates = {**_ResetEmailThrottle.THROTTLE_RATES, "customer_password_reset_email": "100/minute"}
+        patcher = mock.patch.object(_ResetEmailThrottle, "THROTTLE_RATES", rates)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _assert_validation_error(self, response: object) -> None:
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(response.data["success"])
+        self.assertEqual(response.data["error"]["code"], "VALIDATION_ERROR")
+
+    def test_a_json_array_body(self) -> None:
+        self._assert_validation_error(
+            self.client.post(reverse("v1:customers:password-reset"), ["sita@example.com"], format="json")
+        )
+
+    def test_a_non_string_email(self) -> None:
+        for email in (["sita@example.com"], {"a": 1}, None, True, 5):
+            response = self.client.post(reverse("v1:customers:password-reset"), {"email": email}, format="json")
+            self._assert_validation_error(response)

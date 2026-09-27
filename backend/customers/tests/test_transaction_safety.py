@@ -219,3 +219,76 @@ class ConcurrentRatingCopyTests(TransactionTestCase):
         self.assertEqual(errors, [])
         product = Product.objects.get(pk=product.pk)
         self.assertEqual(product.rating_count, 2, "a concurrent moderation was lost from the copy")
+
+
+@requires_postgres
+class ConcurrentDuplicateInsertTests(TransactionTestCase):
+    """Two identical wishlist saves or reviews at once: one succeeds, one is the
+    duplicate error — never a 500 (2026-09-27).
+
+    Both requests are held until each has passed the duplicate pre-check, so
+    both reach the insert; the second waits on the unique index until the first
+    commits, then fails. Before the fix that ``IntegrityError`` escaped as a
+    500, and on PostgreSQL it also aborted the transaction it ran in.
+    ``test_account_sessions_reviews.DuplicateInsertRaceTests`` simulates the
+    same collision on every backend.
+    """
+
+    def _race(self, action) -> list[str]:
+        from django.db.models import QuerySet
+
+        real_exists = QuerySet.exists
+        barrier = threading.Barrier(2, timeout=10)
+
+        def exists_then_wait(queryset: QuerySet) -> bool:
+            result = real_exists(queryset)
+            barrier.wait()
+            return result
+
+        outcomes: list[str] = []
+
+        def run() -> None:
+            try:
+                action()
+                outcomes.append("ok")
+            except Exception as exc:  # noqa: BLE001 — the losing side's error is the point
+                outcomes.append(getattr(exc, "code", type(exc).__name__))
+            finally:
+                connections.close_all()
+
+        with mock.patch.object(QuerySet, "exists", exists_then_wait):
+            threads = [threading.Thread(target=run) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=20)
+        return sorted(outcomes)
+
+    def _product(self):
+        from authenticate.constants import AuthorityType
+        from inventory.tests.factories import make_product, make_taxonomy
+        from inventory.tests.factories import make_user as make_staff_user
+
+        staff = make_staff_user("adm-dup-race", AuthorityType.ADMIN)
+        product, _ = make_product(make_taxonomy(), staff)
+        return product
+
+    def test_the_same_wishlist_save_twice_at_once(self) -> None:
+        from customers.models import WishlistItem
+
+        customer = make_customer(email="wish-racer@example.com")
+        product = self._product()
+        outcomes = self._race(lambda: services.add_to_wishlist(customer=customer, product=product))
+        self.assertEqual(outcomes, ["CUSTOMERS_WISHLIST_DUPLICATE", "ok"])
+        self.assertEqual(WishlistItem.objects.filter(customer=customer).count(), 1)
+
+    def test_the_same_review_twice_at_once(self) -> None:
+        from customers.models import Review
+
+        customer = make_customer(email="review-racer@example.com")
+        product = self._product()
+        outcomes = self._race(
+            lambda: services.submit_review(customer=customer, product=product, rating=5, body="Great")
+        )
+        self.assertEqual(outcomes, ["CUSTOMERS_REVIEW_DUPLICATE", "ok"])
+        self.assertEqual(Review.objects.filter(customer=customer).count(), 1)

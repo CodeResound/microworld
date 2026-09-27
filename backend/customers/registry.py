@@ -1010,3 +1010,36 @@ for _entry_dict in POLICY_ENDPOINTS:
             change_summary="Also deletes the account's back-in-stock alerts.",
             change_reason=_SF6_REASON,
         )
+
+# Security and correctness hardening (2026-09-27 audit, Batch A).
+_HARDEN_REASON = "Security and correctness hardening (2026-09-27 audit, Batch A): fixes defects found by a code audit; no response shape, route or error-code change except where stated (§22: new input bounds replace 500s with the documented 400)."
+_HARDEN_REVISIONS: dict[str, tuple[str, str]] = {
+    "customers.session.refresh": (
+        "1.1.1",
+        "The 7-day absolute session limit counts from sign-in; a refresh no longer restarts it.",
+    ),
+    "customers.wishlist_item.create": (
+        "1.1.1",
+        "A concurrent duplicate save answers CUSTOMERS_WISHLIST_DUPLICATE instead of a 500.",
+    ),
+    "customers.review.create": (
+        "1.0.1",
+        "A concurrent duplicate review answers CUSTOMERS_REVIEW_DUPLICATE instead of a 500.",
+    ),
+    "customers.customer.reset_password_request": (
+        "1.0.1",
+        "A non-object body answers 400 VALIDATION_ERROR instead of a 500.",
+    ),
+    "customers.wishlist_item.list": (
+        "1.3.1",
+        "Products under an inactive department are hidden, like the storefront (inventory's visibility rule).",
+    ),
+    "customers.activity_event.recently_viewed": (
+        "1.3.1",
+        "Products under an inactive department are hidden, like the storefront (inventory's visibility rule).",
+    ),
+}
+for _entry_dict in POLICY_ENDPOINTS:
+    if _entry_dict["permission_key"] in _HARDEN_REVISIONS:
+        _version, _summary = _HARDEN_REVISIONS[_entry_dict["permission_key"]]
+        _entry_dict.update(version=_version, change_summary=_summary, change_reason=_HARDEN_REASON)
