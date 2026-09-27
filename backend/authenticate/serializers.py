@@ -110,9 +110,11 @@ class CurrentUserSerializer(serializers.ModelSerializer):
         return bool(state and state.must_change_password)
 
     def get_mfa_enabled(self, obj: User) -> bool:
-        # The account list annotates has_mfa (selectors.get_manageable_users)
-        # so a page costs one subquery, not two device queries per row; the
-        # single-object /me path has no annotation and falls back.
+        # ``has_mfa`` is annotated by the account list
+        # (selectors.get_manageable_users), so a page costs one subquery, not
+        # two device queries per row, and attached by login and the request
+        # authenticator (services.attach_security_profile), which already hold
+        # it. Anything else falls back to one query.
         has_mfa = getattr(obj, "has_mfa", None)
         if has_mfa is not None:
             return bool(has_mfa)

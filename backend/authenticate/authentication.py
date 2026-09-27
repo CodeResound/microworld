@@ -16,10 +16,8 @@ them all without a check in each view.
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping
-from datetime import datetime, timedelta
 from typing import Any
 
-from django.conf import settings
 from django.utils import timezone
 from rest_framework import exceptions as drf_exceptions
 from rest_framework.request import Request
@@ -31,9 +29,14 @@ from authenticate.constants import (
     CLAIM_SESSION_ID,
 )
 from authenticate.exceptions import CredentialSetupRequired
-from authenticate.models import AuthSession, User
+from authenticate.models import User
 from authenticate.selectors import get_session_by_id
-from authenticate.services import pending_credential_setup, session_predates_password_change
+from authenticate.services import (
+    attach_security_profile,
+    pending_credential_setup,
+    session_predates_password_change,
+    touch_session_last_used,
+)
 
 
 class SessionBoundJWTAuthentication(JWTAuthentication):
@@ -80,16 +83,19 @@ class SessionBoundJWTAuthentication(JWTAuthentication):
         if session_predates_password_change(session, security_state):
             raise AuthenticationFailed("Password was changed after this session began.", code="password_changed")
 
-        _touch_last_used(session, now)
+        touch_session_last_used(session, now)
 
-        # Expose the session, the forced-change flag, and the pending setup step.
+        # Expose the session, the forced-change flag, and the pending setup step,
+        # and cache what the ``User`` read shape needs (``me/`` renders it).
+        has_mfa = bool(getattr(session, "user_has_confirmed_mfa", False))
         user.auth_session = session
         user.must_change_password = bool(security_state and security_state.must_change_password)
         user.pending_credential_setup = pending_credential_setup(
             user,
             must_change_password=user.must_change_password,
-            has_mfa=bool(getattr(session, "user_has_confirmed_mfa", False)),
+            has_mfa=has_mfa,
         )
+        attach_security_profile(user, security_state=security_state, has_mfa=has_mfa)
         return user
 
 
@@ -105,27 +111,6 @@ def _view_allows(request: Request, step: str) -> bool:
     allowed: Mapping[str, Collection[str]] = getattr(view, "allowed_during_credential_setup", {}) or {}
     method = "GET" if request.method == "HEAD" else request.method
     return step in allowed.get(method, ())
-
-
-def _touch_last_used(session: AuthSession, now: datetime) -> None:
-    """Keep ``last_used_at`` honest, at a bounded cost.
-
-    The column is declared ``auto_now_add`` and nothing ever wrote it, so it held
-    the session's *creation* time while being labelled "last used" on the screen
-    where a user decides whether a device is still theirs — the one place a wrong
-    answer matters. Writing it on every authenticated request would put an UPDATE
-    in front of every call in the project, so it is refreshed only once its value
-    is older than ``AUTH_SESSION_LAST_USED_RESOLUTION``.
-
-    ``QuerySet.update`` rather than ``save``: it is one statement, it skips the
-    ``auto_now`` on ``updated_at`` (session *use* is not session *modification*),
-    and it does not disturb the instance the request is about to authenticate on.
-    """
-    resolution = getattr(settings, "AUTH_SESSION_LAST_USED_RESOLUTION", timedelta(minutes=5))
-    if session.last_used_at and now - session.last_used_at < resolution:
-        return
-    AuthSession.objects.filter(pk=session.pk).update(last_used_at=now)
-    session.last_used_at = now
 
 
 class OptionalStaffJWTAuthentication(SessionBoundJWTAuthentication):

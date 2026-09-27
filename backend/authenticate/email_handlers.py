@@ -32,6 +32,7 @@ from authenticate.constants import (
     TokenPurpose,
 )
 from authenticate.models import User
+from authenticate.selectors import get_user_with_security_state
 
 # Fixed wording per notice. Subjects never contain anything a user typed.
 _NOTICES: dict[str, tuple[str, str]] = {
@@ -63,7 +64,7 @@ _NOTICES: dict[str, tuple[str, str]] = {
 
 
 def _account(email: OutboundEmail) -> User | None:
-    return User.objects.select_related("security_state").filter(pk=email.account_id).first()
+    return get_user_with_security_state(email.account_id)
 
 
 def _link(path: str, raw_token: str) -> str:

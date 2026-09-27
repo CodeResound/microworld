@@ -58,7 +58,7 @@ class TestIssueSession(TestCase):
         session, raw = services.issue_session(user=user, device_id="dev-a")
         self.assertTrue(session.is_active)
         self.assertNotEqual(session.refresh_token_hash, raw)
-        self.assertEqual(session.refresh_token_hash, services.hash_refresh_token(raw))
+        self.assertEqual(session.refresh_token_hash, services.hash_token(raw))
 
     def test_same_device_relogin_replaces_session(self) -> None:
         user = make_user()

@@ -21,7 +21,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
    - **Requires state:** the account exists and is active; neither the `(username, ip)` pair nor this IP is locked (a username alone is never locked); fewer than 3 other devices with a live (unexpired, unrevoked) session unless reusing an existing `device_id`.
    - **Side effects:** creates a session (replacing this device's prior session if any); sets `last_login`; issues an access token + refresh credential (cookie in prod, body in dev).
    - *Failure — `AUTH_CREDENTIALS_INVALID`:* inline non-specific "invalid username or password" under the form (never reveal which field or that the account is locked).
-   - *Failure — `AUTH_DEVICE_LIMIT_REACHED`:* blocking dialog — "You're signed in on the maximum number of devices"; offer to continue to the Session management screen.
+   - *Failure — `AUTH_DEVICE_LIMIT_REACHED`:* blocking dialog — "You're signed in on the maximum number of devices"; offer to continue to the Session management screen. A backup code sent with this login is not spent; the same code works on the retry.
    - **Routing:** if `data.must_change_password` is `true`, go to the **First login — forced password change** flow; else if `data.mfa_enrollment_required` is `true`, go to **Superadmin mandatory MFA**. The server refuses everything else until those are done, so there is no home screen to show yet.
 2. **Current-user load** — after login, hydrate the signed-in user →
    `GET /api/v1/auth/me/` (`authenticate.user.me`)
@@ -95,7 +95,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
    - *Failure — `AUTH_MFA_INVALID`:* wrong/expired code — prompt to re-enter.
 3. **Login screen (next sign-in)** — submit username/password/`device_id` →
    `POST /api/v1/auth/login/` (`authenticate.session.login`) returns `AUTH_MFA_REQUIRED`; resubmit with `otp_code`, or — via "Use a backup code" — with `backup_code`.
-   - **Side effects:** a backup code is spent; the verified address is told how many remain **(cross-app: notifications)**.
+   - **Side effects:** a backup code is spent (only when the login succeeds — not on `AUTH_DEVICE_LIMIT_REACHED`); the verified address is told how many remain **(cross-app: notifications)**.
    - *Failure — `AUTH_MFA_INVALID`:* wrong/expired code, or a used backup code — prompt again.
    - *Failure — `AUTH_MFA_LOCKED` (429):* five wrong codes in 15 minutes — stop prompting; "try again in 15 minutes".
 4. **Security settings screen** — show how many backup codes are left →
@@ -138,6 +138,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
    - *Failure — `AUTH_INVALID_AUTHORITY`:* the chosen tier isn't creatable by you.
    - *Failure — `AUTH_USERNAME_TAKEN`:* choose another username.
    - *Failure — `AUTH_EMAIL_TAKEN`:* another account uses that email.
+   - *Failure — `AUTH_PASSWORD_WEAK`:* a password typed into the form failed the strength rules — show `error.details.password` under the field, or leave it empty to have one generated.
 3. Deliver the temp password out-of-band; the user then follows the **First login — forced password change** flow.
 
 ## Flow: Recover or secure a subordinate
@@ -244,7 +245,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
    `GET /api/v1/auth/sessions/` (`authenticate.session.list`).
 2. **My sessions screen** — revoke one, all-others, or all →
    `POST /api/v1/auth/sessions/revoke/` (`authenticate.session.revoke`) with `{ session_id }` or `{ others_only: true }` or empty.
-   - **Side effects:** selected sessions end; revoking the current one requires re-login.
+   - **Side effects:** selected sessions end; recorded in the account's activity. Revoking the current one (all, or its own `session_id`) clears the refresh cookie and requires re-login; revoking other devices leaves this one signed in.
    - *Failure — `AUTH_SESSION_NOT_FOUND`:* the `session_id` isn't yours.
 
 ---
@@ -295,5 +296,4 @@ not just this file.
 ## Open questions
 
 - MFA with backup codes, email recovery and verified email shipped 2026-09-26 (ROADMAP.md §17 Phase 2).
-- **Session management screen** (list active devices, revoke a specific device, revoke all) is referenced by the device-limit dialog but its endpoints are not built yet (later phase).
 - Whether a voluntary password change should keep the current session alive instead of revoking all sessions is unresolved; Phase 1 revokes all. The same open question applies to MFA disable.
