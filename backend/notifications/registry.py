@@ -263,3 +263,13 @@ for _declaration in POLICY_ENDPOINTS:
     if _declaration["permission_key"] in _HARDEN_REVISIONS:
         _version, _summary = _HARDEN_REVISIONS[_declaration["permission_key"]]
         _declaration.update(version=_version, change_summary=_summary, change_reason=_HARDEN_REASON)
+
+# Remaining 2026-09-27 audit fixes.
+_AUDIT_REST_REASON = "Remaining 2026-09-27 audit fixes (owner-approved, incl. owner decisions: 7-day return window, required expected_total, refund cap, revert-link lifetime). Globally, recorded once here: malformed bodies answer MALFORMED_REQUEST, unsupported media UNSUPPORTED_MEDIA_TYPE, unacceptable Accept NOT_ACCEPTABLE (were the undocumented code ERROR); ?fiscal_year= must name consecutive years. Pre-release, taken in place on /api/v1/."
+_AUDIT_REST_REVISIONS: dict[str, tuple[str, str]] = {
+    "notifications.outbound_email.list": ("1.0.1", "fiscal_year must name consecutive years."),
+}
+for _rev_entry in POLICY_ENDPOINTS:
+    if _rev_entry["permission_key"] in _AUDIT_REST_REVISIONS:
+        _version, _summary = _AUDIT_REST_REVISIONS[_rev_entry["permission_key"]]
+        _rev_entry.update(version=_version, change_summary=_summary, change_reason=_AUDIT_REST_REASON)

@@ -596,3 +596,48 @@ for _decl in POLICY_ENDPOINTS:
     if _decl["permission_key"] in _SF4_REVISIONS:
         _version, _summary = _SF4_REVISIONS[_decl["permission_key"]]
         _decl.update(version=_version, change_summary=_summary, change_reason=_SF4_REASON)
+
+# Remaining 2026-09-27 audit fixes.
+_AUDIT_REST_REASON = "Remaining 2026-09-27 audit fixes (owner-approved, incl. owner decisions: 7-day return window, required expected_total, refund cap, revert-link lifetime). Globally, recorded once here: malformed bodies answer MALFORMED_REQUEST, unsupported media UNSUPPORTED_MEDIA_TYPE, unacceptable Accept NOT_ACCEPTABLE (were the undocumented code ERROR); ?fiscal_year= must name consecutive years. Pre-release, taken in place on /api/v1/."
+_AUDIT_REST_REVISIONS: dict[str, tuple[str, str]] = {
+    "orders.order.checkout": (
+        "2.0.0",
+        "expected_total is required; only the ordered cart lines are removed; the storefront orderability rule applies; an account blocked or deleted mid-request answers ORDERS_PLACE_CUSTOMER_INACTIVE.",
+    ),
+    "orders.order.request_return": ("1.3.0", "Only within 7 days of delivery (ORDERS_RETURN_WINDOW_CLOSED)."),
+    "orders.payment_record.create": (
+        "1.2.0",
+        "An unlinked refund cannot exceed the net paid; a cancelled or returned order takes no positive payment (ORDERS_PAYMENT_AMOUNT_INVALID).",
+    ),
+    "orders.order.place": (
+        "1.3.0",
+        "A blocked or deleted customer answers ORDERS_PLACE_CUSTOMER_INACTIVE; the storefront orderability rule applies.",
+    ),
+    "orders.cart_item.create": (
+        "1.2.0",
+        "The storefront orderability rule applies; ORDERS_CART_ITEM_UNAVAILABLE carries details.sku.",
+    ),
+    "orders.cart_item.update": ("1.1.1", "A line removed by a concurrent checkout answers NOT_FOUND (was a 500)."),
+    "orders.cart.read": (
+        "1.2.1",
+        "unavailable_reason 'unpublished' also covers an inactive brand, category or department.",
+    ),
+    "orders.order.reorder": ("1.0.1", "The storefront orderability rule applies; runs under the cart lock."),
+    "orders.order.list": (
+        "1.0.1",
+        "Query parameters validated by a serializer (message text only); payment_status indexed.",
+    ),
+    "orders.order.list_own": (
+        "1.2.1",
+        "Query parameters validated by a serializer (message text only); fiscal_year must name consecutive years.",
+    ),
+    "orders.report.trading": ("1.1.1", "Query parameters validated by a serializer (message text only)."),
+    "orders.report.top_sellers": ("1.0.1", "Query parameters validated by a serializer (message text only)."),
+    "orders.report.product_sales": ("1.0.1", "Query parameters validated by a serializer (message text only)."),
+    "orders.report.brand_sales": ("1.0.1", "Query parameters validated by a serializer (message text only)."),
+    "orders.report.summary": ("1.0.1", "Owed total computed set-based; same figures."),
+}
+for _rev_entry in POLICY_ENDPOINTS:
+    if _rev_entry["permission_key"] in _AUDIT_REST_REVISIONS:
+        _version, _summary = _AUDIT_REST_REVISIONS[_rev_entry["permission_key"]]
+        _rev_entry.update(version=_version, change_summary=_summary, change_reason=_AUDIT_REST_REASON)

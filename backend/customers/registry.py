@@ -1066,3 +1066,58 @@ for _entry_dict in POLICY_ENDPOINTS:
     if _entry_dict["permission_key"] in _AUTH_HARDEN_REVISIONS:
         _version, _summary = _AUTH_HARDEN_REVISIONS[_entry_dict["permission_key"]]
         _entry_dict.update(version=_version, change_summary=_summary, change_reason=_AUTH_HARDEN_REASON)
+
+# Remaining 2026-09-27 audit fixes.
+_AUDIT_REST_REASON = "Remaining 2026-09-27 audit fixes (owner-approved, incl. owner decisions: 7-day return window, required expected_total, refund cap, revert-link lifetime). Globally, recorded once here: malformed bodies answer MALFORMED_REQUEST, unsupported media UNSUPPORTED_MEDIA_TYPE, unacceptable Accept NOT_ACCEPTABLE (were the undocumented code ERROR); ?fiscal_year= must name consecutive years. Pre-release, taken in place on /api/v1/."
+_AUDIT_REST_REVISIONS: dict[str, tuple[str, str]] = {
+    "customers.review.moderate": (
+        "2.0.0",
+        "Requires expected_updated_at (the review's updated_at as the queue showed it); a review edited since answers 409 CUSTOMERS_REVIEW_CHANGED.",
+    ),
+    "customers.session.login": (
+        "2.0.0",
+        "JSON bodies only (form-encoded answers 415 UNSUPPORTED_MEDIA_TYPE); Origin checked in staging/production (403 CUSTOMERS_ORIGIN_NOT_ALLOWED); a racing same-device sign-in may answer 409 CUSTOMERS_SESSION_CONFLICT.",
+    ),
+    "customers.session.verify_code": (
+        "2.0.0",
+        "JSON bodies only (415 otherwise); Origin checked in staging/production (403 CUSTOMERS_ORIGIN_NOT_ALLOWED).",
+    ),
+    "customers.review.moderation_queue": (
+        "1.1.0",
+        "Rows carry updated_at, echoed as expected_updated_at when moderating.",
+    ),
+    "customers.session.refresh": (
+        "1.2.0",
+        "Only a rotated token counts as reuse (REFRESH_REUSED); a logged-out, evicted or expired one is REFRESH_INVALID.",
+    ),
+    "customers.customer.revert_email": (
+        "1.1.0",
+        "The revert link lapses once the new address is verified and the password has been changed since.",
+    ),
+    "customers.wishlist_item.create": (
+        "1.1.2",
+        "A non-object body answers 400; the storefront visibility rule applies.",
+    ),
+    "customers.review.create": ("1.0.2", "A non-object body answers 400; the storefront visibility rule applies."),
+    "customers.stock_alert.create": (
+        "1.0.1",
+        "A non-object body answers 400; the storefront visibility rule applies.",
+    ),
+    "customers.activity_event.track": ("1.0.1", "The storefront visibility rule applies."),
+    "customers.customer.restore": ("1.1.1", "reason is validated (at most 255 characters) and normalized."),
+    "customers.customer.list": ("1.1.1", "The blocked filter excludes deleted accounts."),
+    "customers.customer.update_me": ("1.1.1", "Only the changed fields are written."),
+    "customers.address.create": (
+        "1.0.1",
+        "Concurrent creates respect the address limit and a single default (no 500).",
+    ),
+    "customers.address.update": ("1.0.1", "Concurrent updates keep a single default (no 500)."),
+    "customers.customer.confirm_deletion": (
+        "1.1.1",
+        "Open obligations are re-checked under the customer row lock checkout also takes.",
+    ),
+}
+for _rev_entry in POLICY_ENDPOINTS:
+    if _rev_entry["permission_key"] in _AUDIT_REST_REVISIONS:
+        _version, _summary = _AUDIT_REST_REVISIONS[_rev_entry["permission_key"]]
+        _rev_entry.update(version=_version, change_summary=_summary, change_reason=_AUDIT_REST_REASON)

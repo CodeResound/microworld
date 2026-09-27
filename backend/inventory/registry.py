@@ -955,3 +955,84 @@ for _decl in POLICY_ENDPOINTS:
     if _decl["permission_key"] in _HARDEN_REVISIONS:
         _version, _summary = _HARDEN_REVISIONS[_decl["permission_key"]]
         _decl.update(version=_version, change_summary=_summary, change_reason=_HARDEN_REASON)
+
+# Remaining 2026-09-27 audit fixes.
+_AUDIT_REST_REASON = "Remaining 2026-09-27 audit fixes (owner-approved, incl. owner decisions: 7-day return window, required expected_total, refund cap, revert-link lifetime). Globally, recorded once here: malformed bodies answer MALFORMED_REQUEST, unsupported media UNSUPPORTED_MEDIA_TYPE, unacceptable Accept NOT_ACCEPTABLE (were the undocumented code ERROR); ?fiscal_year= must name consecutive years. Pre-release, taken in place on /api/v1/."
+_AUDIT_REST_REVISIONS: dict[str, tuple[str, str]] = {
+    "inventory.category.create": (
+        "1.1.2",
+        "The image is stripped of metadata and stored under a generated name with its detected extension.",
+    ),
+    "inventory.category.update": (
+        "1.1.2",
+        "Subtree depth counted; a category with children cannot change department; image stripped and renamed.",
+    ),
+    "inventory.brand.create": (
+        "1.1.2",
+        "The logo is stripped of metadata and stored under a generated name with its detected extension.",
+    ),
+    "inventory.brand.update": (
+        "1.1.2",
+        "The logo is stripped of metadata and stored under a generated name with its detected extension.",
+    ),
+    "inventory.attribute.update": (
+        "1.0.1",
+        "product_type and is_variant_axis cannot change while in use (409 INVENTORY_ATTRIBUTE_IN_USE).",
+    ),
+    "inventory.attribute_value.update": (
+        "1.0.1",
+        "Validated against the attribute it ends on; moving a value in use answers 409 INVENTORY_ATTRIBUTE_VALUE_IN_USE.",
+    ),
+    "inventory.product.list": ("1.0.2", "q, status and featured validated (400 on NUL or an unknown flag)."),
+    "inventory.product.update": (
+        "1.1.1",
+        "A product-type change removes product-level attribute links of the old type.",
+    ),
+    "inventory.product.delete": (
+        "1.0.1",
+        "A protected draft answers INVENTORY_PRODUCT_DELETE_BLOCKED (was a 500); files removed after commit.",
+    ),
+    "inventory.product.set_attributes": ("1.0.2", "A non-object body answers 400."),
+    "inventory.related_product.create": (
+        "1.0.1",
+        "A missing or malformed to_product answers 400 (was 404); relation validated against its choices.",
+    ),
+    "inventory.variant.create": (
+        "1.0.2",
+        "Runs under the product lock; a concurrent SKU or coordinates collision answers the documented 400.",
+    ),
+    "inventory.variant.update": (
+        "1.0.2",
+        "Deactivating the last active variant of a published product answers INVENTORY_PRODUCT_PUBLISH_BLOCKED; the default moves off a deactivated variant.",
+    ),
+    "inventory.variant.delete": (
+        "1.0.1",
+        "Removes the variant's images with their files and reassigns the primary; refused when a published product would be left without an active variant or image.",
+    ),
+    "inventory.variant.list": ("1.0.1", "q is checked for NUL characters."),
+    "inventory.image.create": (
+        "1.0.2",
+        "Stripped of metadata and stored with its detected extension; runs under the product lock.",
+    ),
+    "inventory.image.delete": ("1.0.1", "Files removed after commit; the last-image rule holds under concurrency."),
+    "inventory.storefront.browse": (
+        "1.6.0",
+        "Listing requests with q also spend the storefront_search budget; tags match only real tag text; unknown boolean flags answer 400.",
+    ),
+    "inventory.image.file": (
+        "1.2.2",
+        "Own storefront_media throttle scope; staff previews of hidden products are sent private, no-store.",
+    ),
+    "inventory.brand.logo": (
+        "1.1.1",
+        "Own storefront_media throttle scope; previews of inactive brands are sent private, no-store.",
+    ),
+    "inventory.category.image": (
+        "1.0.1",
+        "Own storefront_media throttle scope; previews of inactive categories are sent private, no-store.",
+    ),
+}
+for _rev_entry in POLICY_ENDPOINTS:
+    if _rev_entry["permission_key"] in _AUDIT_REST_REVISIONS:
+        _version, _summary = _AUDIT_REST_REVISIONS[_rev_entry["permission_key"]]
+        _rev_entry.update(version=_version, change_summary=_summary, change_reason=_AUDIT_REST_REASON)
