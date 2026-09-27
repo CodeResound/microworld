@@ -273,14 +273,12 @@ def _audit(actor: Any, action: str, email: OutboundEmail, summary: str) -> None:
 def _marketing_still_wanted(email: OutboundEmail) -> bool:
     """A failed announcement email may be resent only while its announcement is live
     and the customer is still a newsletter recipient: consent is checked again."""
-    from customers.selectors import is_newsletter_recipient
-
     if (
         email.entity_type == _ANNOUNCEMENT
         and Announcement.objects.filter(pk=email.entity_id, status=AnnouncementStatus.CANCELLED).exists()
     ):
         return False
-    return email.account_type == "customer" and is_newsletter_recipient(email.account_id)
+    return email.account_type == "customer" and handlers.get_newsletter_audience().is_recipient(email.account_id)
 
 
 @transaction.atomic
@@ -550,8 +548,9 @@ def prune_email_log(*, older_than_days: int) -> int:
 #
 # The only marketing mail. Staff pick published products; the worker expands
 # the audience (verified, newsletter-opted-in customers, read through the
-# customers module) into outbox rows a chunk at a time. Every message carries a
-# signed unsubscribe link and the RFC 8058 one-click headers.
+# ``NewsletterAudience`` the customers app registers in ``handlers``) into
+# outbox rows a chunk at a time. Every message carries a signed unsubscribe
+# link and the RFC 8058 one-click headers.
 
 
 def unsubscribe_token(customer_id: Any) -> str:
@@ -576,9 +575,8 @@ def unsubscribe(*, token: str, ip_address: str | None) -> None:
     Answers the same way whether that customer still exists, was already
     unsubscribed, or deleted the account; only a forged or damaged token fails.
     """
-    from customers.services import unsubscribe_newsletter
-
-    unsubscribe_newsletter(customer_id=read_unsubscribe_token(token), ip_address=ip_address)
+    customer_id = read_unsubscribe_token(token)
+    handlers.get_newsletter_audience().unsubscribe(account_id=customer_id, ip_address=ip_address)
 
 
 @transaction.atomic
@@ -589,9 +587,7 @@ def create_announcement(*, actor: Any, product_ids: list[Any], subject: str = ""
     others). The products are snapshotted as storefront cards now.
     """
     from core.nepal.text import normalize_unicode
-    from customers.selectors import count_newsletter_recipients
-    from inventory.selectors import get_published_products_by_ids
-    from inventory.serializers import ProductCardSerializer
+    from inventory.services import published_product_cards
 
     wanted = list(dict.fromkeys(str(pk) for pk in product_ids))
     if not wanted or len(wanted) > ANNOUNCEMENT_MAX_PRODUCTS:
@@ -599,8 +595,8 @@ def create_announcement(*, actor: Any, product_ids: list[Any], subject: str = ""
             f"Choose between 1 and {ANNOUNCEMENT_MAX_PRODUCTS} products.",
             code=ErrorCode.ANNOUNCEMENT_PRODUCTS_INVALID,
         )
-    products = get_published_products_by_ids(wanted)
-    found = {str(product.pk) for product in products}
+    cards = published_product_cards(wanted)
+    found = {str(card["id"]) for card in cards}
     missing = [pk for pk in wanted if pk not in found]
     if missing:
         raise NotificationsError(
@@ -615,8 +611,8 @@ def create_announcement(*, actor: Any, product_ids: list[Any], subject: str = ""
         created_by=actor if getattr(actor, "pk", None) else None,
         subject=subject,
         intro=normalize_unicode(intro).strip()[:ANNOUNCEMENT_INTRO_MAX],
-        products=[dict(card) for card in ProductCardSerializer(products, many=True).data],
-        audience_size=count_newsletter_recipients(),
+        products=cards,
+        audience_size=handlers.get_newsletter_audience().count(),
     )
     record_event(
         app_label="notifications",
@@ -626,7 +622,7 @@ def create_announcement(*, actor: Any, product_ids: list[Any], subject: str = ""
         actor_type="admin",
         actor_id=getattr(actor, "id", None),
         actor_label=getattr(actor, "username", ""),
-        summary=f"Announcement of {len(products)} product(s) to {announcement.audience_size} subscriber(s).",
+        summary=f"Announcement of {len(cards)} product(s) to {announcement.audience_size} subscriber(s).",
     )
     return announcement
 
@@ -736,8 +732,6 @@ def expand_announcements(*, chunk: int = ANNOUNCEMENT_CHUNK) -> int:
     after a crash, and the per-row idempotency key makes a repeated chunk
     harmless. Returns the rows queued.
     """
-    from customers.selectors import get_newsletter_recipients
-
     backlog_limit = chunk * ANNOUNCEMENT_BACKLOG_CHUNKS
     backlog = selectors.count_queued_marketing()
     queued = 0
@@ -753,7 +747,8 @@ def expand_announcements(*, chunk: int = ANNOUNCEMENT_CHUNK) -> int:
             )
             if announcement is None:
                 continue
-            recipients = get_newsletter_recipients(after_pk=announcement.cursor or None, limit=chunk)
+            audience = handlers.get_newsletter_audience()
+            recipients = list(audience.recipients(after_pk=announcement.cursor or None, limit=chunk))
             added = _queue_announcement_chunk(announcement, recipients)
             if recipients:
                 announcement.cursor = str(recipients[-1].pk)

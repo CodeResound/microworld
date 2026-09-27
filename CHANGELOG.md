@@ -558,12 +558,14 @@ leaves it, or retires it with a reason. Silent deletion is forbidden.
   2026-09-27:** shipped with owner approval (§28 items 4–5); see `### Security`
   above.
 - ~~2026-09-27 code audit, **Batch C** (migrations)~~ — **retired 2026-09-27:** shipped; see `### Fixed`.
-- 2026-09-27 code audit, **Batch D** (refactor; owner-approved 2026-09-27):
-  the orderability rule and the read-only Django admin shipped (see
-  `### Changed`, `### Fixed`). Still open: the staff and shopper session and
-  email-token code is duplicated across `authenticate` and `customers` and has
-  drifted; `notifications` imports `inventory.serializers` and hides a two-way
-  dependency with `customers`. Next pull request. (PATCH)
+- ~~2026-09-27 code audit, **Batch D** (refactor)~~ — **retired 2026-09-27:**
+  shipped. The shared token and session primitives live once in
+  `core.security` (and the request-body guard in `core.network`);
+  `notifications` reads product cards through an inventory service and the
+  newsletter audience through a provider `customers` registers at start-up, so
+  it no longer imports `customers` or another app's serializer. The emailed-link
+  token flows stay per app: their rules differ (deleted accounts, revert
+  lifetime, verified-email requirement). No behaviour change.
 - ~~2026-09-27 code audit, other open items and owner decisions~~ — **retired 2026-09-27:** shipped with the owner's decisions (7-day return window, revert link lapses after verification and a password change, `expected_total` required, refunds capped); see `### Changed` and `### Fixed`. The concurrent-refresh reuse rule was kept as designed.
 
 [Unreleased]: https://github.com/CodeResound/microworld/compare/main...dev

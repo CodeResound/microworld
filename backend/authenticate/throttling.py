@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from core.network import submitted_text
 from rest_framework.permissions import SAFE_METHODS
 from rest_framework.throttling import SimpleRateThrottle, UserRateThrottle
 
@@ -29,21 +30,12 @@ from authenticate.managers import UserManager
 def submitted_identity(request: Any, field: str) -> str:
     """The normalized text a throttle keys on, or ``""`` when there is none.
 
-    Throttles run before the serializer, so ``request.data`` is still whatever
-    the client sent. A JSON array body is a ``list`` and a field can hold any
-    JSON value; reading either as a dict of strings raised, and the throttle
-    answered an unauthenticated request with a 500 (2026-09-27). A non-object
-    body or a value the serializer's ``CharField`` would reject gives ``""`` —
-    no key, so the serializer's 400 is the answer. A number is keyed as its
-    text, exactly as the serializer reads it, so ``5`` and ``"5"`` share a bucket.
+    Reads the raw body through ``core.network.submitted_text`` (a non-object
+    body or a non-text value gives no key; a number is keyed as its text, as
+    the serializer's ``CharField`` reads it) and normalizes it the way a
+    username is normalized.
     """
-    data = request.data
-    if not isinstance(data, Mapping):
-        return ""
-    value = data.get(field, "")
-    if isinstance(value, bool) or not isinstance(value, str | int | float):
-        return ""
-    return UserManager.normalize_username(str(value))
+    return UserManager.normalize_username(submitted_text(request, field, accept_numbers=True))
 
 
 class LoginIPThrottle(SimpleRateThrottle):

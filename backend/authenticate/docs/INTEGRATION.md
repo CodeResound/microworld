@@ -1,7 +1,7 @@
 # Integration — Authenticate
 
 **Owner app:** `authenticate`
-**Version:** 1.7.1
+**Version:** 1.7.2
 **Status:** Active
 **Created:** 2026-07-22
 
@@ -22,6 +22,7 @@
 | 1.6.1 | 2026-09-27 | AI (Claude Opus 5.5) | Fixes, no shape change: the device limit and both `sessions` lists count only live sessions (an expired one no longer holds a slot or shows as signed in); a refused `refresh` revokes its session; a bad `username` on `POST users/` and a malformed body on `login`/`password/reset/` answer `VALIDATION_ERROR` (400) instead of a 500 |
 | 1.7.0 | 2026-09-27 | AI (Claude Opus 5.5) | **Behavior change (security hardening, owner-approved):** the two credential states are now enforced by the server, not only reported. While `must_change_password` is `true`, every staff endpoint in every module answers `403 AUTH_PASSWORD_CHANGE_REQUIRED` except `GET me`, `logout` and `password/change`; then, for a superadmin with no confirmed authenticator, `403 AUTH_MFA_ENROLLMENT_REQUIRED` except those three plus `mfa/enroll` and `mfa/verify` (§3). `mfa/enroll` now requires `current_password`. `mfa/verify` signs out the user's other sessions. `password/change`, `PATCH me` with an email, `mfa/enroll`, `mfa/disable` and backup-codes POST share a 10/hour per-user limit (§3 Throttling). Login lockout no longer locks a username by itself (§7 Session) |
 | 1.7.1 | 2026-09-27 | AI (Claude Opus 5.5) | Fixes (`DEBUG_HISTORY.md` 2026-09-27, audit batch 2): `sessions/revoke` clears the refresh cookie only when the calling session was revoked (revoking other devices no longer strands this one) and writes `session_revoked`; `POST users/` refuses a weak supplied `password` with `AUTH_PASSWORD_WEAK` (400, `error.details.password`); a login refused with `AUTH_DEVICE_LIMIT_REACHED` no longer spends the backup code it carried; the second-factor limit and the device limit now hold against requests sent at the same moment |
+| 1.7.2 | 2026-09-27 | AI (Claude Opus 5.5) | §2 `core` row names the shared auth primitives (`core.security`, `core.network.submitted_text`) this module now uses instead of its own copies. Internal refactor: no endpoint, shape, behaviour or error-code change |
 
 ---
 
@@ -35,7 +36,7 @@
 
 | Depends on | Kind | Why | What breaks without it |
 |------------|------|-----|------------------------|
-| `core` | framework | Response envelope, exception handler, `BaseModel`, Nepali text helpers, `core.permissions.require_superadmin` (the `users/*` gate) | Responses lose the `{ success, message, data, meta }` shape; models fail to import |
+| `core` | framework | Response envelope, exception handler, `BaseModel`, Nepali text helpers, `core.permissions.require_superadmin` (the `users/*` gate), the shared auth primitives (`core.security`: refresh and emailed-link token generation and hashing, session lifetimes, the password-epoch check; `core.network.submitted_text`: the per-username and per-identifier throttle keys) | Responses lose the `{ success, message, data, meta }` shape; models fail to import |
 | `django-axes` | framework | Sole brute-force lockout counter; login routes through `django.contrib.auth.authenticate()` so axes observes attempts | Repeated wrong passwords are never throttled/locked at the account level |
 | `rest_framework_simplejwt` | framework | Signs/verifies the access JWT | No access token can be issued or validated; every protected call returns 401 |
 | `argon2-cffi` | framework | Argon2id password hashing (primary hasher) | Passwords fall back to PBKDF2; below the app's security target |

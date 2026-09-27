@@ -12,6 +12,7 @@ from datetime import timedelta
 from io import StringIO
 
 from axes.models import AccessAttempt
+from core.security import hash_opaque_token
 from django.core import mail
 from django.core.management import call_command
 from django.db import IntegrityError
@@ -132,7 +133,7 @@ class ResetRequestTests(APITestCase):
         self.assertNotIn(raw, str(row.context))
         token = UserToken.objects.get()
         self.assertNotEqual(token.token_hash, raw)
-        self.assertEqual(token.token_hash, services.hash_token(raw))
+        self.assertEqual(token.token_hash, hash_opaque_token(raw))
 
     def test_no_token_reaches_the_logs(self) -> None:
         eligible_user()

@@ -64,6 +64,7 @@ from inventory.models import (
     StockRiskSnapshot,
     VariantAttributeValue,
 )
+from inventory.serializers import ProductCardSerializer
 
 logger = logging.getLogger(__name__)
 
@@ -1056,3 +1057,24 @@ def snapshot_stock_at_risk(*, day: date | None = None) -> StockRiskSnapshot:
         day=day or nepal_today(), defaults={"count": selectors.count_stock_at_risk()}
     )
     return snapshot
+
+
+# ---------------------------------------------------------------------------
+# Product cards for other apps
+# ---------------------------------------------------------------------------
+
+
+def published_product_cards(product_ids: list[Any]) -> list[dict[str, Any]]:
+    """The storefront cards of the published products among ``product_ids``, in the order given.
+
+    Each card is a plain ``dict`` with exactly the public **ProductCard** shape
+    (``ProductCardSerializer``, rendered without a request, so image URLs are
+    root-relative). Unknown or unpublished ids are left out; the caller
+    compares ids to tell (``card["id"]`` is the product id as a string). One
+    prefetched read, no per-card query.
+
+    Used by the notifications announcement, which snapshots the cards. Another
+    app never imports this app's serializers (§4); it calls this instead.
+    """
+    products = selectors.get_published_products_by_ids(product_ids)
+    return [dict(card) for card in ProductCardSerializer(products, many=True).data]

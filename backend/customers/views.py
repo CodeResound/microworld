@@ -10,10 +10,9 @@ logic lives in ``services.py``; queries in ``selectors.py``.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Mapping
 from typing import Any
 
-from core.network import client_ip
+from core.network import client_ip, submitted_text
 from core.pagination import StandardPagination
 from core.responses import PublicCacheMixin, error_response, success_response
 from django.conf import settings
@@ -506,9 +505,7 @@ class _ResetEmailThrottle(SimpleRateThrottle):
         # Runs before the serializer, so the body may be anything JSON allows. A
         # non-object body raised here (``list.get``) — a 500 until 2026-09-27.
         # No key for it or for a non-text email: the serializer's 400 answers.
-        data = request.data
-        value = data.get("email", "") if isinstance(data, Mapping) else ""
-        email = value.strip().lower() if isinstance(value, str) else ""
+        email = submitted_text(request, "email", accept_numbers=False).strip().lower()
         if not email:
             return None
         return self.cache_format % {"scope": self.scope, "ident": email}

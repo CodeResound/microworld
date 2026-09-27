@@ -9,7 +9,6 @@ emit to the central audit (`audit.services.record_event`).
 from __future__ import annotations
 
 import functools
-import hashlib
 import secrets
 import uuid
 from collections.abc import Callable
@@ -17,6 +16,12 @@ from datetime import datetime, timedelta
 from typing import Any, NoReturn
 
 from audit.services import record_event
+from core.security import (
+    credentials_predate_password_change,
+    hash_opaque_token,
+    new_opaque_token,
+    session_lifetimes,
+)
 from django.conf import settings
 from django.contrib.auth.hashers import check_password, make_password
 from django.contrib.auth.password_validation import validate_password
@@ -119,14 +124,6 @@ from customers.selectors import (
 def _iso(moment: datetime) -> str:
     """The API's ISO form for a timestamp (DRF renders UTC as "Z")."""
     return moment.isoformat().replace("+00:00", "Z")
-
-
-def sha256_hex(raw: str) -> str:
-    """The stored form of every opaque secret this app hands out — refresh
-    tokens, trusted-device secrets, emailed link tokens: SHA-256, hex. The one
-    helper for all three (until 2026-09-27 there were three copies and a fourth
-    in ``selectors``)."""
-    return hashlib.sha256(raw.encode()).hexdigest()
 
 
 def _claim_slot(prefix: str, limit: int, timeout: timedelta) -> int | None:
@@ -261,11 +258,6 @@ def build_customer_access_token(customer: Customer, session: CustomerSession) ->
     return str(token)
 
 
-def _session_lifetimes() -> tuple[Any, Any]:
-    now = timezone.now()
-    return now + settings.AUTH_SESSION_IDLE_LIFETIME, now + settings.AUTH_SESSION_ABSOLUTE_LIFETIME
-
-
 def revoke_session(session: CustomerSession, reason: str) -> None:
     if not session.is_active:
         return
@@ -337,8 +329,8 @@ def issue_customer_session(
     if overflow > 0:
         for stale in active[:overflow]:
             revoke_session(stale, SessionRevocationReason.DEVICE_LIMIT)
-    raw_refresh = secrets.token_urlsafe(REFRESH_TOKEN_BYTES)
-    idle_expires_at, fresh_expires_at = _session_lifetimes()
+    raw_refresh = new_opaque_token(REFRESH_TOKEN_BYTES)
+    idle_expires_at, fresh_expires_at = session_lifetimes()
     if expires_at is None:
         expires_at = fresh_expires_at
     now = timezone.now()
@@ -346,7 +338,7 @@ def issue_customer_session(
         "customer": customer,
         "device_id": device_id,
         "device_name": device_name,
-        "refresh_token_hash": sha256_hex(raw_refresh),
+        "refresh_token_hash": hash_opaque_token(raw_refresh),
         "is_active": True,
         "expires_at": expires_at,
         "idle_expires_at": idle_expires_at,
@@ -380,9 +372,9 @@ def session_predates_password_change(session: CustomerSession, customer: Custome
     Uses ``auth_time``, which rotation carries forward, so a session rotated
     after a reset from an older login is refused too.
     """
-    if customer.password_changed_at is None:
-        return False
-    return (session.auth_time or session.created_at) < customer.password_changed_at
+    return credentials_predate_password_change(
+        auth_time=session.auth_time, created_at=session.created_at, password_changed_at=customer.password_changed_at
+    )
 
 
 def _complete_login(
@@ -510,7 +502,7 @@ def login_customer(
     device = (
         None
         if customer.always_require_otp or not trust_secret
-        else get_trusted_device_by_secret_hash(customer, device_id, sha256_hex(trust_secret))
+        else get_trusted_device_by_secret_hash(customer, device_id, hash_opaque_token(trust_secret))
     )
     if device is None:
         challenge = open_challenge(
@@ -569,7 +561,7 @@ def refresh_customer_session(*, raw_refresh: str) -> tuple[Customer, CustomerSes
     is raised inside the ``atomic()`` block — failures are recorded there and
     raised after it commits.
     """
-    refresh_hash = sha256_hex(raw_refresh)
+    refresh_hash = hash_opaque_token(raw_refresh)
     failure: AuthError | None = None
     with transaction.atomic():
         session = get_active_session_by_refresh_hash_for_update(refresh_hash)
@@ -1167,13 +1159,13 @@ def _mark_verified_by_code(customer: Customer, challenge: EmailChallenge) -> Non
 
 def _trust_device(customer: Customer, device_id: str, device_name: str) -> str:
     """Trust a device for 90 days; return the secret its cookie must present."""
-    raw = secrets.token_urlsafe(TRUST_SECRET_BYTES)
+    raw = new_opaque_token(TRUST_SECRET_BYTES)
     now = timezone.now()
     TrustedDevice.objects.update_or_create(
         customer=customer,
         device_id=device_id,
         defaults={
-            "secret_hash": sha256_hex(raw),
+            "secret_hash": hash_opaque_token(raw),
             "device_name": device_name,
             "last_seen_at": now,
             "trusted_until": now + TRUSTED_DEVICE_TTL,
@@ -1199,11 +1191,11 @@ def mint_email_token(*, customer: Customer, purpose: str, target_email: str, ttl
     if purpose != TokenPurpose.EMAIL_REVERT:
         CustomerToken.objects.filter(customer=customer, purpose=purpose, used_at__isnull=True).delete()
         epoch = customer.password_changed_at
-    raw = secrets.token_urlsafe(EMAIL_TOKEN_BYTES)
+    raw = new_opaque_token(EMAIL_TOKEN_BYTES)
     CustomerToken.objects.create(
         customer=customer,
         purpose=purpose,
-        token_hash=sha256_hex(raw),
+        token_hash=hash_opaque_token(raw),
         target_email=target_email,
         credential_epoch=epoch,
         expires_at=timezone.now() + ttl,
@@ -1245,7 +1237,7 @@ def _token_matches_account(token: CustomerToken) -> bool:
 
 def _current_token(raw_token: str, purpose: str) -> CustomerToken:
     """Lock and return a live, matching token, or raise ``TOKEN_INVALID``. Call inside atomic."""
-    token = lock_token_for_update(sha256_hex(raw_token), purpose)
+    token = lock_token_for_update(hash_opaque_token(raw_token), purpose)
     if (
         token is None
         or token.used_at is not None

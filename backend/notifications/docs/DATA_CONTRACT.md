@@ -1,7 +1,7 @@
 # Data Contract — Notifications
 
 **Owner app:** `notifications`
-**Version:** 1.2.0
+**Version:** 1.2.1
 **Status:** Active
 **Created:** 2026-09-26
 **Purpose:** The one outbound email channel. Owns the outbox (`OutboundEmail`), its append-only delivery log (`DeliveryAttempt`), and the non-revealing recovery-request queue (`RecoveryRequest`). Other apps queue mail through its services; none of them talk to a mail server or own a template.
@@ -12,6 +12,7 @@
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
+| 1.2.1 | 2026-09-27 | AI (Claude Opus 5.5) | §4 Cross-App Dependencies: the audience and unsubscribe go through the registered newsletter-audience provider, the product snapshot through `inventory.services.published_product_cards` (no import of customers or of inventory's serializers). No schema change |
 | 1.2.0 | 2026-09-27 | AI (Claude Opus 5.5) | §1 Indexes: `idx_email_entity` (`entity_type`, `entity_id`, `status`), migration `notifications.0003_outboundemail_entity_index`. §1 lifecycle: a worker records its outcome only while the row still carries its own claim (`claimed_at`), so a row requeued and re-claimed during a slow send stays with the new claimant |
 | 1.1.1 | 2026-09-27 | AI (Claude Opus 5.5) | §1 lifecycle: a row cancelled while being sent stays cancelled; a stopping worker returns its unsent claims to `queued`; the claim query sorts by category priority. No schema change |
 | 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | `Announcement` (§4, migration `0002_announcements`); `OutboundEmail.context` also holds a marketing row's `list_unsubscribe` URL |
@@ -165,7 +166,7 @@
 { "subject": "New laptops", "status": "sending", "audience_size": 540, "queued_count": 400, "products": [ { "name": "Zephyrus G14", "slug": "zephyrus-g14", "price": "250000.00" } ] }
 ```
 
-**Cross-App Dependencies:** FK to the user model (`authenticate.User`, SET_NULL); reads `customers.selectors` (audience) and `inventory.selectors`/`inventory.serializers` (products); unsubscribe writes through `customers.services.unsubscribe_newsletter`.
+**Cross-App Dependencies:** FK to the user model (`authenticate.User`, SET_NULL); reads the audience, and unsubscribes, through the newsletter-audience provider the customers app registers at start-up (`handlers.register_newsletter_audience`; this app never imports customers, and a missing provider raises `ImproperlyConfigured`); the `products` snapshot comes from `inventory.services.published_product_cards`.
 
 ## Retention
 

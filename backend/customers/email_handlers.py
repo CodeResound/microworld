@@ -8,12 +8,24 @@ account, decides whether the message still applies, creates any link or code
 
 Links are built only from ``STOREFRONT_BASE_URL``, never from a request, with
 the token in the URL fragment. Customer names never appear in these emails.
+
+This module also registers the newsletter audience (``CustomerNewsletterAudience``):
+the notifications announcement fan-out reads who opted in, and its one-click
+unsubscribe turns the consent off, only through that provider, so notifications
+never imports this app.
 """
 
 from __future__ import annotations
 
+from typing import Any
+
 from django.conf import settings
-from notifications.handlers import RenderedEmail, register_recovery_resolver, register_security_renderer
+from notifications.handlers import (
+    RenderedEmail,
+    register_newsletter_audience,
+    register_recovery_resolver,
+    register_security_renderer,
+)
 from notifications.models import OutboundEmail
 from notifications.services import render_email
 
@@ -35,7 +47,14 @@ from customers.constants import (
     TokenPurpose,
 )
 from customers.models import Customer
-from customers.selectors import customer_email_in_use, get_challenge, get_customer_by_id
+from customers.selectors import (
+    count_newsletter_recipients,
+    customer_email_in_use,
+    get_challenge,
+    get_customer_by_id,
+    get_newsletter_recipients,
+    is_newsletter_recipient,
+)
 
 _CODE_HEADLINES: dict[str, str] = {
     ChallengePurpose.LOGIN: "Your sign-in code",
@@ -152,6 +171,24 @@ def render_notice(email: OutboundEmail) -> RenderedEmail | None:
     return render_email("customer_notice", customer.email, {"headline": headline, "detail": detail})
 
 
+class CustomerNewsletterAudience:
+    """The newsletter audience notifications reads: active, not deleted, email
+    verified, opted in (``selectors._newsletter_audience``). ``account_id`` is
+    the customer id; unsubscribing records the consent change like any other."""
+
+    def is_recipient(self, account_id: Any) -> bool:
+        return is_newsletter_recipient(account_id)
+
+    def count(self) -> int:
+        return count_newsletter_recipients()
+
+    def recipients(self, *, after_pk: Any, limit: int) -> list[Customer]:
+        return get_newsletter_recipients(after_pk=after_pk, limit=limit)
+
+    def unsubscribe(self, *, account_id: Any, ip_address: str | None) -> bool:
+        return services.unsubscribe_newsletter(customer_id=account_id, ip_address=ip_address)
+
+
 def register() -> None:
     register_security_renderer(MAIL_VERIFY_EMAIL, render_verify_email)
     register_security_renderer(MAIL_ACCOUNT_EXISTS, render_account_exists)
@@ -160,3 +197,4 @@ def register() -> None:
     register_security_renderer(MAIL_EMAIL_CHANGE_NOTICE, render_email_change_notice)
     register_security_renderer(MAIL_NOTICE, render_notice)
     register_recovery_resolver(RECOVERY_PASSWORD_RESET, services.resolve_password_reset_request)
+    register_newsletter_audience(CustomerNewsletterAudience())

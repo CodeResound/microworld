@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from core.security import hash_opaque_token
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
@@ -58,7 +59,7 @@ class TestIssueSession(TestCase):
         session, raw = services.issue_session(user=user, device_id="dev-a")
         self.assertTrue(session.is_active)
         self.assertNotEqual(session.refresh_token_hash, raw)
-        self.assertEqual(session.refresh_token_hash, services.hash_token(raw))
+        self.assertEqual(session.refresh_token_hash, hash_opaque_token(raw))
 
     def test_same_device_relogin_replaces_session(self) -> None:
         user = make_user()
