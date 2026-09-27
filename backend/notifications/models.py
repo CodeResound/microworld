@@ -56,6 +56,9 @@ class OutboundEmail(BaseModel):
             models.Index(fields=["account_type", "account_id", "category"], name="idx_email_account"),
             # Delivery-log date windows.
             models.Index(fields=["created_at"], name="idx_email_created"),
+            # Rows about one record: an announcement's delivery counts (every
+            # announcement list and detail) and cancelling its queued mail.
+            models.Index(fields=["entity_type", "entity_id", "status"], name="idx_email_entity"),
         ]
 
     def __str__(self) -> str:

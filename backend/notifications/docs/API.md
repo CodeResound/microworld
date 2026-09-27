@@ -1,7 +1,7 @@
 # API Documentation — Notifications
 
 **Owner app:** `notifications`
-**Version:** 1.2.1
+**Version:** 1.2.2
 **Status:** Active
 **Created:** 2026-09-26
 **Base prefix:** `/api/v1/notifications/`
@@ -15,6 +15,7 @@
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
+| 1.2.2 | 2026-09-27 | AI (Claude Opus 5.5) | §3 announcement list/detail and cancel: query access pattern names the new `idx_email_entity` index. No endpoint change |
 | 1.2.1 | 2026-09-27 | AI (Claude Opus 5.5) | §3.3 fan-out: pauses while two chunks of marketing mail are queued, skips a recipient whose stored address is undeliverable; the worker claims security, then transactional, then marketing mail. No endpoint change |
 | 1.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | §3 announcements and §4 one-click unsubscribe (ROADMAP.md §17 Phase 5); marketing mail carries `List-Unsubscribe` + `List-Unsubscribe-Post`; migration `0002_announcements` |
 | 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | §2.2: the test email needs a verified address (staff email verification shipped, ROADMAP.md §17 Phase 2) |
@@ -107,7 +108,7 @@ The delivery-log list is paginated with the standard `meta` (`count`, `page`, `p
 **Response:** 201 / list of `{ id, subject, intro, products, status, audience_size, queued_count, pending_count, sent_count, failed_count, cancelled_count, created_by_username, created_at, completed_at, cancelled_at }`.
 **Error codes:** `NOTIFICATIONS_ANNOUNCEMENT_PRODUCTS_INVALID` (400, `details.product_ids` = the unknown or unpublished ids); `VALIDATION_ERROR` (400); auth codes.
 **Business rules:** `services.create_announcement` checks every product with `inventory.selectors.get_published_products_by_ids` and snapshots them through `inventory.serializers.ProductCardSerializer` into `Announcement.products`; `audience_size` = `customers.selectors.count_newsletter_recipients()` now (active, not deleted, verified, opted in). Writes an `announcement_created` audit event. Nothing is sent in the request.
-**Query access pattern:** `selectors.list_announcements` (one query with `created_by`), then `attach_delivery_counts` on the page — one `GROUP BY (entity_id, status)` over the outbox rows whose `entity_type` is `announcement`.
+**Query access pattern:** `selectors.list_announcements` (one query with `created_by`), then `attach_delivery_counts` on the page — one `GROUP BY (entity_id, status)` over the outbox rows whose `entity_type` is `announcement`, served by `idx_email_entity` (`entity_type`, `entity_id`, `status`), which also serves the cancel's queued-row update.
 
 ### 3.2 Detail — `GET /api/v1/notifications/admin/announcements/<id>/`
 

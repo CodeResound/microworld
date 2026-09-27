@@ -1,7 +1,7 @@
 # FLOWS — Orders
 
 **Owner app:** `orders`
-**Updated:** 2026-09-26
+**Updated:** 2026-09-27
 **Purpose:** The user-flow binding layer for the orders app — connects the product intent in
 `concepts/orders.txt` to the callable endpoints in `backend/orders/docs/INTEGRATION.md`.
 Authored and updated by the backend author in the same commit as any endpoint change (CLAUDE.md §36).
@@ -25,8 +25,8 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 
 1. **Store / Cart** — add a variant from the storefront (or bump a stepper) →
    `POST /api/v1/orders/cart/items/` (`orders.cart_item.create`)
-   - **Requires state:** signed-in customer; the variant is active on a published product **(cross-app: inventory** — variant ids come from the storefront product detail, or a card's `default_variant` for a one-tap add from a grid, the wishlist or recently viewed**)**.
-   - **Side effects:** first add creates the cart; adding an already-carted variant sets its quantity, or adds to it with `mode: "increment"` (use that for a product page's "Add to cart"). Nothing is reserved.
+   - **Requires state:** signed-in customer; the variant is active on a product that is on the storefront — published, under an active brand, category and department **(cross-app: inventory** — variant ids come from the storefront product detail, or a card's `default_variant` for a one-tap add from a grid, the wishlist or recently viewed**)**.
+   - **Side effects:** first add creates the cart; adding an already-carted variant sets its quantity, or adds to it with `mode: "increment"` (use that for a product page's "Add to cart"). Nothing is reserved. An add made while a checkout is running (another tab) waits for it and stays in the emptied cart.
    - *Failure — `ORDERS_CART_ITEM_UNAVAILABLE`:* disable the add control — the product left the storefront.
    - *Failure — `ORDERS_CART_QUANTITY_INVALID`:* clamp the stepper to 1–20.
 2. **Store / Cart** — render lines with availability + price warnings and the totals preview →
@@ -39,20 +39,22 @@ Authored and updated by the backend author in the same commit as any endpoint ch
    `DELETE /api/v1/orders/cart/items/` (`orders.cart.clear`)
    - **Requires state:** the line belongs to the caller (clear needs only the session).
    - **Side effects:** none beyond the line itself.
-   - *Failure — `NOT_FOUND`:* the line vanished (another tab) — refresh the cart.
+   - *Failure — `NOT_FOUND`:* the line vanished (removed in another tab, or just ordered by a checkout there) — refresh the cart.
 4. **Store / Checkout** — address picker reads the customer's saved address book →
    `GET /api/v1/customers/me/addresses/` (`customers.address.list`) **(cross-app: customers** — the picker *is* the customers address book; orders snapshots the chosen address at placement and never references it again**)**
    - **Requires state:** signed-in customer; at least one saved address (route to the address form in Store / Account if empty).
    - **Side effects:** none.
 5. **Store / Checkout** — place the order →
-   `POST /api/v1/orders/checkout/` (`orders.order.checkout`) with `{ address, billing_address?, customer_note?, expected_total: <total from step 2> }` — offer "bill to a different address" from the same book
+   `POST /api/v1/orders/checkout/` (`orders.order.checkout`) with `{ address, expected_total: <total from step 2>, billing_address?, customer_note? }` — `expected_total` is required; offer "bill to a different address" from the same book
    - **Requires state:** the customer's email is verified **(cross-app: customers)**; non-empty cart, every line still orderable, the address belongs to the caller.
-   - **Side effects:** one transaction — order number allocated, prices + address snapshotted, **stock consumed line-by-line in inventory's ledger (reference = order number)** **(cross-app: inventory)**, opening timeline row written, an `order_placed` activity event appended to the customer's timeline **(cross-app: customers)**, an order confirmation emailed **(cross-app: notifications)**, and the cart emptied. Show the confirmation screen from the response (`order_number` is the headline).
+   - **Side effects:** one transaction — order number allocated, prices + address snapshotted, **stock consumed line-by-line in inventory's ledger (reference = order number)** **(cross-app: inventory)**, opening timeline row written, an `order_placed` activity event appended to the customer's timeline **(cross-app: customers)**, an order confirmation emailed **(cross-app: notifications)**, and the ordered lines removed from the cart. Show the confirmation screen from the response (`order_number` is the headline).
+   - *Failure — `ORDERS_PLACE_CUSTOMER_INACTIVE` (400):* the account was blocked or deleted while checkout ran; sign the shopper out and show the account-closed message.
    - *Failure — `ORDERS_CHECKOUT_EMAIL_UNVERIFIED` (403):* show "confirm your email to place an order" with a resend button → `POST /api/v1/customers/me/verify-email/resend/` (`customers.customer.resend_verification`) **(cross-app: customers)**; keep the cart; retry after the link is opened.
    - *Failure — `ORDERS_CHECKOUT_STOCK_INSUFFICIENT` (409):* flag the `details.sku` line in the cart, let the shopper adjust, retry — nothing was placed.
    - *Failure — `ORDERS_CHECKOUT_PRICE_CHANGED` (409):* show the old vs new total (`details.current_total`), re-confirm, retry with the new `expected_total`.
    - *Failure — `ORDERS_CART_EMPTY`:* placed in another tab — refresh to Store / My orders.
    - *Failure — `ORDERS_CHECKOUT_ADDRESS_INVALID`:* re-open the picker (the address was deleted meanwhile).
+   - *Failure — `VALIDATION_ERROR` with `details.expected_total`:* the client sent no total — a client bug; send the cart's `total`.
 
 ## Flow: Fulfil an order to delivery
 
@@ -120,11 +122,12 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 
 **Steps:**
 
-1. **Store / My orders + Order detail** — request-return action on a `delivered` order →
+1. **Store / My orders + Order detail** — request-return action on a `delivered` order, shown only until `delivered_at` + 7 days →
    `POST /api/v1/orders/mine/<id>/return/` (`orders.order.request_return`) with `{ reason? }`
    - **Requires state:** the order belongs to the caller and is `delivered`.
    - **Side effects:** status → `return_requested`, timeline row written — nothing moves yet (no stock, no money).
    - *Failure — `ORDERS_ORDER_TRANSITION_INVALID`:* not delivered (or already in the return path) — refresh.
+   - *Failure — `ORDERS_RETURN_WINDOW_CLOSED`:* more than 7 days since delivery — show the support path; staff can still record the request (`orders.order.transition`, `to_status: "return_requested"`).
 2. **Admin / Order queue** — the `return_requested` tab surfaces it →
    `GET /api/v1/orders/admin/?status=return_requested` (`orders.order.list`)
 3. **Admin / Order detail** — goods inspected, complete the return →
@@ -145,9 +148,9 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 
 1. **Admin / Order detail (payment records + add form)** — record a fact: amount, method, reference →
    `POST /api/v1/orders/admin/<id>/payments/` (`orders.payment_record.create`)
-   - **Requires state:** an administrator token; any order status (COD lands after delivery, refunds after cancel/return).
+   - **Requires state:** an administrator token; any open order status (COD lands after delivery); a `cancelled` or `returned` order takes refunds only; an unlinked refund cannot exceed the net amount paid.
    - **Side effects:** `payment_status` re-derives from the net sum — partial payments accumulate (`unpaid` → `partial` → `paid`; the legacy Advance/Partial concept kept as derived math); audit event **(cross-app: audit)**; the customer is emailed a receipt, or a refund notice for a negative amount, showing the method and reference **(cross-app: notifications)**. Refresh the detail for the new status and `amount_paid`.
-   - *Failure — `ORDERS_PAYMENT_AMOUNT_INVALID`:* zero amount — reject in the form before posting.
+   - *Failure — `ORDERS_PAYMENT_AMOUNT_INVALID`:* zero amount (reject in the form before posting); a refund larger than `amount_paid`; or a positive amount on a cancelled/returned order (`details.amount`).
 2. **Admin / Order detail** — a mistaken entry is corrected by a **compensating record**, never an edit. The form's "reverse this entry" posts the negative amount with the same `method`, `reverses: <that payment's id>` and a `note`. Several partial reversals are allowed, up to the original amount.
    - *Failure — `ORDERS_PAYMENT_REVERSAL_INVALID`:* over the remaining amount, a different method, or not a positive payment on this order.
 
@@ -201,8 +204,9 @@ Authored and updated by the backend author in the same commit as any endpoint ch
    - A walk-in counter sale may skip this step: send no `customer` with `channel: "walk_in"`.
 2. **Admin / Order queue (new order form)** — enter lines (variant + quantity), channel (`phone` / `walk_in`), and the dictated shipping address →
    `POST /api/v1/orders/admin/` (`orders.order.place`)
-   - **Requires state:** the customer exists (optional only for `walk_in`); every variant active, published, in stock **(cross-app: inventory)**. The line picker can use `GET /api/v1/inventory/variants/?q=` (`inventory.variant.list`) **(cross-app: inventory)**. The address is typed inline — the customer's saved book is *not* consulted.
+   - **Requires state:** the customer exists and is neither blocked nor deleted (optional only for `walk_in`) **(cross-app: customers)**; every variant active, on a product that is on the storefront, in stock **(cross-app: inventory)**. The line picker can use `GET /api/v1/inventory/variants/?q=` (`inventory.variant.list`) **(cross-app: inventory)**. The address is typed inline — the customer's saved book is *not* consulted.
    - **Side effects:** same placement core as checkout — stock consumed **(cross-app: inventory)**, `order_placed` activity on the customer's timeline **(cross-app: customers)**, skipped for a customerless walk-in — plus the staff placer recorded on the order and an audit event **(cross-app: audit)**. No cart, no price-drift guard.
+   - *Failure — `ORDERS_PLACE_CUSTOMER_INACTIVE`:* the account is blocked or deleted (`details.customer`) — sell as walk-in or ask the owner; nothing was placed.
    - *Failure — `ORDERS_PLACE_ITEMS_INVALID`:* a variant id was mistyped (`details.variant`) — fix the line.
    - *Failure — `VALIDATION_ERROR` with `details.customer`:* a phone order without a customer; pick one.
    - *Failure — `ORDERS_CHECKOUT_STOCK_INSUFFICIENT` (409):* `details.sku` short — adjust with the customer on the phone; nothing was placed.
@@ -275,11 +279,11 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 | `orders.order.reorder` | `POST /api/v1/orders/mine/<id>/reorder/` | Buy again | Skipped lines listed |
 | `orders.cart_item.update` | `PATCH /api/v1/orders/cart/items/<id>/` | Build a cart and place the order | Quantity 1–20 |
 | `orders.cart_item.delete` | `DELETE /api/v1/orders/cart/items/<id>/` | Build a cart and place the order | |
-| `orders.order.checkout` | `POST /api/v1/orders/checkout/` | Build a cart and place the order | Needs a verified email (403); consumes inventory stock; clears the cart |
+| `orders.order.checkout` | `POST /api/v1/orders/checkout/` | Build a cart and place the order | Needs a verified email (403) and `expected_total`; consumes inventory stock; removes the ordered lines |
 | `orders.order.list_own` | `GET /api/v1/orders/mine/` | Track my order | Paginated; BS date twins; date and fiscal-year filters |
 | `orders.order.read_own` | `GET /api/v1/orders/mine/<id>/` | Track my order | Timeline + net payments only |
 | `orders.order.cancel` | `POST /api/v1/orders/mine/<id>/cancel/` | Cancel an order | `pending`/`confirmed` only; restores stock |
-| `orders.order.request_return` | `POST /api/v1/orders/mine/<id>/return/` | Return a delivered order | `delivered` only; moves nothing yet |
+| `orders.order.request_return` | `POST /api/v1/orders/mine/<id>/return/` | Return a delivered order | `delivered` only, within 7 days of delivery; moves nothing yet |
 | `orders.order.list` | `GET /api/v1/orders/admin/` | Fulfil an order to delivery; Return a delivered order; Read the Today board; See catalogue and customer sales | Status tabs, payment badge, search; date/fiscal-year and product/variant filters; `amount_paid`/`balance_due` |
 | `orders.order.place` | `POST /api/v1/orders/admin/` | Place an order for a customer | `phone`/`walk_in`; inline address; `customer` optional for `walk_in` |
 | `orders.order.read` | `GET /api/v1/orders/admin/<id>/` | Fulfil an order to delivery | Full staff view incl. payments and `customer_phone` |
@@ -287,7 +291,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 | `orders.order.set_staff_note` | `PATCH /api/v1/orders/admin/<id>/staff-note/` | Fulfil an order to delivery | Internal note; any status; audited |
 | `orders.order.set_fee` | `PATCH /api/v1/orders/admin/<id>/` | Fulfil an order to delivery | `pending`/`confirmed` only; recomputes total |
 | `orders.order.transition` | `POST /api/v1/orders/admin/<id>/transition/` | Fulfil an order to delivery; Cancel an order; Return a delivered order | Whitelist-enforced; `cancelled`/`returned` restore stock |
-| `orders.payment_record.create` | `POST /api/v1/orders/admin/<id>/payments/` | Record payments; Cancel an order; Return a delivered order | Append-only; negative = refund; `reverses` links a refund to its payment |
+| `orders.payment_record.create` | `POST /api/v1/orders/admin/<id>/payments/` | Record payments; Cancel an order; Return a delivered order | Append-only; negative = refund, at most the net paid unless linked by `reverses`; closed orders take refunds only |
 | `orders.report.summary` | `GET /api/v1/orders/admin/reports/summary/` | Read the Today board | Status/payment counts, `owed_total` |
 | `orders.report.trading` | `GET /api/v1/orders/admin/reports/trading/` | Read the Today board | Daily series, today vs yesterday (stock at risk from the daily snapshot; anonymous product views), by channel |
 | `orders.report.top_sellers` | `GET /api/v1/orders/admin/reports/top-sellers/` | Read the Today board | By units, then revenue |

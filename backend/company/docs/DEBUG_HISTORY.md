@@ -1,5 +1,21 @@
 # Debug History — Company
 
+## 2026-09-27 — The one-row profile could become two, and concurrent writes lost data or failed
+
+**Endpoint/module:** `GET`/`PATCH /api/v1/company/admin/profile/`, `PUT /api/v1/company/admin/hours/` (`company.services.get_or_create_company`, `update_company`, `set_business_hours`)
+**Problem:** Three races on the singleton:
+1. Two concurrent first admin reads could each find no row and each insert one; `Company.objects.first()` then returned either row, so edits could land on one and reads come from the other.
+2. `update_company` saved every column from a row it had not locked, so two admins saving different fields at once could overwrite each other's change.
+3. Two concurrent hours `PUT`s both deleted the old rows and inserted seven new ones; the second hit the unique `weekday` constraint and returned a 500.
+**Root cause:** The singleton was a rule of the service only, with no database constraint behind it, and the write paths took no lock.
+**Changed files:** `company/models.py`, `company/constants.py`, `company/services.py`, `company/migrations/0003_company_singleton_constraint.py`, `company/tests/test_company.py`, `company/tests/test_transaction_safety.py`
+**Fix summary:** `Company.singleton_key` (always 1) with `uniq_company_singleton` and `chk_company_singleton_key`; the migration removes only empty duplicate rows and stops, deleting nothing, if two rows hold data. `get_or_create_company` reuses `selectors.get_company` and creates with `get_or_create`, which falls back to the winner's row on the unique violation. `update_company` locks the row and saves with `update_fields`; `set_business_hours` locks the row before replacing the hours.
+**Contract impact:** None to response shapes. `DATA_CONTRACT.md` §1/§2 (new column and constraints, migration notes) and `API.md` (singleton note, §1.3, §2.1). The API note that a public GET could create the row, wrong since 2026-09-26, is corrected.
+**Tests added/updated:** `SingletonIntegrityTests` (a second row is refused — failed before; an update writes only the sent columns — failed before, every column was in the `UPDATE`); `SingletonMigrationTests` (empty duplicates keep the oldest; the row holding data is kept; two rows holding data stop the migration). PostgreSQL-only `test_transaction_safety.py::ConcurrentSingletonTests` (two first reads create one row; two concurrent hours replacements both succeed).
+**Notes for future AI:** A singleton enforced only in application code is a race waiting for two requests. Give it a database constraint, and lock the row on every write path.
+
+---
+
 ## 2026-09-26 — The public profile refused a shopper's token and returned a partial shape before the first save
 
 **Endpoint/module:** `GET /api/v1/company/public/profile/`, `GET /api/v1/company/media/<field>/` (`company.views.CompanyPublicView`, `CompanyMediaView`)

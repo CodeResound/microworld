@@ -1,7 +1,7 @@
 # Integration — Authenticate
 
 **Owner app:** `authenticate`
-**Version:** 1.7.0
+**Version:** 1.7.1
 **Status:** Active
 **Created:** 2026-07-22
 
@@ -21,6 +21,7 @@
 | 1.6.0 | 2026-09-26 | AI (Claude Opus 5.5) | Email recovery and backup codes (ROADMAP.md §17 Phase 2). New: `password/reset/`, `password/reset/confirm/`, `email/verify/`, `email/revert/`, `me/email/verify/resend/`, `mfa/backup-codes/` (GET/POST). Login accepts `backup_code`; `AUTH_MFA_LOCKED` (429). `mfa/verify` returns `backup_codes`. **Behavior change:** an email set through `PATCH me`, `POST users/` or `PATCH users/<id>/` is held in `pending_email` until verified, and `email` no longer changes at once; `AUTH_EMAIL_TAKEN` (409). User gains `email_verified`, `pending_email`. §19.5 consumer-review fixes folded in |
 | 1.6.1 | 2026-09-27 | AI (Claude Opus 5.5) | Fixes, no shape change: the device limit and both `sessions` lists count only live sessions (an expired one no longer holds a slot or shows as signed in); a refused `refresh` revokes its session; a bad `username` on `POST users/` and a malformed body on `login`/`password/reset/` answer `VALIDATION_ERROR` (400) instead of a 500 |
 | 1.7.0 | 2026-09-27 | AI (Claude Opus 5.5) | **Behavior change (security hardening, owner-approved):** the two credential states are now enforced by the server, not only reported. While `must_change_password` is `true`, every staff endpoint in every module answers `403 AUTH_PASSWORD_CHANGE_REQUIRED` except `GET me`, `logout` and `password/change`; then, for a superadmin with no confirmed authenticator, `403 AUTH_MFA_ENROLLMENT_REQUIRED` except those three plus `mfa/enroll` and `mfa/verify` (§3). `mfa/enroll` now requires `current_password`. `mfa/verify` signs out the user's other sessions. `password/change`, `PATCH me` with an email, `mfa/enroll`, `mfa/disable` and backup-codes POST share a 10/hour per-user limit (§3 Throttling). Login lockout no longer locks a username by itself (§7 Session) |
+| 1.7.1 | 2026-09-27 | AI (Claude Opus 5.5) | Fixes (`DEBUG_HISTORY.md` 2026-09-27, audit batch 2): `sessions/revoke` clears the refresh cookie only when the calling session was revoked (revoking other devices no longer strands this one) and writes `session_revoked`; `POST users/` refuses a weak supplied `password` with `AUTH_PASSWORD_WEAK` (400, `error.details.password`); a login refused with `AUTH_DEVICE_LIMIT_REACHED` no longer spends the backup code it carried; the second-factor limit and the device limit now hold against requests sent at the same moment |
 
 ---
 
@@ -217,7 +218,7 @@
 - `logout`: a valid access token. Open at both credential gates.
 
 **Side effects:**
-- `login`: creates an `AuthSession`; if the same `device_id` was already active, that prior session is revoked and replaced; sets `last_login`; writes an `AuthEvent`. Using a backup code spends it and emails the account's verified address with the number left `(notifications module)`.
+- `login`: creates an `AuthSession`; if the same `device_id` was already active, that prior session is revoked and replaced; sets `last_login`; writes an `AuthEvent`. Using a backup code spends it and emails the account's verified address with the number left `(notifications module)` — only when the login succeeds: a login refused with `AUTH_DEVICE_LIMIT_REACHED` leaves the code unspent, so the same code works once a device slot is free.
 - `refresh`: rotates the session (new refresh issued, old one retired; the absolute expiry is carried over, never extended); presenting a retired refresh token revokes the whole device family; a refused session (expired, blocked account, or older than the last password change) is revoked; writes an `AuthEvent`.
 - `logout`: revokes the current session; clears the refresh cookie (prod); writes an `AuthEvent`.
 
@@ -226,6 +227,7 @@
 - Public endpoints ignore any `Authorization` header: a stale or expired Bearer token sent to them is not an error.
 - Login order: password first (`AUTH_CREDENTIALS_INVALID`); then, with MFA on, no code → `AUTH_MFA_REQUIRED`; then the second-factor lock → `AUTH_MFA_LOCKED`; then the code. The lock is never checked before a correct password, so it reveals nothing to someone without it. If both `otp_code` and `backup_code` are sent, `backup_code` is used.
 - Login errors are deliberately uniform — the same `AUTH_CREDENTIALS_INVALID` is returned for wrong password, unknown user, blocked account, and lockout (no enumeration).
+- Parallel logins of one account are served one at a time from the second-factor check to the new session, so neither limit can be beaten by sending requests together: five wrong codes lock the step even when they arrive at once, and the device cap counts every login in flight.
 
 **Errors:**
 - `AUTH_CREDENTIALS_INVALID` (401) — login failed (any reason; uniform).
@@ -371,7 +373,7 @@
 - `create`: `authority_type` must equal the tier the caller manages, which only ever resolves to superadmin→`admin`. Sending `"staff"` is a 400 (`VALIDATION_ERROR`, `details.authority_type`) — the value no longer exists — not a 403.
 
 **Side effects:**
-- `create`: creates the account with `must_change_password=true`; an `email` becomes `pending_email` and gets a verification link `(notifications module)`; audit `account_created`.
+- `create`: creates the account with `must_change_password=true` (a supplied `password` must pass the same strength rules as `reset-password`); an `email` becomes `pending_email` and gets a verification link `(notifications module)`; audit `account_created`.
 - `block`: deactivates, records block metadata, revokes all the target's sessions, kills its reset/verification links, emails a notice to a verified address; audit `account_blocked`.
 - `restore`: reactivates, clears block metadata; audit `account_restored`.
 - `reset-password`: sets a temp password, forces change at next login, revokes all the target's sessions, emails a notice; audit `admin_password_reset`.
@@ -391,7 +393,7 @@
 - `AUTH_INVALID_AUTHORITY` (403) — `create` with an `authority_type` the caller may not create.
 - `AUTH_USERNAME_TAKEN` (409) — `create` with an existing username.
 - `AUTH_EMAIL_TAKEN` (409) — `create`/`update` with an email another staff account holds.
-- `AUTH_PASSWORD_WEAK` (400) — `reset-password` with a too-weak `password`; messages in `error.details.password`.
+- `AUTH_PASSWORD_WEAK` (400) — `create` or `reset-password` with a too-weak `password`; messages in `error.details.password`. Nothing is created or changed.
 - `AUTH_SESSION_NOT_FOUND` (404) — `sessions/revoke` with a `session_id` not belonging to the target.
 - `VALIDATION_ERROR` (400) — malformed input on `create`/`update` (missing `username`/`authority_type`, a `username` breaking the format rule — after trimming and lowercasing: ASCII letters, digits and `. _ -`, starting and ending with a letter or digit — invalid email, etc.); per-field messages in `error.details`.
 
@@ -455,7 +457,7 @@
 
 **Requires state:** a valid access token past both credential gates (§3).
 
-**Side effects:** `revoke` deactivates the selected sessions; clears the refresh cookie (prod). A full/others revoke that includes the current session ends it — re-login required.
+**Side effects:** `revoke` deactivates the selected sessions and writes a `session_revoked` `AuthEvent`. The refresh cookie (prod) is cleared only when the current session is among those revoked: omitting both fields, or sending the current session's own `session_id`, ends this session — re-login required. `others_only: true`, or the `session_id` of another device, leaves this session and its cookie working.
 
 **Errors:**
 - `AUTH_SESSION_NOT_FOUND` (404) — `session_id` is not one of your sessions.

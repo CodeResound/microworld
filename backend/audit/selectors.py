@@ -2,24 +2,13 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, time, timedelta
 from typing import Any
 
-from core.nepal.constants import NEPAL_TZ
+from core.querying import narrow_to_window
 from django.db.models import QuerySet
 
 from audit.constants import ORDER_ASC, ORDER_DESC, ActorType
 from audit.models import AuditEvent
-
-
-def _npt_day_start(day: date) -> datetime:
-    """The instant a Nepali calendar day begins, as an aware datetime (§39.5).
-
-    Date filters name a day in Nepal, not in UTC. The +05:45 offset means a
-    UTC-day boundary would move events between days for anyone reading the log
-    locally — an event at 05:00 NPT belongs to the previous UTC day.
-    """
-    return datetime.combine(day, time.min, tzinfo=NEPAL_TZ)
 
 
 def get_event_by_id(event_id: str) -> AuditEvent | None:
@@ -56,25 +45,15 @@ def get_events(filters: dict[str, Any] | None = None) -> QuerySet[AuditEvent]:
         if value not in (None, ""):
             queryset = queryset.filter(**{field: value})
 
+    # Both windows are bounded at NPT midnights by ``core.querying`` (§39.5),
+    # ``date_to`` inclusive. They are applied separately, so they intersect: in
+    # the audit log a fiscal year and a date range both narrow the result,
+    # whereas ``narrow_to_window`` given both at once lets the dates override
+    # the year (the dashboards' behaviour).
     fiscal_year = filters.get("fiscal_year")
     if fiscal_year:
-        from core.nepal.calendar import fiscal_year_gregorian_range
-
-        # Both bounds are dates; convert them to NPT midnights. A bare date
-        # compared with a datetime column is read as UTC midnight, which moves
-        # the boundary by 5h45m and puts early-morning events in the wrong year.
-        start, end = fiscal_year_gregorian_range(fiscal_year)
-        queryset = queryset.filter(created_at__gte=_npt_day_start(start), created_at__lt=_npt_day_start(end))
-
-    date_from = filters.get("date_from")
-    if date_from:
-        queryset = queryset.filter(created_at__gte=_npt_day_start(date_from))
-
-    date_to = filters.get("date_to")
-    if date_to:
-        # End-exclusive against the *next* NPT day, so ``date_to`` includes
-        # everything that happened on the day the caller actually named.
-        queryset = queryset.filter(created_at__lt=_npt_day_start(date_to + timedelta(days=1)))
+        queryset = narrow_to_window(queryset, fiscal_year=fiscal_year)
+    queryset = narrow_to_window(queryset, date_from=filters.get("date_from"), date_to=filters.get("date_to"))
 
     search = filters.get("search")
     if search:

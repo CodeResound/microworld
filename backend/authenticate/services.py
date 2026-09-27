@@ -77,23 +77,31 @@ from authenticate.selectors import (
     email_in_use,
     get_active_session_by_refresh_hash_for_update,
     get_active_sessions_for_user,
+    get_active_sessions_for_user_for_update,
+    get_active_sessions_in_family,
     get_confirmed_totp_device,
     get_confirmed_totp_devices,
+    get_email_token_for_update,
     get_live_sessions_for_user,
     get_manageable_user,
+    get_security_state_for_update,
     get_session_by_refresh_hash,
     get_unconfirmed_totp_device,
+    get_unused_backup_code_id,
     get_user_by_login_identifier,
+    get_user_by_username,
+    get_user_for_update,
     get_user_session_by_id,
     has_confirmed_mfa,
     managed_tier_for,
+    username_in_use,
 )
 from authenticate.validators import validate_password_strength
 
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
-# Refresh-token helpers
+# Opaque-token helpers
 # ---------------------------------------------------------------------------
 
 
@@ -102,8 +110,14 @@ def generate_refresh_token() -> str:
     return secrets.token_urlsafe(REFRESH_TOKEN_BYTES)
 
 
-def hash_refresh_token(raw_token: str) -> str:
-    """SHA-256 hex digest of a raw refresh token — the only form persisted."""
+def hash_token(raw_token: str) -> str:
+    """SHA-256 hex digest of a raw opaque token — the only form persisted.
+
+    One helper for both kinds this app stores by hash: refresh tokens
+    (``AuthSession.refresh_token_hash``) and emailed-link tokens
+    (``UserToken.token_hash``). Both are high-entropy random values, so a plain
+    digest is enough; a keyed hash is for low-entropy secrets (backup codes).
+    """
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
 
 
@@ -299,7 +313,7 @@ def revoke_session(session: AuthSession, reason: str) -> None:
 def revoke_family(family_id: Any, reason: str) -> int:
     """Revoke every active session sharing a rotation family. Returns count."""
     count = 0
-    for session in AuthSession.objects.filter(family_id=family_id, is_active=True):
+    for session in get_active_sessions_in_family(family_id):
         revoke_session(session, reason)
         count += 1
     return count
@@ -308,7 +322,7 @@ def revoke_family(family_id: Any, reason: str) -> int:
 def revoke_all_user_sessions(user: User, reason: str) -> int:
     """Revoke every active session for a user (e.g. on password change/block)."""
     count = 0
-    for session in AuthSession.objects.filter(user=user, is_active=True):
+    for session in get_active_sessions_for_user(user):
         revoke_session(session, reason)
         count += 1
     return count
@@ -346,9 +360,33 @@ def issue_session(
       Only live sessions count: one past either expiry cannot be refreshed, and
       before 2026-09-27 such rows (which stay ``is_active`` until revoked) filled
       the limit until every new device was refused.
+
+    Serialized per user on the security-state row lock before anything is
+    counted. Locking only the existing session rows (as before 2026-09-27)
+    locks nothing on a first login, so two logins at once both passed the
+    count: past the device cap, or, from one device, into
+    ``uniq_active_session_per_device`` as an ``IntegrityError``.
     Returns ``(session, raw_refresh_token)``; the raw token is returned once only.
     """
-    active = list(AuthSession.objects.select_for_update().filter(user=user, is_active=True))
+    _get_or_create_security_state(user, lock=True)
+    return _issue_session_locked(
+        user=user, device_id=device_id, device_name=device_name, ip_address=ip_address, user_agent=user_agent
+    )
+
+
+def _issue_session_locked(
+    *,
+    user: User,
+    device_id: str,
+    device_name: str,
+    ip_address: str | None,
+    user_agent: str,
+) -> tuple[AuthSession, str]:
+    """``issue_session`` for a caller already holding the per-user lock, inside its transaction.
+
+    ``DeviceLimitError`` is raised before anything is written.
+    """
+    active = get_active_sessions_for_user_for_update(user)
     same_device = next((s for s in active if s.device_id == device_id), None)
     if same_device is not None:
         revoke_session(same_device, SessionRevocationReason.REPLACED_SAME_DEVICE)
@@ -361,7 +399,7 @@ def issue_session(
         user=user,
         device_id=device_id,
         device_name=device_name,
-        refresh_token_hash=hash_refresh_token(raw_token),
+        refresh_token_hash=hash_token(raw_token),
         ip_address=ip_address,
         user_agent=user_agent,
         auth_time=timezone.now(),
@@ -369,6 +407,27 @@ def issue_session(
         expires_at=expires_at,
     )
     return session, raw_token
+
+
+def touch_session_last_used(session: AuthSession, now: datetime) -> None:
+    """Keep ``last_used_at`` honest, at a bounded cost (called by the request authenticator).
+
+    The column is declared ``auto_now_add`` and nothing ever wrote it, so it held
+    the session's *creation* time while being labelled "last used" on the screen
+    where a user decides whether a device is still theirs — the one place a wrong
+    answer matters. Writing it on every authenticated request would put an UPDATE
+    in front of every call in the project, so it is refreshed only once its value
+    is older than ``AUTH_SESSION_LAST_USED_RESOLUTION``.
+
+    ``QuerySet.update`` rather than ``save``: it is one statement, it skips the
+    ``auto_now`` on ``updated_at`` (session *use* is not session *modification*),
+    and it does not disturb the instance the request is about to authenticate on.
+    """
+    resolution = getattr(settings, "AUTH_SESSION_LAST_USED_RESOLUTION", timedelta(minutes=5))
+    if session.last_used_at and now - session.last_used_at < resolution:
+        return
+    AuthSession.objects.filter(pk=session.pk).update(last_used_at=now)
+    session.last_used_at = now
 
 
 def session_predates_password_change(session: AuthSession, state: UserSecurityState | None) -> bool:
@@ -401,6 +460,11 @@ def login(
     The second factor is an authenticator code or, in its place, a single-use
     backup code. Raises ``InvalidCredentialsError`` (uniform), ``MfaRequiredError``,
     ``MfaInvalidError``, ``MfaLockedError``, or ``DeviceLimitError``.
+
+    The second factor, the device count, and the session insert run in one
+    transaction under the per-user lock. A device refusal rolls the second
+    factor back to a savepoint, so a backup code is spent only by a login that
+    opens a session (until 2026-09-27 it was spent first and then lost).
     """
     user = authenticate_user(request, username, password)
     if user is None:
@@ -417,34 +481,36 @@ def login(
 
     # MFA step — only reachable AFTER a correct password, so it never leaks MFA
     # status to an attacker who does not already hold valid credentials.
-    if has_confirmed_mfa(user):
-        if not otp_code and not backup_code:
-            raise MfaRequiredError
-        method = check_second_factor(
-            user,
-            otp_code=otp_code,
-            backup_code=backup_code,
-            allow_backup=True,
-            ip_address=ip_address,
-            user_agent=user_agent,
-            device_id=device_id,
-        )
-        if method == "backup":
-            _after_backup_code_used(user, ip_address=ip_address, user_agent=user_agent, device_id=device_id)
+    has_mfa = has_confirmed_mfa(user)
+    if has_mfa and not otp_code and not backup_code:
+        raise MfaRequiredError
 
-    security_state = _get_or_create_security_state(user)
-    must_change = security_state.must_change_password
-    mfa_enrollment_needed = mfa_enrollment_required(user)
+    method, outcome = "", _FACTOR_OK
+    session: AuthSession | None = None
+    raw_token = ""
+    with transaction.atomic():
+        security_state = _get_or_create_security_state(user, lock=True)
+        before_factor = transaction.savepoint_create()
+        if has_mfa:
+            method, outcome = _check_second_factor_locked(
+                security_state, user, otp_code=otp_code, backup_code=backup_code, allow_backup=True
+            )
+        if outcome == _FACTOR_OK:
+            try:
+                session, raw_token = _issue_session_locked(
+                    user=user,
+                    device_id=device_id,
+                    device_name=device_name,
+                    ip_address=ip_address,
+                    user_agent=user_agent,
+                )
+            except DeviceLimitError:
+                transaction.savepoint_rollback(before_factor)
 
-    try:
-        session, raw_token = issue_session(
-            user=user,
-            device_id=device_id,
-            device_name=device_name,
-            ip_address=ip_address,
-            user_agent=user_agent,
-        )
-    except DeviceLimitError:
+    _raise_unless_second_factor_passed(
+        user, method, outcome, ip_address=ip_address, user_agent=user_agent, device_id=device_id
+    )
+    if session is None:
         record_auth_event(
             event_type=AuthEventType.LOGIN_FAILURE,
             subject=user,
@@ -455,8 +521,11 @@ def login(
             user_agent=user_agent,
             device_id=device_id,
         )
-        raise
+        raise DeviceLimitError
+    if method == "backup":
+        _after_backup_code_used(user, ip_address=ip_address, user_agent=user_agent, device_id=device_id)
 
+    must_change = security_state.must_change_password
     user.last_login = timezone.now()
     user.save(update_fields=["last_login"])
 
@@ -471,14 +540,29 @@ def login(
         user_agent=user_agent,
         device_id=device_id,
     )
+    attach_security_profile(user, security_state=security_state, has_mfa=has_mfa)
     return {
         "access": build_access_token(user, session, must_change),
         "refresh": raw_token,
         "session": session,
         "user": user,
         "must_change_password": must_change,
-        "mfa_enrollment_required": mfa_enrollment_needed,
+        "mfa_enrollment_required": is_mfa_mandatory(user) and not has_mfa,
     }
+
+
+def attach_security_profile(user: User, *, security_state: UserSecurityState | None, has_mfa: bool) -> None:
+    """Cache what the ``User`` read shape needs on ``user``, so rendering it costs no query.
+
+    ``CurrentUserSerializer`` reads ``has_mfa`` (the same name the account list
+    annotates) and ``security_state``. Login and the request authenticator
+    already hold both, and before 2026-09-27 the serializer fetched them again:
+    the device check twice and the security state lazily, three queries on
+    every ``me/`` and ``login/``.
+    """
+    user.has_mfa = has_mfa
+    if security_state is not None:
+        user.security_state = security_state
 
 
 def refresh_session(
@@ -499,7 +583,7 @@ def refresh_session(
     ``customers.services.refresh_customer_session``). Until 2026-09-27 the
     raise came from inside the block and rolled the revocation back.
     """
-    token_hash = hash_refresh_token(raw_token)
+    token_hash = hash_token(raw_token)
 
     # The rotation runs inside one transaction holding a row lock on the session
     # (see ``get_active_session_by_refresh_hash_for_update``). The audit write
@@ -604,7 +688,7 @@ def _rotate_locked_session(
         user=session.user,
         device_id=session.device_id,
         device_name=session.device_name,
-        refresh_token_hash=hash_refresh_token(new_raw),
+        refresh_token_hash=hash_token(new_raw),
         family_id=session.family_id,
         previous_session=session,
         ip_address=ip_address,
@@ -940,12 +1024,15 @@ def create_managed_account(
     an admin manages no one, so this always raises for an admin actor.
 
     Returns ``(user, temp_password_or_None)`` — the temp password is returned once
-    only when generated. Raises ``InvalidAuthorityError``/``UsernameTakenError``.
+    only when generated. Raises ``InvalidAuthorityError``/``UsernameTakenError``/
+    ``EmailTakenError``; strength errors propagate as
+    ``django.core.exceptions.ValidationError``, as in ``admin_reset_password``
+    (until 2026-09-27 a supplied password was never strength-checked here).
     """
     if managed_tier_for(actor) != authority_type:
         raise InvalidAuthorityError
     normalized = UserManager.normalize_username(username)
-    if User.objects.filter(username=normalized).exists():
+    if username_in_use(normalized):
         raise UsernameTakenError
     email = (profile.pop("email", "") or "").strip().lower()
     if email and email_in_use(email):
@@ -954,6 +1041,15 @@ def create_managed_account(
     generated = password is None
     if generated:
         password = _generate_temp_password()
+    # An unsaved instance, so the similarity validator can compare the password
+    # with the name and address the account is about to get.
+    candidate = User(
+        username=normalized,
+        email=email,
+        display_name=profile.get("display_name", ""),
+        full_name=profile.get("full_name", ""),
+    )
+    validate_password_strength(password, user=candidate)
     user = create_account(
         username=normalized,
         password=password,
@@ -1217,24 +1313,48 @@ def revoke_own_sessions(
     session_id: str | None = None,
     current_session_id: str | None = None,
     others_only: bool = False,
-) -> int:
+    ip_address: str | None = None,
+    user_agent: str = "",
+) -> tuple[int, bool]:
     """Revoke one of the user's own sessions, all others, or all.
 
-    Raises ``SessionNotFoundError`` if a given ``session_id`` is not the user's.
+    Returns ``(count, current_revoked)``: whether the calling session was among
+    those revoked, which is when its refresh credential is dead and the client's
+    refresh cookie should go. Writes a ``session_revoked`` event, as the
+    administrative variant does. Raises ``SessionNotFoundError`` if a given
+    ``session_id`` is not the user's.
     """
+
+    def is_current(session: AuthSession) -> bool:
+        return current_session_id is not None and str(session.id) == str(current_session_id)
+
     if session_id:
         session = get_user_session_by_id(user, session_id)
         if session is None or not session.is_active:
             raise SessionNotFoundError
         revoke_session(session, SessionRevocationReason.LOGOUT)
-        return 1
-    count = 0
-    for session in get_active_sessions_for_user(user):
-        if others_only and str(session.id) == str(current_session_id):
-            continue
-        revoke_session(session, SessionRevocationReason.LOGOUT)
-        count += 1
-    return count
+        count, scope, current_revoked = 1, "one", is_current(session)
+    else:
+        count, current_revoked = 0, False
+        for session in get_active_sessions_for_user(user):
+            if others_only and is_current(session):
+                continue
+            revoke_session(session, SessionRevocationReason.LOGOUT)
+            count += 1
+            current_revoked = current_revoked or is_current(session)
+        scope = "others" if others_only else "all"
+    record_auth_event(
+        event_type=AuthEventType.SESSION_REVOKED,
+        actor=user,
+        subject=user,
+        subject_username=user.username,
+        success=True,
+        reason="self_revoked",
+        ip_address=ip_address,
+        user_agent=user_agent,
+        metadata={"count": count, "scope": scope},
+    )
+    return count, current_revoked
 
 
 # ---------------------------------------------------------------------------
@@ -1256,7 +1376,7 @@ def bootstrap_superadmin(
     is not a superadmin.
     """
     normalized = UserManager.normalize_username(username)
-    existing = User.objects.filter(username=normalized).first()
+    existing = get_user_by_username(normalized)
     if existing is not None:
         if existing.authority_type != AuthorityType.SUPERADMIN:
             raise ValueError(f"Username {normalized!r} already exists and is not a superadmin.")
@@ -1281,11 +1401,23 @@ def bootstrap_superadmin(
     return user, True
 
 
-def _get_or_create_security_state(user: User) -> UserSecurityState:
+def _get_or_create_security_state(user: User, *, lock: bool = False) -> UserSecurityState:
+    """The user's security state, created if missing.
+
+    ``lock=True`` returns it locked for the caller's transaction (call inside
+    ``atomic()``): the per-user mutex of the second-factor limit and of
+    ``issue_session``.
+    """
+    if lock:
+        state = get_security_state_for_update(user)
+        if state is not None:
+            return state
     state, _ = UserSecurityState.objects.get_or_create(
         user=user,
         defaults={"provisioned_via": ProvisionedVia.ADMIN_CREATED},
     )
+    if lock:
+        return get_security_state_for_update(user) or state
     return state
 
 
@@ -1351,11 +1483,53 @@ def check_second_factor(
     Five wrong codes within 15 minutes lock the step for 15 minutes. The count is
     kept in the database, so it holds across worker processes, unlike the
     cache-backed login throttles. Raises ``MfaLockedError`` or ``MfaInvalidError``.
+
+    The lock check, the verification, and the failure count all run under the
+    row lock on the user's security state. Until 2026-09-27 the lock was read
+    before any lock was held, so requests sent together all read "unlocked"
+    and each got a guess past the limit.
     """
-    state = _get_or_create_security_state(user)
+    with transaction.atomic():
+        state = _get_or_create_security_state(user, lock=True)
+        method, outcome = _check_second_factor_locked(
+            state, user, otp_code=otp_code, backup_code=backup_code, allow_backup=allow_backup
+        )
+    _raise_unless_second_factor_passed(
+        user,
+        method,
+        outcome,
+        failure_reason=failure_reason,
+        ip_address=ip_address,
+        user_agent=user_agent,
+        device_id=device_id,
+    )
+    return method
+
+
+# Outcomes of one second-factor attempt (module-private; never stored or exposed).
+_FACTOR_OK = "ok"
+_FACTOR_LOCKED = "locked"
+_FACTOR_INVALID = "invalid"
+_FACTOR_INVALID_NOW_LOCKED = "invalid_now_locked"
+
+
+def _check_second_factor_locked(
+    state: UserSecurityState,
+    user: User,
+    *,
+    otp_code: str,
+    backup_code: str,
+    allow_backup: bool,
+) -> tuple[str, str]:
+    """Verify one code while the caller holds the lock on ``state``; count a failure.
+
+    Returns ``(method, outcome)``. Never raises, so the caller's transaction
+    commits the failure count (and django-otp's own throttle) before anything is
+    refused: the refusal is raised by ``_raise_unless_second_factor_passed``.
+    """
     now = timezone.now()
     if state.mfa_locked_until is not None and state.mfa_locked_until > now:
-        raise MfaLockedError
+        return "", _FACTOR_LOCKED
     if backup_code and allow_backup:
         method, ok = "backup", use_backup_code(user, backup_code)
     else:
@@ -1363,8 +1537,25 @@ def check_second_factor(
     if ok:
         if state.mfa_failures:
             UserSecurityState.objects.filter(pk=state.pk).update(mfa_failures=0, mfa_failures_since=None)
-        return method
-    locked = _record_second_factor_failure(state.pk, now)
+        return method, _FACTOR_OK
+    return method, _FACTOR_INVALID_NOW_LOCKED if _record_second_factor_failure(state, now) else _FACTOR_INVALID
+
+
+def _raise_unless_second_factor_passed(
+    user: User,
+    method: str,
+    outcome: str,
+    *,
+    failure_reason: str = "",
+    ip_address: str | None = None,
+    user_agent: str = "",
+    device_id: str = "",
+) -> None:
+    """Audit and raise a failed attempt (after its count has committed); no-op on success."""
+    if outcome == _FACTOR_OK:
+        return
+    if outcome == _FACTOR_LOCKED:
+        raise MfaLockedError
     record_auth_event(
         event_type=AuthEventType.MFA_VERIFICATION_FAILURE,
         actor=user,
@@ -1376,7 +1567,7 @@ def check_second_factor(
         user_agent=user_agent,
         device_id=device_id,
     )
-    if locked:
+    if outcome == _FACTOR_INVALID_NOW_LOCKED:
         record_auth_event(
             event_type=AuthEventType.MFA_LOCKED,
             subject=user,
@@ -1390,20 +1581,18 @@ def check_second_factor(
     raise MfaInvalidError
 
 
-def _record_second_factor_failure(state_pk: Any, now: datetime) -> bool:
-    """Count one wrong code under a row lock; return True if it locked the step."""
-    with transaction.atomic():
-        state = UserSecurityState.objects.select_for_update().get(pk=state_pk)
-        if state.mfa_failures_since is None or now - state.mfa_failures_since > MFA_FAILURE_WINDOW:
-            state.mfa_failures = 0
-            state.mfa_failures_since = now
-        state.mfa_failures += 1
-        locked = state.mfa_failures >= MFA_FAILURE_LIMIT
-        if locked:
-            state.mfa_locked_until = now + MFA_LOCK_PERIOD
-            state.mfa_failures = 0
-            state.mfa_failures_since = None
-        state.save(update_fields=["mfa_failures", "mfa_failures_since", "mfa_locked_until", "updated_at"])
+def _record_second_factor_failure(state: UserSecurityState, now: datetime) -> bool:
+    """Count one wrong code on ``state``, which the caller holds locked; True if it locked the step."""
+    if state.mfa_failures_since is None or now - state.mfa_failures_since > MFA_FAILURE_WINDOW:
+        state.mfa_failures = 0
+        state.mfa_failures_since = now
+    state.mfa_failures += 1
+    locked = state.mfa_failures >= MFA_FAILURE_LIMIT
+    if locked:
+        state.mfa_locked_until = now + MFA_LOCK_PERIOD
+        state.mfa_failures = 0
+        state.mfa_failures_since = None
+    state.save(update_fields=["mfa_failures", "mfa_failures_since", "mfa_locked_until", "updated_at"])
     return locked
 
 
@@ -1439,16 +1628,7 @@ def use_backup_code(user: User, code: str) -> bool:
     """Spend one backup code. A conditional update makes each code work exactly once."""
     if not code.strip():
         return False
-    candidate = (
-        MfaBackupCode.objects.filter(
-            user=user,
-            code_hash=_backup_code_hash(code),
-            key_id=settings.MFA_BACKUP_CODE_KEY_ID,
-            used_at__isnull=True,
-        )
-        .values_list("pk", flat=True)
-        .first()
-    )
+    candidate = get_unused_backup_code_id(user, _backup_code_hash(code), settings.MFA_BACKUP_CODE_KEY_ID)
     if candidate is None:
         return False
     return MfaBackupCode.objects.filter(pk=candidate, used_at__isnull=True).update(used_at=timezone.now()) == 1
@@ -1521,10 +1701,6 @@ def regenerate_backup_codes(
 # ---------------------------------------------------------------------------
 
 
-def hash_email_token(raw_token: str) -> str:
-    return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
-
-
 def mint_email_token(*, user: User, purpose: str, target_email: str, ttl: timedelta) -> str:
     """Create a one-time link token and store only its hash. Called at send time.
 
@@ -1542,7 +1718,7 @@ def mint_email_token(*, user: User, purpose: str, target_email: str, ttl: timede
     UserToken.objects.create(
         user=user,
         purpose=purpose,
-        token_hash=hash_email_token(raw),
+        token_hash=hash_token(raw),
         target_email=target_email,
         credential_epoch=epoch,
         expires_at=timezone.now() + ttl,
@@ -1568,12 +1744,7 @@ def _token_matches_account(token: UserToken) -> bool:
 
 def _current_token(raw_token: str, purpose: str) -> UserToken:
     """Lock and return a live, matching token, or raise ``TokenInvalidError``. Call inside atomic."""
-    token = (
-        UserToken.objects.select_for_update()
-        .select_related("user")
-        .filter(token_hash=hash_email_token(raw_token), purpose=purpose)
-        .first()
-    )
+    token = get_email_token_for_update(hash_token(raw_token), purpose)
     if token is None or token.used_at is not None or token.expires_at <= timezone.now():
         raise TokenInvalidError
     if not _token_matches_account(token):
@@ -1645,7 +1816,7 @@ def confirm_password_reset(
         _consume(token)
         user.set_password(new_password)
         user.save(update_fields=["password"])
-        state = UserSecurityState.objects.select_for_update().get(user=user)
+        state = _get_or_create_security_state(user, lock=True)
         state.must_change_password = False
         state.password_changed_at = timezone.now()
         state.save(update_fields=["must_change_password", "password_changed_at", "updated_at"])
@@ -1793,7 +1964,7 @@ def revert_email_change(*, raw_token: str, ip_address: str | None = None, user_a
     with transaction.atomic():
         token = _current_token(raw_token, TokenPurpose.EMAIL_REVERT)
         _consume(token)
-        user = User.objects.select_for_update().get(pk=token.user_id)
+        user = get_user_for_update(token.user_id)
         if not email_in_use(token.target_email, exclude_user_id=user.pk):
             user.email, user.email_verified_at = token.target_email, timezone.now()
         user.pending_email = ""

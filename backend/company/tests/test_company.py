@@ -2,15 +2,22 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 from authenticate.constants import AuthorityType
+from django.db import IntegrityError, connection, transaction
+from django.db.migrations.executor import MigrationExecutor
+from django.test import TransactionTestCase
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
+from django.utils import timezone
 from inventory.tests.factories import make_user, png_bytes, token_for
 from rest_framework import status
 from rest_framework.test import APITestCase
 
 from company.constants import ErrorCode
 from company.models import BusinessHour, Company
-from company.services import get_or_create_company
+from company.services import get_or_create_company, update_company
 
 
 def _week(closed_sunday: bool = True) -> list[dict]:
@@ -267,3 +274,79 @@ class CompanyImageClearingTests(APITestCase):
                     update_company(actor=self.admin, logo_light=None)
         self.assertTrue(get_or_create_company().logo_light)
         self.assertTrue(self.storage.exists(self.logo_name))
+
+
+class SingletonIntegrityTests(APITestCase):
+    """The one-row rule is the database's, and an update writes only what was sent
+    (2026-09-27, ``docs/DEBUG_HISTORY.md``)."""
+
+    def setUp(self) -> None:
+        self.admin = make_user("adminsingle", AuthorityType.ADMIN)
+
+    def test_a_second_company_row_is_refused_by_the_database(self) -> None:
+        get_or_create_company()
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Company.objects.create(name="Duplicate")
+        self.assertEqual(Company.objects.count(), 1)
+
+    def test_an_update_writes_only_the_fields_it_was_sent(self) -> None:
+        company = get_or_create_company()
+        company.phone_primary = "01-4000000"
+        company.save()
+        with CaptureQueriesContext(connection) as queries:
+            update_company(actor=self.admin, tagline="New tagline")
+        updates = [query["sql"] for query in queries.captured_queries if query["sql"].startswith("UPDATE")]
+        company_updates = [sql for sql in updates if "company_company" in sql]
+        self.assertEqual(len(company_updates), 1, updates)
+        self.assertIn("tagline", company_updates[0])
+        self.assertNotIn("phone_primary", company_updates[0])
+
+
+class SingletonMigrationTests(TransactionTestCase):
+    """``0003_company_singleton_constraint`` removes only empty duplicate rows and
+    stops, deleting nothing, when two rows hold data."""
+
+    migrate_from = [("company", "0002_storefront_contact_fields")]
+    migrate_to = [("company", "0003_company_singleton_constraint")]
+
+    def setUp(self) -> None:
+        executor = MigrationExecutor(connection)
+        executor.migrate(self.migrate_from)
+        self.OldCompany = executor.loader.project_state(self.migrate_from).apps.get_model("company", "Company")
+
+    def tearDown(self) -> None:
+        executor = MigrationExecutor(connection)
+        executor.loader.build_graph()
+        executor.migrate(executor.loader.graph.leaf_nodes())
+
+    def _rows(self, *specs: dict) -> list:
+        rows = []
+        for offset, spec in enumerate(specs):
+            row = self.OldCompany.objects.create(**{"name": "Microworld", **spec})
+            self.OldCompany.objects.filter(pk=row.pk).update(created_at=timezone.now() + timedelta(seconds=offset))
+            rows.append(row)
+        return rows
+
+    def _migrate(self) -> None:
+        executor = MigrationExecutor(connection)
+        executor.loader.build_graph()
+        executor.migrate(self.migrate_to)
+
+    def test_empty_duplicates_leave_the_oldest_row(self) -> None:
+        oldest, _newer = self._rows({}, {})
+        self._migrate()
+        self.assertEqual(list(Company.objects.values_list("id", flat=True)), [oldest.id])
+
+    def test_the_row_holding_data_is_kept_over_an_older_empty_one(self) -> None:
+        _empty, edited = self._rows({}, {"phone_primary": "01-4000000"})
+        self._migrate()
+        self.assertEqual(list(Company.objects.values_list("id", flat=True)), [edited.id])
+
+    def test_two_rows_holding_data_stop_the_migration(self) -> None:
+        first, second = self._rows({"name": "Microworld Pvt"}, {"tagline": "Tech"})
+        with self.assertRaisesMessage(RuntimeError, "Nothing was deleted"):
+            self._migrate()
+        self.assertEqual(self.OldCompany.objects.count(), 2)
+        self.OldCompany.objects.filter(pk=second.pk).delete()  # the operator's manual merge
+        self._migrate()
+        self.assertEqual(list(Company.objects.values_list("id", flat=True)), [first.id])

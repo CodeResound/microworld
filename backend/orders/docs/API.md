@@ -1,7 +1,7 @@
 # API Documentation — Orders
 
 **Owner app:** `orders`
-**Version:** 1.8.1
+**Version:** 1.9.0
 **Status:** Active
 **Created:** 2026-08-18
 **Base prefix:** `/api/v1/orders/`
@@ -25,6 +25,7 @@
 | 1.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | Admin order console (admin-portal requests):
 | 1.7.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 1 (storefront 0.6, 5.8): an empty cart's `total` is `"0.00"`; the customer's order timeline shows `"Store"` as the `actor_label` of staff rows instead of the staff username (`CustomerStatusLogSerializer`); the staff detail is unchanged |
 | 1.8.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 4: §1.1 cart lines gain `category_slug`, `primary_image`, `unavailable_reason`, `available_quantity` (only when short), and the cart gains `orderable_total`; §1.2 `mode: increment`; new §1.5 clear cart; §3.1 `?status=`; order items gain `product_slug` and `primary_image` (live); new §3.5 reorder; §4.4 and "Order email": a changed delivery fee emails the customer |
+| 1.9.0 | 2026-09-27 | AI (Claude Opus 5.5) | Audit fixes and owner decisions (`DEBUG_HISTORY.md` 2026-09-27): §2.1 `expected_total` is **required** (missing → `VALIDATION_ERROR`); §3.4 a customer return only within 7 days of delivery (`ORDERS_RETURN_WINDOW_CLOSED`); §4.6 an unlinked refund cannot exceed the net paid and a cancelled/returned order takes no positive payment (`ORDERS_PAYMENT_AMOUNT_INVALID`); §4.2 a blocked or deleted customer cannot be ordered for (`ORDERS_PLACE_CUSTOMER_INACTIVE`); orderability follows the storefront rule (inactive brand/category/department → `unpublished` / `ORDERS_CART_ITEM_UNAVAILABLE`); checkout removes only the lines it ordered and cart writes wait for a running checkout (§1.2, §1.3 — a vanished line is `NOT_FOUND`, no longer a 500); query-string validation moved into serializers (the `VALIDATION_ERROR` message text changed, `details` unchanged); §4.1/§5.3 new indexes (migration `0004`) and a set-based owed total |
 | 1.8.1 | 2026-09-27 | AI (Claude Opus 5.5) | Fix, no contract change: the `cancelled`/`returned` restock now visits lines in the same ascending variant-id order as placement, so a cancel and a concurrent checkout over the same variants no longer deadlock (a 500 on PostgreSQL) |
 - §4.1 queue filters (`variant`, `product`, `date_from`/`date_to`, `fiscal_year`) and row money/delivery fields
 - §4.2 walk-in placement without a customer (migration `0002`)
@@ -61,6 +62,8 @@
 - Stock never moves through this app's own code: placement calls `inventory.services.consume_stock_for_sale` per line and the `cancelled`/`returned` transitions call `restore_stock` — one inventory `StockMovement` ledger row per line, with the **order number** as `order_reference`. To trace an order in the stock ledger, search inventory movements by the order number.
 - Customer self-service placements log an `order_placed` activity event through `customers.services.log_activity` (staff placements do too — the event belongs to the customer). Staff actions (place, transition, fee, payment) additionally emit one central audit event via the audit app's `record_event`.
 - Customer-surface auth failures behave exactly as documented in `customers/docs/API.md`: `AUTHENTICATION_REQUIRED` (401 — no token), `AUTHENTICATION_FAILED` (401 — bad/expired token, revoked session, wrong token kind, blocked account), and staff-surface failures add `PERMISSION_DENIED` (403 — authenticated but not `is_staff`).
+- **Orderability** is one rule, `services.unorderable_reason`, used by cart add (§1.2), the cart line's `unavailable_reason` (§1.1), reorder (§3.5), checkout (§2.1) and staff placement (§4.2): the variant is active **and** its product is on the storefront by inventory's own rule (`inventory.selectors.publicly_visible_q` — published, under an active brand, category and department). Cart and order-line selectors annotate `product_on_sale` with that rule, so it costs no query per line; add and staff placement ask `inventory.selectors.is_product_publicly_visible`.
+- **Query strings** are validated by serializers (`MyOrdersQuerySerializer`, `AdminOrderQuerySerializer`, `ReportDaysQuerySerializer`, `TopSellersQuerySerializer`, `ProductSalesQuerySerializer`), which report every bad parameter at once under its own key in `details`, date-window keys included (`core.querying.parse_date_window`).
 - User-entered text (`customer_note`, transition/fee `note`, payment `reference`, staff-entered address fields) is Unicode-normalized on write (§39.2) in the serializers' `validate_<field>()` hooks. The `reason` body field on §3.3/§3.4 goes through `ReasonSerializer` on the same terms.
 
 ---
@@ -80,7 +83,7 @@
 | `processing` | `shipped` | staff only | — |
 | `processing` | `cancelled` | staff only | stock restored; `closed_at` set; `payment_status` re-derived |
 | `shipped` | `delivered` | staff only | `delivered_at` set |
-| `delivered` | `return_requested` | customer or staff | — |
+| `delivered` | `return_requested` | customer (within 7 days of `delivered_at`) or staff (any time) | — |
 | `return_requested` | `returned` | staff only | stock restored; `closed_at` set; `payment_status` re-derived |
 | `return_requested` | `delivered` | staff only | — (the return request is rejected; the order stands and `delivered_at` is unchanged) |
 
@@ -126,27 +129,27 @@ Placement and delivery times are user-facing, so they carry Bikram Sambat twins:
 ### 1.1 View cart — `GET /api/v1/orders/cart/`
 
 **Policy key(s):** `orders.cart.read` (risk: low)
-**Response:** `data` = `{ "items": [ …CartItem… ], "total": "250000.00", "orderable_total": "250000.00" }`. Each CartItem: `id`, `variant`, `product_name`, `product_slug`, `category_slug`, `primary_image` (`{ url, alt_text }` or null — inventory's `selectors.primary_image_ref`), `sku`, `variant_suffix`, `unit_price`, `quantity`, `line_total`, `is_available`, `unavailable_reason`, `available_quantity` — prices are **live** (nothing is locked in a cart; they lock at placement, `DATA_CONTRACT.md §2`). `is_available` is true only when the variant is active, its product `published`, and cached stock covers the quantity; otherwise `unavailable_reason` says which, checked in that order: `inactive` (the variant was withdrawn), `unpublished` (the product left the storefront), `insufficient_stock`. `available_quantity` is the stock on hand **only** when the reason is `insufficient_stock` (so the shopper can reduce the line), else null — stock counts stay hidden otherwise (owner decision 2026-09-27).
+**Response:** `data` = `{ "items": [ …CartItem… ], "total": "250000.00", "orderable_total": "250000.00" }`. Each CartItem: `id`, `variant`, `product_name`, `product_slug`, `category_slug`, `primary_image` (`{ url, alt_text }` or null — inventory's `selectors.primary_image_ref`), `sku`, `variant_suffix`, `unit_price`, `quantity`, `line_total`, `is_available`, `unavailable_reason`, `available_quantity` — prices are **live** (nothing is locked in a cart; they lock at placement, `DATA_CONTRACT.md §2`). `is_available` is true only when the variant is active, its product is on the storefront (published, under an active brand, category and department — § orderability above), and cached stock covers the quantity; otherwise `unavailable_reason` says which, checked in that order: `inactive` (the variant was withdrawn), `unpublished` (the product left the storefront: unpublished, or its brand, category or department was deactivated), `insufficient_stock`. `available_quantity` is the stock on hand **only** when the reason is `insufficient_stock` (so the shopper can reduce the line), else null — stock counts stay hidden otherwise (owner decision 2026-09-27).
 **Error codes:** none beyond the global auth failures. A customer who has never carted (or has an empty cart) gets `{ "items": [], "total": "0.00" }` — two places like every money field (it was `"0"` before 2026-09-26) — the cart row itself is created lazily on first add.
 **Business rules:** `total` is the live sum of `unit_price × quantity` over **all** lines, including ones currently flagged `is_available: false` — the client should surface unavailable lines before checkout, which will refuse them. `orderable_total` is the same sum over the available lines only: what checkout would charge once the others are fixed or removed (before any delivery fee). Both are computed by `serializers.cart_payload`.
-**Query access pattern:** `selectors.get_cart_with_items` — `prefetch_related` through variant → product → brand, category and images so the whole cart serializes without N+1.
+**Query access pattern:** `selectors.get_cart_with_items` — `prefetch_related` through variant → product → brand, category and images so the whole cart serializes without N+1; the lines are prefetched with the `product_on_sale` annotation (a join to brand, category and department inside the one lines query).
 
 ### 1.2 Add item — `POST /api/v1/orders/cart/items/`
 
 **Policy key(s):** `orders.cart_item.create` (risk: low)
 **Request:** `{ "variant": "<variant uuid>", "quantity": 2, "mode": "set" }` — `mode` optional: `set` (default) or `increment`.
 **Response:** 201, the CartItem row (§1.1 shape).
-**Validation rules:** quantity 1–20 (`CART_ITEM_MAX_QUANTITY`); the variant must be active on a `published` product.
-**Error codes:** `ORDERS_CART_ITEM_UNAVAILABLE` (400 — variant inactive or product not published); `ORDERS_CART_QUANTITY_INVALID` (400 — outside 1–20); `VALIDATION_ERROR` (400); `NOT_FOUND` (404 — no such variant); global auth failures.
-**Business rules:** unique `(cart, variant)` — POSTing a variant already in the cart **sets** its quantity to the sent value with `mode: "set"` (idempotent, the default), or **adds** the sent quantity with `mode: "increment"`. The existing line is locked (`SELECT … FOR UPDATE`) before its quantity is read, so two tabs incrementing at once both count (PostgreSQL race test `tests/test_transaction_safety.py`). The resulting quantity must stay within 1–20; an increment past 20 is refused with `ORDERS_CART_QUANTITY_INVALID` and changes nothing. Creates the customer's cart row if this is their first add. Returns 201 in every case.
+**Validation rules:** quantity 1–20 (`CART_ITEM_MAX_QUANTITY`); the variant must be orderable (active, its product on the storefront — § orderability above).
+**Error codes:** `ORDERS_CART_ITEM_UNAVAILABLE` (400 — variant inactive or product off the storefront; `details.sku`); `ORDERS_CART_QUANTITY_INVALID` (400 — outside 1–20); `VALIDATION_ERROR` (400); `NOT_FOUND` (404 — no such variant); global auth failures.
+**Business rules:** unique `(cart, variant)` — POSTing a variant already in the cart **sets** its quantity to the sent value with `mode: "set"` (idempotent, the default), or **adds** the sent quantity with `mode: "increment"`. The customer's cart row is locked (`SELECT … FOR UPDATE`, `services._lock_cart`) before the line is read, so two tabs incrementing at once both count, and an add made while a checkout runs waits for it and then lands in the emptied cart instead of being deleted unordered (PostgreSQL race tests `tests/test_transaction_safety.py`). The resulting quantity must stay within 1–20; an increment past 20 is refused with `ORDERS_CART_QUANTITY_INVALID` and changes nothing. Creates the customer's cart row if this is their first add. Returns 201 in every case.
 
 ### 1.3 Update quantity — `PATCH /api/v1/orders/cart/items/<pk>/`
 
 **Policy key(s):** `orders.cart_item.update` (risk: low)
 **Request:** `{ "quantity": 3 }`
 **Response:** the updated CartItem row.
-**Error codes:** `ORDERS_CART_QUANTITY_INVALID` (400); `VALIDATION_ERROR` (400); `NOT_FOUND` (404 — unknown id **or another customer's cart line**); global auth failures.
-**Business rules:** quantity only — the variant of a line never changes (remove and re-add). Availability is *not* re-checked here; a line that went unorderable simply renders `is_available: false` and blocks at checkout.
+**Error codes:** `ORDERS_CART_QUANTITY_INVALID` (400); `VALIDATION_ERROR` (400); `NOT_FOUND` (404 — unknown id **or another customer's cart line**, or a line a checkout in another tab has just ordered and removed); global auth failures.
+**Business rules:** quantity only — the variant of a line never changes (remove and re-add). Availability is *not* re-checked here; a line that went unorderable simply renders `is_available: false` and blocks at checkout. The update takes the cart row lock and re-reads the line under it (`services.update_cart_item`): a line removed meanwhile raises `CartItemGoneError`, answered as `NOT_FOUND` (it used to fail the save with a 500).
 
 ### 1.4 Remove item — `DELETE /api/v1/orders/cart/items/<pk>/`
 
@@ -170,16 +173,16 @@ Placement and delivery times are user-facing, so they carry Bikram Sambat twins:
 
 **Policy key(s):** `orders.order.checkout` (risk: high)
 **Throttle:** `orders_checkout` — 20/minute, scoped per authenticated customer. Exceeding it returns `RATE_LIMIT_EXCEEDED` (429) with `Retry-After`.
-**Request:** `{ "address": "<address uuid>", "billing_address": "<address uuid>", "customer_note": "Ring the bell", "expected_total": "250000.00" }` — `address` (an id from the customer's own address book, `customers.address.list`) required; `billing_address` (another id from the same book), `customer_note` (≤ 500, normalized) and `expected_total` optional.
+**Request:** `{ "address": "<address uuid>", "billing_address": "<address uuid>", "customer_note": "Ring the bell", "expected_total": "250000.00" }` — `address` (an id from the customer's own address book, `customers.address.list`) and `expected_total` (the cart `total` the shopper was shown) required; `billing_address` (another id from the same book) and `customer_note` (≤ 500, normalized) optional.
 **Response:** 201, `data` = the full customer OrderDetail (§3.2 shape) at `status: "pending"`, message `"Order MW-2026-000042 placed."`.
-**Validation rules:** the cart must be non-empty; the address must belong to the caller; every line's variant must still be active on a published product.
-**Error codes:** `ORDERS_CHECKOUT_EMAIL_UNVERIFIED` (**403** — `customer.email_verified_at` is null; checked before the cart is locked); `ORDERS_CART_EMPTY` (400); `ORDERS_CHECKOUT_ADDRESS_INVALID` (400 — address not in the caller's book, or not a valid choice); `ORDERS_CART_ITEM_UNAVAILABLE` (400 — a line's variant left the catalogue; `details.sku` names it); `ORDERS_CHECKOUT_STOCK_INSUFFICIENT` (**409** — oversell; `details.sku` names the losing line); `ORDERS_CHECKOUT_PRICE_CHANGED` (**409** — see below; `details.current_total` carries the live total); `VALIDATION_ERROR` (400); global auth failures.
+**Validation rules:** `expected_total` present and a decimal (owner decision 2026-09-27; missing or null → `VALIDATION_ERROR` with `details.expected_total`); the cart must be non-empty; the address must belong to the caller; every line must still be orderable (§ orderability above).
+**Error codes:** `ORDERS_PLACE_CUSTOMER_INACTIVE` (400 — the account was blocked or deleted after the request authenticated; read from the customer row locked first, the lock account deletion takes); `ORDERS_CHECKOUT_EMAIL_UNVERIFIED` (**403** — `customer.email_verified_at` is null; checked before the cart is locked); `ORDERS_CART_EMPTY` (400); `ORDERS_CHECKOUT_ADDRESS_INVALID` (400 — address not in the caller's book, or not a valid choice); `ORDERS_CART_ITEM_UNAVAILABLE` (400 — a line's variant was withdrawn or its product left the storefront; `details.sku` names it); `ORDERS_CHECKOUT_STOCK_INSUFFICIENT` (**409** — oversell; `details.sku` names the losing line); `ORDERS_CHECKOUT_PRICE_CHANGED` (**409** — see below; `details.current_total` carries the live total); `VALIDATION_ERROR` (400); global auth failures.
 **Business rules:**
-- **The `expected_total` price-drift guard:** the client sends the cart total it last showed the shopper. If any live price drifted so the totals no longer match (compared at 2 decimal places), placement is refused with 409 `ORDERS_CHECKOUT_PRICE_CHANGED` and the current total in `details.current_total` — the client re-renders the cart and the shopper re-confirms. Omitting `expected_total` skips the guard.
-- One transaction: allocate the order number (row-locked counter) → snapshot prices and the chosen address into the order (`shipping_address` JSON; `billing_address` is a snapshot of the billing address when one different from the shipping address was sent, else null = same as shipping) → consume stock per line via `inventory.services.consume_stock_for_sale` with the order number as ledger reference (lines processed in ascending variant-id order — `services.variant_lock_key`, shared with the cancel/return restock — to prevent deadlock between concurrent placements and restocks; **any** insufficient line aborts everything, 409) → create order items + the opening timeline row (`"" → pending`, actor customer) → log the `order_placed` activity event → queue the `placed` email (§ "Order email") → **clear the cart**.
+- **The `expected_total` price-drift guard:** the client sends the cart total it last showed the shopper. If any live price drifted so the totals no longer match (compared at 2 decimal places), placement is refused with 409 `ORDERS_CHECKOUT_PRICE_CHANGED` and the current total in `details.current_total` — the client re-renders the cart and the shopper re-confirms. The guard always runs: `expected_total` is required (before 2026-09-27 omitting it skipped the guard).
+- One transaction: allocate the order number (row-locked counter) → snapshot prices and the chosen address into the order (`shipping_address` JSON; `billing_address` is a snapshot of the billing address when one different from the shipping address was sent, else null = same as shipping) → consume stock per line via `inventory.services.consume_stock_for_sale` with the order number as ledger reference (lines processed in ascending variant-id order — `services.variant_lock_key`, shared with the cancel/return restock — to prevent deadlock between concurrent placements and restocks; **any** insufficient line aborts everything, 409) → create order items + the opening timeline row (`"" → pending`, actor customer) → log the `order_placed` activity event → queue the `placed` email (§ "Order email") → **remove the ordered lines from the cart** (by id: nothing else in the cart is touched).
 - **Duplicate submissions are refused, not duplicated.** The cart row is held under `SELECT … FOR UPDATE` for the whole placement, so two concurrent checkouts of the same cart serialize: the first places the order, the second wakes to an emptied cart and gets 400 `ORDERS_CART_EMPTY`. A client that double-submits therefore sees one `201` and one `400`, never two orders. Clients should still disable the button on submit — the guarantee here is correctness, not a substitute for UI state.
 - Channel is `online`; `placed_by` stays null. VAT, totals, and the order number behave per "The order model" above.
-**Query access pattern:** the response re-reads through `selectors.get_own_order` (order + items + timeline + payments prefetched).
+**Query access pattern:** the customer row is locked first (`customers.selectors.lock_customer_for_update`, the lock account deletion takes), then the cart; the lines are read under the cart lock by `selectors.get_cart_lines_for_checkout` (one query, `product_on_sale` annotated); the response re-reads through `selectors.get_own_order` (order + items + timeline + payments prefetched, `amount_paid` annotated).
 **AI debugging notes:** address resolution happens in the view via `customers.selectors.get_address` (ownership-scoped) *and* is re-checked in the service — a `ORDERS_CHECKOUT_ADDRESS_INVALID` from the service means a caller bypassed the view path.
 
 ---
@@ -208,7 +211,7 @@ Placement and delivery times are user-facing, so they carry Bikram Sambat twins:
 **Request:** no body.
 **Response:** 200, message `"Added to your cart."`, `data` = the cart (§1.1 shape) plus `"skipped": [ { "variant", "product_name", "reason" } ]` — the order's lines that were not added.
 **Error codes:** `NOT_FOUND` (404 — unknown id or another customer's order); global auth failures.
-**Business rules:** any of the caller's orders, whatever its status. Each line whose variant is still active on a published product is added to the cart with the ordered quantity **on top of** any quantity already carted, capped at 20 (`CART_ITEM_MAX_QUANTITY`); lines are locked like §1.2's increment. A withdrawn or unpublished line is reported in `skipped` with `reason` `inactive` / `unpublished`. Stock is not checked or reserved: an out-of-stock line is carted and shows `insufficient_stock`, exactly as checkout would judge it. Prices are the live ones, not the old order's. One transaction (`services.reorder`).
+**Business rules:** any of the caller's orders, whatever its status. Each line that is still orderable (§ orderability above) is added to the cart with the ordered quantity **on top of** any quantity already carted, capped at 20 (`CART_ITEM_MAX_QUANTITY`); lines are locked like §1.2's increment. A withdrawn line, or one whose product left the storefront, is reported in `skipped` with `reason` `inactive` / `unpublished`. The cart row is locked first, like §1.2. Stock is not checked or reserved: an out-of-stock line is carted and shows `insufficient_stock`, exactly as checkout would judge it. Prices are the live ones, not the old order's. One transaction (`services.reorder`).
 
 ### 3.3 Cancel — `POST /api/v1/orders/mine/<pk>/cancel/`
 
@@ -224,8 +227,8 @@ Placement and delivery times are user-facing, so they carry Bikram Sambat twins:
 **Policy key(s):** `orders.order.request_return` (risk: medium)
 **Request:** `{ "reason": "Dead pixels" }` — optional, max 255 (over-length is rejected, not truncated).
 **Response:** the updated OrderDetail (§3.2) with `status: "return_requested"`.
-**Error codes:** `ORDERS_ORDER_TRANSITION_INVALID` (400 — the order is not `delivered`); `NOT_FOUND` (404); global auth failures.
-**Business rules:** only a `delivered` order can enter `return_requested`; nothing moves yet — stock restores and `payment_status` flips to `refunded` only when staff complete the return (§4.5, `returned` + a negative payment fact §4.6). The whole order returns; per-item returns do not exist.
+**Error codes:** `ORDERS_ORDER_TRANSITION_INVALID` (400 — the order is not `delivered`); `ORDERS_RETURN_WINDOW_CLOSED` (400 — more than 7 days have passed since `delivered_at`); `NOT_FOUND` (404); global auth failures.
+**Business rules:** only a `delivered` order can enter `return_requested`, and a customer may ask only within `RETURN_WINDOW_DAYS` (7) days of `delivered_at` (owner decision 2026-09-27). `delivered_at` is stamped by the first `delivered` transition and kept when a rejected return re-enters `delivered`, so the window never restarts. Staff may still record a later request (§4.5); nothing moves yet — stock restores and `payment_status` flips to `refunded` only when staff complete the return (§4.5, `returned` + a negative payment fact §4.6). The whole order returns; per-item returns do not exist.
 
 ---
 
@@ -249,10 +252,10 @@ All §4 endpoints require a **staff** Bearer token (`is_staff` — interim §9 g
 - `amount_paid` (net of refunds);
 - `balance_due` (`grand_total − amount_paid`; negative when overpaid; not zeroed on cancelled or returned orders);
 - `delivered_at`, `delivered_at_bs`.
-**Error codes:** `VALIDATION_ERROR` (400 — any bad filter value, per field); auth codes.
+**Error codes:** `VALIDATION_ERROR` (400 — any bad filter value, per field, all reported together — `AdminOrderQuerySerializer`); auth codes.
 **Query access pattern:** `selectors.list_orders_admin`:
-- Status and payment filters ride `idx_order_status_time`.
-- Search is an `icontains` OR across `order_number`, `customer__email` and `customer__name`; the name leg rides the customers app's trigram index (§39.6).
+- The status filter rides `idx_order_status_time`; the payment filter rides `idx_order_payment_time` (`payment_status, created_at`, migration `0004`).
+- Search is an `icontains` OR across `order_number`, `customer__email` and `customer__name`; the order-number leg rides `idx_order_number_trgm` (GIN trigram, migration `0004`) and the name leg the customers app's trigram index (§39.6).
 - The line filters are `Exists` subqueries over `OrderItem`, so an order is never duplicated.
 - The window uses `narrow_to_window` on `created_at`, served by `idx_order_created`.
 - `amount_paid` is a correlated `SUM` subquery over `PaymentRecord` (served by `idx_payment_order_time`).
@@ -273,8 +276,8 @@ All §4 endpoints require a **staff** Bearer token (`is_staff` — interim §9 g
 ```
 `channel` must be `phone` or `walk_in` (`online` is reserved for checkout). `customer` is required unless `channel` is `walk_in`; a counter sale may omit it or send null. `items` non-empty; `shipping_address` is an **inline** snapshot-shaped address (staff type what the caller dictates — the customer's saved book is not consulted); `label`/`landmark`/`customer_note` optional; all text normalized.
 **Response:** 201, `data` = the full OrderAdminDetail (§4.3) at `status: "pending"`, message `"Order MW-2026-000043 placed."`.
-**Validation rules:** per line: quantity 1–20, variant active on a published product.
-**Error codes:** `ORDERS_PLACE_ITEMS_INVALID` (400 — empty items list, or a variant id that does not exist; `details.variant` names it); `ORDERS_CART_QUANTITY_INVALID` (400); `ORDERS_CART_ITEM_UNAVAILABLE` (400 — `details.sku`); `ORDERS_CHECKOUT_STOCK_INSUFFICIENT` (**409** — `details.sku`); `VALIDATION_ERROR` (400 — including `details.customer` when a non-walk-in order has no customer); `NOT_FOUND` (404 — unknown customer); auth codes.
+**Validation rules:** the customer, when given, is not blocked (`is_active`) or deleted (`deleted_at`); per line: quantity 1–20, variant orderable (§ orderability above).
+**Error codes:** `ORDERS_PLACE_CUSTOMER_INACTIVE` (400 — the customer account is blocked or deleted; `details.customer`); `ORDERS_PLACE_ITEMS_INVALID` (400 — empty items list, or a variant id that does not exist; `details.variant` names it); `ORDERS_CART_QUANTITY_INVALID` (400); `ORDERS_CART_ITEM_UNAVAILABLE` (400 — `details.sku`); `ORDERS_CHECKOUT_STOCK_INSUFFICIENT` (**409** — `details.sku`); `VALIDATION_ERROR` (400 — including `details.customer` when a non-walk-in order has no customer); `NOT_FOUND` (404 — unknown customer); auth codes.
 **Business rules:** the same one-transaction placement core as checkout (§2.1) — order number, snapshots, per-line stock consumption, opening timeline row (actor staff), and the customer's `order_placed` activity event (skipped for a customerless walk-in sale) — plus: `placed_by` records the staff actor, the opening log's `actor_type` is `staff`, no cart is involved, no `expected_total` guard exists (staff quote live prices), and one central audit event (`order_placed_by_staff`) is emitted.
 
 ### 4.3 Order detail — `GET /api/v1/orders/admin/<pk>/`
@@ -309,15 +312,16 @@ All §4 endpoints require a **staff** Bearer token (`is_staff` — interim §9 g
 - `reverses` (the UUID of a payment on this order that the refund undoes);
 - `note` (≤ 500, normalized).
 **Response:** 201, `data` = the created PaymentRecord (§4.3 `payments` shape).
-**Error codes:** `ORDERS_PAYMENT_AMOUNT_INVALID` (400 — zero amount); `ORDERS_PAYMENT_REVERSAL_INVALID` (400 — `reverses` is not a payment on this order (`details.reverses`), or a reversal rule is broken); `VALIDATION_ERROR` (400); `NOT_FOUND` (404); auth codes.
+**Error codes:** `ORDERS_PAYMENT_AMOUNT_INVALID` (400 — zero amount; an unlinked refund larger than the net paid so far; or a positive amount on a `cancelled`/`returned` order — the last two carry `details.amount`); `ORDERS_PAYMENT_REVERSAL_INVALID` (400 — `reverses` is not a payment on this order (`details.reverses`), or a reversal rule is broken); `VALIDATION_ERROR` (400); `NOT_FOUND` (404); auth codes.
 **Reversal rules** (`services._check_reversal`, run with the order row locked, so concurrent reversals of one payment serialize):
 - the amount is negative;
 - the reversed record is positive and on this order;
 - the method matches;
 - all reversals linked to one payment together are at most its amount.
 
-An unlinked negative amount remains a valid general refund or correction.
-**Business rules:** append-only facts — there is no update or delete; a mistake is corrected by a compensating record (`DATA_CONTRACT.md §6`). Partial payments accumulate: `payment_status` re-derives from the net sum after every record (§ "Money"), so two half payments read `partial` then `paid`, and a full negative refund on a cancelled/returned order reads `refunded`. No gateway, no webhooks, no idempotency key — a human types what happened. Emits a `payment_recorded` audit event (the reference in metadata) and queues a `payment_received` (positive) or `refund_issued` (negative) email. Any order status accepts payment facts (COD is recorded after delivery).
+An unlinked negative amount remains a valid general refund or correction, **up to the net amount paid so far** (owner decision 2026-09-27): the net can never be driven below zero by unlinked refunds.
+**Closed orders** (`cancelled`, `returned`) take refunds only: a positive amount is refused (owner decision 2026-09-27).
+**Business rules:** append-only facts — there is no update or delete; a mistake is corrected by a compensating record (`DATA_CONTRACT.md §6`). Partial payments accumulate: `payment_status` re-derives from the net sum after every record (§ "Money"), so two half payments read `partial` then `paid`, and a full negative refund on a cancelled/returned order reads `refunded`. No gateway, no webhooks, no idempotency key — a human types what happened. Emits a `payment_recorded` audit event (the reference in metadata) and queues a `payment_received` (positive) or `refund_issued` (negative) email. Every open status accepts payment facts (COD is recorded after delivery); closed orders accept refunds only (above).
 
 ### 4.7 Order by number — `GET /api/v1/orders/admin/by-number/<order_number>/`
 
@@ -371,8 +375,9 @@ All seven are staff-only (`_require_staff`), read-only, unpaginated, and use the
 **Policy key(s):** `orders.report.summary` (risk: low)
 **Response:** `{ orders_by_status, orders_by_payment_status, owed_total, owed_orders }`.
 - The two maps are zero-filled over every enum value and count **all** orders, whatever their age.
-- `owed_total` = Σ `balance_due` (`grand_total − net payments`, from `_with_amount_paid`) over orders with `payment_status ∈ {unpaid, partial}` and not `cancelled`/`returned` (owner definition).
+- `owed_total` = Σ (`grand_total − net payments`) over orders with `payment_status ∈ {unpaid, partial}` and not `cancelled`/`returned` (owner definition).
 **Business rules:** replaces the admin board's twelve `page_size=1` count calls with one read.
+**Query access pattern:** four aggregate queries, none per row: the two count maps, then Σ `grand_total` over the owing set and Σ `amount` over those orders' payments (`order IN (…)`), subtracted — equal term by term to summing each order's balance. The owing set rides `idx_order_payment_time`.
 
 ### 5.4 Product sales — `GET /api/v1/orders/admin/reports/products/`
 
@@ -405,7 +410,7 @@ All `ORDERS_*` codes are defined in `orders/constants.py` (`ErrorCode`). Domain 
 
 | Code | HTTP | Notes |
 |---|---|---|
-| `ORDERS_CART_ITEM_UNAVAILABLE` | 400 | Variant inactive or product unpublished — on cart add, at checkout, or on staff placement (`details.sku` at placement) |
+| `ORDERS_CART_ITEM_UNAVAILABLE` | 400 | Variant inactive or product off the storefront (unpublished, or brand/category/department inactive) — on cart add, at checkout, or on staff placement; `details.sku` names the variant |
 | `ORDERS_CART_QUANTITY_INVALID` | 400 | Quantity outside 1–20 (cart add/update, staff placement lines) |
 | `ORDERS_CART_EMPTY` | 400 | Checkout with an empty cart |
 | `ORDERS_CHECKOUT_ADDRESS_INVALID` | 400 | Address id not in the caller's own address book |
@@ -415,7 +420,9 @@ All `ORDERS_*` codes are defined in `orders/constants.py` (`ErrorCode`). Domain 
 | `ORDERS_ORDER_TRANSITION_INVALID` | 400 | The requested edge is not in the status-machine whitelist from the current status |
 | `ORDERS_ORDER_TRANSITION_FORBIDDEN` | 400 | A customer attempted a staff-only edge (e.g. cancelling a `processing` order) |
 | `ORDERS_ORDER_FEE_LOCKED` | 400 | Delivery fee change after the order left `pending`/`confirmed` |
-| `ORDERS_PAYMENT_AMOUNT_INVALID` | 400 | Payment fact with amount 0 |
+| `ORDERS_PAYMENT_AMOUNT_INVALID` | 400 | Payment fact with amount 0; an unlinked refund larger than the net paid; a positive amount on a `cancelled`/`returned` order (`details.amount` on the last two) |
+| `ORDERS_PLACE_CUSTOMER_INACTIVE` | 400 | Staff placement for a blocked or deleted customer (`details.customer`) |
+| `ORDERS_RETURN_WINDOW_CLOSED` | 400 | A customer return request more than 7 days after `delivered_at` |
 | `ORDERS_PLACE_ITEMS_INVALID` | 400 | Staff placement with no items, or a nonexistent variant id (`details.variant`) |
 | `ORDERS_PLACE_CUSTOMER_REQUIRED` | 400 | Service-level guard: a non-walk-in placement without a customer. Over HTTP the serializer answers first with `VALIDATION_ERROR` (`details.customer`), so a client normally never sees this code |
 | `ORDERS_PAYMENT_REVERSAL_INVALID` | 400 | A linked reversal that is not negative, targets a refund or another order's payment, changes method, or exceeds what is left of the original |

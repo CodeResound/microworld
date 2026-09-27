@@ -772,6 +772,13 @@ class AccountListCreateView(APIView):
             )
         except EmailTakenError:
             return _email_taken()
+        except DjangoValidationError as exc:
+            return error_response(
+                ErrorCode.PASSWORD_WEAK,
+                "Password does not meet strength requirements.",
+                details={"password": list(exc.messages)},
+                http_status=status.HTTP_400_BAD_REQUEST,
+            )
         payload = {"user": AccountAdminSerializer(user).data}
         if temp_password is not None:
             payload["temporary_password"] = temp_password
@@ -975,7 +982,11 @@ class OwnSessionListView(APIView):
 
 
 class OwnSessionRevokeView(APIView):
-    """POST /api/v1/auth/sessions/revoke/ — revoke one/others/all of your own sessions."""
+    """POST /api/v1/auth/sessions/revoke/ — revoke one/others/all of your own sessions.
+
+    Clears the refresh cookie only when the calling session was among those
+    revoked; revoking other devices leaves this one able to refresh.
+    """
 
     permission_classes = [IsAuthenticated]
 
@@ -985,11 +996,13 @@ class OwnSessionRevokeView(APIView):
         session_id = serializer.validated_data.get("session_id")
         current = getattr(request.user, "auth_session", None)
         try:
-            count = services.revoke_own_sessions(
+            count, current_revoked = services.revoke_own_sessions(
                 user=request.user,
                 session_id=str(session_id) if session_id else None,
                 current_session_id=str(current.id) if current else None,
                 others_only=serializer.validated_data.get("others_only", False),
+                ip_address=_client_ip(request),
+                user_agent=_user_agent(request),
             )
         except SessionNotFoundError:
             return error_response(
@@ -998,5 +1011,6 @@ class OwnSessionRevokeView(APIView):
                 http_status=status.HTTP_404_NOT_FOUND,
             )
         response = success_response(data={"revoked": count}, message="Sessions revoked.")
-        _clear_refresh_cookie(response)
+        if current_revoked:
+            _clear_refresh_cookie(response)
         return response

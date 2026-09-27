@@ -1,7 +1,7 @@
 # Integration — Audit
 
 **Owner app:** `audit`
-**Version:** 1.2.0
+**Version:** 1.2.1
 **Status:** Active
 **Created:** 2026-07-22
 
@@ -14,6 +14,7 @@
 | 1.0.0 | 2026-07-22 | AI (Claude Opus 4.8) | Initial contract — read-only central audit log (Phase 4) |
 | 1.1.0 | 2026-07-24 | AI (Claude Opus 4.8) | Added `?search=`, `?date_from=`, `?date_to=`, `?order=`, the filter-values endpoint, `created_at_bs`, and the shared `AuditEventHistoryEntry` shape; corrected the `changes` key names and the emitter inventory |
 | 1.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | `source` is now set on every new event: the dotted path of the function that emitted it. Emitter inventory brought up to date (six apps); stale `staff`-tier notes removed; §9 audit retention stated as an owner decision |
+| 1.2.1 | 2026-09-27 | AI (Claude Opus 5.5) | §3 `?fiscal_year=`: the suffix must be the following year (`2082/99` → 400 `VALIDATION_ERROR`) |
 
 ---
 
@@ -56,7 +57,7 @@
   - `?success=` — `true`/`1` or `false`/`0`.
   - `?search=` — case-insensitive substring match against `summary` only (not `reason`, `action`, or actor). Minimum 2 characters.
   - `?date_from=` / `?date_to=` — `YYYY-MM-DD`, **both bounds inclusive**. Each names a calendar day in Nepal Standard Time, not a UTC day.
-  - `?fiscal_year=<YYYY/YY>` — e.g. `2082/83`, a Nepali fiscal-year range. Combinable with `date_from`/`date_to` (both apply).
+  - `?fiscal_year=<YYYY/YY>` — e.g. `2082/83`, a Nepali fiscal-year range; the part after `/` must be the following year, zero-padded (`2082/99` is refused). Combinable with `date_from`/`date_to` (both apply).
   - `?order=` — `desc` (default, newest first) or `asc` (oldest first).
 - A malformed filter value (bad UUID, non-boolean `success`, bad `fiscal_year`, unparseable date, `date_from` later than `date_to`, `search` under 2 characters, unknown `order`) returns `VALIDATION_ERROR` (400) with per-field messages in `error.details` — it does not 500.
 

@@ -258,6 +258,27 @@ class TestFiscalYearFilter(APITestCase):
             ["first_moment", "last_day"],
         )
 
+    def test_fiscal_year_and_dates_both_apply(self) -> None:
+        # Audit intersects the two (unlike the dashboards' shared window, where an
+        # explicit date overrides the fiscal year): a date_from before the year
+        # does not widen it, and a date_to inside it narrows it.
+        resp = self.client.get(
+            reverse("v1:audit:event-list"),
+            {"fiscal_year": "2081/82", "date_from": "2020-01-01", "page_size": 10},
+        )
+        self.assertEqual(sorted(row["action"] for row in resp.data["data"]), ["first_moment", "last_day"])
+        resp = self.client.get(
+            reverse("v1:audit:event-list"),
+            {"fiscal_year": "2081/82", "date_to": "2024-07-16", "page_size": 10},
+        )
+        self.assertEqual([row["action"] for row in resp.data["data"]], ["first_moment"])
+
+    def test_a_suffix_that_is_not_the_next_year_is_400(self) -> None:
+        # Regression: ``2081/99`` used to be answered as 2081/82.
+        resp = self.client.get(reverse("v1:audit:event-list"), {"fiscal_year": "2081/99"})
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("fiscal_year", resp.data["error"]["details"])
+
 
 class TestOrdering(APITestCase):
     def setUp(self) -> None:

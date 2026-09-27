@@ -80,7 +80,8 @@ class ImageDerivativeTests(APITestCase):
         image = self._upload(wide_png())
         storage, names = image.image.storage, [image.image.name]
         names += [services.image_derivative_name(image.image.name, width) for width in (320, 640, 1024)]
-        response = self.client.delete(reverse("v1:inventory:image-detail", args=[image.id]))
+        with self.captureOnCommitCallbacks(execute=True):  # files go once the delete commits
+            response = self.client.delete(reverse("v1:inventory:image-detail", args=[image.id]))
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
         for name in names:
             self.assertFalse(storage.exists(name), name)

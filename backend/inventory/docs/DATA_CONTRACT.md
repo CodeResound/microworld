@@ -1,7 +1,7 @@
 # Data Contract — Inventory
 
 **Owner app:** `inventory`
-**Version:** 1.7.1
+**Version:** 1.7.2
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** Owns the catalogue and stock: classification (`Department`, `Category`, `Brand`, `ProductType`), the typed attribute system (`Attribute`, `AttributeValue`), sellable items (`Product`, `ProductVariant`, `VariantAttributeValue`, `ProductAttributeValue`), presentation (`ProductSpecification`, `ProductImage`, `RelatedProduct`), and the append-only stock ledger (`StockMovement`). It does NOT own customers, wishlists, or reviews (`customers` app), orders or price-at-sale snapshots (`orders` app — order lines snapshot variant data into their own tables), or the store profile (`company` app).
@@ -24,6 +24,7 @@
 | 1.6.2 | 2026-09-27 | AI (Claude Opus 5.5) | §7 inbound note: `customers.StockAlert.variant` references `ProductVariant` (CASCADE) |
 | 1.7.0 | 2026-09-27 | AI (Claude Opus 5.5) | §2 Category `image`, `meta_title`, `meta_description`; §3 Brand `meta_title`, `meta_description`; §7 Product `video_url` (migration `0005_landing_content_video`); §12 the WebP image copies. ROADMAP.md §18 Phase 7 |
 | 1.7.1 | 2026-09-27 | AI (Claude Opus 5.5) | No schema change. Image validation adds the 40-megapixel cap (§2, §3, §12); §8 SKU uniqueness is checked after uppercasing, and the empty coordinate combination is unique per product like any other (`DEBUG_HISTORY.md` 2026-09-27) |
+| 1.7.2 | 2026-09-27 | AI (Claude Opus 5.5) | No schema change; integrity audit (`DEBUG_HISTORY.md` 2026-09-27). §2 depth counts a moved subtree, and a category with children keeps its department; §2/§3/§12 uploads are re-encoded without metadata and stored under a UUID name with the detected format's extension; §5 `product_type`/`is_variant_axis` locked while the attribute is used; §6 a value is validated against the attribute it moves to, and a used value cannot move; §7 a type-changing category move drops the old type's product links, and a published product keeps an active variant and an image through variant deactivation and deletion; §8 the default is kept on an active variant, and SKU or combination races surface as their documented errors; §12 a deleted variant's images go through the image-delete path and every file purge waits for the commit. Derived table: `usage_count` computed from two subqueries (same numbers); image copies skip originals over the pixel cap |
 
 ---
 
@@ -83,7 +84,7 @@ Deviations from the legacy schema (`LEGACY_ANALYSIS.md` §6), all deliberate:
 | name | CharField(100) | Yes | No | No | Display name |
 | slug | SlugField(120), unique | Yes | No | No | ASCII; globally unique for flat storefront URLs |
 | description | TextField, blank | No | No | No | |
-| image | ImageField, blank | No | Yes | No | Listing header image under `MEDIA_ROOT/inventory/categories/` (JPEG/PNG/WEBP ≤ 5 MB and ≤ 40 megapixels, content-validated); streamed by `inventory.category.image`. Null removes it; a replaced or removed file, and a deleted category's, is purged after commit |
+| image | ImageField, blank | No | Yes | No | Listing header image under `MEDIA_ROOT/inventory/categories/<uuid4 hex>.<ext>` (JPEG/PNG/WEBP ≤ 5 MB and ≤ 40 megapixels, content-validated, re-encoded without metadata; `<ext>` is the detected format's, never the client's filename or extension); streamed by `inventory.category.image`. Null removes it; a replaced or removed file, and a deleted category's, is purged after commit |
 | meta_title | CharField(70), blank | No | No | No | SEO title for the category's listing |
 | meta_description | CharField(160), blank | No | No | No | SEO description for the category's listing |
 | display_order | PositiveSmallIntegerField, default 0 | No | No | No | |
@@ -92,9 +93,11 @@ Deviations from the legacy schema (`LEGACY_ANALYSIS.md` §6), all deliberate:
 
 **Validation Rules:**
 - Unique `(parent, name)` (DB constraint; roots use NULL parent + service check per department).
-- Depth ≤ 3 and no cycles — enforced in `services.create/update_category`.
-- `department` must equal `parent.department` when `parent` set.
+- Depth ≤ 3 and no cycles — enforced in `services.create/update_category`. On a move the whole subtree counts: the category's new depth plus the levels below it (`selectors.get_category_subtree_height`) must stay ≤ 3, so a category with children cannot land under a second-level one.
+- `department` must equal `parent.department` when `parent` set. A category with children cannot change `department` (its children would keep the old one); move or re-home the children first.
 - A category with products must have `product_type`; `product_type` immutable once products exist.
+- The tree is re-validated on update only when `department` or `parent` is sent; other edits leave it unchanged.
+- Existing files keep the names they were stored under; only uploads from 2026-09-27 get UUID names and stripped metadata.
 
 **Indexes:** `slug` (unique), `(department, parent, display_order)`.
 
@@ -117,7 +120,7 @@ Deviations from the legacy schema (`LEGACY_ANALYSIS.md` §6), all deliberate:
 | id | UUID | — | No | Yes | Primary key |
 | name | CharField(100), unique | Yes | No | No | |
 | slug | SlugField(120), unique | Yes | No | No | ASCII |
-| logo | ImageField, blank | No | Yes | No | Stored under `MEDIA_ROOT/inventory/brands/`; see §14 block in `API.md`. Set to null to remove. On removal or replacement the previous file is deleted after the transaction commits, and so is the logo of a deleted brand |
+| logo | ImageField, blank | No | Yes | No | Stored as `MEDIA_ROOT/inventory/brands/<uuid4 hex>.<ext>` (re-encoded without metadata; `<ext>` from the detected format, never the client's filename); see §14 block in `API.md`. Set to null to remove. On removal or replacement the previous file is deleted after the transaction commits, and so is the logo of a deleted brand |
 | description | TextField, blank | No | No | No | |
 | meta_title | CharField(70), blank | No | No | No | SEO title for the brand's listing |
 | meta_description | CharField(160), blank | No | No | No | SEO description for the brand's listing |
@@ -182,6 +185,7 @@ Deviations from the legacy schema (`LEGACY_ANALYSIS.md` §6), all deliberate:
 **Validation Rules:**
 - Unique `(product_type, code)`; `code` matches `^[a-z][a-z0-9_]*$`.
 - `value_type` immutable once any `AttributeValue` exists.
+- `product_type` and `is_variant_axis` immutable while any `ProductAttributeValue` or `VariantAttributeValue` uses one of its values (`INVENTORY_ATTRIBUTE_IN_USE`, 409): the link rows would belong to another type, or sit on the wrong side of the axis rule (§9, §10).
 
 **Indexes:** `(product_type, display_order)`.
 
@@ -210,7 +214,8 @@ Deviations from the legacy schema (`LEGACY_ANALYSIS.md` §6), all deliberate:
 
 **Validation Rules:**
 - Unique `(attribute, value_text)`.
-- For `integer`/`decimal` attributes, `value_text` must parse as that numeric type (service sets `value_number`); for `boolean`, must be `true`/`false`.
+- For `integer`/`decimal` attributes, `value_text` must parse as that numeric type (service sets `value_number`); for `boolean`, must be `true`/`false`. The check and `value_number` always use the attribute the value ends up on, so an update that moves a value to another attribute is validated against the new one.
+- A value used by a product link or a variant coordinate cannot move to another attribute (`INVENTORY_ATTRIBUTE_VALUE_IN_USE`, 409); the links carry the attribute denormalized.
 
 **Indexes:** `(attribute, display_order)`, `value_number`.
 
@@ -257,7 +262,9 @@ Deviations from the legacy schema (`LEGACY_ANALYSIS.md` §6), all deliberate:
 **Validation Rules:**
 - `rating_average` / `rating_count` are never authored here and are not writable through any inventory endpoint. `services.refresh_product_rating` rewrites them, under the product row lock, from the summary the customers app passes in (`customers.selectors.get_rating_summary`); it uses `QuerySet.update`, so `updated_at` does not move. Migration `inventory.0004` adds them; `customers.0004` backfills them.
 - Lifecycle: `draft → published → archived`, `archived → published` (restore). Publish requires ≥ 1 active variant and ≥ 1 image. Hard delete permitted only for `draft` products never published and with no stock movements.
-- `category.product_type` must be set; `product_type` is copied and kept equal by the service (re-categorization to a category of a different type is rejected while variants carry attribute coordinates).
+- `category.product_type` must be set; `product_type` is copied and kept equal by the service (re-categorization to a category of a different type is rejected while variants carry attribute coordinates). A move that is allowed and changes the type deletes the product-level links (§10) whose attribute belongs to the old type, since links must belong to the product's type; they are re-set with the bulk endpoint.
+- A **published** product keeps ≥ 1 active variant and ≥ 1 image at all times: deactivating or deleting its last active variant, deleting its last image, or deleting a variant whose bound images are the last ones is refused with `INVENTORY_PRODUCT_PUBLISH_BLOCKED`. Archive first.
+- Hard delete of a draft that another app PROTECT-references (a review, an order line) is refused with `INVENTORY_PRODUCT_DELETE_BLOCKED`; its image files are purged only after the delete commits.
 - `tags`: list of ≤ 20 strings, each ≤ 30 chars, lowercased + normalized.
 - Attribute links (via variants) must belong to this product's `product_type`.
 
@@ -301,7 +308,9 @@ Deviations from the legacy schema (`LEGACY_ANALYSIS.md` §6), all deliberate:
 - `sku` matches `^[A-Za-z0-9._-]+$`, stored uppercase.
 - Variant coordinates: one `VariantAttributeValue` per `is_variant_axis` attribute the product uses; `coordinates_key` derived by the service; unique `(product, coordinates_key)` rejects duplicate combinations, the empty one included (a variant without coordinates has key `""`, so a product holds at most one). `services.create_variant` checks the key before the insert and raises `INVENTORY_VARIANT_COORDINATES_TAKEN`.
 - `compare_at_price > price` when present; prices > 0.
-- Deleting a variant is allowed only while no `StockMovement` and no order line references it; otherwise `is_active=False`.
+- Deleting a variant is allowed only while no `StockMovement` and no order line references it; otherwise `is_active=False`. Its bound images (§12 `variant`) are deleted through the image-delete path first: files purged after commit, the primary moved to the lowest-`display_order` survivor.
+- The default is kept on an active variant: deactivating the default, or creating an inactive one as default, moves the flag to the oldest active variant when one exists; deleting the default moves it to the oldest remaining variant, active first.
+- Every write that decides from the product's other variants (first variant is the default, the default swap) holds the product row lock (`select_for_update`). The INSERT/UPDATE runs in a savepoint: a SKU or combination committed concurrently past the pre-checks surfaces as `VALIDATION_ERROR` (`sku`) or `INVENTORY_VARIANT_COORDINATES_TAKEN`, never as an IntegrityError.
 
 **Indexes:** `sku` (unique), `(product, is_default)` partial-unique on `is_default=True`, `(product, coordinates_key)` unique, `price`, `stock_cached`.
 
@@ -351,7 +360,7 @@ Deviations from the legacy schema (`LEGACY_ANALYSIS.md` §6), all deliberate:
 | attribute_value | FK → AttributeValue, PROTECT | Yes | No | No | |
 | created_at / updated_at | DateTimeField | — | No | Yes | |
 
-**Validation Rules:** unique `(product, attribute_value)`; `attribute_value.attribute` must belong to the product's `product_type`; a value whose attribute is a variant axis belongs on variants, not here (service-rejected).
+**Validation Rules:** unique `(product, attribute_value)`; `attribute_value.attribute` must belong to the product's `product_type` (a type-changing category move deletes the rows that no longer do); a value whose attribute is a variant axis belongs on variants, not here (service-rejected). The attribute's type and axis flag are locked while rows exist (§5).
 
 **Indexes:** `(attribute_value, product)` — the facet-filter join path.
 
@@ -399,20 +408,20 @@ Deviations from the legacy schema (`LEGACY_ANALYSIS.md` §6), all deliberate:
 |-------|------|----------|----------|-----------|--------------|
 | id | UUID | — | No | Yes | Primary key |
 | product | FK → Product, CASCADE | Yes | No | No | |
-| variant | FK → ProductVariant, CASCADE | No | Yes | No | Optional variant-specific image |
-| image | ImageField | Yes | No | No | `MEDIA_ROOT/inventory/products/<product_id>/<uuid>.<ext>`; §14 metadata in `API.md` |
+| variant | FK → ProductVariant, CASCADE | No | Yes | No | Optional variant-specific image. The CASCADE is a backstop only: `services.delete_variant` removes bound images through the image-delete path first |
+| image | ImageField | Yes | No | No | `MEDIA_ROOT/inventory/products/<product_id>/<uuid>.<ext>`, `<ext>` from the detected format; the stored file is the upload re-encoded without metadata (EXIF, GPS, XMP, comments), orientation applied; §14 metadata in `API.md` |
 | alt_text | CharField(255) | Yes | No | No | Accessibility / SEO |
 | display_order | PositiveSmallIntegerField, default 0 | No | No | No | |
 | is_primary | BooleanField, default False | No | No | No | Exactly one per product (partial unique index) |
 | created_at / updated_at | DateTimeField | — | No | Yes | |
 
-**Validation Rules:** content-validated via Pillow (not extension), jpeg/png/webp, ≤ 5 MB, ≤ 40 megapixels (width × height from the header, before any decode); `variant`, when set, must belong to `product`; first uploaded image auto-primary.
+**Validation Rules:** content-validated via Pillow (not extension), jpeg/png/webp, ≤ 5 MB, ≤ 40 megapixels (width × height from the header, before any decode); then re-encoded in the same format (JPEG/WEBP quality 90, PNG lossless, ICC profile kept, first frame of an animation) so no metadata reaches storage — files stored before 2026-09-27 are not rewritten; `variant`, when set, must belong to `product`; first uploaded image auto-primary (decided under the product row lock).
 
 **Indexes:** `(product, display_order)`; partial unique `(product)` where `is_primary=True`.
 
 **Derived files:** each image also has WebP copies 320, 640 and 1024 pixels wide beside it (`<name>_w<width>.webp`, only widths narrower than the original), written after the upload commits and served by `?w=` on the stream. No column records them; `services.image_derivative_name` derives their names, and `build_image_derivatives` rebuilds them.
 
-**Soft Delete:** N/A — hard delete allowed (bytes and WebP copies removed with the row); the publish rule keeps a published product from losing its last image.
+**Soft Delete:** N/A — hard delete allowed (bytes and WebP copies removed after the row's delete commits); the publish rule keeps a published product from losing its last image, checked under the product row lock.
 
 **Example:**
 ```json
@@ -557,8 +566,8 @@ Deviations from the legacy schema (`LEGACY_ANALYSIS.md` §6), all deliberate:
 | Availability (`in_stock` / `low_stock` / `out_of_stock`) | serialized only | `stock_cached` vs `low_stock_threshold` | derived at read; never stored |
 | `Category.product_count` / `product_count_total` | serialized only (admin) | `Product.category` (direct / category + two descendant levels), every status | correlated subquery at read; never stored |
 | `Brand.product_count` | serialized only (admin) | `Product.brand`, every status | correlated subquery at read; never stored |
-| `AttributeValue.usage_count` | serialized only (admin) | distinct products via `ProductAttributeValue` or `VariantAttributeValue` | correlated subquery at read; never stored |
+| `AttributeValue.usage_count` | serialized only (admin) | distinct products via `ProductAttributeValue` or `VariantAttributeValue` (a product reaching the value both ways counts once) | two correlated subqueries keyed on `attribute_value_id` (product links, plus coordinates of products without such a link) at read; never stored |
 | `Product.rating_average` / `rating_count` | product row | published `customers.Review` rows of the product (any product status) | `customers.services.refresh_rating_copy(product_id)` per product, or re-run migration `customers.0004`'s backfill |
-| Product image WebP copies (`<name>_w320/640/1024.webp`) | media files beside the original | the `ProductImage` file | `python manage.py build_image_derivatives` (`--force` rewrites) |
+| Product image WebP copies (`<name>_w320/640/1024.webp`) | media files beside the original | the `ProductImage` file | `python manage.py build_image_derivatives` (`--force` rewrites); an original over 40 megapixels is skipped and reported, never decoded |
 | Public card `default_variant` / `price_min` / `price_max` | serialized only (storefront) | the product's active variants (`is_default` else the first; min/max `price`) | computed from prefetched rows at read; never stored |
 | Admin product row `price_min` / `price_max` / `stock_total` / `primary_image_url` | serialized only (admin) | active variants' `price`; all variants' `stock_cached`; primary-else-first `ProductImage` | computed from prefetched rows at read; never stored |

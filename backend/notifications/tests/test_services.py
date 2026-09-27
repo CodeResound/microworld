@@ -14,7 +14,7 @@ from django.utils import timezone
 
 from notifications import handlers, services
 from notifications.constants import SECURITY_CAP_PER_HOUR, EmailCategory, EmailStatus, RecoveryStatus
-from notifications.exceptions import DeliveryError
+from notifications.exceptions import DeliveryError, UndeliverableAddressError
 from notifications.handlers import RenderedEmail
 from notifications.models import DeliveryAttempt, OutboundEmail
 
@@ -61,6 +61,13 @@ class QueueTests(TestCase):
             )
         with self.assertRaises(ValueError):
             _queue(to="not an address\nBcc: evil@example.com")
+
+    def test_a_refused_address_is_not_repeated_in_the_error(self) -> None:
+        # The message reaches logs and tracebacks; the address is personal data.
+        with self.assertRaises(UndeliverableAddressError) as caught:
+            _queue(to="sita.sharma@@example.com")
+        self.assertNotIn("sita.sharma", str(caught.exception))
+        self.assertNotIn("sita.sharma", repr(caught.exception.args))
 
     def test_security_rows_store_no_body_and_need_a_renderer(self) -> None:
         with self.assertRaises(ValueError):
@@ -285,6 +292,50 @@ class CancelledDuringSendTests(TestCase):
         email.refresh_from_db()
         self.assertEqual((email.status, email.sent_at), (EmailStatus.CANCELLED, None))
         self.assertEqual(email.delivery_attempts.get().outcome, "sent")
+
+
+class ReclaimedDuringSendTests(TestCase):
+    """A slow send whose row was requeued and re-claimed must not overwrite the new claim.
+
+    Worker A claims a row and its SMTP send stalls past ``STUCK_AFTER``;
+    ``requeue_stuck`` hands the row back and worker B claims it (a new
+    ``claimed_at``). When A's send finally returns, the row is still ``sending``,
+    so a status-only guard let A record its outcome over B's claim.
+    """
+
+    def _reclaim_then(self, error: DeliveryError | None):
+        def send(message: RenderedEmail, headers: dict[str, str]) -> None:
+            later = timezone.now() + services.STUCK_AFTER + timedelta(minutes=1)
+            with mock.patch("notifications.services.timezone.now", return_value=later):
+                self.assertEqual(services.requeue_stuck(), 1)
+                OutboundEmail.objects.filter(pk=self.email.pk).update(next_attempt_at=later)
+                self.assertEqual(services.claim_due(10), [self.email.pk])  # worker B
+            self.b_claimed_at = OutboundEmail.objects.get(pk=self.email.pk).claimed_at
+            if error is not None:
+                raise error
+
+        return send
+
+    def setUp(self) -> None:
+        self.email = _queue()
+        self.assertEqual(services.claim_due(10), [self.email.pk])  # worker A
+
+    def _assert_b_still_holds_the_row(self) -> None:
+        self.email.refresh_from_db()
+        self.assertEqual((self.email.status, self.email.claimed_at), (EmailStatus.SENDING, self.b_claimed_at))
+        self.assertIsNone(self.email.sent_at)
+
+    def test_a_late_success_does_not_mark_the_other_workers_row_sent(self) -> None:
+        with mock.patch("notifications.services.smtp.send", side_effect=self._reclaim_then(None)):
+            services.deliver(self.email.pk)
+        self._assert_b_still_holds_the_row()
+        self.assertEqual(self.email.delivery_attempts.get().outcome, "sent")  # A's try is still logged
+
+    def test_a_late_failure_does_not_requeue_the_other_workers_row(self) -> None:
+        failure = DeliveryError("timeout", retryable=True)
+        with mock.patch("notifications.services.smtp.send", side_effect=self._reclaim_then(failure)):
+            services.deliver(self.email.pk)
+        self._assert_b_still_holds_the_row()
 
 
 class WorkerLoopTests(TestCase):

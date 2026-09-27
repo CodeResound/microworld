@@ -1,7 +1,7 @@
 # Data Contract — Authenticate
 
 **Owner app:** `authenticate`
-**Version:** 1.5.1
+**Version:** 1.5.2
 **Status:** Active
 **Created:** 2026-07-22
 **Purpose:** Owns platform identity: the login account (`User`), its non-identity security state (`UserSecurityState`), revocable device-bound refresh sessions (`AuthSession`), and an append-only authentication audit log (`AuthEvent`). It establishes *who* is calling and *which authority level* applies. It does NOT own authorization decisions (which products/orders/customer records a user may touch — those stay with operational apps), the failed-login counter (owned by `django-axes`), or MFA device secrets (owned by `django-otp`, MFA phase).
@@ -19,6 +19,7 @@
 | 1.5.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §17 Phase 2, migration `0007_staff_email_recovery_backup_codes`: User `email` lowercased and unique (case-insensitive, when set), `email_verified_at`, `pending_email`; UserSecurityState second-factor limit (`mfa_failures`, `mfa_failures_since`, `mfa_locked_until`); AuthSession `auth_time`; new `UserToken` (§6) and `MfaBackupCode` (§7); 8 new event types; derived `email_verified` on the User read shape |
 | 1.4.0 | 2026-09-26 | AI (Claude Opus 5.5) | Two payload contracts, no schema change: **AccountAdmin** (the `users/*` read shape, User + block metadata) and **Own profile update** (`PATCH /me/` input) |
 | 1.5.1 | 2026-09-27 | AI (Claude Opus 5.5) | AuthSession validation rules: the device cap counts live sessions only; `expires_at` wording. No schema change |
+| 1.5.2 | 2026-09-27 | AI (Claude Opus 5.5) | No schema change. UserSecurityState: its row lock is the per-user mutex of the second-factor limit and of session issuance. AuthEvent: `session_revoked` from self-service carries `reason=self_revoked` and `metadata.count`/`scope`. `uniq_user_email_ci`: the lookup form that the index serves |
 
 ---
 
@@ -66,7 +67,7 @@ A third value, `staff`, existed until 2026-08-18 and was removed: the store owne
 - `email` / `pending_email`: lowercased on write. Set only through `services.request_email_change`, never directly by the API. `email` is unique when non-empty: DB `UniqueConstraint(Lower("email"), condition=~Q(email=""), name="uniq_user_email_ci")`; the service checks first and answers `AUTH_EMAIL_TAKEN`. `pending_email` is not unique; the check is repeated at verification.
 - `authority_type`: must be one of the two choices. Only a higher authority may create a lower one, and the ladder is one rung deep — superadmin creates admins, an admin creates no one.
 
-**Indexes:** `username` (unique); `authority_type` (filtering); `uniq_user_email_ci` — a partial unique index on `lower(email)` where `email <> ''`, supporting the uniqueness check and the reset lookup by email; trigram GIN on `full_name` deferred to the search phase.
+**Indexes:** `username` (unique); `authority_type` (filtering); `uniq_user_email_ci` — a partial unique index on `lower(email)` where `email <> ''`, supporting the uniqueness check (`selectors.email_in_use`) and the reset lookup by email (`selectors.get_user_by_login_identifier`). Both query `Lower("email") = <value>` together with `NOT (email = '')`, the index's expression and predicate; a plain `email = <value>` cannot use it (fixed 2026-09-27, asserted by `tests/test_transaction_safety.py::EmailLookupIndexTests`). Trigram GIN on `full_name` deferred to the search phase.
 
 **Soft Delete:** N/A — accounts are never deleted; blocking sets `is_active=False` (see `UserSecurityState` block metadata). Historical attribution is preserved.
 
@@ -116,7 +117,8 @@ A third value, `staff`, existed until 2026-08-18 and was removed: the store owne
 - Exactly one row per `User` (OneToOne). Created together with the `User` in the same `atomic()` block by the account-creation service.
 - `password_changed_at` is set by the password-change service, never by clients.
 - `blocked_reason` normalized via `normalize_unicode` (§39.2).
-- The `mfa_*` fields are written only by `services.check_second_factor`, under `select_for_update`. A password reset does not clear them.
+- The `mfa_*` fields are read and written only under `select_for_update` on this row (`services.check_second_factor`, and the login transaction): the lock check, the code verification and the failure count run under one lock, so parallel attempts are served one at a time. A password reset does not clear them.
+- The row lock is the per-user mutex: `issue_session` takes it before counting devices, so two logins at once cannot both pass the device cap or collide on `uniq_active_session_per_device`. Lock order is this row, then the user's `AuthSession` rows.
 
 **Indexes:** `user` (unique via OneToOne).
 
@@ -211,7 +213,7 @@ A third value, `staff`, existed until 2026-08-18 and was removed: the store owne
 **Validation Rules:**
 - Append-only: `AuthEvent.objects.delete()` and instance `delete()` raise `ImmutabilityError`; rows are never updated.
 - `metadata`, `reason`, `subject_username` must never contain passwords, hashes, tokens, backup codes, or MFA secrets (§17).
-- `password_reset_requested` has a blank `subject_username` and carries only `metadata.identifier_hmac` (HMAC-SHA256 of the normalized identifier under `SECRET_KEY`), identical in shape for known and unknown identifiers. `backup_code_used` carries `metadata.remaining`.
+- `password_reset_requested` has a blank `subject_username` and carries only `metadata.identifier_hmac` (HMAC-SHA256 of the normalized identifier under `SECRET_KEY`), identical in shape for known and unknown identifiers. `backup_code_used` carries `metadata.remaining`. `session_revoked` carries `metadata.count` and `metadata.scope` (`one` / `all` for the superadmin's action, `reason=admin_revoked`; `one` / `others` / `all` for the user's own, `reason=self_revoked`).
 
 **Indexes:** `event_type`; `subject_username`; `created_at`.
 

@@ -22,17 +22,18 @@ with the square of a number that only ever grows.
 
 from collections import deque
 
-from core.policy_engine.models import PolicyDependency, PolicyEndpoint
-
-#: Edge directions that count as "this endpoint points at that one".
-_FORWARD_DIRECTIONS = ["forward", "bidirectional"]
+from core.policy_engine.selectors import (
+    get_active_dependencies_with_endpoints,
+    get_endpoint_key_maps,
+    get_forward_edge_ids,
+)
 
 
 def _endpoint_keys() -> tuple[dict[str, object], dict[object, str]]:
     """``(id by permission_key, permission_key by id)`` for every endpoint, in
-    one small query; a traversal loads it once and then walks ids only."""
-    rows = list(PolicyEndpoint.objects.order_by().values_list("permission_key", "id"))
-    return {key: pk for key, pk in rows}, {pk: key for key, pk in rows}
+    one small query (``selectors.get_endpoint_key_maps``); a traversal loads it
+    once and then walks ids only."""
+    return get_endpoint_key_maps()
 
 
 def _targets_of(
@@ -41,9 +42,10 @@ def _targets_of(
     """Every outgoing edge from ``source_keys``, as ``{source: [target, ...]}``,
     targets in key order (the model's ``(source, target)`` ordering).
 
-    One flat query on the dependency table for the whole frontier, through its
-    ``source_endpoint`` index — no join, and ``order_by()`` drops the default
-    ordering that would add two. ``keys`` is ``_endpoint_keys()``. The earlier
+    One flat query on the dependency table for the whole frontier
+    (``selectors.get_forward_edge_ids``), through its ``source_endpoint`` index
+    — no join, and ``order_by()`` drops the default ordering that would add
+    two. ``keys`` is ``_endpoint_keys()``. The earlier
     query joined the endpoint table twice; with no planner statistics (tables
     filled inside a transaction, as every test and a first sync are)
     PostgreSQL chose nested loops that rescanned the endpoint table per edge,
@@ -54,16 +56,7 @@ def _targets_of(
     source_ids = [ids_by_key[key] for key in source_keys if key in ids_by_key]
     if not source_ids:
         return {}
-    edges = (
-        PolicyDependency.objects.filter(
-            source_endpoint_id__in=source_ids,
-            direction__in=_FORWARD_DIRECTIONS,
-            is_active=True,
-            **extra_filters,
-        )
-        .order_by()
-        .values_list("source_endpoint_id", "target_endpoint_id")
-    )
+    edges = get_forward_edge_ids(source_ids, **extra_filters)
 
     grouped: dict[str, list[str]] = {}
     for source, target in edges:
@@ -107,13 +100,8 @@ def get_dependency_graph(app_key: str | None = None) -> dict:
     Return the full dependency graph as an adjacency dict keyed by permission_key.
     Each value is a list of dicts with target, direction, type, and enforcement.
     """
-    qs = PolicyDependency.objects.select_related("source_endpoint", "target_endpoint").filter(is_active=True)
-
-    if app_key:
-        qs = qs.filter(source_endpoint__application__key=app_key)
-
     graph: dict[str, list[dict]] = {}
-    for dep in qs:
+    for dep in get_active_dependencies_with_endpoints(app_key):
         src = dep.source_endpoint.permission_key
         if src not in graph:
             graph[src] = []

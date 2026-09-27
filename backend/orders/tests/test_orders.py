@@ -52,7 +52,10 @@ class OrdersBase(APITestCase):
         )
 
     def _checkout(self, **overrides):
+        """Checkout with the cart's displayed total as ``expected_total`` (required) unless overridden."""
         payload = {"address": str(self.address.id)}
+        if "expected_total" not in overrides:
+            payload["expected_total"] = self.client_c.get(reverse("v1:orders:cart")).data["data"]["total"]
         payload.update(overrides)
         return self.client_c.post(reverse("v1:orders:checkout"), payload, format="json")
 

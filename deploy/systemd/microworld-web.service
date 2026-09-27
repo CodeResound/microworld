@@ -16,6 +16,12 @@ WorkingDirectory=/srv/microworld/backend
 # on a server.)
 Environment=ENVIRONMENT=production
 Environment=WEB_CONCURRENCY=3
+# PostgreSQL cancels any statement running past 25 s, just under gunicorn's
+# 30 s worker timeout, so a killed worker's query does not keep running on the
+# server. Web only: migrations, the email worker and the scheduled jobs
+# (microworld-job@) never set it, so they are not cut short. Never put it in
+# the production env file, which every process reads.
+Environment=DB_STATEMENT_TIMEOUT_MS=25000
 ExecStart=/srv/microworld/.venv/bin/gunicorn -c /srv/microworld/deploy/gunicorn.conf.py core.wsgi:application
 ExecReload=/bin/kill -s HUP $MAINPID
 Restart=on-failure

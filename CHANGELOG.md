@@ -267,6 +267,31 @@ tag (§41.2).
 
 ### Changed
 
+- Remaining findings of the 2026-09-27 code audit, with owner decisions. **Clients
+  must adapt** (pre-release, taken in place on `/api/v1/`):
+  - Checkout requires `expected_total` (`orders.order.checkout` 2.0.0).
+  - A shopper may request a return only within 7 days of delivery
+    (`ORDERS_RETURN_WINDOW_CLOSED`).
+  - An unlinked refund cannot exceed the net amount paid, and a cancelled or
+    returned order takes no positive payment (`ORDERS_PAYMENT_AMOUNT_INVALID`).
+  - Review moderation sends the `expected_updated_at` the queue showed; a
+    review edited since answers 409 `CUSTOMERS_REVIEW_CHANGED`
+    (`customers.review.moderate` 2.0.0).
+  - Shopper login and code verification take JSON bodies only (415 otherwise)
+    and check `Origin` in staging and production (2.0.0 each).
+  - The "this wasn't me" revert link lapses once the new address is verified and
+    the password has been changed since.
+  - A product under an inactive brand, category or department can no longer be
+    ordered, wishlisted, reviewed or tracked.
+  - Malformed bodies, unsupported media types and unacceptable `Accept` headers
+    answer `MALFORMED_REQUEST`, `UNSUPPORTED_MEDIA_TYPE`, `NOT_ACCEPTABLE`
+    (were the undocumented `ERROR`); 400/403 outside DRF answer JSON.
+  - `?fiscal_year=` must name consecutive years (`2082/83`).
+  - Public media streams have their own `storefront_media` throttle
+    (600/minute per IP); listing requests carrying `q` also spend the search
+    budget.
+
+
 - Listing facets are disjunctive: each group is counted under every filter
   except its own, so a ticked brand or attribute value keeps its siblings and
   the price bounds ignore the price filter. The facet shape is unchanged; the
@@ -363,6 +388,26 @@ tag (§41.2).
   routes, and only the error code changed.
 
 ### Fixed
+
+- Remaining findings of the 2026-09-27 code audit (each app's
+  `DEBUG_HISTORY.md`, 2026-09-27): races that answered 500 or broke invariants
+  (MFA lock, device limit, same-device sign-ins, addresses, first variant and
+  image, SKU and coordinates, company singleton and hours, cart writes during
+  checkout, account deletion during checkout); a backup code spent on a refused
+  login; the revoke-other-sessions cookie; weak supplied passwords on account
+  creation; category moves past the depth limit; variant deletes orphaning
+  image files; files deleted before their rows committed; tag search matching
+  JSON punctuation; attribute edits that broke existing links; the Django admin
+  editing around the services; the audit log is append-only in the database
+  too; the email worker could overwrite another worker's outcome; stale refresh
+  tokens were reported as reuse; exception messages (and email addresses) no
+  longer reach the logs. **Operators:** new indexes (customers, orders,
+  notifications), a company singleton migration that refuses to run if two
+  company rows both hold data, a Postgres trigger on the audit table, and an
+  optional `DB_STATEMENT_TIMEOUT_MS` set on the web unit only (`deploy.md` §7).
+  Customer sessions are purged 90 days after expiry; uploads are stripped of
+  metadata (existing files are not rewritten).
+
 
 - Security and correctness batch from the 2026-09-27 code audit (each app's
   `DEBUG_HISTORY.md`, 2026-09-27):
@@ -512,23 +557,13 @@ leaves it, or retires it with a reason. Silent deletion is forbidden.
 - ~~2026-09-27 code audit, **Batch B** (auth hardening)~~ — **retired
   2026-09-27:** shipped with owner approval (§28 items 4–5); see `### Security`
   above.
-- 2026-09-27 code audit, **Batch C** (migrations): missing indexes on the
-  outbox `(entity_type, entity_id, status)`, `CustomerSession.family_id`,
-  `Order.payment_status`; shopper session rows are never purged. Deferred
-  pending approval of the batch. (PATCH)
-- 2026-09-27 code audit, **Batch D** (refactor; needs §28 item 13): the
-  staff and shopper session/token code is duplicated and has drifted (the
-  cause of the shopper-session fix above); the orderability rule is written
-  four times and orders do not use the storefront visibility rule; the Django
-  admin edits orders, product status and category parents around the
-  services. Deferred pending approval. (PATCH)
-- 2026-09-27 code audit, other open items: review moderation can approve text
-  edited after it was read; category moves bypass the depth and department
-  rules; deleting a variant deletes its images without removing the files;
-  signed-in shopper endpoints still answer a JSON array body with a 500;
-  product images share the 120/min storefront throttle; no database
-  `statement_timeout` (production settings, §28 item 11); owner decisions
-  pending on a return window, the "this wasn't me" revert link's lifetime,
-  requiring `expected_total` at checkout, and capping refunds. (PATCH)
+- ~~2026-09-27 code audit, **Batch C** (migrations)~~ — **retired 2026-09-27:** shipped; see `### Fixed`.
+- 2026-09-27 code audit, **Batch D** (refactor; owner-approved 2026-09-27):
+  the orderability rule and the read-only Django admin shipped (see
+  `### Changed`, `### Fixed`). Still open: the staff and shopper session and
+  email-token code is duplicated across `authenticate` and `customers` and has
+  drifted; `notifications` imports `inventory.serializers` and hides a two-way
+  dependency with `customers`. Next pull request. (PATCH)
+- ~~2026-09-27 code audit, other open items and owner decisions~~ — **retired 2026-09-27:** shipped with the owner's decisions (7-day return window, revert link lapses after verification and a password change, `expected_total` required, refunds capped); see `### Changed` and `### Fixed`. The concurrent-refresh reuse rule was kept as designed.
 
 [Unreleased]: https://github.com/CodeResound/microworld/compare/main...dev

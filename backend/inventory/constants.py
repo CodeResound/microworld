@@ -75,6 +75,11 @@ CATEGORY_IMAGE_MAX_BYTES = 5 * 1024 * 1024
 IMAGE_DERIVATIVE_WIDTHS = (320, 640, 1024)
 IMAGE_DERIVATIVE_QUALITY = 80
 IMAGE_ALLOWED_FORMATS = ("JPEG", "PNG", "WEBP")
+# Stored extension per detected format: a file is named for what it is, never
+# for what the client called it (validators.sanitized_image_upload).
+IMAGE_FORMAT_EXTENSIONS = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp"}
+# Quality of the metadata-stripping re-encode of an uploaded JPEG/WEBP original.
+IMAGE_REENCODE_QUALITY = 90
 # Decompression-bomb guard: width x height read from the header, before any
 # full decode. Far above any real product photo (a 24 MP camera frame is
 # 6000 x 4000) and well under Pillow's own 89 MP warning threshold.

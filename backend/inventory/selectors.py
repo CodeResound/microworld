@@ -37,6 +37,7 @@ from django.db.models.functions import Coalesce, Greatest
 from inventory.constants import (
     AUTOCOMPLETE_LIMIT,
     AUTOCOMPLETE_TAXONOMY_LIMIT,
+    CATEGORY_MAX_DEPTH,
     POPULARITY_WINDOW_DAYS,
     SEARCH_SIMILARITY_THRESHOLD,
     AttributeValueType,
@@ -60,6 +61,19 @@ from inventory.models import (
 )
 
 
+def _distinct_count(queryset: QuerySet[Any], field: str) -> Coalesce:
+    """``COUNT(DISTINCT field)`` over ``queryset`` (already filtered on an ``OuterRef``), as a
+    correlated scalar subquery that is 0 rather than NULL when nothing matches."""
+    counted = (
+        queryset.order_by()
+        .annotate(_group=Value(1))
+        .values("_group")
+        .annotate(total=Count(field, distinct=True))
+        .values("total")
+    )
+    return Coalesce(Subquery(counted, output_field=IntegerField()), Value(0))
+
+
 def _product_count(condition: Q) -> Coalesce:
     """A per-row count of distinct products matching ``condition`` (an ``OuterRef`` filter).
 
@@ -68,15 +82,7 @@ def _product_count(condition: Q) -> Coalesce:
     product that matches ``condition`` through more than one path. Every product
     status counts: the admin figures describe the catalogue, not the storefront.
     """
-    counted = (
-        Product.objects.filter(condition)
-        .order_by()
-        .annotate(_group=Value(1))
-        .values("_group")
-        .annotate(total=Count("pk", distinct=True))
-        .values("total")
-    )
-    return Coalesce(Subquery(counted, output_field=IntegerField()), Value(0))
+    return _distinct_count(Product.objects.filter(condition), "pk")
 
 
 # ---------------------------------------------------------------------------
@@ -121,6 +127,20 @@ def get_category_by_slug_public(slug: str) -> Category | None:
         .select_related("department", "parent", "product_type")
         .first()
     )
+
+
+def get_category_subtree_height(category: Category) -> int:
+    """Levels below ``category``: 0 for a leaf, 1 with children, 2 with grandchildren.
+
+    One ``EXISTS`` per level, stopping at the first empty one. Counts one level
+    past what the depth rule allows, so a tree that is already too deep still
+    reports a height the tree check refuses.
+    """
+    height, lookup = 0, "parent"
+    while height <= CATEGORY_MAX_DEPTH and Category.objects.filter(**{lookup: category}).exists():
+        height += 1
+        lookup = f"parent__{lookup}"
+    return height
 
 
 def get_category_descendant_ids(category: Category) -> list[Any]:
@@ -175,17 +195,45 @@ def get_attribute_values_admin(*, attribute_id: Any | None = None) -> QuerySet[A
 
     A product uses a value through a product-level link or through any of its
     variants' coordinates. Each product is counted once however many of its
-    variants carry the value.
+    variants carry the value, and once if it reaches the value both ways.
+
+    Two correlated subqueries, each driven by ``attribute_value_id``: the
+    product links (``idx_pav_value_product``) plus the coordinates of products
+    that have no such link (the FK index on ``attribute_value``, and the same
+    PAV index for the ``NOT EXISTS``). Until 2026-09-27 this was one subquery
+    over ``Product`` with an OR across both join paths, a scan of every product
+    per value row on an unpaginated list (``DEBUG_HISTORY.md``).
     """
-    queryset = AttributeValue.objects.select_related("attribute").annotate(
-        usage_count=_product_count(
-            Q(attribute_links__attribute_value=OuterRef("pk"))
-            | Q(variants__coordinates__attribute_value=OuterRef("pk"))
+    linked = ProductAttributeValue.objects.filter(attribute_value=OuterRef("pk"))
+    coordinated = VariantAttributeValue.objects.filter(attribute_value=OuterRef("pk")).exclude(
+        Exists(
+            ProductAttributeValue.objects.filter(
+                product=OuterRef("variant__product"), attribute_value=OuterRef("attribute_value")
+            )
         )
+    )
+    queryset = AttributeValue.objects.select_related("attribute").annotate(
+        usage_count=_distinct_count(linked, "product") + _distinct_count(coordinated, "variant__product")
     )
     if attribute_id:
         queryset = queryset.filter(attribute_id=attribute_id)
     return queryset
+
+
+def is_attribute_in_use(attribute_id: Any) -> bool:
+    """Whether any product link or variant coordinate uses one of the attribute's values."""
+    return (
+        ProductAttributeValue.objects.filter(attribute_id=attribute_id).exists()
+        or VariantAttributeValue.objects.filter(attribute_id=attribute_id).exists()
+    )
+
+
+def is_attribute_value_in_use(value_id: Any) -> bool:
+    """Whether any product link or variant coordinate uses this value."""
+    return (
+        ProductAttributeValue.objects.filter(attribute_value_id=value_id).exists()
+        or VariantAttributeValue.objects.filter(attribute_value_id=value_id).exists()
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -416,13 +464,26 @@ def _filter_public_products(
             )
         ).filter(search_similarity__gte=SEARCH_SIMILARITY_THRESHOLD)
     elif query:
-        queryset = queryset.filter(
-            Q(name__icontains=query)
-            | Q(brand__name__icontains=query)
-            | Q(category__name__icontains=query)
-            | Q(tags__icontains=query)
-        )
+        matches = Q(name__icontains=query) | Q(brand__name__icontains=query) | Q(category__name__icontains=query)
+        if _searchable_as_tag_text(query):
+            matches |= Q(tags__icontains=query)
+        queryset = queryset.filter(matches)
     return queryset
+
+
+def _searchable_as_tag_text(query: str) -> bool:
+    """Whether ``query`` can be matched against the tags' JSON text without
+    matching the JSON itself.
+
+    ``tags__icontains`` compiles to a ``LIKE`` over the column's JSON text
+    (``["apple", "ultrabook"]``), so ``[`` or ``"`` matched every product, an
+    empty tag list included. Every piece of JSON syntax that sits next to tag
+    text is a quote (``["``, ``", "``, ``"]``), and escapes start with a
+    backslash, so a query with neither can only match inside one tag's text.
+    It also needs a letter or digit: punctuation alone (``[``, ``, ``) is not a
+    tag search (DEBUG_HISTORY.md 2026-09-27).
+    """
+    return '"' not in query and "\\" not in query and any(char.isalnum() for char in query)
 
 
 def public_search_is_fuzzy(**filters: Any) -> bool:
@@ -689,6 +750,22 @@ def get_variant_by_sku(sku: str) -> ProductVariant | None:
     """Variant by its unique SKU (stored uppercase) with its product joined, any
     status — for cross-app callers such as the orders demo seed."""
     return ProductVariant.objects.select_related("product").filter(sku=sku.upper()).first()
+
+
+def variant_coordinates_taken(product_id: Any, coordinates_key: str, *, exclude_pk: Any = None) -> bool:
+    """Whether another variant of the product already has this coordinate combination."""
+    queryset = ProductVariant.objects.filter(product_id=product_id, coordinates_key=coordinates_key)
+    if exclude_pk is not None:
+        queryset = queryset.exclude(pk=exclude_pk)
+    return queryset.exists()
+
+
+def sku_taken(sku: str, *, exclude_pk: Any = None) -> bool:
+    """Whether a variant other than ``exclude_pk`` already holds this SKU (stored uppercase)."""
+    queryset = ProductVariant.objects.filter(sku=sku.upper())
+    if exclude_pk is not None:
+        queryset = queryset.exclude(pk=exclude_pk)
+    return queryset.exists()
 
 
 def _variant_admin_base() -> QuerySet[ProductVariant]:

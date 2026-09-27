@@ -1,7 +1,7 @@
 # Security — Notifications
 
 **Owner app:** `notifications`
-**Version:** 1.2.0
+**Version:** 1.3.0
 **Status:** Active
 **Created:** 2026-09-26
 
@@ -11,6 +11,7 @@ This document is required per project rulebook §19 because `notifications` make
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
+| 1.3.0 | 2026-09-27 | AI (Claude Opus 5.5) | §7 a worker records its outcome only under its own claim (`claimed_at`); §6 a refused address is not repeated in the error message |
 | 1.2.0 | 2026-09-27 | AI (Claude Opus 5.5) | §7 delivery guarantees corrected (SKIP LOCKED prevents simultaneous claims, not every duplicate send); security mail is claimed first; a cancel during a send stands; a stopping worker releases its claims |
 | 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | §8 marketing mail and one-click unsubscribe (ROADMAP.md §17 Phase 5) |
 | 1.0.0 | 2026-09-26 | AI (Claude Opus 5.5) | Initial security decisions for the email outbox (ROADMAP.md §17 Phase 1; adversarial review folded into the plan) |
@@ -54,13 +55,13 @@ The worker sends at most 5 security messages per recipient account per rolling h
 
 ## §6 What is never logged or served
 
-- Never logged: bodies, tokens, codes, links (§17). `last_error` and `DeliveryAttempt.detail` hold only an exception class and SMTP code.
+- Never logged: bodies, tokens, codes, links (§17). `last_error` and `DeliveryAttempt.detail` hold only an exception class and SMTP code. A refused recipient address is not repeated in the `UndeliverableAddressError` message, so it cannot reach a log or traceback that records the exception.
 - Never served: `body_text` and `body_html` are in no serializer. The Django admin is read-only and excludes bodies and the recovery identifier.
 - Audit events for staff actions (`email_retried`, `test_email_queued`) record the actor and the recipient, never content.
 
 ## §7 Delivery guarantees
 
-Delivery is at-least-once. A worker that crashes after the relay accepted a message but before the status update leaves the row in `sending`; after 10 minutes it is requeued and may be sent again. Rows are claimed with `SELECT … FOR UPDATE SKIP LOCKED`, so two workers never claim the same row at the same moment (`tests/test_transaction_safety.py`, PostgreSQL-only). That is not exactly-once: a worker still holding a row after 10 minutes (for example, a batch of slow SMTP timeouts) can lose it to `requeue_stuck`, and a second worker may then send it too.
+Delivery is at-least-once. A worker that crashes after the relay accepted a message but before the status update leaves the row in `sending`; after 10 minutes it is requeued and may be sent again. Rows are claimed with `SELECT … FOR UPDATE SKIP LOCKED`, so two workers never claim the same row at the same moment (`tests/test_transaction_safety.py`, PostgreSQL-only). That is not exactly-once: a worker still holding a row after 10 minutes (for example, a batch of slow SMTP timeouts) can lose it to `requeue_stuck`, and a second worker may then send it too. The first worker's result is then logged as an attempt only: its final update applies only while the row still carries the `claimed_at` it was claimed with, so it never overwrites the second worker's claim or outcome.
 
 - **Security mail is claimed first**, then transactional, then marketing. A large announcement cannot delay a login code (10-minute lifetime) or reset link until it expires.
 - **A cancel during a send stands.** The worker's final update applies only to a row still `sending`. A row that an unsubscribe, account deletion or credential event cancelled while its SMTP call was in flight is never requeued, marked sent, or given back a recipient address. The attempt is still logged.

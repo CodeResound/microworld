@@ -1,7 +1,7 @@
 # Security — Authenticate
 
 **Owner app:** `authenticate`
-**Version:** 1.7.0
+**Version:** 1.7.1
 **Status:** Active
 **Created:** 2026-07-22
 
@@ -21,6 +21,7 @@
 | 1.6.0 | 2026-09-26 | AI (Claude Opus 5.5) | §1 `OptionalStaffJWTAuthentication` for public routes that show staff a little more (inventory's media streams) |
 | 1.6.1 | 2026-09-27 | AI (Claude Opus 5.5) | §6: only live sessions count toward the device limit; a refused refresh's revocation now commits (`DEBUG_HISTORY.md` 2026-09-27) |
 | 1.7.0 | 2026-09-27 | AI (Claude Opus 5.5) | Owner-approved auth hardening (`DEBUG_HISTORY.md` 2026-09-27): §1 and §5 the forced password change and §9 superadmin MFA enrolment are enforced server-side on every staff endpoint (were reported only); §9 enrolment needs the current password and signs out other sessions; §8 per-user limit on password re-checks; §3 axes locks the (username, IP) pair and the IP, never the username alone |
+| 1.7.1 | 2026-09-27 | AI (Claude Opus 5.5) | Concurrency fixes (`DEBUG_HISTORY.md` 2026-09-27): §6 and §9 the `UserSecurityState` row lock is the per-user mutex, so neither the device cap nor the second-factor limit can be beaten by parallel requests; §9 a device-limit refusal no longer spends the backup code; §10 account creation strength-checks a supplied password; §6 revoking other devices keeps the caller's refresh cookie, and self-revocation is audited |
 
 ---
 
@@ -115,7 +116,9 @@ Django's configured validators (min length 12, common-password, numeric, similar
 Login requires a client-supplied stable `device_id`. At most one active session per
 `(user, device_id)` (DB unique constraint, `condition=is_active=True`) and at most
 `AUTH_MAX_ACTIVE_DEVICES` (3) live sessions per user (enforced in the service inside
-`atomic()` with `select_for_update`). Re-login on a known device replaces that
+`atomic()`, serialized per user on the `UserSecurityState` row lock — locking only the
+existing session rows, as before 2026-09-27, locked nothing on a first login, so two logins
+at once both passed the count, or collided on the per-device constraint as a 500). Re-login on a known device replaces that
 device's session; a new device beyond the cap is rejected (`AUTH_DEVICE_LIMIT_REACHED`,
 409) rather than silently evicting another device. Only live sessions — unrevoked and
 within both expiries — count: an expired row stays `is_active` until something revokes
@@ -123,6 +126,10 @@ it, and until 2026-09-27 such rows filled the cap until every new device was ref
 A refresh that finds its session expired, its user blocked, or its `auth_time` older
 than the last password change revokes the session and commits that revocation before
 answering `AUTH_REFRESH_INVALID` (it was rolled back by the raise until 2026-09-27).
+A user revoking their own sessions (`sessions/revoke/`) loses the refresh cookie only when
+the calling session is among those revoked; revoking other devices leaves this one able to
+refresh (until 2026-09-27 the cookie was cleared every time). Every self-revocation writes
+`session_revoked` (`reason=self_revoked`, counts only), as the administrative one does.
 
 ## §7 Secret handling and audit
 
@@ -189,9 +196,12 @@ codes directly (no `OTPMiddleware`). Key properties:
   accepted **only at login** — never to disable MFA or to regenerate the set, so losing the
   authenticator cannot become a self-renewing bypass.
 - **One second-factor limit.** Authenticator and backup-code failures (login, disable,
-  regenerate) share a database counter on `UserSecurityState`, incremented under
-  `select_for_update`: five in a 15-minute window lock the step for 15 minutes
-  (`AUTH_MFA_LOCKED`, `mfa_locked` event). The per-username login throttle lives in the
+  regenerate) share a database counter on `UserSecurityState`: five in a 15-minute window lock
+  the step for 15 minutes (`AUTH_MFA_LOCKED`, `mfa_locked` event). The lock check, the code
+  check and the count run under one `select_for_update` on that row, so parallel attempts are
+  served one at a time (until 2026-09-27 the lock was read unlocked, and each request in a
+  simultaneous wave got a guess). At login the same transaction then issues the session; a
+  device-limit refusal rolls the second factor back, so it never costs a backup code. The per-username login throttle lives in the
   cache, which is per-process unless shared, so it cannot be the only guard on a 6-digit
   space. A password reset deliberately does not clear this lock: an inbox would otherwise
   buy fresh guesses.
@@ -235,7 +245,9 @@ request path yet — that remains a separate, separately-approved effort per `CL
   shape and never on `me`/`login`, so what the owner wrote about an account is not shown to
   that account's holder.
 - `create` additionally checks that the requested `authority_type` equals the tier the
-  caller manages (`AUTH_INVALID_AUTHORITY`, 403).
+  caller manages (`AUTH_INVALID_AUTHORITY`, 403), and runs a supplied password through the
+  same strength validators as the administrative reset (`AUTH_PASSWORD_WEAK`, 400; until
+  2026-09-27 a supplied password was not checked at all).
 - **Session-invalidating side effects:** block, administrative password reset, and MFA
   reset each revoke ALL of the target's sessions immediately (the session-bound auth in §1
   makes this effective on the next request). Account creation forces a password change at

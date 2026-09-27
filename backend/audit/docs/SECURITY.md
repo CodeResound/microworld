@@ -1,7 +1,7 @@
 # Security — Audit
 
 **Owner app:** `audit`
-**Version:** 1.2.0
+**Version:** 1.3.0
 **Status:** Active
 **Created:** 2026-07-22
 
@@ -14,6 +14,7 @@
 | 1.0.0 | 2026-07-22 | AI (Claude Opus 4.8) | Initial security notes — immutable central audit log |
 | 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | §3 stale `staff`-tier wording replaced |
 | 1.2.0 | 2026-09-27 | AI (Claude Opus 5.5) | §1 updates are now blocked in code (`QuerySet.update()`/`bulk_update()`, `save()` of an existing row); before, only deletion was |
+| 1.3.0 | 2026-09-27 | AI (Claude Opus 5.5) | §1 PostgreSQL trigger refuses UPDATE and DELETE on the table, closing raw SQL and `_base_manager` |
 
 ---
 
@@ -23,9 +24,12 @@
 `QuerySet.bulk_update()`, instance `delete()`, and `save()` on an existing row all raise
 `ImmutabilityError`; only inserts succeed. (Until 2026-09-27 only deletion was blocked, so
 an update could silently rewrite an event — `docs/DEBUG_HISTORY.md`.) Raw SQL and Django's
-plain `_base_manager` bypass the model-layer guard; nothing in the project uses either on
-this table, and database-level enforcement (a trigger or revoked `UPDATE` grant) is not in
-place. There is no write API — events are
+plain `_base_manager` bypass the model-layer guard, so the database enforces it too: on
+PostgreSQL a row-level `BEFORE UPDATE OR DELETE` trigger (`audit_auditevent_append_only`,
+migration `audit.0003_append_only_trigger`) refuses any statement that would change or
+remove a row, whatever issued it. TRUNCATE is not blocked (the test runner flushes with
+it, and it needs the table owner); a database superuser can still drop the trigger. There
+is no write API — events are
 appended only through `audit.services.record_event`, called by other apps in-process.
 The Django admin registration for `AuditEvent` disables add/change/delete. This makes
 the audit log a trustworthy accountability record: once written, an event cannot be

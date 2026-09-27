@@ -34,8 +34,8 @@ from customers.constants import (
     NoticeKind,
     TokenPurpose,
 )
-from customers.models import Customer, EmailChallenge
-from customers.selectors import customer_email_in_use
+from customers.models import Customer
+from customers.selectors import customer_email_in_use, get_challenge, get_customer_by_id
 
 _CODE_HEADLINES: dict[str, str] = {
     ChallengePurpose.LOGIN: "Your sign-in code",
@@ -60,7 +60,7 @@ _NOTICES: dict[str, tuple[str, str]] = {
 
 
 def _account(email: OutboundEmail) -> Customer | None:
-    customer = Customer.objects.filter(pk=email.account_id).first()
+    customer = get_customer_by_id(email.account_id)
     if customer is None or customer.is_deleted:
         return None
     return customer
@@ -97,7 +97,7 @@ def render_account_exists(email: OutboundEmail) -> RenderedEmail | None:
 
 
 def render_code(email: OutboundEmail) -> RenderedEmail | None:
-    challenge = EmailChallenge.objects.select_related("customer").filter(pk=email.context.get("challenge_id")).first()
+    challenge = get_challenge(email.context.get("challenge_id"))
     # The challenge must belong to the account the message was queued for, and
     # still be waiting for its code.
     if challenge is None or str(challenge.customer_id) != email.account_id:
@@ -130,6 +130,11 @@ def render_email_change_notice(email: OutboundEmail) -> RenderedEmail | None:
     customer = _account(email)
     old_email = email.context.get("old_email", "")
     if customer is None or not old_email:
+        return None
+    # Sent late, after the change was verified and the password changed since
+    # it was requested: the link would be dead on arrival (owner decision D-a,
+    # 2026-09-27), so no link is minted and the message is cancelled.
+    if services.email_change_settled(customer, previous_email=old_email, changed_since=email.created_at):
         return None
     raw = services.mint_email_token(
         customer=customer, purpose=TokenPurpose.EMAIL_REVERT, target_email=old_email, ttl=EMAIL_REVERT_TTL

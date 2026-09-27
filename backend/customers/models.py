@@ -120,6 +120,10 @@ class CustomerSession(BaseModel):
         ]
         indexes = [
             models.Index(fields=["customer", "is_active"], name="idx_csession_customer_active"),
+            # Refresh-token reuse: every active session of one family.
+            models.Index(fields=["family_id"], name="idx_csession_family"),
+            # purge_expired_security_records: sessions long past their expiry.
+            models.Index(fields=["expires_at"], name="idx_csession_expires"),
         ]
 
     def __str__(self) -> str:
@@ -143,7 +147,11 @@ class CustomerToken(BaseModel):
     used_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
-        indexes = [models.Index(fields=["customer", "purpose"], name="idx_ctoken_customer_purpose")]
+        indexes = [
+            models.Index(fields=["customer", "purpose"], name="idx_ctoken_customer_purpose"),
+            # purge_expired_security_records: expired links of every customer.
+            models.Index(fields=["expires_at"], name="idx_ctoken_expires"),
+        ]
 
     def __str__(self) -> str:
         return f"{self.purpose}<{self.customer_id}>"
@@ -331,6 +339,9 @@ class ActivityEvent(BaseModel):
             models.Index(fields=["event_type"], name="idx_activity_type"),
             # Recently-viewed path: one customer's product_viewed rows, newest first.
             models.Index(fields=["customer", "event_type", "created_at"], name="idx_activity_recent_viewed"),
+            # prune_activity_events: rows older than the retention window, any customer
+            # (idx_activity_customer_time leads with customer, so it cannot serve this).
+            models.Index(fields=["created_at"], name="idx_activity_time"),
         ]
 
     def __str__(self) -> str:

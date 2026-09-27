@@ -58,6 +58,7 @@ REST_FRAMEWORK = {
         "customer_email_change": None,
         "notifications_unsubscribe": None,
         "storefront_view": None,
+        "storefront_media": None,
         # The public storefront reads (120 and 60 per minute per IP): every
         # test client shares one IP and the cache outlives each test, so a
         # fast full run tripped them and failed unrelated listing tests with

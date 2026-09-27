@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from django.db import models
 from django.db.models import Exists, OuterRef, QuerySet
+from django.db.models.functions import Lower
 from django.utils import timezone
 from django_otp.plugins.otp_totp.models import TOTPDevice
 
 from authenticate.constants import AuthorityType
 from authenticate.managers import UserManager
-from authenticate.models import AuthEvent, AuthSession, MfaBackupCode, User
+from authenticate.models import AuthEvent, AuthSession, MfaBackupCode, User, UserSecurityState, UserToken
 
 # Which authority tier each actor tier may manage (concept hierarchy):
 # superadmin manages admins; an admin manages no one.
@@ -48,24 +49,92 @@ def get_user_by_login_identifier(identifier: str) -> User | None:
     normalized = UserManager.normalize_username(identifier)
     if not normalized:
         return None
-    return (
-        User.objects.filter(models.Q(username=normalized) | models.Q(email=normalized))
-        .select_related("security_state")
-        .first()
-    )
+    # One indexed lookup per form rather than ``username = x OR LOWER(email) = x``:
+    # with ``.first()``'s ORDER BY id, PostgreSQL answered the OR by walking the
+    # primary key. A username cannot contain "@" (validators.USERNAME_PATTERN),
+    # so an identifier with one is looked up as an email first; the username
+    # lookup stays as a fallback for any account created outside that rule.
+    # Each lookup is on a unique key, so no ordering: ``.first()`` would add
+    # ORDER BY id, which the planner can satisfy by walking the primary key
+    # instead of the unique index.
+    if "@" in normalized:
+        by_email = _users_with_email_key().filter(_email_key_match(normalized)).select_related("security_state")
+        user = next(iter(by_email[:1]), None)
+        if user is not None:
+            return user
+    return next(iter(User.objects.filter(username=normalized).select_related("security_state")[:1]), None)
+
+
+def _users_with_email_key() -> QuerySet[User]:
+    """Users with ``email_key`` = ``LOWER(email)``, the ``uniq_user_email_ci`` expression.
+
+    The unique index is ``LOWER(email) WHERE NOT (email = '')`` (``models.User``
+    ``Meta.constraints``). A lookup must name that expression *and* that
+    predicate for PostgreSQL to serve it from the index; ``email = %s`` can use
+    neither, and also missed an address stored in mixed case.
+    """
+    return User.objects.alias(email_key=Lower("email"))
+
+
+def _email_key_match(email: str) -> models.Q:
+    return models.Q(email_key=email.strip().lower()) & ~models.Q(email="")
 
 
 def email_in_use(email: str, *, exclude_user_id: object = None) -> bool:
     """True when another staff account already holds ``email`` (case-insensitive)."""
-    queryset = User.objects.filter(email=email.strip().lower())
+    queryset = _users_with_email_key().filter(_email_key_match(email))
     if exclude_user_id is not None:
         queryset = queryset.exclude(pk=exclude_user_id)
     return queryset.exists()
 
 
+def username_in_use(username: str) -> bool:
+    """True when an account already holds this (normalized) username."""
+    return User.objects.filter(username=UserManager.normalize_username(username)).exists()
+
+
+def get_user_with_security_state(user_id: object) -> User | None:
+    """Any account (active or blocked) by id, with its security state joined, or None."""
+    return User.objects.select_related("security_state").filter(pk=user_id).first()
+
+
+def get_user_for_update(user_id: object) -> User:
+    """The account row, locked for the caller's transaction. Call inside ``atomic()``."""
+    return User.objects.select_for_update().get(pk=user_id)
+
+
 def count_unused_backup_codes(user: User, key_id: str) -> int:
     """Unused backup codes under the current key. Codes under a retired key no longer work."""
     return MfaBackupCode.objects.filter(user=user, key_id=key_id, used_at__isnull=True).count()
+
+
+def get_unused_backup_code_id(user: User, code_hash: str, key_id: str) -> object | None:
+    """Primary key of the user's unused backup code with this keyed hash, or None."""
+    return (
+        MfaBackupCode.objects.filter(user=user, code_hash=code_hash, key_id=key_id, used_at__isnull=True)
+        .values_list("pk", flat=True)
+        .first()
+    )
+
+
+def get_security_state_for_update(user: User) -> UserSecurityState | None:
+    """The user's security state, locked for the caller's transaction, or None.
+
+    The row every account has, so its lock is the per-user mutex: the
+    second-factor limit and ``issue_session`` serialize on it. Call inside
+    ``atomic()``.
+    """
+    return UserSecurityState.objects.select_for_update().filter(user=user).first()
+
+
+def get_email_token_for_update(token_hash: str, purpose: str) -> UserToken | None:
+    """An emailed-link token (any state) by hash and purpose, locked, with its user. Call inside ``atomic()``."""
+    return (
+        UserToken.objects.select_for_update()
+        .select_related("user")
+        .filter(token_hash=token_hash, purpose=purpose)
+        .first()
+    )
 
 
 def get_active_user_by_id(user_id: str) -> User | None:
@@ -144,6 +213,16 @@ def get_live_sessions_for_user(user: User) -> QuerySet[AuthSession]:
     return AuthSession.objects.filter(user=user, is_active=True, expires_at__gt=now, idle_expires_at__gt=now).order_by(
         "last_used_at"
     )
+
+
+def get_active_sessions_for_user_for_update(user: User) -> list[AuthSession]:
+    """Every unrevoked session row for a user, locked for the caller's transaction."""
+    return list(AuthSession.objects.select_for_update().filter(user=user, is_active=True))
+
+
+def get_active_sessions_in_family(family_id: object) -> QuerySet[AuthSession]:
+    """Every unrevoked session sharing a refresh-rotation family."""
+    return AuthSession.objects.filter(family_id=family_id, is_active=True)
 
 
 def get_active_session_for_device(user: User, device_id: str) -> AuthSession | None:

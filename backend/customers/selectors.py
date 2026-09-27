@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
@@ -10,8 +9,8 @@ from typing import Any
 from django.db.models import Avg, Count, Prefetch, Q, QuerySet
 from django.utils import timezone
 from inventory.constants import ProductStatus
-from inventory.models import ProductVariant
-from inventory.selectors import publicly_visible_q
+from inventory.models import Product, ProductVariant
+from inventory.selectors import get_product_by_id, is_product_publicly_visible, publicly_visible_q
 
 from customers.constants import RECENTLY_VIEWED_LIMIT, ActivityEventType, ReviewStatus
 from customers.models import (
@@ -19,6 +18,7 @@ from customers.models import (
     Address,
     Customer,
     CustomerSession,
+    CustomerToken,
     EmailChallenge,
     Review,
     StockAlert,
@@ -40,6 +40,30 @@ def get_customer_by_id(customer_id: Any) -> Customer | None:
     return Customer.objects.filter(pk=customer_id).first()
 
 
+def lock_customer_for_update(customer_id: Any) -> Customer | None:
+    """The customer row, locked (``SELECT ... FOR UPDATE``) until the transaction ends.
+
+    The one lock that serializes writes about one customer: account deletion,
+    address writes, and (per ``INTEGRATION.md`` §2) orders' checkout take it, so
+    a check made under it (open obligations, the address limit) still holds when
+    the write commits. Must run inside ``transaction.atomic()``. A no-op lock on
+    SQLite. None for an unknown id.
+    """
+    return Customer.objects.select_for_update().filter(pk=customer_id).first()
+
+
+def get_squatted_accounts(*, created_before: datetime) -> QuerySet[Customer]:
+    """Accounts whose email was never verified, never signed in to, not deleted,
+    and created before ``created_before`` — the purge's candidates. Whether
+    another module still needs the row is asked separately (registered guards)."""
+    return Customer.objects.filter(
+        email_verified_at__isnull=True,
+        last_login_at__isnull=True,
+        deleted_at__isnull=True,
+        created_at__lt=created_before,
+    )
+
+
 def customer_email_in_use(email: str, *, exclude_pk: Any = None) -> bool:
     """True when another account's current email is ``email`` (pending addresses do not count)."""
     queryset = Customer.objects.filter(email=email.strip().lower())
@@ -48,17 +72,18 @@ def customer_email_in_use(email: str, *, exclude_pk: Any = None) -> bool:
     return queryset.exists()
 
 
-def get_trusted_device_by_secret(customer: Customer, device_id: str, secret: str) -> TrustedDevice | None:
-    """The unexpired trusted device matching both the id and its secret, or None.
+def get_trusted_device_by_secret_hash(customer: Customer, device_id: str, secret_hash: str) -> TrustedDevice | None:
+    """The unexpired trusted device matching both the id and its secret's hash, or None.
 
-    Both are required: the id is only a label the client chose.
+    Both are required: the id is only a label the client chose. The caller
+    hashes the secret (``services.sha256_hex``).
     """
-    if not secret or not device_id:
+    if not secret_hash or not device_id:
         return None
     return TrustedDevice.objects.filter(
         customer=customer,
         device_id=device_id,
-        secret_hash=hashlib.sha256(secret.encode()).hexdigest(),
+        secret_hash=secret_hash,
         trusted_until__gt=timezone.now(),
     ).first()
 
@@ -102,6 +127,27 @@ def get_active_session_by_refresh_hash_for_update(refresh_hash: str) -> Customer
     )
 
 
+def get_active_session_for_device(customer: Customer, device_id: str) -> CustomerSession | None:
+    """The customer's active session on one device (at most one: a partial unique constraint)."""
+    return CustomerSession.objects.filter(customer=customer, device_id=device_id, is_active=True).first()
+
+
+def get_live_session_rows(customer: Customer) -> QuerySet[CustomerSession]:
+    """Every row still marked active, least recently used first — expired ones
+    included, which the device list hides but revocation must still reach."""
+    return CustomerSession.objects.filter(customer=customer, is_active=True).order_by("last_used_at")
+
+
+def get_live_session_row(customer: Customer, session_id: Any) -> CustomerSession | None:
+    """One of the customer's own rows still marked active; another customer's is absent."""
+    return CustomerSession.objects.filter(customer=customer, pk=session_id, is_active=True).first()
+
+
+def get_active_family_sessions(family_id: Any) -> QuerySet[CustomerSession]:
+    """Every active session of one refresh family (idx_csession_family)."""
+    return CustomerSession.objects.filter(family_id=family_id, is_active=True)
+
+
 def get_active_sessions(customer: Customer) -> QuerySet[CustomerSession]:
     """The customer's signed-in sessions: active and within both lifetimes,
     most recently used first (the account screen's device list)."""
@@ -113,6 +159,10 @@ def get_active_sessions(customer: Customer) -> QuerySet[CustomerSession]:
 
 def get_addresses(customer: Customer) -> QuerySet[Address]:
     return customer.addresses.all()
+
+
+def count_addresses(customer: Customer) -> int:
+    return customer.addresses.count()
 
 
 def get_address(customer: Customer, address_id: Any) -> Address | None:
@@ -144,6 +194,21 @@ def get_wishlist_item(customer: Customer, item_id: Any) -> WishlistItem | None:
     return customer.wishlist_items.filter(pk=item_id).first()
 
 
+def is_on_wishlist(customer: Customer, product: Product, variant: ProductVariant | None) -> bool:
+    return customer.wishlist_items.filter(product=product, variant=variant).exists()
+
+
+def get_storefront_product(product_id: Any) -> Product | None:
+    """The product when the storefront shows it (inventory's
+    ``is_product_publicly_visible``: published, active brand, category and
+    department); None when it is unknown or hidden, so a hidden id is
+    indistinguishable from an absent one."""
+    product = get_product_by_id(product_id)
+    if product is None or not is_product_publicly_visible(product.pk):
+        return None
+    return product
+
+
 def get_own_reviews(customer: Customer, *, product_id: Any = None) -> QuerySet[Review]:
     reviews = customer.reviews.select_related("product").order_by("-created_at")
     return reviews.filter(product_id=product_id) if product_id is not None else reviews
@@ -151,6 +216,10 @@ def get_own_reviews(customer: Customer, *, product_id: Any = None) -> QuerySet[R
 
 def get_own_review(customer: Customer, review_id: Any) -> Review | None:
     return customer.reviews.select_related("product").filter(pk=review_id).first()
+
+
+def has_reviewed(customer: Customer, product: Product) -> bool:
+    return customer.reviews.filter(product=product).exists()
 
 
 def get_published_reviews_for_product(
@@ -196,6 +265,13 @@ def get_rating_aggregate(product_id: Any) -> tuple[Decimal | None, int]:
 def get_review_by_id(review_id: Any) -> Review | None:
     """Any customer's review by pk (staff moderation path), with its joins."""
     return Review.objects.select_related("customer", "product").filter(pk=review_id).first()
+
+
+def lock_review_for_update(review_id: Any) -> Review | None:
+    """The review row locked for moderation: its status and version (``updated_at``)
+    read under the lock hold until the decision commits. Must run inside
+    ``transaction.atomic()``."""
+    return Review.objects.select_for_update().filter(pk=review_id).first()
 
 
 def get_moderation_queue(
@@ -280,11 +356,18 @@ def get_activity_for_customer(customer: Customer) -> QuerySet[ActivityEvent]:
     return customer.activity_events.select_related("product").order_by("-created_at")
 
 
-def search_customers(query: str = "", *, include_blocked: bool = True) -> QuerySet[Customer]:
-    """Admin customer search: trigram-backed icontains over name, plus email/phone (§39.6)."""
+def search_customers(query: str = "", *, status: str = "") -> QuerySet[Customer]:
+    """Admin customer search: trigram-backed icontains over name, plus email/phone (§39.6).
+
+    ``status``: ``"active"`` (signing in), ``"blocked"`` (blocked by staff —
+    not deleted: a deleted account is inactive too, but nobody blocked it), or
+    empty for every account.
+    """
     queryset = Customer.objects.all()
-    if not include_blocked:
+    if status == "active":
         queryset = queryset.filter(is_active=True)
+    elif status == "blocked":
+        queryset = queryset.filter(is_active=False, deleted_at__isnull=True)
     if query:
         queryset = queryset.filter(Q(name__icontains=query) | Q(email__icontains=query) | Q(phone__icontains=query))
     return queryset
@@ -297,6 +380,12 @@ def get_own_stock_alerts(customer: Customer) -> QuerySet[StockAlert]:
 
 def get_own_stock_alert(customer: Customer, alert_id: Any) -> StockAlert | None:
     return customer.stock_alerts.filter(pk=alert_id).first()
+
+
+def lock_pending_stock_alert(alert_id: Any) -> StockAlert | None:
+    """The alert, locked, while it is still pending; None once sent or removed.
+    Must run inside ``transaction.atomic()``."""
+    return StockAlert.objects.select_for_update().filter(pk=alert_id, notified_at__isnull=True).first()
 
 
 def get_stock_alerts_ready() -> QuerySet[StockAlert]:
@@ -315,4 +404,35 @@ def get_stock_alerts_ready() -> QuerySet[StockAlert]:
         )
         .select_related("customer", "variant", "variant__product")
         .order_by("created_at")
+    )
+
+
+# --- emailed codes and links --------------------------------------------------
+
+
+def get_challenge(challenge_id: Any) -> EmailChallenge | None:
+    """A code challenge with its customer, any state (the resend and mail paths)."""
+    return EmailChallenge.objects.select_related("customer").filter(pk=challenge_id).first()
+
+
+def lock_challenge_for_update(challenge_id: Any, purpose: str) -> EmailChallenge | None:
+    """A challenge of ``purpose`` with its customer, the challenge row locked
+    (``of=("self",)``) so a code is checked and consumed once. Must run inside
+    ``transaction.atomic()``."""
+    return (
+        EmailChallenge.objects.select_for_update(of=("self",))
+        .select_related("customer")
+        .filter(pk=challenge_id, purpose=purpose)
+        .first()
+    )
+
+
+def lock_token_for_update(token_hash: str, purpose: str) -> CustomerToken | None:
+    """An emailed link's row by its hash, locked (``of=("self",)``), with its
+    customer. Must run inside ``transaction.atomic()``."""
+    return (
+        CustomerToken.objects.select_for_update(of=("self",))
+        .select_related("customer")
+        .filter(token_hash=token_hash, purpose=purpose)
+        .first()
     )

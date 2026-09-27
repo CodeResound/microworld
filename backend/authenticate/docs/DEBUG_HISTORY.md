@@ -197,3 +197,81 @@
 **Contract impact:** None in shape; failures from another address no longer lock you out.
 **Tests added/updated:** `test_axes_lockout.TestAxesLockoutParameters` — five failures for one username from IP A leave it usable from IP B (failed under the old setting), the pair still locks, and five failures across usernames lock the IP alone.
 **Notes for future AI:** Read `AXES_LOCKOUT_PARAMETERS` as "lock on ANY of these items", each item a field or a nested list of fields combined.
+
+---
+
+## 2026-09-27 — Parallel second-factor attempts each got a guess past the lock
+
+**Endpoint/module:** `authenticate.services.check_second_factor` (login, `mfa/disable`, backup-codes POST)
+**Problem:** Five wrong codes are meant to lock the second-factor step for 15 minutes. N requests sent at the same moment with the right password all passed the lock check and each had its code tried, so the limit was really "five per wave of parallel requests". Backup codes (50 bits, ten of them) have no other limit.
+**Root cause:** `mfa_locked_until` was read from an unlocked row before the code was verified; only the failure *counter* was updated under `select_for_update`, after the verification. A read-then-decide across two statements, with the lock taken too late to protect the decision.
+**Changed files:** `services.py` (`check_second_factor` split into `_check_second_factor_locked` + `_raise_unless_second_factor_passed`; `_record_second_factor_failure` takes the locked row; `_get_or_create_security_state(lock=True)`), `selectors.py` (`get_security_state_for_update`).
+**Fix summary:** One transaction holds the `UserSecurityState` row lock across the lock check, the verification and the failure count. Requests for one account are served one at a time; one queued behind the failure that locks the step reads the lock and is refused before its code is tried. The refusal is raised after the transaction commits, so the count (and django-otp's own throttle write) is never rolled back.
+**Contract impact:** None in shape. `AUTH_MFA_LOCKED` now holds against parallel requests.
+**Tests added/updated:** `test_session_hardening.SecurityStateMutexTests.test_second_factor_check_reads_the_lock_under_the_row_lock` (SQLite: the lock is requested, inside the service's own transaction; red before, green after). `test_transaction_safety.ConcurrentSecondFactorLockTests` (PostgreSQL only: the real race, a right backup code queued behind the locking failure is refused with `MfaLockedError` and stays unspent).
+**Notes for future AI:** Lock the row *before* reading the field that decides, not before writing the field that records. SQLite cannot show this bug or its fix; the PostgreSQL stage is where it is proven.
+
+---
+
+## 2026-09-27 — Two logins at once broke the device cap or crashed with a 500
+
+**Endpoint/module:** `authenticate.services.issue_session` (login; every caller of `issue_session`)
+**Problem:** Two simultaneous logins from two new devices both passed the `AUTH_MAX_ACTIVE_DEVICES` count and both inserted, leaving the account over the cap. Two simultaneous first logins from one device both inserted an active session for that device, violating `uniq_active_session_per_device`: an `IntegrityError`, answered as a 500.
+**Root cause:** `issue_session` locked the user's *existing* active session rows. On a first login there are none, and a new device adds a row nobody had locked, so the lock serialized nothing in exactly the cases that mattered.
+**Changed files:** `services.py` (`issue_session` takes the security-state row lock first; `_issue_session_locked` holds the rest), `selectors.py` (`get_active_sessions_for_user_for_update`).
+**Fix summary:** The `UserSecurityState` row (one per account) is the per-user mutex: taken before anything is counted, so the second login waits, then sees the first one's committed session: it is refused at the cap, or it replaces the same device's session as a re-login does. Lock order is security state, then sessions, the same order as the password-change and block paths, so no deadlock cycle is introduced.
+**Contract impact:** None in shape. A race that answered 500 now answers as a sequential login would.
+**Tests added/updated:** `test_session_hardening.SecurityStateMutexTests.test_issue_session_takes_the_per_user_lock` (SQLite, red before, green after). `test_transaction_safety.ConcurrentLoginSessionTests` (PostgreSQL only): two new devices at a cap of one give one session and one `DeviceLimitError`; two first logins from one device give one active session and no `IntegrityError`.
+**Notes for future AI:** `select_for_update` on a filter locks the rows that match now, never the rows about to be inserted. To serialize "count, then insert", lock a row that already exists for the owner.
+
+---
+
+## 2026-09-27 — A login refused for the device limit still spent its backup code
+
+**Endpoint/module:** `authenticate.services.login`
+**Problem:** A login carrying a valid backup code from a new device, on an account at the device cap, answered `AUTH_DEVICE_LIMIT_REACHED` but had already spent the code (and audited `backup_code_used`, and queued the "a backup code was used" mail). The user lost one of ten codes for a login that opened no session.
+**Root cause:** `check_second_factor` spent the code in its own statement before `issue_session` counted devices; the two were not in one transaction.
+**Changed files:** `services.py` (`login`).
+**Fix summary:** The second factor and `_issue_session_locked` run in one transaction under the per-user lock. A savepoint is taken before the second factor; a `DeviceLimitError` rolls back to it, so the spend is undone. The `backup_code_used` event and notice are written only after a session exists. A wrong code still commits its failure count, since nothing is rolled back on that path. The authenticator (not the device count) is still checked first, so the device-limit answer is never given to someone without a valid second factor.
+**Contract impact:** None in shape; the documented `AUTH_DEVICE_LIMIT_REACHED` no longer costs a code.
+**Tests added/updated:** `test_recovery.BackupCodeTests.test_a_device_limit_refusal_does_not_spend_the_backup_code` (red before: 9 codes left; green: 10, and the same code then works).
+**Notes for future AI:** When one request spends a single-use credential and can still fail afterwards, the spend and every later refusal belong in one transaction, or the spend happens last.
+
+---
+
+## 2026-09-27 — Revoking other devices signed this one out of refresh; self-revocation wrote no audit event
+
+**Endpoint/module:** `POST /api/v1/auth/sessions/revoke/` (`OwnSessionRevokeView`, `services.revoke_own_sessions`)
+**Problem:** The view cleared the refresh cookie on every call. With `others_only: true`, or the `session_id` of another device, the calling session stayed active but lost its refresh credential, so the user was signed out at the next access-token expiry. The administrative variant (`users/<id>/sessions/revoke/`) wrote `session_revoked`; the self-service one wrote nothing.
+**Root cause:** The view had no way to know which sessions were revoked, so it cleared unconditionally. The audit call was simply never added to the self-service path.
+**Changed files:** `services.py` (`revoke_own_sessions` returns `(count, current_revoked)` and records `session_revoked`), `views.py` (`OwnSessionRevokeView` clears the cookie only when `current_revoked`).
+**Fix summary:** The cookie is cleared only when the calling session is among those revoked. The service writes `session_revoked` with `actor=subject=user`, `reason=self_revoked`, `metadata={count, scope}` — counts and a scope word only, no ids or tokens.
+**Contract impact:** Behaviour fix on `authenticate.session.revoke`: the cookie survives when this session does. No shape change.
+**Tests added/updated:** `test_accounts.TestOwnSessions` — `test_revoking_other_sessions_keeps_the_refresh_cookie`, `test_revoking_one_other_session_keeps_the_refresh_cookie` and `test_self_revocation_is_audited` (red before), `test_revoking_the_current_session_clears_the_refresh_cookie` and `test_revoking_all_sessions_clears_the_refresh_cookie` (guards).
+**Notes for future AI:** A view that clears client credentials must learn from the service whether the credential died; it cannot infer it from the request.
+
+---
+
+## 2026-09-27 — A superadmin-supplied password on account creation was never strength-checked
+
+**Endpoint/module:** `POST /api/v1/auth/users/` (`services.create_managed_account`)
+**Problem:** `POST users/` with `password: "password"` created an admin account with that password. The administrative reset endpoint refused the same value with `AUTH_PASSWORD_WEAK`.
+**Root cause:** `create_managed_account` passed the password straight to `create_account`; `validate_password_strength` was called only in `admin_reset_password`, `change_own_password` and the reset confirm.
+**Changed files:** `services.py` (`create_managed_account` validates against an unsaved `User` carrying the new username, names and email, so the similarity validator can compare them), `views.py` (`AccountListCreateView.post` maps the error to `AUTH_PASSWORD_WEAK`).
+**Fix summary:** A supplied (or generated) password must pass Django's validators before anything is written. The existing code `AUTH_PASSWORD_WEAK` (400, `error.details.password`) is returned, as on `reset-password`.
+**Contract impact:** `authenticate.user.create` gains the documented error `AUTH_PASSWORD_WEAK` (400). No shape change.
+**Tests added/updated:** `test_accounts.TestAccountCreate.test_a_weak_supplied_password_is_refused` (red before: 201), `test_a_strong_supplied_password_is_accepted_and_not_echoed`.
+**Notes for future AI:** Every path that sets a password must call `validate_password_strength`; grep for `set_password` and `create_user(` when adding one.
+
+---
+
+## 2026-09-27 — Staff email lookups could not use their index and missed mixed-case addresses; `me/` and `login/` re-queried loaded state
+
+**Endpoint/module:** `selectors.email_in_use`, `selectors.get_user_by_login_identifier`; `CurrentUserSerializer` on `me/` and `login/`
+**Problem:** (1) Both lookups filtered `email = <lowered value>`. The only index on the column, `uniq_user_email_ci`, is on `LOWER(email) WHERE NOT (email = '')`, so PostgreSQL could not use it; and an address stored in mixed case (the Django admin saves it as typed) was not found, so the uniqueness pre-check passed and the insert hit the constraint instead. (2) Rendering the User shape asked `has_confirmed_mfa` twice (`mfa_enabled`, then `mfa_enrollment_required`) and lazily loaded `security_state`: up to three extra queries on every `me/` and `login/`, although the authenticator and the login service already held both answers.
+**Root cause:** (1) The query was written against the column, not against the index expression and predicate. (2) The serializer had no way to receive values the caller had already computed, except the account list's `has_mfa` annotation.
+**Changed files:** `selectors.py` (`_users_with_email_key`, `_email_key_match`), `services.py` (`attach_security_profile`; `login` computes the MFA flag once), `authentication.py` (attaches the joined security state and the `Exists` flag to `request.user`), `serializers.py` (comment).
+**Fix summary:** (1) Both lookups filter `Lower("email") = <value>` and `NOT (email = '')`, exactly the index's expression and predicate. (2) Login and the authenticator cache `has_mfa` and `security_state` on the user they return; the serializer already preferred `has_mfa`, and the cached reverse one-to-one needs no query.
+**Contract impact:** None.
+**Tests added/updated:** `test_recovery.EmailChangeTests.test_email_lookups_use_the_case_insensitive_index_expression` (red before: a mixed-case address not found); `test_accounts.TestCurrentUserShapeQueryCount` (red before: 2 device queries on `me/`, 4 on `login/`; now 0 and 1); `test_transaction_safety.EmailLookupIndexTests` (PostgreSQL only: `EXPLAIN` with sequential scans off names `uniq_user_email_ci` for `email_in_use`; the reset-identifier lookup is checked to repeat the index expression and predicate, since its plan is a statistics-free tie).
+**Notes for future AI:** A functional or partial index is used only by a query that repeats its expression and implies its predicate. Copy both from the migration. The first Postgres run of `EmailLookupIndexTests` then showed the reset-identifier lookup still walking the primary key: `username = x OR LOWER(email) = x` combined with `.first()`'s `ORDER BY id LIMIT 1`. It now does one lookup per form (email when the identifier has an "@", which a username cannot contain, then username as a fallback), each an unordered `[:1]` on a unique key. `.first()` on a unique-key lookup adds an ordering the planner may satisfy by walking the primary key; avoid it where the index matters.

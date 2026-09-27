@@ -132,7 +132,7 @@ class ResetRequestTests(APITestCase):
         self.assertNotIn(raw, str(row.context))
         token = UserToken.objects.get()
         self.assertNotEqual(token.token_hash, raw)
-        self.assertEqual(token.token_hash, services.hash_email_token(raw))
+        self.assertEqual(token.token_hash, services.hash_token(raw))
 
     def test_no_token_reaches_the_logs(self) -> None:
         eligible_user()
@@ -328,6 +328,26 @@ class EmailChangeTests(APITestCase):
         self.user.refresh_from_db()
         self.assertTrue(self.user.has_verified_email)
 
+    def test_email_lookups_use_the_case_insensitive_index_expression(self) -> None:
+        """Regression (2026-09-27): ``email_in_use`` and the reset-identifier lookup
+        filtered ``email = <lowered>``, which the ``uniq_user_email_ci`` index on
+        ``LOWER(email) WHERE NOT email = ''`` cannot serve, and which missed an
+        address stored in mixed case (the Django admin writes it as typed)."""
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        from authenticate.selectors import email_in_use, get_user_by_login_identifier
+
+        holder = make_user("holder")
+        User.objects.filter(pk=holder.pk).update(email="Mixed.Case@Example.com")
+        with CaptureQueriesContext(connection) as captured:
+            self.assertTrue(email_in_use("mixed.case@example.com"))
+            self.assertEqual(get_user_by_login_identifier("MIXED.case@example.com"), holder)
+        self.assertFalse(email_in_use("mixed.case@example.com", exclude_user_id=holder.pk))
+        for query in captured.captured_queries:
+            self.assertIn('LOWER("authenticate_user"."email")', query["sql"])
+            self.assertIn('NOT ("authenticate_user"."email" = \'\'', query["sql"])
+
     def test_emails_are_unique_ignoring_case(self) -> None:
         with self.assertRaises(IntegrityError):
             User.objects.create(
@@ -424,6 +444,21 @@ class BackupCodeTests(APITestCase):
         self.assertEqual(
             self._login(backup_code=fresh.data["data"]["backup_codes"][0]).status_code, status.HTTP_200_OK
         )
+
+    @override_settings(AUTH_MAX_ACTIVE_DEVICES=1)
+    def test_a_device_limit_refusal_does_not_spend_the_backup_code(self) -> None:
+        """Regression (2026-09-27): the code was spent by ``check_second_factor``
+        before ``issue_session`` refused the device, so a login that opened no
+        session still cost one of ten codes, and audited it as used."""
+        services.issue_session(user=self.user, device_id="elsewhere")
+        response = self._login(backup_code=self.codes[0])
+        self.assertEqual(response.data["error"]["code"], ErrorCode.DEVICE_LIMIT_REACHED)
+        self.assertEqual(services.backup_codes_remaining(self.user), 10)
+        self.assertFalse(AuthEvent.objects.filter(event_type=AuthEventType.BACKUP_CODE_USED).exists())
+        # The same code still works once a slot is free.
+        AuthSession.objects.filter(user=self.user).update(is_active=False)
+        self.assertEqual(self._login(backup_code=self.codes[0]).status_code, status.HTTP_200_OK)
+        self.assertEqual(services.backup_codes_remaining(self.user), 9)
 
     def test_disabling_or_resetting_mfa_deletes_them(self) -> None:
         services.disable_mfa(self.user, STRONG_PW, code_for(self.device))

@@ -14,7 +14,7 @@ from rest_framework import status
 from rest_framework.test import APITestCase
 
 from customers.constants import ActivityEventType, ErrorCode, ReviewStatus
-from customers.models import ActivityEvent, Address, WishlistItem
+from customers.models import ActivityEvent, Address, Review, WishlistItem
 from customers.services import moderate_review, submit_review
 from customers.tests.factories import customer_client, make_customer
 
@@ -143,7 +143,10 @@ class ReviewTests(SelfServiceBase):
         from inventory.tests.factories import token_for as staff_token
 
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {staff_token(self.staff)}")
-        moderated = self.client.post(reverse("v1:customers:moderate", args=[review_id]), {"approve": True})
+        version = Review.objects.get(pk=review_id).updated_at.isoformat()
+        moderated = self.client.post(
+            reverse("v1:customers:moderate", args=[review_id]), {"approve": True, "expected_updated_at": version}
+        )
         self.assertEqual(moderated.status_code, status.HTTP_200_OK)
         self.client.credentials()
         public = self.client.get(reverse("v1:customers:public-reviews"), {"product": str(self.product.id)})
@@ -186,7 +189,11 @@ class ReviewTests(SelfServiceBase):
         from inventory.tests.factories import token_for as staff_token
 
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {staff_token(self.staff)}")
-        response = self.client.post(reverse("v1:customers:moderate", args=[review.id]), {"approve": False})
+        review.refresh_from_db()
+        response = self.client.post(
+            reverse("v1:customers:moderate", args=[review.id]),
+            {"approve": False, "expected_updated_at": review.updated_at.isoformat()},
+        )
         self.assertEqual(response.data["error"]["code"], ErrorCode.REVIEW_STATUS_INVALID)
 
 

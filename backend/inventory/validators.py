@@ -1,7 +1,9 @@
-"""Field-level validators for the inventory app."""
+"""Field-level validators for the inventory app, and the upload sanitizer that
+runs right after an image passes them."""
 
 from __future__ import annotations
 
+import io
 import re
 import uuid
 import warnings
@@ -9,10 +11,16 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from django.core.exceptions import ValidationError
+from django.core.files.base import ContentFile
 from django.core.validators import RegexValidator
-from PIL import Image
+from PIL import Image, ImageOps
 
-from inventory.constants import IMAGE_ALLOWED_FORMATS, IMAGE_MAX_PIXELS
+from inventory.constants import (
+    IMAGE_ALLOWED_FORMATS,
+    IMAGE_FORMAT_EXTENSIONS,
+    IMAGE_MAX_PIXELS,
+    IMAGE_REENCODE_QUALITY,
+)
 
 # ASCII system identifiers (§39.7): slugs, attribute codes, SKUs.
 validate_slug_format = RegexValidator(
@@ -88,6 +96,42 @@ def validate_image_upload(uploaded_file: Any, *, max_bytes: int) -> str:
             code="image_format_unsupported",
         )
     return image_format
+
+
+def sanitized_image_upload(uploaded_file: Any, image_format: str) -> ContentFile:
+    """The upload re-encoded without its metadata, under a server-generated name.
+
+    Call only after ``validate_image_upload`` accepted the file (it bounds the
+    decode with the pixel cap) and with the format it returned. The pixels are
+    re-encoded in that same format: EXIF (GPS position, camera serial, time
+    taken), XMP, comments and PNG text chunks are dropped; only the ICC colour
+    profile is kept, because colours depend on it. The EXIF orientation is
+    applied to the pixels first, so a portrait photo stays upright once its
+    orientation tag is gone. JPEG and WEBP are written at quality 90, PNG
+    losslessly; an animated image keeps its first frame.
+
+    The returned file is named ``<uuid4 hex>.<extension of the detected
+    format>``: the client's filename and extension never reach storage.
+    """
+    uploaded_file.seek(0)
+    with Image.open(uploaded_file) as opened:
+        opened.load()
+        icc_profile = opened.info.get("icc_profile")
+        pixels = ImageOps.exif_transpose(opened)
+    # Pillow re-emits some metadata from ``info`` on save (a JPEG comment, for
+    # one); the copy starts with none.
+    pixels.info = {}
+    if image_format == "JPEG" and pixels.mode not in ("RGB", "L", "CMYK"):
+        pixels = pixels.convert("RGB")
+    options: dict[str, Any] = {"optimize": True} if image_format in ("JPEG", "PNG") else {}
+    if image_format in ("JPEG", "WEBP"):
+        options["quality"] = IMAGE_REENCODE_QUALITY
+    if icc_profile:
+        options["icc_profile"] = icc_profile
+    buffer = io.BytesIO()
+    pixels.save(buffer, format=image_format, **options)
+    uploaded_file.seek(0)
+    return ContentFile(buffer.getvalue(), name=f"{uuid.uuid4().hex}.{IMAGE_FORMAT_EXTENSIONS[image_format]}")
 
 
 # ---------------------------------------------------------------------------
