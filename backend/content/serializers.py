@@ -7,6 +7,7 @@ schedule carries its BS dates the same way.
 
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -25,11 +26,13 @@ from content.constants import (
     COLLECTION_SEARCH_MAX_LENGTH,
     FAQ_ANSWER_MAX_LENGTH,
     FAQ_SEARCH_MAX_LENGTH,
+    HERO_DISPLAY_PRICE_DECIMAL_PLACES,
+    HERO_DISPLAY_PRICE_MAX_DIGITS,
     PAGE_BODY_MAX_LENGTH,
     PAGE_SEARCH_MAX_LENGTH,
 )
-from content.models import BlogPost, Collection, CollectionItem, FaqItem, Page
-from content.validators import validate_blog_slug, validate_collection_slug, validate_page_slug
+from content.models import BlogPost, Collection, CollectionItem, FaqItem, HeroSlide, Page
+from content.validators import validate_blog_slug, validate_collection_slug, validate_page_slug, youtube_video_id
 
 # Schedules are entered in Nepal time (§39.5): a datetime sent without an
 # offset is read as Asia/Kathmandu.
@@ -557,3 +560,96 @@ class BlogPostPublicSerializer(_BlogPublishedMixin, serializers.ModelSerializer)
             "published_at_bs",
         ]
         read_only_fields = fields
+
+
+# ---------------------------------------------------------------------------
+# Home hero
+# ---------------------------------------------------------------------------
+
+
+class HeroSlideWriteSerializer(serializers.ModelSerializer):
+    product = serializers.UUIDField()
+    display_price = serializers.DecimalField(
+        max_digits=HERO_DISPLAY_PRICE_MAX_DIGITS,
+        decimal_places=HERO_DISPLAY_PRICE_DECIMAL_PLACES,
+        min_value=Decimal("0.01"),
+        required=False,
+        allow_null=True,
+    )
+    shows_from = serializers.DateTimeField(default_timezone=_NPT, required=False, allow_null=True)
+    shows_until = serializers.DateTimeField(default_timezone=_NPT, required=False, allow_null=True)
+    position = serializers.IntegerField(min_value=0, max_value=1_000_000, required=False)
+
+    class Meta:
+        model = HeroSlide
+        fields = [
+            "product",
+            "youtube_url",
+            "quote",
+            "display_price",
+            "is_published",
+            "shows_from",
+            "shows_until",
+            "position",
+        ]
+
+    def validate_youtube_url(self, value: str) -> str:
+        return _required_text(value)
+
+    def validate_quote(self, value: str) -> str:
+        return _required_text(value)
+
+
+class HeroSlideAdminSerializer(serializers.ModelSerializer):
+    product = serializers.SerializerMethodField()
+    is_visible = serializers.SerializerMethodField()
+    youtube_video_id = serializers.SerializerMethodField()
+    shows_from_bs = serializers.SerializerMethodField()
+    shows_until_bs = serializers.SerializerMethodField()
+    is_live = serializers.SerializerMethodField()
+
+    class Meta:
+        model = HeroSlide
+        fields = [
+            "id",
+            "product",
+            "is_visible",
+            "youtube_url",
+            "youtube_video_id",
+            "quote",
+            "display_price",
+            "is_published",
+            "shows_from",
+            "shows_from_bs",
+            "shows_until",
+            "shows_until_bs",
+            "is_live",
+            "position",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = fields
+
+    def get_product(self, obj: HeroSlide) -> dict[str, Any]:
+        product = obj.product
+        return {"id": str(product.id), "name": product.name, "slug": product.slug, "status": product.status}
+
+    def get_is_visible(self, obj: HeroSlide) -> bool:
+        return bool(getattr(obj, "is_visible", False))
+
+    def get_youtube_video_id(self, obj: HeroSlide) -> str | None:
+        return youtube_video_id(obj.youtube_url)
+
+    def get_shows_from_bs(self, obj: HeroSlide) -> dict[str, Any] | None:
+        return _bs(obj.shows_from)
+
+    def get_shows_until_bs(self, obj: HeroSlide) -> dict[str, Any] | None:
+        return _bs(obj.shows_until)
+
+    def get_is_live(self, obj: HeroSlide) -> bool:
+        now = timezone.now()
+        return bool(
+            obj.is_published
+            and (obj.shows_from is None or obj.shows_from <= now)
+            and (obj.shows_until is None or obj.shows_until > now)
+        )

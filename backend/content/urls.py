@@ -41,4 +41,7 @@ urlpatterns = [
     path("public/blog/", views.BlogListPublicView.as_view(), name="public-blog"),
     path("public/blog/<str:slug>/", views.BlogPostPublicView.as_view(), name="public-blog-detail"),
     path("blog/<str:pk>/cover/", views.BlogCoverFileView.as_view(), name="blog-cover"),
+    path("admin/hero/", views.HeroSlideAdminView.as_view(), name="admin-hero"),
+    path("admin/hero/<str:pk>/", views.HeroSlideAdminDetailView.as_view(), name="admin-hero-detail"),
+    path("public/hero/", views.HeroPublicView.as_view(), name="public-hero"),
 ]

@@ -1,7 +1,7 @@
 # Integration — Content
 
 **Owner app:** `content`
-**Version:** 1.2.0
+**Version:** 1.3.0
 **Status:** Active
 **Created:** 2026-12-08
 
@@ -11,6 +11,7 @@
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
+| 1.3.0 | 2026-12-09 | AI (Claude Opus 5.5) | Home hero (ROADMAP.md §21 Phase 6): staff hero slides (5 endpoints) and the public hero with ProductCards; HeroSlideAdmin and HeroSlidePublic with worked examples; §2 inventory row gains the card service; two flows |
 | 1.2.0 | 2026-12-09 | AI (Claude Opus 5.5) | FAQ and blog (ROADMAP.md §21 Phase 5): staff FAQ items and blog posts (10 endpoints), the public FAQ, the public blog list and post, and the blog cover stream; FaqAdmin, FaqPublic, BlogAdmin, BlogAdminRow, BlogCard and BlogPostPublic; two flows. A §19.5 consumer review then pinned: an empty first page is `[]`, every order's tie-breaks, the default FAQ position, case-sensitive topics, ignored read-only fields and validation order on FAQ and blog writes, that a republished post keeps its place, re-encoding keeps the format, and new gaps (alt text, image size, concurrent edits, the preview 404); the collection examples' `?v=` now match their `updated_at` |
 | 1.1.1 | 2026-12-08 | AI (Claude Opus 5.5) | §19.5 consumer review of the collections: token handling on the image stream, multipart encoding, which fields `null` clears, colour roles, error keys and fixed strings, the grid's pointers into the inventory contract and its cache skew, the admin preview through an object URL, image cache and URL versioning, metadata stripped from uploaded images (code changed in the same commit), worked failure and CollectionPublic examples, new gaps |
 | 1.1.0 | 2026-12-08 | AI (Claude Opus 5.5) | Collections (ROADMAP.md §20 Phase 4, storefront CON-1): staff collections and their ordered items (9 endpoints), the public collection cards and page header, the collection image stream, and the collection grid through the inventory listing's `?collection=` |
@@ -20,7 +21,7 @@
 
 ## 1. Module
 
-- **Name:** Content — the storefront's editorial pages. Four kinds: standing **policy pages** (return policy, warranty, terms: a title, a Markdown body without HTML, SEO fields and a "last updated" date) and curated **collections** (the storefront's `/featured/<slug>` pages and home featured cards: texts, colours, two images, an optional schedule, and hand-picked products in the admin's order), the **FAQ** (questions with Markdown answers, grouped by an optional topic) and the **blog** (articles with a Markdown body and an optional cover image). Staff write them; the storefront reads the published and live ones. A collection's product grid is not served here: it is the inventory module's product listing with `?collection=<slug>`, so it has the catalogue's filters, sorts and facets.
+- **Name:** Content — the storefront's editorial pages. Five kinds: standing **policy pages** (return policy, warranty, terms: a title, a Markdown body without HTML, SEO fields and a "last updated" date) and curated **collections** (the storefront's `/featured/<slug>` pages and home featured cards: texts, colours, two images, an optional schedule, and hand-picked products in the admin's order), the **FAQ** (questions with Markdown answers, grouped by an optional topic), the **blog** (articles with a Markdown body and an optional cover image) and the **home hero** (rotating slides: a product with its storefront card, a YouTube video, a quote and an optional display-only price). Staff write them; the storefront reads the published and live ones. A collection's product grid is not served here: it is the inventory module's product listing with `?collection=<slug>`, so it has the catalogue's filters, sorts and facets.
 - **Base path:** `/api/v1/content/`
 - **Auth:** the `public/…` endpoints need no auth, and a Bearer token sent to them is ignored, never refused. The image streams (`collections/<id>/images/<kind>/` and `blog/<id>/cover/`) are public too; they also read a staff token: a valid staff session may fetch the image of a collection that is not live, or the cover of an unpublished post. Every other token — a shopper's, an expired or revoked one, garbage, or a staff session still held at a credential gate (`AUTH_PASSWORD_CHANGE_REQUIRED`, `AUTH_MFA_ENROLLMENT_REQUIRED`) — is treated as anonymous, never refused. The `admin/…` endpoints need a Bearer **staff** access token with administrator authority (`is_staff`), issued by the authenticate module; a shopper's token is refused there.
 - **Status:** active
@@ -31,8 +32,8 @@
 |------------|------|-----|------------------------|
 | `core` | framework | Response envelope, exception handler, pagination, the `storefront_read` throttle scope, the public cache header, Unicode normalization, BS dates | Responses lose the envelope and error codes; the last-updated date loses its BS twin |
 | `authenticate` | framework | The staff request user behind the `admin/…` access check | Every admin endpoint answers 401/403 |
-| `audit` | service call | Every staff write records one central audit event (`page_created`, `page_updated`, `page_deleted`, `collection_created`, `collection_updated`, `collection_deleted`, `collection_item_added`, `collection_item_removed`, `collection_items_reordered`, `faq_item_created`, `faq_item_updated`, `faq_item_deleted`, `blog_post_created`, `blog_post_updated`, `blog_post_deleted`) | Staff writes fail (the record is written inside the same transaction) |
-| `inventory` | FK + service call | A collection item references an inventory product; the storefront-visibility rule (published, under an active brand, category and department) decides `is_visible` and the public counts; the product picker validates an id through inventory | Collections cannot hold products; counts and visibility cannot be computed |
+| `audit` | service call | Every staff write records one central audit event (`page_created`, `page_updated`, `page_deleted`, `collection_created`, `collection_updated`, `collection_deleted`, `collection_item_added`, `collection_item_removed`, `collection_items_reordered`, `faq_item_created`, `faq_item_updated`, `faq_item_deleted`, `blog_post_created`, `blog_post_updated`, `blog_post_deleted`, `hero_slide_created`, `hero_slide_updated`, `hero_slide_deleted`) | Staff writes fail (the record is written inside the same transaction) |
+| `inventory` | FK + service call | A collection item and a hero slide reference an inventory product; the storefront-visibility rule (published, under an active brand, category and department) decides `is_visible`, the public counts and which hero slides show; the product picker validates an id through inventory; the public hero's product cards are inventory's ProductCard, rendered by inventory | Collections and hero slides cannot hold products; counts, visibility and the hero's cards cannot be computed |
 
 **Consumed by (inbound):** `inventory` — its public listing's `?collection=<slug>` asks this module for a live collection's products in order (a provider this module registers at start-up; inventory never imports content). Without this module that parameter answers `VALIDATION_ERROR` for every slug.
 
@@ -44,27 +45,27 @@
 { "success": true, "message": "", "data": [ { "slug": "return-policy", "title": "Return policy" }, { "slug": "warranty", "title": "Warranty" } ], "meta": {} }
 ```
 
-- **Error:** `{ success: false, error: { code, message, details }, meta }`. On this module's own codes `details` maps a field name to a **list of strings**: per-field messages on a `VALIDATION_ERROR` (e.g. `details.q`, `details.slug`), `{ "slug": ["Already in use."] }` on `CONTENT_PAGE_SLUG_TAKEN` and `CONTENT_COLLECTION_SLUG_TAKEN`, the reasons on `CONTENT_PAGE_BODY_UNSAFE`, `details.shows_until` on `CONTENT_COLLECTION_WINDOW_INVALID`, `details.product` on the item codes, `details.items` on `CONTENT_COLLECTION_ORDER_INVALID`, `details.answer` on `CONTENT_FAQ_ANSWER_UNSAFE`, `details.question` on `CONTENT_FAQ_FULL`, `{ "slug": ["Already in use."] }` on `CONTENT_BLOG_SLUG_TAKEN` and the reasons in `details.body` on `CONTENT_BLOG_BODY_UNSAFE`. Auth failures follow the core contract §3 (`details.reason`).
+- **Error:** `{ success: false, error: { code, message, details }, meta }`. On this module's own codes `details` maps a field name to a **list of strings**: per-field messages on a `VALIDATION_ERROR` (e.g. `details.q`, `details.slug`), `{ "slug": ["Already in use."] }` on `CONTENT_PAGE_SLUG_TAKEN` and `CONTENT_COLLECTION_SLUG_TAKEN`, the reasons on `CONTENT_PAGE_BODY_UNSAFE`, `details.shows_until` on `CONTENT_COLLECTION_WINDOW_INVALID`, `details.product` on the item codes, `details.items` on `CONTENT_COLLECTION_ORDER_INVALID`, `details.answer` on `CONTENT_FAQ_ANSWER_UNSAFE`, `details.question` on `CONTENT_FAQ_FULL`, `{ "slug": ["Already in use."] }` on `CONTENT_BLOG_SLUG_TAKEN`, the reasons in `details.body` on `CONTENT_BLOG_BODY_UNSAFE`, `details.product` on `CONTENT_HERO_PRODUCT_INVALID` and `CONTENT_HERO_FULL`, and `details.shows_until` on `CONTENT_HERO_WINDOW_INVALID`. Auth failures follow the core contract §3 (`details.reason`).
 
 ```json
 { "success": false, "error": { "code": "CONTENT_PAGE_BODY_UNSAFE", "message": "The page body contains HTML or an unsafe link.", "details": { "body": ["HTML tags are not allowed; use Markdown."] } }, "meta": {} }
 ```
 
-- **Auth failures** (admin endpoints only): `AUTHENTICATION_REQUIRED` (401) with no token; `AUTHENTICATION_FAILED` (401) for a bad, expired or revoked token or a shopper's token (`error.details.reason` says which; the core contract §3 lists the values); `PERMISSION_DENIED` (403) for a signed-in staff account whose `is_staff` flag has been turned off (normally every staff account has it). Both staff tiers, superadmin and admin, may manage pages, collections, the FAQ and the blog.
-- **Pagination:** the staff page, collection, FAQ and blog lists and the public blog list paginate: `?page=` / `?page_size=` (default 20, max 100); a page number past the end is `NOT_FOUND` (404), but the first page of an empty list is a 200 with `data: []`. A `page_size` above 100 is capped at 100. Paginated `data` is a **bare array**, with `meta` carrying `count`, `page`, `page_size`, `next`, `previous` (absolute URLs or null). `public/pages/`, `public/collections/`, `public/faq/` and a collection's staff item list return bare, unpaginated arrays.
+- **Auth failures** (admin endpoints only): `AUTHENTICATION_REQUIRED` (401) with no token; `AUTHENTICATION_FAILED` (401) for a bad, expired or revoked token or a shopper's token (`error.details.reason` says which; the core contract §3 lists the values); `PERMISSION_DENIED` (403) for a signed-in staff account whose `is_staff` flag has been turned off (normally every staff account has it). Both staff tiers, superadmin and admin, may manage pages, collections, the FAQ, the blog and the home hero.
+- **Pagination:** the staff page, collection, FAQ, blog and hero lists and the public blog list paginate: `?page=` / `?page_size=` (default 20, max 100); a page number past the end is `NOT_FOUND` (404), but the first page of an empty list is a 200 with `data: []`. A `page_size` above 100 is capped at 100. Paginated `data` is a **bare array**, with `meta` carrying `count`, `page`, `page_size`, `next`, `previous` (absolute URLs or null). `public/pages/`, `public/collections/`, `public/faq/`, `public/hero/` and a collection's staff item list return bare, unpaginated arrays.
 - **Throttling:** the public reads use the per-IP `storefront_read` scope (120/minute, one budget shared with the other storefront reads); the two image streams use the per-IP `storefront_media` scope (600/minute, shared with the catalogue's image streams). Staff endpoints use the project default (1000/hour). A trip returns `RATE_LIMIT_EXCEEDED` (429) with `Retry-After`.
 - **Caching:** a successful public read carries `Cache-Control: public, max-age=60`, so a page or collection can appear, change or disappear up to a minute late on a cached copy. Errors carry no public cache header. A collection image served publicly carries `Cache-Control: public, max-age=86400`; its URL changes whenever the collection is edited (`?v=`), so a replaced image is never stale. A staff preview of a not-live collection's image carries `private, no-store`. A blog cover behaves the same way: public and cached for a day while the post is published (its URL changes on every edit of the post), `private, no-store` as a staff preview.
-- **Write statuses:** creates (a page, a collection, an item, an FAQ item, a post) answer 201; updates, the reorder and deletes 200.
+- **Write statuses:** creates (a page, a collection, an item, an FAQ item, a post, a hero slide) answer 201; updates, the reorder and deletes 200.
 - **Uploads:** collection images and a blog post's `cover_image` (one optional file; a JSON create without it is fine) are sent as `multipart/form-data` on create or PATCH, **one file per request**: a request carrying two files is refused with `BAD_REQUEST` (400) before anything is saved, so send the second image in its own PATCH. JPEG, PNG or WEBP (checked by decoding, not by file name), at most 5 MB and 40 megapixels; anything else is a `VALIDATION_ERROR` on that field. Send the field as JSON `null` (or an empty multipart value) to clear an image. A replaced or cleared file is deleted from storage. The image is stored re-encoded without its metadata (EXIF position, camera details) under a server-generated name; it keeps its format (a PNG stays PNG) and is not resized or cropped, so upload it at the size the storefront shows it. In a multipart request the other fields travel beside the file as form values: booleans as `true`/`false` (or `1`/`0`), `position` as digits, a datetime as text, and an empty value for `shows_from` / `shows_until` clears it.
-- **IDs:** pages, collections, collection items, FAQ items and blog posts are UUID strings on the staff surface; a malformed id is `NOT_FOUND` (404), like an unknown one. The public surface addresses a page by its `slug`: lowercase ASCII letters and digits in hyphen-separated groups (`return-policy`), at most 80 characters, unique. A slug may be sent in any case; it is stored and matched lower-case. On the public read any slug that matches no published page — including one that breaks the pattern — is `NOT_FOUND`, never a 400. A deleted page's slug can be used again. Collections and blog posts follow the same slug rules, each in its own namespace (a page, a collection and a post may share a slug); a post's slug may be up to 120 characters. FAQ items have no slug: the public FAQ carries each item's `id`, usable as an anchor.
-- **Times:** ISO 8601, UTC (`…Z`). `last_updated_at_bs`, `shows_from_bs`, `shows_until_bs` and `published_at_bs` are the Bikram Sambat date in Nepal time: `{ year, month, day, month_name, display }`, or `null` with their time. A collection's `shows_from` / `shows_until` may be sent with an offset (`2026-12-10T09:00:00+05:45`, `…Z`) or without one, which is read as **Nepal time**.
+- **IDs:** pages, collections, collection items, FAQ items, blog posts and hero slides are UUID strings on the staff surface; a malformed id is `NOT_FOUND` (404), like an unknown one. The public surface addresses a page by its `slug`: lowercase ASCII letters and digits in hyphen-separated groups (`return-policy`), at most 80 characters, unique. A slug may be sent in any case; it is stored and matched lower-case. On the public read any slug that matches no published page — including one that breaks the pattern — is `NOT_FOUND`, never a 400. A deleted page's slug can be used again. Collections and blog posts follow the same slug rules, each in its own namespace (a page, a collection and a post may share a slug); a post's slug may be up to 120 characters. FAQ items have no slug: the public FAQ carries each item's `id`, usable as an anchor.
+- **Times:** ISO 8601, UTC (`…Z`). `last_updated_at_bs`, `shows_from_bs`, `shows_until_bs` and `published_at_bs` are the Bikram Sambat date in Nepal time: `{ year, month, day, month_name, display }`, or `null` with their time. A collection's or hero slide's `shows_from` / `shows_until` may be sent with an offset (`2026-12-10T09:00:00+05:45`, `…Z`) or without one, which is read as **Nepal time**.
 - **Colours:** `text_color` and `action_color` are `#RRGGBB` (either case on input, stored upper-case) or `""` for none; the storefront keeps its own default then. They are the two colours the storefront's featured collections already carry: `text_color` for the collection's text drawn over its header and card images, `action_color` for its call to action (the card's link and the page's buttons). The server only stores them.
 - **Text:** a page's `body`, an FAQ item's `answer` and a blog post's `body` are **CommonMark** Markdown under the same rules; below, "body" means any of the three (the refusal reasons land in `details.answer` for an FAQ answer) (GFM tables and strikethrough are fine to use). Render it with a CommonMark/GFM renderer with raw HTML switched off, and do not turn bare `www.` text into links beyond what GFM does. The server refuses a body that contains:
   - an HTML tag — `<` immediately followed by a letter-led name and then whitespace, `/` or `>` (`<b>`, `</div>`, `<img src=x>`); a comment `<!--`; a declaration `<!DOCTYPE` or `<![CDATA[`; or a processing instruction `<?`. `a < b` (a space after `<`) and an autolink `<https://example.com>` are not tags; `a<b and c>d` is read as a tag, so put a space after `<` in prose. The check reads the raw text, **including inside code spans and fences**: write `&lt;b&gt;` there.
   - a link or image target (`[x](target)`, `[x](<target>)`, a reference definition `[id]: target`, or an autolink `<scheme:…>`) whose scheme is not `http`, `https`, `mailto` or `tel`. Before the check, HTML entities are decoded (`javascript&#58;`), whitespace and control characters are removed, and the scheme is compared ignoring case. A target with no scheme — `/pages/terms`, `#warranty`, `//cdn.example.com/x.png` — is allowed. Relative targets resolve against the storefront's own origin; this module stores no images.
   - The two refusal reasons in `details.body` are fixed strings: `"HTML tags are not allowed; use Markdown."` and `"Links may use http, https, mailto or tel, or a relative path; not <scheme>:."` (with the refused scheme).
   - `title`, `seo_title` and `seo_description` are plain text, not checked for HTML: escape them when rendering. So are an FAQ item's `question` and `topic` and a post's `excerpt` and `author_name`. So are every collection text field (`label`, `card_title`, `page_title`, `tagline`, `description`): render them as text, never as HTML or Markdown. All text is NFC-normalized and trimmed on write; length limits count the text as sent.
-- **List/search/filter/order params:** staff page list — `?q=` (case-insensitive substring of title or slug, at most 100 characters; longer is a `VALIDATION_ERROR` with `details.q`); both page lists are ordered by title, then slug. Staff collection list — `?q=` (case-insensitive substring of card title, label or slug, at most 100 characters; longer is a `VALIDATION_ERROR` with `details.q`), ordered by `position`, then card title, then slug; `public/collections/` uses the same order. A collection's items are in their own order (`position`). Staff FAQ list — `?q=` (case-insensitive substring of question or topic, at most 100 characters), in display order (`position`, then creation time, oldest first); `public/faq/` uses the same order. Staff blog list — `?q=` (case-insensitive substring of title or slug, at most 100 characters): never-published drafts first (newest created first), then by `published_at`, newest first, ties by newest created; `public/blog/` is the same without the drafts. A post unpublished and published again keeps its first `published_at`, so it returns to its old place in both lists, not to the top. Nothing else filters or sorts.
+- **List/search/filter/order params:** staff page list — `?q=` (case-insensitive substring of title or slug, at most 100 characters; longer is a `VALIDATION_ERROR` with `details.q`); both page lists are ordered by title, then slug. Staff collection list — `?q=` (case-insensitive substring of card title, label or slug, at most 100 characters; longer is a `VALIDATION_ERROR` with `details.q`), ordered by `position`, then card title, then slug; `public/collections/` uses the same order. A collection's items are in their own order (`position`). Staff FAQ list — `?q=` (case-insensitive substring of question or topic, at most 100 characters), in display order (`position`, then creation time, oldest first); `public/faq/` uses the same order. Staff blog list — `?q=` (case-insensitive substring of title or slug, at most 100 characters): never-published drafts first (newest created first), then by `published_at`, newest first, ties by newest created; `public/blog/` is the same without the drafts. A post unpublished and published again keeps its first `published_at`, so it returns to its old place in both lists, not to the top. Staff hero list and `public/hero/` — display order (`position`, then creation time, oldest first). Nothing else filters or sorts.
 
 ## 4. Models
 
@@ -117,6 +118,18 @@
 
 **BlogPostPublic** — `{ slug, title, excerpt, body, cover_image_url?, author_name, seo_title, seo_description, published_at, published_at_bs:json }`
 - A published post as the storefront renders it. `seo_title` / `seo_description` are `""` when unset — fall back to `title` and `excerpt`.
+
+**HeroSlideAdmin** — `{ id, product: { id, name, slug, status[enum] }, is_visible, youtube_url, youtube_video_id?, quote, display_price?, is_published, shows_from?, shows_from_bs?:json, shows_until?, shows_until_bs?:json, is_live, position, created_at, updated_at }`
+- `youtube_url` is an https YouTube link: `youtube.com` (also `www.`, `m.`) `/watch?v=<id>`, `/shorts/<id>`, `/embed/<id>` or `/live/<id>`, `youtu.be/<id>`, or `youtube-nocookie.com/embed/<id>`; extra query parameters (`&t=42s`) are kept as sent. Hosts match in any case; `http://`, other hosts (`music.youtube.com`, `vimeo.com`), `/v/<id>`, playlist-only and channel links are refused on write. At most 200 characters. `youtube_video_id` is the 11-character id taken from it; it is always set for a slide written through this API, and is `null` only if a stored link can no longer be read (treat that as no video). The embed by id drops a start time: to honour `&t=`, read it from `youtube_url`. A `/shorts/` link is a vertical video.
+- `quote` at most 300 characters, required, plain text.
+- `display_price` is a 2-decimal string above zero, in NPR, at most 9999999999.99, or `null`. On write it may be a string or a JSON number with at most 2 decimals; `null` or `""` clears it. It is **display only**: never charged, not a deal, never read at checkout. The server does not compare it with the product's price: it may be lower, equal or higher. Show it beside the card's real price (it may read as a "was" price, so show it struck through only when it is higher than the price the card shows); the card's own `price_min`/`price_max` and `deal` stay the truth.
+- **Live** is the collection rule: `is_published`, and `shows_from` ≤ now < `shows_until` where set (start included, end excluded). Either end may be left out or lie in the past. `is_visible` says whether the storefront shows the product now: published, under an active brand, category and department; stock does not count. Both are computed at read time. A slide is in the public hero exactly when `is_live && is_visible`.
+- The same product may be on more than one slide.
+- `position` a whole number 0–1,000,000; omitted on create, highest + 1 (0 for the first). Ties go by creation time. At most 20 slides, live or not.
+
+**HeroSlidePublic** — `{ id, youtube_url, youtube_video_id, quote, display_price?, product: ProductCard }`
+- One live slide. `product` is the inventory module's **ProductCard (public)**, exactly as its listing returns it, including the card's live `deal` when there is one: `{ id, name, slug, brand_name, category_slug, short_description, is_featured, default_variant?, price?, compare_at_price?, price_min?, price_max?, availability:[enum], primary_image?:json, rating_average?:number, rating_count, swatches:json, deal?:Deal }`. The `inventory` contract §4 defines each field, `primary_image` and `Deal`.
+- No `shows_until` is exposed: the public hero cannot count down to a slide's end.
 
 ### Worked examples
 
@@ -234,7 +247,7 @@
 `GET /api/v1/inventory/public/products/?collection=summer-sale` after the collection ended → 400:
 
 ```json
-{ "success": false, "error": { "code": "VALIDATION_ERROR", "message": "Invalid input.", "details": { "collection": ["Unknown collection."] } }, "meta": {} }
+{ "success": false, "error": { "code": "VALIDATION_ERROR", "message": "Validation failed.", "details": { "collection": ["Unknown collection."] } }, "meta": {} }
 ```
 
 The reorder (`PUT …/items/order/` with `{ "items": ["9e4b7a2c-…", "5d2a8c1e-…"] }`) answers 200 with the list[CollectionItem] above in the new order, positions renumbered from 0; an add answers 201 with one CollectionItem.
@@ -298,11 +311,62 @@ The reorder (`PUT …/items/order/` with `{ "items": ["9e4b7a2c-…", "5d2a8c1e-
 { "success": false, "error": { "code": "CONTENT_FAQ_FULL", "message": "The FAQ holds at most 200 items.", "details": { "question": ["At most 200 items."] } }, "meta": {} }
 ```
 
+`GET /api/v1/content/public/hero/` → 200, list[**HeroSlidePublic**] (as `data`; the card is abbreviated here — it is the full inventory ProductCard):
+
+```json
+[
+  {
+    "id": "3e2d1c0b-9a8f-4e7d-b6c5-a4b3c2d1e0f9",
+    "youtube_url": "https://youtu.be/dQw4w9WgXcQ",
+    "youtube_video_id": "dQw4w9WgXcQ",
+    "quote": "The laptop that keeps up with you.",
+    "display_price": "199999.00",
+    "product": { "id": "a3c1e2f4-5b6d-4e7f-8a9b-0c1d2e3f4a5b", "name": "ROG Zephyrus G14", "slug": "rog-zephyrus-g14", "price_min": "185000.00", "price_max": "185000.00", "deal": null }
+  }
+]
+```
+
+`POST /api/v1/content/admin/hero/` → 201, **HeroSlideAdmin** (as `data`; `message` is `""`, as on every hero read and write except a delete, which answers `"Deleted."`):
+
+```json
+{
+  "id": "3e2d1c0b-9a8f-4e7d-b6c5-a4b3c2d1e0f9",
+  "product": { "id": "a3c1e2f4-5b6d-4e7f-8a9b-0c1d2e3f4a5b", "name": "ROG Zephyrus G14", "slug": "rog-zephyrus-g14", "status": "published" },
+  "is_visible": true,
+  "youtube_url": "https://youtu.be/dQw4w9WgXcQ",
+  "youtube_video_id": "dQw4w9WgXcQ",
+  "quote": "The laptop that keeps up with you.",
+  "display_price": "199999.00",
+  "is_published": true,
+  "shows_from": "2026-12-10T03:15:00Z",
+  "shows_from_bs": { "year": 2083, "month": 8, "day": 24, "month_name": "Mangsir", "display": "2083 Mangsir 24" },
+  "shows_until": null,
+  "shows_until_bs": null,
+  "is_live": false,
+  "position": 0,
+  "created_at": "2026-12-09T06:00:00Z",
+  "updated_at": "2026-12-09T06:00:00Z"
+}
+```
+
+`POST /api/v1/content/admin/hero/` with 20 slides already → 400 (the other two hero codes have the same shape: `"No such product."` with `details.product: ["Unknown product."]`, and `"The slide must end after it starts."` with `details.shows_until: ["Must be later than shows_from."]`):
+
+```json
+{ "success": false, "error": { "code": "CONTENT_HERO_FULL", "message": "The hero holds at most 20 slides.", "details": { "product": ["At most 20 slides."] } }, "meta": {} }
+```
+
+`POST /api/v1/content/admin/hero/` with a Vimeo link → 400:
+
+```json
+{ "success": false, "error": { "code": "VALIDATION_ERROR", "message": "Validation failed.", "details": { "youtube_url": ["Use an https YouTube video link: youtube.com/watch?v=…, /shorts/…, /embed/…, /live/… or youtu.be/…."] } }, "meta": {} }
+```
+
 ## 5. Enums
 
 - `CollectionItem.product.status`: `draft | published | archived` — the inventory module's product status, shown so staff can see why an item is hidden.
 - Collection image `kind` (path segment): `header | card`.
 - FAQ `topic` is free text, not an enum: the storefront shows whatever labels staff type.
+- `HeroSlideAdmin.product.status`: `draft | published | archived` — the inventory product status, as on CollectionItem.
 
 ## 6. Dependency order
 
@@ -312,8 +376,9 @@ The reorder (`PUT …/items/order/` with `{ "items": ["9e4b7a2c-…", "5d2a8c1e-
 - A public collection read and the collection grid need a **live** collection; a home card also needs at least one visible product in it.
 - An FAQ item needs nothing else; the public FAQ shows **published** items.
 - A blog post needs nothing else; the public list and read show **published** posts. A cover needs the post to exist (send it on create or in a later PATCH).
+- A hero slide needs an inventory product `(external module: inventory)`; the public hero shows it while it is **live** and the product is shown by the storefront.
 
-**Start here:** staff, `POST /api/v1/content/admin/pages/`, `…/admin/collections/`, `…/admin/faq/` or `…/admin/blog/`; storefront, `GET /api/v1/content/public/pages/`, `…/public/collections/`, `…/public/faq/` and `…/public/blog/`.
+**Start here:** staff, `POST /api/v1/content/admin/pages/`, `…/admin/collections/`, `…/admin/faq/`, `…/admin/blog/` or `…/admin/hero/`; storefront, `GET /api/v1/content/public/pages/`, `…/public/collections/`, `…/public/faq/`, `…/public/blog/` and `…/public/hero/`.
 
 ## 7. Endpoints
 
@@ -626,6 +691,54 @@ The reorder (`PUT …/items/order/` with `{ "items": ["9e4b7a2c-…", "5d2a8c1e-
 - `NOT_FOUND` (404, JSON envelope) — unknown or malformed id, no cover, or the post is unpublished and the caller is not staff. A staff token that has expired, been revoked or is held at a credential gate counts as no token here, so an admin preview that 404s on a draft may mean the token needs refreshing: refresh it and retry once.
 - `RATE_LIMIT_EXCEEDED` (429) — the `storefront_media` budget.
 
+### Hero slides — `/api/v1/content/admin/hero/`
+
+**Use it when:** the admin home hero screen — the slides in order with their state, and the form for a product, video, quote, display price, window and position.
+**Methods:**
+- `GET /api/v1/content/admin/hero/` — paginated list, in display order (permission: `content.hero_slide.list`, risk: low)
+- `POST /api/v1/content/admin/hero/` — create (permission: `content.hero_slide.create`, risk: medium)
+- `GET /api/v1/content/admin/hero/<id>/` — one slide, live or not (permission: `content.hero_slide.read`, risk: low)
+- `PATCH /api/v1/content/admin/hero/<id>/` — partial update, including the product, `is_published`, the window and `position` (permission: `content.hero_slide.update`, risk: medium)
+- `DELETE /api/v1/content/admin/hero/<id>/` — delete (permission: `content.hero_slide.delete`, risk: medium)
+**Send (create/update):**
+- create: `product` (an inventory product id, required), `youtube_url` (required), `quote` (required), `display_price`, `is_published` (default `false`), `shows_from`, `shows_until`, `position` (default: last)
+- update: any subset of the same fields; `null` clears `display_price`, `shows_from` or `shows_until`
+**Returns:** HeroSlideAdmin (list: list[HeroSlideAdmin]; delete: `data: {}`).
+**Requires state:** an administrator token. Create needs fewer than 20 slides and an existing product (any status); read, update and delete need the slide to exist.
+**Side effects:**
+- Every write records one audit event `(audit module)`.
+- A live slide whose product the storefront shows appears in `public/hero/` at once; unpublishing, ending its window or deleting removes it (cached copies may show it for up to a minute).
+- Nothing about the product changes: `display_price` is never charged and creates no deal.
+- Deleting the product in the inventory module deletes its slides `(external module: inventory)`.
+**Notes:**
+- Pick the product with the inventory staff product list; a slide may be staged for a draft product and shows once the product is published.
+- Reordering is one PATCH per moved slide (`{ position }`).
+- A PATCH that changes nothing saves nothing and records no audit event. Fields this module does not accept are ignored. Field validation runs first; the product, the window and the 20-slide cap are checked once the fields are valid. A PATCH of one window end is checked against the stored other end.
+- Send JSON. `null` on `product`, `youtube_url`, `quote`, `is_published` or `position` is a `VALIDATION_ERROR`; `is_published` also accepts `"true"` / `"false"`.
+- The list takes no `?q=` or other filter; unknown params are ignored. With at most 20 slides, `?page_size=20` returns them all.
+- Deleting the product deletes its slides without an audit event of this module; the inventory product delete is audited there.
+**Errors:**
+- `VALIDATION_ERROR` (400) — a missing field on create, a `youtube_url` that is not a YouTube video link, a blank `quote`, a `display_price` that is not a positive amount with at most 2 decimals, a malformed `product` id or datetime, a `position` outside 0–1,000,000; per field in `error.details`.
+- `CONTENT_HERO_PRODUCT_INVALID` (400) — no product with this id; `error.details.product`.
+- `CONTENT_HERO_WINDOW_INVALID` (400) — `shows_until` is not later than `shows_from`.
+- `CONTENT_HERO_FULL` (400) — 20 slides already exist; delete one first.
+- `NOT_FOUND` (404) — no slide with this id, or a malformed id.
+
+### Home hero — `/api/v1/content/public/hero/` — **PUBLIC**
+
+**Use it when:** the storefront home page's rotating hero.
+**Methods:**
+- `GET /api/v1/content/public/hero/` — the live slides with their product cards (permission: `content.storefront.hero`, risk: low)
+**Send (create/update):** none.
+**Returns:** list[HeroSlidePublic] — unpaginated, at most 20, in display order; `[]` when nothing is live (hide the hero).
+**Requires state:** none.
+**Side effects:** none.
+**Notes:**
+- Embed the video by `youtube_video_id` (e.g. `https://www.youtube-nocookie.com/embed/<id>`); `youtube_url` is the link as staff entered it.
+- Link the slide to the product page by `product.slug`. Show `display_price` only as a figure beside the card's price; never pre-fill a cart or a WhatsApp message with it as the price.
+**Errors:**
+- `RATE_LIMIT_EXCEEDED` (429) — wait for `Retry-After`; keep the last slides.
+
 ## 8. Flows
 
 **Publish a policy page (staff)**
@@ -659,6 +772,15 @@ The reorder (`PUT …/items/order/` with `{ "items": ["9e4b7a2c-…", "5d2a8c1e-
 2. `GET /api/v1/content/public/pages/return-policy/` → PagePublic; show `title`, the rendered `body` and "Last updated `last_updated_at_bs.display`".
    - `NOT_FOUND` → the page was unpublished or renamed; show the not-found page and reload the footer list.
 
+**Set up the home hero (staff)**
+1. Find the product with the inventory staff product list `(external module: inventory)`; keep its `id`.
+2. `POST /api/v1/content/admin/hero/` `{ product: <id>, youtube_url: "https://youtu.be/dQw4w9WgXcQ", quote: "The laptop that keeps up with you.", display_price: "199999.00", is_published: true, shows_from: "2026-12-10T09:00:00" }` → 201 HeroSlideAdmin, `is_live: false` until 09:00 Nepal time.
+   - `VALIDATION_ERROR` on `youtube_url` → paste an https YouTube watch, shorts, embed, live or youtu.be link.
+   - `CONTENT_HERO_PRODUCT_INVALID` → the product was deleted; pick another.
+   - `CONTENT_HERO_FULL` → delete an old slide first.
+3. Check `is_visible`: `false` means the product is a draft or archived, or its brand, category or department is inactive; the slide will not show until the storefront shows the product. The slide is on the public hero exactly when `is_live && is_visible`.
+4. Reorder: `PATCH /api/v1/content/admin/hero/<id>/` `{ position: <n> }` per moved slide.
+
 **Write and publish a blog post (staff)**
 1. `POST /api/v1/content/admin/blog/` `{ slug: "choosing-a-laptop", title: "Choosing a laptop for college", body: "# Choosing a laptop…", excerpt: "Start with what you run." }` → 201 BlogAdmin, `is_published: false`, `published_at: null`; keep `id`.
    - `CONTENT_BLOG_BODY_UNSAFE` → remove the HTML or the link named in `error.details.body`.
@@ -666,6 +788,11 @@ The reorder (`PUT …/items/order/` with `{ "items": ["9e4b7a2c-…", "5d2a8c1e-
 2. `PATCH /api/v1/content/admin/blog/<id>/` multipart `cover_image=<file>` → 200 with `cover_image_url`.
    - `VALIDATION_ERROR` on `cover_image` → JPEG, PNG or WEBP up to 5 MB.
 3. `PATCH /api/v1/content/admin/blog/<id>/` `{ is_published: true }` → 200, `published_at` set; on this first publish the post leads `public/blog/`. (Republishing a post unpublished later keeps its first date and its old place.)
+
+**See the home hero (visitor)**
+1. Home: `GET /api/v1/content/public/hero/` → rotate the slides in order; embed each video by `youtube_video_id`; show `quote`, the card, and `display_price` when set.
+   - `[]` → hide the hero.
+2. Click: open `product.slug`'s product page (inventory's product detail).
 
 **Read the FAQ and the blog (visitor)**
 1. FAQ page: `GET /api/v1/content/public/faq/` → group by `topic` in first-appearance order; render each `answer` as Markdown.
@@ -682,7 +809,12 @@ The reorder (`PUT …/items/order/` with `{ "items": ["9e4b7a2c-…", "5d2a8c1e-
 - **No SEO fields or end date on the public collection.** CollectionPublic has no `seo_title` / `seo_description` (use `page_title` and `tagline` in the document head) and no `shows_until`, so a "featured until" label is not possible.
 - **Thin item rows.** CollectionItem's product is `{ id, name, slug, status }`; images, prices and SKUs come from the inventory staff product list.
 - **No image size guidance.** The server neither crops nor resizes; the storefront's own layout decides the header and card proportions.
-- **No storefront merchandising.** The editable home hero, "difference" tiles and megamenu columns (storefront CON-3) wait for the storefront's field lists.
+- **No "difference" tiles or megamenu columns.** Of storefront CON-3 only the home hero is built; the rest waits for the storefront's field lists.
+- **Hero slides carry no image of their own and no link other than the product.** The picture is the product card's; a slide cannot point at a collection or a page.
+- **No hero video check.** The server checks the URL's form, not that the video exists or is embeddable.
+- **No hero rotation hints.** The interval, autoplay and sound are the storefront's choice; the server sends only the order.
+- **No price guard on `display_price`.** It is not compared with the product's price; the storefront decides whether to show it struck through.
+- **No `start_seconds` on a slide.** A start time lives only inside `youtube_url` (`&t=`).
 - **No page order.** Both lists are by title; the footer cannot choose its own order.
 - **No edit history or scheduled publishing.** The audit log records who changed a page and when, not the old text; publishing is immediate (`concepts/content.txt` Out of scope).
 - **No redirect after a slug change.** The old slug answers `NOT_FOUND`.

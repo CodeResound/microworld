@@ -4,7 +4,7 @@ writes the audit trail."""
 
 from django.contrib import admin
 
-from content.models import BlogPost, Collection, CollectionItem, FaqItem, Page
+from content.models import BlogPost, Collection, CollectionItem, FaqItem, HeroSlide, Page
 
 
 @admin.register(Page)
@@ -65,3 +65,12 @@ class BlogPostAdmin(_ReadOnlyAdmin):
     list_filter = ["is_published"]
     search_fields = ["title", "slug"]
     readonly_fields = [field.name for field in BlogPost._meta.fields]
+
+
+@admin.register(HeroSlide)
+class HeroSlideAdmin(_ReadOnlyAdmin):
+    list_display = ["product", "quote", "is_published", "shows_from", "shows_until", "position"]
+    list_select_related = ["product"]
+    list_filter = ["is_published"]
+    search_fields = ["quote", "product__name"]
+    readonly_fields = [field.name for field in HeroSlide._meta.fields]

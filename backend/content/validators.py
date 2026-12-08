@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import html
 import re
+from urllib.parse import parse_qs, urlsplit
 
+from django.core.exceptions import ValidationError
 from django.core.validators import RegexValidator
 
-from content.constants import HEX_COLOR_PATTERN, SAFE_LINK_SCHEMES
+from content.constants import HEX_COLOR_PATTERN, SAFE_LINK_SCHEMES, YOUTUBE_HOSTS
 
 # Page slugs are ASCII system identifiers (§39.7) used in storefront URLs:
 # lowercase letters and digits in hyphen-separated groups (return-policy).
@@ -71,3 +73,35 @@ def body_safety_problems(body: str) -> list[str]:
             problems.append(f"Links may use http, https, mailto or tel, or a relative path; not {scheme.group(1)}:.")
             break
     return problems
+
+
+_YOUTUBE_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
+_YOUTUBE_PATH = re.compile(r"^/(?:shorts|embed|live)/([^/?#]+)/?$")
+
+
+def youtube_video_id(url: str) -> str | None:
+    """The 11-character video id of a YouTube watch, shorts, live, embed or
+    youtu.be URL over https, or None for anything else."""
+    try:
+        parts = urlsplit(url.strip())
+    except ValueError:
+        return None
+    host = (parts.hostname or "").lower()
+    if parts.scheme.lower() != "https" or host not in YOUTUBE_HOSTS or parts.username or parts.password:
+        return None
+    if host == "youtu.be":
+        candidate = parts.path.strip("/")
+    elif parts.path in ("/watch", "/watch/"):
+        candidate = (parse_qs(parts.query).get("v") or [""])[0]
+    else:
+        match = _YOUTUBE_PATH.match(parts.path)
+        candidate = match.group(1) if match else ""
+    return candidate if _YOUTUBE_ID.match(candidate) else None
+
+
+def validate_youtube_url(value: str) -> None:
+    if youtube_video_id(value) is None:
+        raise ValidationError(
+            "Use an https YouTube video link: youtube.com/watch?v=…, /shorts/…, /embed/…, /live/… or youtu.be/….",
+            code="invalid_youtube_url",
+        )

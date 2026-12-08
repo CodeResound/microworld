@@ -47,6 +47,21 @@ decided by the delegated concept author with the pages rules reused:
   scheduled publishing in this cut.
 
 
+REVISION 2026-12-09 (home hero, ROADMAP.md §21 Phase 6): the owner chose
+part of CON-3 on 2026-12-08: several rotating home hero slides. Each slide
+is a product, a YouTube video URL and a quote (all three required), an
+optional display-only alternate price, and an optional Nepal-time window
+(shown from / until, like a collection's). The alternate price is only
+shown: nothing charges it, it is not a deal, and checkout never reads it; it
+may read as a discount beside the product's real price. The video URL must
+be a YouTube watch, short, live, embed or youtu.be link; the storefront gets
+the 11-character video id beside it and embeds it itself. The public read is
+one unpaginated call: the live slides, in position order, each with the
+product's storefront card; a slide whose product the storefront does not
+show is left out without being deleted. At most 20 slides. The "difference"
+tiles and megamenu columns stay unrequested.
+
+
 Purpose
 -------
 A storefront needs pages that are not product listings. Two kinds are asked
@@ -67,11 +82,11 @@ it, the same way it renders products.
 
 Actors / Users
 --------------
-- Anonymous visitor: reads policy pages, the FAQ and the blog, and browses
-  collections, without an account.
+- Anonymous visitor: sees the home hero slides, reads policy pages, the FAQ
+  and the blog, and browses collections, without an account.
 - Admin (any staff account): writes, publishes and unpublishes pages, FAQ
-  items, blog posts and collections, and chooses and orders a collection's
-  products.
+  items, blog posts, hero slides and collections, and chooses and orders a
+  collection's products.
 
 
 Core entities
@@ -145,9 +160,10 @@ Constraints / Out of scope
   like category images (§37), with the same type and size checks.
 - Content references products; products never reference content. Inventory
   does not know collections exist.
-- CON-3 (editable home hero, "difference" tiles, megamenu columns) is
-  deferred: the storefront has not said what fields each surface needs, and
-  guessing them would make a model nobody fills. It returns when they send
+- CON-3's home hero is built (revision 2026-12-09, hero slides). Its
+  "difference" tiles and megamenu columns are deferred: the storefront has
+  not said what fields each surface needs, and guessing them would make a
+  model nobody fills. It returns when they send
   the field lists. Collections already cover the curated megamenu entries
   that are product groups.
 - Declined or not in this cut: the contact form and inbox (declined by the

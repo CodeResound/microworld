@@ -1,7 +1,7 @@
 # API Documentation — Content
 
 **Owner app:** `content`
-**Version:** 1.2.0
+**Version:** 1.3.0
 **Status:** Active
 **Created:** 2026-12-08
 **Base prefix:** `/api/v1/content/`
@@ -19,6 +19,7 @@
 | 1.0.0 | 2026-12-08 | AI (Claude Opus 5.5) | Initial API (ROADMAP.md §20 Phase 3, CON-2): staff pages and the public page list and read |
 | 1.1.1 | 2026-12-08 | AI (Claude Opus 5.5) | Image validation is `core.media.validate_image_upload` (moved from inventory). No contract change |
 | 1.2.0 | 2026-12-09 | AI (Claude Opus 5.5) | FAQ and blog (ROADMAP.md §21 Phase 5): staff FAQ (§6), public FAQ (§7), staff blog (§8), public blog and cover stream (§9); new codes in §5 |
+| 1.3.0 | 2026-12-09 | AI (Claude Opus 5.5) | Home hero (ROADMAP.md §21 Phase 6): staff slides (§10), the public hero (§11); new codes in §5 |
 
 ---
 
@@ -34,7 +35,7 @@
 { "success": false, "error": { "code": "ERROR_CODE", "message": "...", "details": {} }, "meta": {} }
 ```
 
-The staff lists (§1.1, §3.1, §6.1, §8.1) and the public blog list (§9.1) use `core.pagination.StandardPagination`: `data` is a bare array and `meta` is `{ count, page, page_size, next, previous }`.
+The staff lists (§1.1, §3.1, §6.1, §8.1, §10.1) and the public blog list (§9.1) use `core.pagination.StandardPagination`: `data` is a bare array and `meta` is `{ count, page, page_size, next, previous }`.
 
 **AI debugging notes (app-wide):**
 - Business rules live in `services.py` and raise `ContentError` (code, message, details, http_status); views map it with `_domain_error`. Serializer failures are the generic `VALIDATION_ERROR`.
@@ -189,6 +190,9 @@ All `CONTENT_*` codes are defined in `content/constants.py` (`ErrorCode`).
 | `CONTENT_FAQ_FULL` | 400 | The FAQ already holds 200 items; `details.question` |
 | `CONTENT_BLOG_SLUG_TAKEN` | 409 | Another post has this slug; `details.slug` |
 | `CONTENT_BLOG_BODY_UNSAFE` | 400 | The body has an HTML tag or an unsafe link target; `details.body` |
+| `CONTENT_HERO_PRODUCT_INVALID` | 400 | No product with this id; `details.product` |
+| `CONTENT_HERO_WINDOW_INVALID` | 400 | `shows_until` is not later than `shows_from`; `details.shows_until` |
+| `CONTENT_HERO_FULL` | 400 | The hero already holds 20 slides; `details.product` |
 
 ---
 
@@ -287,3 +291,44 @@ All `CONTENT_*` codes are defined in `content/constants.py` (`ErrorCode`).
 **Response:** the raw file (`FileResponse`).
 **Error codes:** `NOT_FOUND` (404 — unknown id, no cover, or unpublished for a non-staff caller), `RATE_LIMIT_EXCEEDED` (429, `storefront_media`).
 **Business rules:** URLs are built by `serializers.blog_cover_url` with `core.media.versioned_media_url(path, updated_at)`, so a replaced cover gets a new URL.
+
+---
+
+## 10. Home hero (staff)
+
+### 10.1 List and create — `GET` / `POST /api/v1/content/admin/hero/`
+
+**Policy key(s):** `content.hero_slide.list` (low), `content.hero_slide.create` (medium)
+**Access:** staff.
+**Request (GET):** `?page=`, `?page_size=`.
+**Request (POST):**
+```json
+{ "product": "a3c1e2f4-5b6d-4e7f-8a9b-0c1d2e3f4a5b", "youtube_url": "https://youtu.be/dQw4w9WgXcQ", "quote": "The laptop that keeps up with you.", "display_price": "199999.00", "is_published": true, "shows_from": "2026-12-10T09:00:00", "shows_until": null, "position": 0 }
+```
+**Response:** HeroSlideAdmin (`INTEGRATION.md` §4): the `DATA_CONTRACT.md` §6 fields with `product` as `{ id, name, slug, status }`, plus `is_visible`, `youtube_video_id`, `shows_from_bs`, `shows_until_bs`, `is_live`. POST answers 201. The list is in display order (position, then creation).
+**Validation Rules:** `DATA_CONTRACT.md` §6. A naive datetime is Nepal time.
+**Error codes:** `VALIDATION_ERROR` (400), `CONTENT_HERO_PRODUCT_INVALID` (400), `CONTENT_HERO_WINDOW_INVALID` (400), `CONTENT_HERO_FULL` (400).
+**Business rules:** the product may be any status (a slide may be staged for a draft). At most 20 slides. Audited (`hero_slide_created`).
+**Query access pattern:** `selectors.list_hero_slides_admin` — one query, `select_related("product")` plus an `is_visible` boolean built from `publicly_visible_q("product__")`.
+
+### 10.2 Read, update, delete — `GET` / `PATCH` / `DELETE /api/v1/content/admin/hero/<pk>/`
+
+**Policy key(s):** `content.hero_slide.read` (low), `content.hero_slide.update` (medium), `content.hero_slide.delete` (medium)
+**Access:** staff.
+**Request (PATCH):** any subset of the §10.1 POST fields; `null` clears `display_price`, `shows_from` or `shows_until`.
+**Response:** HeroSlideAdmin; DELETE answers `data: {}`, `message: "Deleted."`.
+**Error codes:** as §10.1 except `CONTENT_HERO_FULL`, plus `NOT_FOUND` (404 — unknown or malformed id).
+**Business rules:** the update runs on the locked row and saves only changed fields; the window is checked on the merged values. Audited (`hero_slide_updated`, `hero_slide_deleted`).
+
+---
+
+## 11. Public home hero
+
+### 11.1 Home hero — `GET /api/v1/content/public/hero/`
+
+**Policy key(s):** `content.storefront.hero` (low)
+**Access:** public, `Cache-Control: public, max-age=60`.
+**Response:** a bare array of HeroSlidePublic `{ id, youtube_url, youtube_video_id, quote, display_price, product: ProductCard }`, in display order, unpaginated (at most 20).
+**Business rules:** live slides only (published, inside their window), and only while the product passes inventory's storefront visibility rule. `display_price` is a 2-decimal string or null; it is display-only. The card is inventory's ProductCard, so its own price and any live deal are the real ones.
+**Error codes:** `RATE_LIMIT_EXCEEDED` (429) only.
+**Query access pattern:** `services.public_hero_slides` — one query for the live, visible slides on `idx_hero_published_pos`, then one prefetched card read through `inventory.services.published_product_cards` for all their products: a fixed number of queries however many slides there are (tested).

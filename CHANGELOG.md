@@ -23,6 +23,11 @@ tag (§41.2).
   cover image, a byline); the storefront reads the published FAQ in one call
   and the blog as a paginated list plus one post by slug, with the cover
   streamed like collection images. Migration `content.0003` adds two tables.
+- **Home hero slides** in `content` (ROADMAP.md §21 Phase 6). Each slide is a
+  product, a YouTube video, a quote, an optional display-only price (never
+  charged) and an optional Nepal-time window; the storefront reads the live
+  slides with their product cards in one call. Migration `content.0004` adds
+  one table.
 
 ### Changed
 

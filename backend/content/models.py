@@ -5,7 +5,8 @@ See ``content/docs/DATA_CONTRACT.md``. A Page is a standing storefront page
 (``concepts/content.txt``). A Collection is a hand-picked, ordered set of
 products with the texts, colours and images of its storefront page and card.
 An FaqItem is one question and answer; a BlogPost is an article with an
-optional cover image.
+optional cover image. A HeroSlide is one rotating home hero slide: a product,
+a YouTube video and a quote.
 """
 
 from __future__ import annotations
@@ -27,12 +28,22 @@ from content.constants import (
     COLLECTION_TAGLINE_MAX_LENGTH,
     FAQ_QUESTION_MAX_LENGTH,
     FAQ_TOPIC_MAX_LENGTH,
+    HERO_DISPLAY_PRICE_DECIMAL_PLACES,
+    HERO_DISPLAY_PRICE_MAX_DIGITS,
+    HERO_QUOTE_MAX_LENGTH,
+    HERO_YOUTUBE_URL_MAX_LENGTH,
     PAGE_SEO_DESCRIPTION_MAX_LENGTH,
     PAGE_SEO_TITLE_MAX_LENGTH,
     PAGE_SLUG_MAX_LENGTH,
     PAGE_TITLE_MAX_LENGTH,
 )
-from content.validators import validate_blog_slug, validate_collection_slug, validate_hex_color, validate_page_slug
+from content.validators import (
+    validate_blog_slug,
+    validate_collection_slug,
+    validate_hex_color,
+    validate_page_slug,
+    validate_youtube_url,
+)
 
 
 class Page(BaseModel):
@@ -165,3 +176,49 @@ class BlogPost(BaseModel):
 
     def __str__(self) -> str:
         return f"{self.title} ({self.slug})"
+
+
+class HeroSlide(BaseModel):
+    """One rotating home hero slide: a product, a YouTube video and a quote,
+    with an optional display-only alternate price (never charged).
+
+    Live while published and, where set, from ``shows_from`` up to (not
+    including) ``shows_until``; shown only while its product is.
+    """
+
+    # Inventory never references content: deleting a product removes its slides.
+    product = models.ForeignKey("inventory.Product", on_delete=models.CASCADE, related_name="+")
+    youtube_url = models.URLField(max_length=HERO_YOUTUBE_URL_MAX_LENGTH, validators=[validate_youtube_url])
+    quote = models.CharField(max_length=HERO_QUOTE_MAX_LENGTH)
+    display_price = models.DecimalField(
+        max_digits=HERO_DISPLAY_PRICE_MAX_DIGITS,
+        decimal_places=HERO_DISPLAY_PRICE_DECIMAL_PLACES,
+        null=True,
+        blank=True,
+    )
+    is_published = models.BooleanField(default=False)
+    shows_from = models.DateTimeField(null=True, blank=True)
+    shows_until = models.DateTimeField(null=True, blank=True)
+    position = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ["position", "created_at"]
+        indexes = [
+            # The storefront's live slides in display order.
+            models.Index(fields=["is_published", "position"], name="idx_hero_published_pos"),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(shows_from__isnull=True)
+                | Q(shows_until__isnull=True)
+                | Q(shows_until__gt=F("shows_from")),
+                name="chk_hero_window_order",
+            ),
+            models.CheckConstraint(
+                condition=Q(display_price__isnull=True) | Q(display_price__gt=0),
+                name="chk_hero_display_price_positive",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"Hero slide #{self.position}: {self.product_id}"

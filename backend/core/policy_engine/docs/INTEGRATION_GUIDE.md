@@ -1,7 +1,7 @@
 # Registry Maintainer Guide — Core Policy Engine
 
 **Owner app:** `core.policy_engine`
-**Version:** 1.1.1
+**Version:** 1.1.2
 **Status:** Active
 **Created:** 2026-07-14
 
@@ -22,6 +22,7 @@
 | 1.0.0 | 2026-07-14 | AI (Claude Opus 4.8) | Initial integration guide: machine-readable artifacts, add/remove-endpoint checklists, lifecycle/method-level/failure examples, frontend & external-client integration, CI-required evidence format |
 | 1.1.0 | 2026-07-21 | AI (Claude Opus 4.8) | Retitled and scoped to backend maintainers to disambiguate from the new consumer-facing `INTEGRATION.md` (`CLAUDE.md` §19.3). Corrects the §6 401/403 error codes to the values `core/exceptions.py` actually returns (`AUTHENTICATION_REQUIRED`/`PERMISSION_DENIED`, not `AUTH_*`). Adds the `INTEGRATION.md` update step to the add/remove-endpoint checklists |
 | 1.1.1 | 2026-09-26 | AI (Claude Opus 5.5) | § add-endpoint checklist: declaration order does not matter for dependencies (the sync resolves forward references in a second pass) |
+| 1.1.2 | 2026-12-09 | AI (Claude Opus 5.5) | The `VALIDATION_ERROR` example's message is the real fixed string, `Validation failed.` (it read `Invalid input.`) |
 
 ---
 
@@ -124,7 +125,7 @@ All errors use the standard envelope (`CLAUDE.md` §7); field-level validation e
 
 **400 — validation failure:**
 ```json
-{ "success": false, "error": { "code": "POLICY_ENGINE_VALIDATION_FAILED", "message": "Invalid input.",
+{ "success": false, "error": { "code": "POLICY_ENGINE_VALIDATION_FAILED", "message": "Validation failed.",
   "details": { "permission_key": ["Must be lowercase 'app.model.action' with snake_case segments."] } }, "meta": {} }
 ```
 
