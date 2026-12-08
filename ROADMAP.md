@@ -1,7 +1,7 @@
 # Roadmap — Microworld V2
 
 **Owner app:** `core`
-**Version:** 1.12.0
+**Version:** 1.13.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -11,6 +11,7 @@
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
+| 1.13.0 | 2026-12-08 | AI (Claude Opus 5.5) | §20 added: promotions and content, built from the storefront's PRO-1, PRO-2, CON-1 and CON-2 with the owner's decisions; the concepts rewritten and approved. §7 and §8 point to it; CON-3 deferred until the storefront sends its field lists |
 | 1.12.0 | 2026-12-08 | AI (Claude Opus 5.5) | §19.3: Phase 2 done (PR #48); Phase 3 is release v0.2.0, the first release, which also upgraded Django, DRF and Pillow for known vulnerabilities. §19.4: read `main` at `v0.2.0` |
 | 1.11.2 | 2026-12-08 | AI (Claude Opus 5.5) | §19.3: Phase 1 done (PR #47), Phase 2 in progress. §19.4: the shipped forms of INV-3, INV-5, INV-7, INV-9, INV-13 and ORD-5 |
 | 1.11.1 | 2026-12-08 | AI (Claude Opus 5.5) | §19.3: Phase 0 done (PR #46), Phase 1 in progress |
@@ -388,6 +389,9 @@ would lose the distinction between a permanent price position and a scheduled of
 `concepts/inventory.txt` anticipated this: "no scheduled campaign/coupon engine in V1 … a promotions
 module would be its own app later."
 
+**2026-12-08: being built, narrower than above.** See §20: hand-picked deal prices rather than rules,
+coupons that skip deal items, no bundles.
+
 ---
 
 ## 8. Track 5 — Content & CMS
@@ -405,6 +409,10 @@ question left in `concepts/company.txt`.
 Grouped into this track because it is the same consumer surface: **`sitemap.xml`**, an RSS feed, and
 SEO metadata on `Category` and `Brand`. Only `Product` carries `meta_title` and `meta_description`
 today (`inventory/models.py:174-175`).
+
+**2026-12-08: being built, narrower than above.** See §20: policy pages and curated collections. The
+contact inbox was declined (§17.1); the blog, FAQ, newsletter list, banners and sitemap are not in the
+first cut.
 
 ---
 
@@ -844,7 +852,7 @@ predates several breaking changes (§19.5). Every item was checked against `dev`
 | **Built in this track** | INV-3, INV-5 (the remainder), INV-9 (the remainder), INV-13, ORD-5, INV-7 (the bestsellers endpoint; the `popular` sort shipped in §18) |
 | **Partly shipped, the rest not planned** | INV-4 (category `image_url` shipped; department image and icon not planned) · INV-6 (facets appear on unscoped and search listings when every result shares one product type; the global flag is deferred behind §3.6) |
 | **Declined** (§17.1, §18.1) | ORD-7 invoice · COM-2 holiday calendar · CUS-7 guest activity tracking · CON-4 contact form · ORD-2 delivery methods (the fee stays staff-set; returns with §10's delivery-methods work) |
-| **Gated on a concept review** (§18.3) | PRO-1, PRO-2 (`promotions`) · CON-1, CON-2, CON-3 (`content`) · ORD-4 (`payments`, plus §24 per gateway) · ORD-8 (`service`; whole-order returns now have a 7-day window) · ORD-3 (guest cart) |
+| **Gated on a concept review** (§18.3) | PRO-1, PRO-2, CON-1, CON-2: reviewed and being built in §20 · CON-3 (deferred in §20.1) · ORD-4 (`payments`, plus §24 per gateway) · ORD-8 (`service`; whole-order returns now have a 7-day window) · ORD-3 (guest cart) |
 
 ### 19.3 Delivery — one pull request per phase
 
@@ -932,4 +940,46 @@ already built against `main`, so they come before any new item. The authority is
 6. **Autocomplete returns an object** (INV-10 above).
 7. **Public reads ignore any token.** Drop any header stripping for public routes.
 8. **Facets are disjunctive**: one listing request with `include_facets=true` gives the sibling counts.
+
+---
+
+## 20. Track 14 — Promotions and content (2026-12-08)
+
+The storefront's remaining top-priority items need two new apps: PRO-1 (deals with a countdown) and
+PRO-2 (coupon codes) in `promotions`, and CON-1 (curated collections) and CON-2 (policy pages) in
+`content` (`changes_for_backend.md` §8–§9, §19.2 above). The owner delegated the concept files and asked
+for them to be drafted from those requests and built. `concepts/promotions.txt` and
+`concepts/content.txt` were rewritten on 2026-12-08 and approved with the decisions below.
+
+### 20.1 Owner decisions (2026-12-08)
+
+| Decision | Rulebook gate |
+|---|---|
+| **Deals are hand-picked:** a campaign lists variants, each with its own deal price, live between a start and an end in Nepal time. The deal price is what the cart, checkout, staff-placed orders and reorders charge while it runs. No percentage or category-wide rules, no bundles | §36 |
+| **A coupon skips deal-priced items:** it discounts only regular-price lines, and its minimum spend is measured over them | §36 |
+| **Revenue is net of coupons:** the discount is spread over the eligible lines and recorded per line; revenue, top sellers and bestsellers count line totals minus that share, and summaries show the discount given. This amends the §16.1 revenue rule | §36, §16.1 |
+| **Collections are hand-picked and ordered**, not saved filters. Their product page accepts the catalogue's listing filters | §36 |
+
+Design choices recorded with the decisions (`concepts/promotions.txt` "Pricing rules"):
+- A variant can be in only one published campaign at a time over overlapping windows; an overlap is refused, not resolved by priority.
+- The shopper always pays the lower of the deal price and the regular price.
+- A coupon on the cart is evaluated live and kept when it stops applying, shown with its reason; checkout charges what the cart showed, and the existing `expected_total` check catches drift.
+- Coupon limits count redemptions minus reversals. Cancelling an order gives the use back; a return does not.
+- Coupons are online-checkout only.
+- Inventory reads deals through a provider that `promotions` registers, so inventory never imports `promotions` (the `register_purchase_checker` pattern). `orders` calls `promotions` services; `promotions` references `orders.Order` by foreign key only.
+- Page bodies are Markdown, and HTML tags are refused on write.
+- **CON-3 is deferred:** the storefront has not said which fields the hero, tiles and menu columns need. It returns when they send them.
+
+### 20.2 Delivery — one pull request per phase
+
+| Phase | Scope | Status |
+|---|---|---|
+| 0 — concepts and plan | `concepts/promotions.txt` and `concepts/content.txt` rewritten; revision notes in the orders, inventory, company and overview concepts; this section | in progress |
+| 1 — deals (PRO-1) | New `promotions` app: campaigns and their variants, staff CRUD, public live campaigns and their products. `deal` on ProductCard and VariantPublic. Cart, checkout and staff-placed orders charge the deal price; order lines snapshot the regular price and the campaign | pending |
+| 2 — coupons (PRO-2) | Coupons and redemptions, staff CRUD; apply and remove on the cart; discount on cart, checkout and order; reversal on cancellation; revenue net of coupons | pending |
+| 3 — policy pages (CON-2) | New `content` app: pages, staff CRUD, public list and read | pending |
+| 4 — collections (CON-1) | Collections with images and ordered products, staff CRUD, public list, detail and filtered product listing | pending |
+
+After Phase 4, the next release is the owner's call (§41.3); the diff since `v0.2.0` is additive, so it
+would be `0.3.0`.
 
