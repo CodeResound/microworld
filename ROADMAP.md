@@ -317,7 +317,7 @@ Items 1–3 are retained below as the design to revisit only if per-endpoint aut
    each target key's strict `requires` dependencies at grant time.~~ (deferred — see above)
 2. ~~Add a `RequiresPermission` DRF permission class; each view declares its `permission_key`.~~ (deferred)
 3. ~~Redefine access: `is_staff` reverts to meaning *Django-admin access only*.~~ (achieved by §3.4's removal instead)
-4. **Still required — scheduled, §21 Phase 3 (owner go-ahead 2026-12-08).** Replace the six byte-identical `_require_staff` copies (`inventory/views.py:67`,
+4. **DONE 2026-12-08 (§21 Phase 3).** `core.permissions.IsStaff` / `IsCustomer` are declared on every staff and customer view; `core/tests/test_access_gates.py` fails on any routed view that is public or merely signed-in without being listed. Original text: replace the six byte-identical `_require_staff` copies (`inventory/views.py:67`,
    `customers/views.py:67`, `orders/views.py:51`, `company/views.py:27`, `audit/views.py:30`,
    `core/policy_engine/views.py:30`) and the two `_require_customer` copies (`customers/views.py:61`,
    `orders/views.py:45`) with `IsStaff` / `IsCustomer` classes.
@@ -1041,7 +1041,7 @@ WhatsApp conversation. That settles most of the open questions left by §6–§1
 | Release `0.3.0` | Promotions and content (§20) on `main` | done (`v0.3.0`) |
 | 1 — returns | `RETURN_WINDOW_DAYS` = 3, docs and tests | done |
 | 2 — performance | §3.5 order number allocated last; §3.6 grouped facet aggregate; §3.12 the two missing indexes | done |
-| 3 — access checks and small debts | §4 item 4 (`IsStaff` / `IsCustomer`); company uploads stripped of metadata; the unknown-host log noise (CHANGELOG `### Deferred`) | pending |
+| 3 — access checks and small debts | §4 item 4 (`IsStaff` / `IsCustomer`); company uploads stripped of metadata; the unknown-host log noise (CHANGELOG `### Deferred`) | done |
 | 4 — hygiene re-check | §11, item by item | pending |
 | 5 — FAQ and blog | `content`: FAQ items and blog posts, staff CRUD, public reads | pending |
 | 6 — home hero | `content`: hero slides, staff CRUD, public list | pending |

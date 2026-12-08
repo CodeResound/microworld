@@ -16,15 +16,15 @@ from typing import Any
 
 from authenticate.authentication import OptionalStaffJWTAuthentication
 from core.pagination import StandardPagination
-from core.permissions import require_superadmin
+from core.permissions import IsStaff, require_superadmin
 from core.querying import parse_date_window
 from core.responses import PublicCacheMixin, error_response, success_response
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db.models import QuerySet
 from django.http import FileResponse
 from rest_framework import status
-from rest_framework.exceptions import NotAuthenticated, NotFound, PermissionDenied, ValidationError
-from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.exceptions import NotFound, ValidationError
+from rest_framework.permissions import AllowAny
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle, SimpleRateThrottle
@@ -90,14 +90,6 @@ from inventory.validators import parse_decimal_bound, parse_uuid, validate_query
 # not show must never be stored by a shared cache.
 PUBLIC_MEDIA_CACHE_CONTROL = "public, max-age=86400"
 PREVIEW_MEDIA_CACHE_CONTROL = "private, no-store"
-
-
-def _require_staff(request: Request) -> None:
-    """Interim access check (§9): inventory admin surfaces are staff-only."""
-    if not request.user.is_authenticated:
-        raise NotAuthenticated("Authentication required.")
-    if not request.user.is_staff:
-        raise PermissionDenied("Staff access required.")
 
 
 def _domain_error(exc: InventoryError) -> Response:
@@ -202,7 +194,7 @@ class ListingSearchThrottle(ScopedRateThrottle):
 
 
 class _TaxonomyListCreateView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
     model: type
     serializer_class: type
     entity_type: str
@@ -215,12 +207,10 @@ class _TaxonomyListCreateView(APIView):
         return self.base_queryset()
 
     def get(self, request: Request) -> Response:
-        _require_staff(request)
         rows = self.get_queryset(request)
         return success_response(self.serializer_class(rows, many=True).data)
 
     def post(self, request: Request) -> Response:
-        _require_staff(request)
         serializer = self.serializer_class(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
@@ -243,7 +233,7 @@ class _TaxonomyListCreateView(APIView):
 
 
 class _TaxonomyDetailView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
     model: type
     serializer_class: type
     entity_type: str
@@ -253,11 +243,9 @@ class _TaxonomyDetailView(APIView):
         return self.model.objects.all()
 
     def get(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         return success_response(self.serializer_class(_get_from_or_404(self.base_queryset(), pk)).data)
 
     def patch(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         instance = _get_or_404(self.model, pk)
         serializer = self.serializer_class(instance, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
@@ -385,10 +373,9 @@ class AttributeValueAdminDetailView(_TaxonomyDetailView):
 
 
 class ProductAdminView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request) -> Response:
-        _require_staff(request)
         params = request.query_params
         category = None
         category_id = params.get("category")
@@ -420,7 +407,6 @@ class ProductAdminView(APIView):
         return paginator.get_paginated_response(ProductAdminListSerializer(page, many=True).data)
 
     def post(self, request: Request) -> Response:
-        _require_staff(request)
         serializer = ProductWriteSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
@@ -432,17 +418,15 @@ class ProductAdminView(APIView):
 
 
 class ProductAdminDetailView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         product = selectors.get_product_admin(pk)
         if product is None:
             raise NotFound
         return success_response(ProductAdminDetailSerializer(product).data)
 
     def patch(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         product = _get_or_404(Product, pk)
         serializer = ProductWriteSerializer(product, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
@@ -463,10 +447,9 @@ class ProductAdminDetailView(APIView):
 
 
 class ProductPublishView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def post(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         product = _get_or_404(Product, pk)
         try:
             services.publish_product(actor=request.user, product=product)
@@ -476,10 +459,9 @@ class ProductPublishView(APIView):
 
 
 class ProductArchiveView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def post(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         product = _get_or_404(Product, pk)
         try:
             services.archive_product(actor=request.user, product=product)
@@ -489,10 +471,9 @@ class ProductArchiveView(APIView):
 
 
 class ProductSpecificationSetView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def put(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         product = _get_or_404(Product, pk)
         serializer = SpecificationRowSerializer(data=request.data, many=True)
         serializer.is_valid(raise_exception=True)
@@ -504,10 +485,9 @@ class ProductSpecificationSetView(APIView):
 
 
 class ProductAttributeSetView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def put(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         product = _get_or_404(Product, pk)
         serializer = ProductAttributeSetSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -520,10 +500,9 @@ class ProductAttributeSetView(APIView):
 
 
 class RelatedProductView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def post(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         product = _get_or_404(Product, pk)
         serializer = RelatedLinkCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -541,10 +520,9 @@ class RelatedProductView(APIView):
 
 
 class RelatedProductDetailView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def delete(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         link = _get_or_404(RelatedProduct, pk)
         services.unlink_related(actor=request.user, link=link)
         return success_response(message="Unlinked.")
@@ -556,10 +534,9 @@ class RelatedProductDetailView(APIView):
 
 
 class VariantCreateView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def post(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         product = _get_or_404(Product, pk)
         serializer = VariantWriteSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -580,10 +557,9 @@ class VariantCreateView(APIView):
 class VariantListView(APIView):
     """GET /api/v1/inventory/variants/ — every variant, searchable and filterable (staff)."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request) -> Response:
-        _require_staff(request)
         params = request.query_params
         errors: dict[str, list[str]] = {}
         flags = {key: _checked_flag(params, key, errors) for key in ("active", "on_offer")}
@@ -605,15 +581,13 @@ class VariantListView(APIView):
 
 
 class VariantDetailView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         variant = _get_or_404(ProductVariant, pk)
         return success_response(VariantAdminReadSerializer(selectors.get_variant_admin(variant.pk)).data)
 
     def patch(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         variant = _get_or_404(ProductVariant, pk)
         serializer = VariantWriteSerializer(variant, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
@@ -636,10 +610,9 @@ class VariantDetailView(APIView):
 
 
 class ProductImageView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def post(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         product = _get_or_404(Product, pk)
         serializer = ImageUploadSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -651,10 +624,9 @@ class ProductImageView(APIView):
 
 
 class ProductImageDetailView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def patch(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         image = _get_or_404(ProductImage, pk)
         serializer = ImageUpdateSerializer(image, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
@@ -662,7 +634,6 @@ class ProductImageDetailView(APIView):
         return success_response(ImageReadSerializer(image).data)
 
     def delete(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         image = _get_or_404(ProductImage, pk)
         try:
             services.delete_image(actor=request.user, image=image)
@@ -672,10 +643,9 @@ class ProductImageDetailView(APIView):
 
 
 class StockMovementView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         variant = _get_or_404(ProductVariant, pk)
         errors: dict[str, list[str]] = {}
         reason = request.query_params.get("reason") or None
@@ -691,7 +661,6 @@ class StockMovementView(APIView):
         return paginator.get_paginated_response(StockMovementReadSerializer(page, many=True).data)
 
     def post(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         variant = _get_or_404(ProductVariant, pk)
         serializer = StockMovementCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -703,10 +672,9 @@ class StockMovementView(APIView):
 
 
 class LowStockView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request) -> Response:
-        _require_staff(request)
         rows = selectors.list_low_stock_variants()
         paginator = StandardPagination()
         page = paginator.paginate_queryset(rows, request)

@@ -9,11 +9,12 @@ from typing import Any
 
 from authenticate.authentication import OptionalStaffJWTAuthentication
 from core.pagination import StandardPagination
+from core.permissions import IsStaff
 from core.responses import PublicCacheMixin, error_response, success_response
 from django.http import FileResponse
 from rest_framework import status
-from rest_framework.exceptions import NotAuthenticated, NotFound, PermissionDenied
-from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.exceptions import NotFound
+from rest_framework.permissions import AllowAny
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
@@ -40,14 +41,6 @@ from content.serializers import (
 )
 
 
-def _require_staff(request: Request) -> None:
-    """Interim access check (§9.3): content management is staff-only."""
-    if not request.user.is_authenticated:
-        raise NotAuthenticated("Authentication required.")
-    if not request.user.is_staff:
-        raise PermissionDenied("Staff access required.")
-
-
 def _domain_error(exc: ContentError) -> Response:
     return error_response(exc.code, exc.message, details=exc.details or None, http_status=exc.http_status)
 
@@ -67,10 +60,9 @@ def _page_or_404(pk: Any) -> Page:
 
 
 class PageAdminView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request) -> Response:
-        _require_staff(request)
         query = PageListQuerySerializer(data=request.query_params)
         query.is_valid(raise_exception=True)
         paginator = StandardPagination()
@@ -80,7 +72,6 @@ class PageAdminView(APIView):
         return paginator.get_paginated_response(PageAdminRowSerializer(page, many=True).data)
 
     def post(self, request: Request) -> Response:
-        _require_staff(request)
         serializer = PageWriteSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
@@ -91,14 +82,12 @@ class PageAdminView(APIView):
 
 
 class PageAdminDetailView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         return success_response(PageAdminSerializer(_page_or_404(pk)).data)
 
     def patch(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         page = _page_or_404(pk)
         serializer = PageWriteSerializer(page, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
@@ -109,7 +98,6 @@ class PageAdminDetailView(APIView):
         return success_response(PageAdminSerializer(page).data)
 
     def delete(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         services.delete_page(actor=request.user, page=_page_or_404(pk))
         return success_response(message="Deleted.")
 
@@ -157,10 +145,9 @@ def _collection_response(collection: Collection, *, http_status: int = status.HT
 
 
 class CollectionAdminView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request) -> Response:
-        _require_staff(request)
         query = CollectionListQuerySerializer(data=request.query_params)
         query.is_valid(raise_exception=True)
         paginator = StandardPagination()
@@ -170,7 +157,6 @@ class CollectionAdminView(APIView):
         return paginator.get_paginated_response(CollectionAdminSerializer(page, many=True).data)
 
     def post(self, request: Request) -> Response:
-        _require_staff(request)
         serializer = CollectionWriteSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
@@ -181,14 +167,12 @@ class CollectionAdminView(APIView):
 
 
 class CollectionAdminDetailView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         return success_response(CollectionAdminSerializer(_collection_or_404(pk)).data)
 
     def patch(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         collection = _collection_or_404(pk)
         serializer = CollectionWriteSerializer(collection, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
@@ -201,22 +185,19 @@ class CollectionAdminDetailView(APIView):
         return _collection_response(collection)
 
     def delete(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         services.delete_collection(actor=request.user, collection=_collection_or_404(pk))
         return success_response(message="Deleted.")
 
 
 class CollectionItemsAdminView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         collection = _collection_or_404(pk)
         items = selectors.list_collection_items(collection.pk)
         return success_response(CollectionItemSerializer(items, many=True).data)
 
     def post(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         collection = _collection_or_404(pk)
         serializer = CollectionItemCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -231,10 +212,9 @@ class CollectionItemsAdminView(APIView):
 
 
 class CollectionItemsOrderAdminView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def put(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         collection = _collection_or_404(pk)
         serializer = CollectionItemOrderSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -249,10 +229,9 @@ class CollectionItemsOrderAdminView(APIView):
 
 
 class CollectionItemAdminDetailView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def delete(self, request: Request, pk: str, item_id: str) -> Response:
-        _require_staff(request)
         collection = _collection_or_404(pk)
         try:
             services.remove_collection_item(actor=request.user, collection=collection, item_id=_uuid_or_404(item_id))

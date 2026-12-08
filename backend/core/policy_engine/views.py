@@ -1,10 +1,10 @@
-from rest_framework.exceptions import NotFound, PermissionDenied
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.exceptions import NotFound
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from core.pagination import StandardPagination
+from core.permissions import IsStaff
 from core.policy_engine.exceptions import (
     PolicyApplicationNotFoundError,
     PolicyEndpointNotFoundError,
@@ -27,15 +27,6 @@ from core.policy_engine.serializers import (
 from core.responses import success_response
 
 
-def _require_staff(request: Request) -> None:
-    if not request.user.is_authenticated:
-        from rest_framework.exceptions import NotAuthenticated
-
-        raise NotAuthenticated("Authentication required.")
-    if not request.user.is_staff:
-        raise PermissionDenied("Staff access required.")
-
-
 class PolicyApplicationListView(APIView):
     """
     GET /api/v1/policy/apps/
@@ -43,10 +34,9 @@ class PolicyApplicationListView(APIView):
     Auth: IsAuthenticated + is_staff
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request) -> Response:
-        _require_staff(request)
         apps = get_registered_apps()
         paginator = StandardPagination()
         page = paginator.paginate_queryset(apps, request)
@@ -64,10 +54,9 @@ class PolicyApplicationDetailView(APIView):
     Auth: IsAuthenticated + is_staff
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request, app_key: str) -> Response:
-        _require_staff(request)
         try:
             app = get_application_by_key(app_key)
         except PolicyApplicationNotFoundError as exc:
@@ -83,10 +72,9 @@ class UIPermissionTreeView(APIView):
     Auth: IsAuthenticated + is_staff
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request) -> Response:
-        _require_staff(request)
         app_key = request.query_params.get("app")
         include_inactive = request.query_params.get("include_inactive", "").lower() == "true"
         tree = get_ui_permission_tree(app_key=app_key, include_inactive=include_inactive)
@@ -100,10 +88,9 @@ class PolicyEndpointDetailView(APIView):
     Auth: IsAuthenticated + is_staff
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request, permission_key: str) -> Response:
-        _require_staff(request)
         try:
             from core.policy_engine.serializers import PolicyEndpointSerializer
 
@@ -121,10 +108,9 @@ class EndpointDependencyView(APIView):
     Auth: IsAuthenticated + is_staff
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request, permission_key: str) -> Response:
-        _require_staff(request)
         try:
             deps = get_endpoint_dependencies(permission_key)
             return success_response(data=deps, message="Endpoint dependencies retrieved.")
@@ -139,10 +125,9 @@ class EndpointVersionListView(APIView):
     Auth: IsAuthenticated + is_staff
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request, permission_key: str) -> Response:
-        _require_staff(request)
         try:
             versions = get_endpoint_versions(permission_key)
             serializer = PolicyEndpointVersionSerializer(versions, many=True)
@@ -158,10 +143,9 @@ class EndpointChangelogView(APIView):
     Auth: IsAuthenticated + is_staff
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request, permission_key: str) -> Response:
-        _require_staff(request)
         try:
             changelog = get_endpoint_changelog(permission_key)
             paginator = StandardPagination()

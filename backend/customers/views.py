@@ -14,14 +14,15 @@ from typing import Any
 
 from core.network import client_ip, submitted_text
 from core.pagination import StandardPagination
+from core.permissions import IsCustomer, IsStaff
 from core.responses import PublicCacheMixin, error_response, success_response
 from django.conf import settings
 from inventory.selectors import get_product_by_id, get_variant_by_id
 from inventory.serializers import display_rating
 from rest_framework import status
-from rest_framework.exceptions import NotAuthenticated, NotFound, PermissionDenied
+from rest_framework.exceptions import NotFound
 from rest_framework.parsers import JSONParser
-from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.permissions import AllowAny
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle, SimpleRateThrottle
@@ -86,21 +87,6 @@ from customers.serializers import (
     WishlistAddSerializer,
     WishlistItemSerializer,
 )
-
-
-def _require_customer(request: Request) -> Customer:
-    if not isinstance(request.user, Customer):
-        raise NotAuthenticated("Customer authentication required.")
-    return request.user
-
-
-def _require_staff(request: Request) -> None:
-    """Interim access check (§9): admin oversight is staff-only."""
-    if not request.user.is_authenticated:
-        raise NotAuthenticated("Authentication required.")
-    if not request.user.is_staff:
-        raise PermissionDenied("Staff access required.")
-
 
 # Codes whose status is not the class default (AuthError 401, RuleError 400).
 _STATUS_BY_CODE: dict[str, int] = {
@@ -394,10 +380,9 @@ class RefreshView(APIView):
 
 class LogoutView(APIView):
     authentication_classes = [CustomerJWTAuthentication]
-    permission_classes = [AllowAny]
+    permission_classes = [IsCustomer]
 
     def post(self, request: Request) -> Response:
-        _require_customer(request)
         refused = _origin_refused(request)
         if refused is not None:
             return refused
@@ -416,14 +401,14 @@ class LogoutView(APIView):
 
 class MeView(APIView):
     authentication_classes = [CustomerJWTAuthentication]
-    permission_classes = [AllowAny]
+    permission_classes = [IsCustomer]
 
     def get(self, request: Request) -> Response:
-        customer = _require_customer(request)
+        customer = request.user
         return success_response(ProfileSerializer(customer).data)
 
     def patch(self, request: Request) -> Response:
-        customer = _require_customer(request)
+        customer = request.user
         serializer = ProfileSerializer(customer, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         services.update_profile(
@@ -434,11 +419,11 @@ class MeView(APIView):
 
 class PasswordChangeView(APIView):
     authentication_classes = [CustomerJWTAuthentication]
-    permission_classes = [AllowAny]
+    permission_classes = [IsCustomer]
     throttle_classes = [_PasswordCheckThrottle]
 
     def post(self, request: Request) -> Response:
-        customer = _require_customer(request)
+        customer = request.user
         serializer = ChangePasswordSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
@@ -481,12 +466,12 @@ class VerifyEmailResendView(APIView):
     """POST /api/v1/customers/me/verify-email/resend/ — send another verification link."""
 
     authentication_classes = [CustomerJWTAuthentication]
-    permission_classes = [AllowAny]
+    permission_classes = [IsCustomer]
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = THROTTLE_SCOPE_EMAIL_RESEND
 
     def post(self, request: Request) -> Response:
-        customer = _require_customer(request)
+        customer = request.user
         try:
             address = services.resend_verification(customer)
         except CustomersError as exc:
@@ -579,11 +564,11 @@ class EmailChangeView(APIView):
     """POST /api/v1/customers/me/email/ — ask to move the account to a new address."""
 
     authentication_classes = [CustomerJWTAuthentication]
-    permission_classes = [AllowAny]
+    permission_classes = [IsCustomer]
     throttle_classes = [_PasswordCheckThrottle, _EmailChangeThrottle]
 
     def post(self, request: Request) -> Response:
-        customer = _require_customer(request)
+        customer = request.user
         serializer = EmailChangeSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
@@ -601,10 +586,10 @@ class SessionListView(APIView):
     """GET /api/v1/customers/me/sessions/ — where the customer is signed in."""
 
     authentication_classes = [CustomerJWTAuthentication]
-    permission_classes = [AllowAny]
+    permission_classes = [IsCustomer]
 
     def get(self, request: Request) -> Response:
-        customer = _require_customer(request)
+        customer = request.user
         sessions = selectors.get_active_sessions(customer)
         context = {"current_session_id": request.auth.get(CLAIM_CUSTOMER_SESSION_ID, "")}
         return success_response(CustomerSessionSerializer(sessions, many=True, context=context).data)
@@ -614,10 +599,10 @@ class SessionDetailView(APIView):
     """DELETE /api/v1/customers/me/sessions/<id>/ — sign one session out."""
 
     authentication_classes = [CustomerJWTAuthentication]
-    permission_classes = [AllowAny]
+    permission_classes = [IsCustomer]
 
     def delete(self, request: Request, pk: str) -> Response:
-        customer = _require_customer(request)
+        customer = request.user
         if not services.sign_out_session(customer=customer, session_id=pk):
             raise NotFound
         response = success_response(message="Signed out.")
@@ -630,10 +615,10 @@ class SessionRevokeOthersView(APIView):
     """POST /api/v1/customers/me/sessions/revoke-others/ — sign out every other session."""
 
     authentication_classes = [CustomerJWTAuthentication]
-    permission_classes = [AllowAny]
+    permission_classes = [IsCustomer]
 
     def post(self, request: Request) -> Response:
-        customer = _require_customer(request)
+        customer = request.user
         count = services.sign_out_other_sessions(
             customer=customer, current_session_id=request.auth.get(CLAIM_CUSTOMER_SESSION_ID, "")
         )
@@ -644,10 +629,10 @@ class TrustedDeviceListView(APIView):
     """GET /api/v1/customers/me/devices/ — devices that skip the login code."""
 
     authentication_classes = [CustomerJWTAuthentication]
-    permission_classes = [AllowAny]
+    permission_classes = [IsCustomer]
 
     def get(self, request: Request) -> Response:
-        customer = _require_customer(request)
+        customer = request.user
         return success_response(TrustedDeviceSerializer(selectors.get_trusted_devices(customer), many=True).data)
 
 
@@ -655,10 +640,10 @@ class TrustedDeviceDetailView(APIView):
     """DELETE /api/v1/customers/me/devices/<id>/ — stop trusting a device."""
 
     authentication_classes = [CustomerJWTAuthentication]
-    permission_classes = [AllowAny]
+    permission_classes = [IsCustomer]
 
     def delete(self, request: Request, pk: str) -> Response:
-        customer = _require_customer(request)
+        customer = request.user
         device = selectors.get_trusted_device(customer, pk)
         if device is None:
             raise NotFound
@@ -670,10 +655,10 @@ class OtpSettingView(APIView):
     """POST /api/v1/customers/me/security/otp/ — start changing "always ask for a code"."""
 
     authentication_classes = [CustomerJWTAuthentication]
-    permission_classes = [AllowAny]
+    permission_classes = [IsCustomer]
 
     def post(self, request: Request) -> Response:
-        customer = _require_customer(request)
+        customer = request.user
         serializer = OtpSettingSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
@@ -693,12 +678,12 @@ class OtpSettingConfirmView(APIView):
     """POST /api/v1/customers/me/security/otp/confirm/ — apply it with the emailed code."""
 
     authentication_classes = [CustomerJWTAuthentication]
-    permission_classes = [AllowAny]
+    permission_classes = [IsCustomer]
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = THROTTLE_SCOPE_CODE
 
     def post(self, request: Request) -> Response:
-        customer = _require_customer(request)
+        customer = request.user
         serializer = CodeConfirmSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
@@ -712,11 +697,11 @@ class DeleteAccountView(APIView):
     """POST /api/v1/customers/me/delete/ — start deleting the account (password, then a code)."""
 
     authentication_classes = [CustomerJWTAuthentication]
-    permission_classes = [AllowAny]
+    permission_classes = [IsCustomer]
     throttle_classes = [_PasswordCheckThrottle]
 
     def post(self, request: Request) -> Response:
-        customer = _require_customer(request)
+        customer = request.user
         serializer = DeleteAccountSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
@@ -736,12 +721,12 @@ class DeleteAccountConfirmView(APIView):
     """POST /api/v1/customers/me/delete/confirm/ — delete (anonymize) the account with the code."""
 
     authentication_classes = [CustomerJWTAuthentication]
-    permission_classes = [AllowAny]
+    permission_classes = [IsCustomer]
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = THROTTLE_SCOPE_CODE
 
     def post(self, request: Request) -> Response:
-        customer = _require_customer(request)
+        customer = request.user
         serializer = CodeConfirmSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
@@ -755,14 +740,14 @@ class DeleteAccountConfirmView(APIView):
 
 class AddressView(APIView):
     authentication_classes = [CustomerJWTAuthentication]
-    permission_classes = [AllowAny]
+    permission_classes = [IsCustomer]
 
     def get(self, request: Request) -> Response:
-        customer = _require_customer(request)
+        customer = request.user
         return success_response(AddressSerializer(selectors.get_addresses(customer), many=True).data)
 
     def post(self, request: Request) -> Response:
-        customer = _require_customer(request)
+        customer = request.user
         serializer = AddressSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
@@ -774,10 +759,10 @@ class AddressView(APIView):
 
 class AddressDetailView(APIView):
     authentication_classes = [CustomerJWTAuthentication]
-    permission_classes = [AllowAny]
+    permission_classes = [IsCustomer]
 
     def patch(self, request: Request, pk: str) -> Response:
-        customer = _require_customer(request)
+        customer = request.user
         address = selectors.get_address(customer, pk)
         if address is None:
             raise NotFound
@@ -787,7 +772,7 @@ class AddressDetailView(APIView):
         return success_response(AddressSerializer(address).data)
 
     def delete(self, request: Request, pk: str) -> Response:
-        customer = _require_customer(request)
+        customer = request.user
         address = selectors.get_address(customer, pk)
         if address is None:
             raise NotFound
@@ -797,10 +782,10 @@ class AddressDetailView(APIView):
 
 class WishlistView(APIView):
     authentication_classes = [CustomerJWTAuthentication]
-    permission_classes = [AllowAny]
+    permission_classes = [IsCustomer]
 
     def get(self, request: Request) -> Response:
-        customer = _require_customer(request)
+        customer = request.user
         product_id, errors = _optional_uuid(request.query_params, "product", "Must be a product id.")
         if errors:
             return error_response("VALIDATION_ERROR", "Invalid input.", details=errors)
@@ -808,7 +793,7 @@ class WishlistView(APIView):
         return success_response(WishlistItemSerializer(rows, many=True).data)
 
     def post(self, request: Request) -> Response:
-        customer = _require_customer(request)
+        customer = request.user
         serializer = WishlistAddSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         product = get_product_by_id(serializer.validated_data["product"])
@@ -831,14 +816,14 @@ class StockAlertListView(APIView):
     """GET/POST /api/v1/customers/me/stock-alerts/ — back-in-stock alerts."""
 
     authentication_classes = [CustomerJWTAuthentication]
-    permission_classes = [AllowAny]
+    permission_classes = [IsCustomer]
 
     def get(self, request: Request) -> Response:
-        customer = _require_customer(request)
+        customer = request.user
         return success_response(StockAlertSerializer(selectors.get_own_stock_alerts(customer), many=True).data)
 
     def post(self, request: Request) -> Response:
-        customer = _require_customer(request)
+        customer = request.user
         serializer = StockAlertCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         variant = get_variant_by_id(serializer.validated_data["variant"])
@@ -855,10 +840,10 @@ class StockAlertDetailView(APIView):
     """DELETE /api/v1/customers/me/stock-alerts/<id>/ — cancel or clear an alert."""
 
     authentication_classes = [CustomerJWTAuthentication]
-    permission_classes = [AllowAny]
+    permission_classes = [IsCustomer]
 
     def delete(self, request: Request, pk: str) -> Response:
-        customer = _require_customer(request)
+        customer = request.user
         alert = selectors.get_own_stock_alert(customer, pk)
         if alert is None:
             raise NotFound
@@ -868,10 +853,10 @@ class StockAlertDetailView(APIView):
 
 class WishlistDetailView(APIView):
     authentication_classes = [CustomerJWTAuthentication]
-    permission_classes = [AllowAny]
+    permission_classes = [IsCustomer]
 
     def delete(self, request: Request, pk: str) -> Response:
-        customer = _require_customer(request)
+        customer = request.user
         item = selectors.get_wishlist_item(customer, pk)
         if item is None:
             raise NotFound
@@ -881,10 +866,10 @@ class WishlistDetailView(APIView):
 
 class MyReviewsView(APIView):
     authentication_classes = [CustomerJWTAuthentication]
-    permission_classes = [AllowAny]
+    permission_classes = [IsCustomer]
 
     def get(self, request: Request) -> Response:
-        customer = _require_customer(request)
+        customer = request.user
         product_id, errors = _optional_uuid(request.query_params, "product", "Must be a product id.")
         if errors:
             return error_response("VALIDATION_ERROR", "Invalid input.", details=errors)
@@ -892,7 +877,7 @@ class MyReviewsView(APIView):
         return success_response(ReviewOwnSerializer(reviews, many=True).data)
 
     def post(self, request: Request) -> Response:
-        customer = _require_customer(request)
+        customer = request.user
         serializer = ReviewSubmitSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = dict(serializer.validated_data)
@@ -908,10 +893,10 @@ class MyReviewsView(APIView):
 
 class MyReviewDetailView(APIView):
     authentication_classes = [CustomerJWTAuthentication]
-    permission_classes = [AllowAny]
+    permission_classes = [IsCustomer]
 
     def patch(self, request: Request, pk: str) -> Response:
-        customer = _require_customer(request)
+        customer = request.user
         review = selectors.get_own_review(customer, pk)
         if review is None:
             raise NotFound
@@ -921,7 +906,7 @@ class MyReviewDetailView(APIView):
         return success_response(ReviewOwnSerializer(review).data)
 
     def delete(self, request: Request, pk: str) -> Response:
-        customer = _require_customer(request)
+        customer = request.user
         review = selectors.get_own_review(customer, pk)
         if review is None:
             raise NotFound
@@ -931,12 +916,12 @@ class MyReviewDetailView(APIView):
 
 class ActivityTrackView(APIView):
     authentication_classes = [CustomerJWTAuthentication]
-    permission_classes = [AllowAny]
+    permission_classes = [IsCustomer]
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = THROTTLE_SCOPE_ACTIVITY
 
     def post(self, request: Request) -> Response:
-        customer = _require_customer(request)
+        customer = request.user
         serializer = ActivityTrackSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
@@ -959,10 +944,10 @@ class ActivityTrackView(APIView):
 
 class RecentlyViewedView(APIView):
     authentication_classes = [CustomerJWTAuthentication]
-    permission_classes = [AllowAny]
+    permission_classes = [IsCustomer]
 
     def get(self, request: Request) -> Response:
-        customer = _require_customer(request)
+        customer = request.user
         return success_response(RecentlyViewedSerializer(selectors.get_recently_viewed(customer), many=True).data)
 
 
@@ -1017,10 +1002,9 @@ class ProductReviewsPublicView(PublicCacheMixin, APIView):
 
 
 class CustomerAdminListView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request) -> Response:
-        _require_staff(request)
         status_param = request.query_params.get("status", "")
         if status_param not in ("", "active", "blocked"):
             return error_response(
@@ -1035,10 +1019,9 @@ class CustomerAdminListView(APIView):
 
 
 class CustomerAdminDetailView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         customer = selectors.get_customer_by_id(pk)
         if customer is None:
             raise NotFound
@@ -1046,10 +1029,9 @@ class CustomerAdminDetailView(APIView):
 
 
 class CustomerBlockView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def post(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         customer = selectors.get_customer_by_id(pk)
         if customer is None:
             raise NotFound
@@ -1063,10 +1045,9 @@ class CustomerBlockView(APIView):
 
 
 class CustomerRestoreView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def post(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         customer = selectors.get_customer_by_id(pk)
         if customer is None:
             raise NotFound
@@ -1080,10 +1061,9 @@ class CustomerRestoreView(APIView):
 
 
 class CustomerActivityAdminView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         customer = selectors.get_customer_by_id(pk)
         if customer is None:
             raise NotFound
@@ -1096,10 +1076,9 @@ class CustomerActivityAdminView(APIView):
 class CustomerWishlistAdminView(APIView):
     """GET /api/v1/customers/admin/<id>/wishlist/ — one customer's wishlist (staff)."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         customer = selectors.get_customer_by_id(pk)
         if customer is None:
             raise NotFound
@@ -1109,10 +1088,9 @@ class CustomerWishlistAdminView(APIView):
 
 
 class ReviewModerationQueueView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request) -> Response:
-        _require_staff(request)
         errors: dict[str, list[str]] = {}
         status_param = request.query_params.get("status", ReviewStatus.PENDING)
         if status_param != REVIEW_STATUS_ALL and status_param not in ReviewStatus.values:
@@ -1134,10 +1112,9 @@ class ReviewModerationQueueView(APIView):
 
 
 class ReviewModerateView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def post(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         review = selectors.get_review_by_id(pk)
         if review is None:
             raise NotFound

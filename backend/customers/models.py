@@ -84,6 +84,11 @@ class Customer(BaseModel):
         return False
 
     @property
+    def is_customer(self) -> bool:
+        """The marker ``core.permissions.IsCustomer`` checks; staff users lack it."""
+        return True
+
+    @property
     def is_email_verified(self) -> bool:
         return self.email_verified_at is not None
 

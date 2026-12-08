@@ -9,11 +9,11 @@ from __future__ import annotations
 
 from core.network import client_ip
 from core.pagination import StandardPagination
-from core.permissions import require_superadmin
+from core.permissions import IsStaff, require_superadmin
 from core.querying import parse_date_window
 from core.responses import error_response, success_response
 from rest_framework import status
-from rest_framework.exceptions import NotAuthenticated, NotFound, PermissionDenied
+from rest_framework.exceptions import NotFound
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.request import Request
@@ -32,13 +32,6 @@ from notifications.serializers import (
 )
 
 
-def _require_staff(request: Request) -> None:
-    if not request.user.is_authenticated:
-        raise NotAuthenticated("Authentication required.")
-    if not request.user.is_staff:
-        raise PermissionDenied("Staff access required.")
-
-
 def _get_or_404(pk: str):
     email = selectors.get_email(pk)
     if email is None:
@@ -49,10 +42,9 @@ def _get_or_404(pk: str):
 class EmailLogView(APIView):
     """GET /api/v1/notifications/admin/emails/ — the delivery log (staff)."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request) -> Response:
-        _require_staff(request)
         params = request.query_params
         errors: dict[str, list[str]] = {}
         status_param = params.get("status") or None
@@ -80,20 +72,18 @@ class EmailLogView(APIView):
 class EmailDetailView(APIView):
     """GET /api/v1/notifications/admin/emails/<id>/ — one message and its attempts (staff)."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         return success_response(OutboundEmailDetailSerializer(_get_or_404(pk)).data)
 
 
 class EmailRetryView(APIView):
     """POST /api/v1/notifications/admin/emails/<id>/retry/ — requeue a failed message (staff)."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def post(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         email = _get_or_404(pk)
         try:
             services.retry_email(actor=request.user, email=email)
@@ -130,10 +120,9 @@ def _get_announcement_or_404(pk: str):
 class AnnouncementListCreateView(APIView):
     """GET/POST /api/v1/notifications/admin/announcements/ — list, or announce products (staff)."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request) -> Response:
-        _require_staff(request)
         paginator = StandardPagination()
         page = selectors.attach_delivery_counts(
             list(paginator.paginate_queryset(selectors.list_announcements(), request))
@@ -141,7 +130,6 @@ class AnnouncementListCreateView(APIView):
         return paginator.get_paginated_response(AnnouncementSerializer(page, many=True).data)
 
     def post(self, request: Request) -> Response:
-        _require_staff(request)
         serializer = AnnouncementCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
@@ -158,20 +146,18 @@ class AnnouncementListCreateView(APIView):
 class AnnouncementDetailView(APIView):
     """GET /api/v1/notifications/admin/announcements/<id>/ — one announcement and its progress (staff)."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         return success_response(AnnouncementSerializer(_get_announcement_or_404(pk)).data)
 
 
 class AnnouncementCancelView(APIView):
     """POST /api/v1/notifications/admin/announcements/<id>/cancel/ — stop it (staff)."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def post(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         announcement = _get_announcement_or_404(pk)
         try:
             services.cancel_announcement(actor=request.user, announcement=announcement)
