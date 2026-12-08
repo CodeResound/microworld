@@ -24,6 +24,15 @@ deferred, and the suggested bump type. A later release either ships the item,
 leaves it, or retires it with a reason. Silent deletion is forbidden.
 -->
 
+- **Unknown-host requests log an ERROR traceback** (found by the 0.2.0 smoke
+  boot). The nginx sample's HTTPS server is the only one on 443, so a request
+  for any other host name (an internet scanner hitting the IP) reaches Django,
+  which answers the documented 400 `BAD_REQUEST` envelope but logs
+  `django.security.DisallowedHost` at ERROR with a traceback. Noise, not a
+  hole: the client never sees it. Fix with a `default_server` on 443 that
+  returns 444, or by sending that logger to WARNING without a traceback; until
+  then an operator can ignore it in the journal. Deferred: operational, no
+  contract impact. **(PATCH)**
 - ~~Repo-root `deploy.md` and the `deploy/` configs do not exist yet~~ —
   **retired 2026-09-26:** authored ahead of the first release (ROADMAP §17,
   Phase 8), with `backend/core/docs/templates/DEPLOYMENT_TEMPLATE.md`. The first
