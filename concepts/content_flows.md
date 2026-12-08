@@ -12,6 +12,9 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 >
 > **FAQ and blog (ROADMAP.md §21 Phase 5).** The FAQ and the blog (`concepts/content.txt`,
 > revision 2026-12-09) are live: two staff flows and one visitor flow below.
+>
+> **Home hero (ROADMAP.md §21 Phase 6).** Rotating hero slides (`concepts/content.txt`, revision
+> 2026-12-09, home hero) are live: one staff flow and one visitor flow below.
 
 ---
 
@@ -221,6 +224,53 @@ Authored and updated by the backend author in the same commit as any endpoint ch
    - **Side effects:** none. Show the cover, title, byline, `published_at_bs.display`, and the Markdown body with raw HTML off.
    - *Failure — `NOT_FOUND`:* unpublished or renamed — show the not-found page.
 
+## Flow: Set up the home hero
+
+- **Actor:** Admin
+- **Goal:** Put a few products on the home page as rotating slides, each with a video and a quote, some for a limited time.
+- **Entry point:** Admin / Home hero
+
+**Steps:**
+
+1. **Admin / Home hero** — load the slides in order →
+   `GET /api/v1/content/admin/hero/` (`content.hero_slide.list`)
+   - **Requires state:** an administrator token.
+   - **Side effects:** none. Each row shows `is_live` and `is_visible`.
+2. **Admin / Home hero (form)** — pick the product **(cross-app: inventory — the staff product list)**, paste the YouTube link, write the quote, optionally a display price and a Nepal-time window →
+   `POST /api/v1/content/admin/hero/` (`content.hero_slide.create`)
+   - **Requires state:** fewer than 20 slides; the product exists (any status).
+   - **Side effects:** the slide exists, last in order unless a `position` was sent; live at once if published with no future start. One audit event **(cross-app: audit)**. The product and its prices are untouched: the display price is never charged.
+   - *Failure — `VALIDATION_ERROR` on `youtube_url`:* not a YouTube video link.
+   - *Failure — `CONTENT_HERO_PRODUCT_INVALID`:* the product was deleted; pick again.
+   - *Failure — `CONTENT_HERO_WINDOW_INVALID`:* the end must follow the start.
+   - *Failure — `CONTENT_HERO_FULL`:* delete an old slide first.
+3. **Admin / Home hero** — publish, edit, move or end a slide →
+   `GET /api/v1/content/admin/hero/<id>/` (`content.hero_slide.read`), then
+   `PATCH /api/v1/content/admin/hero/<id>/` (`content.hero_slide.update`)
+   - **Requires state:** the slide exists.
+   - **Side effects:** the public hero follows at once (cached copies within a minute). `is_visible: false` means the product is hidden, so the slide waits for it. One audit event per write **(cross-app: audit)**.
+   - *Failure — `NOT_FOUND`:* deleted meanwhile, or its product was deleted (slides go with their product).
+4. **Admin / Home hero** — remove a slide →
+   `DELETE /api/v1/content/admin/hero/<id>/` (`content.hero_slide.delete`)
+   - **Requires state:** the slide exists.
+   - **Side effects:** it leaves the hero at once. One audit event **(cross-app: audit)**.
+
+## Flow: See the home hero
+
+- **Actor:** Anonymous visitor / Customer
+- **Goal:** See featured products with a video and a quote, and open one.
+- **Entry point:** Store / Home
+
+**Steps:**
+
+1. **Store / Home hero** — rotate the live slides in order →
+   `GET /api/v1/content/public/hero/` (`content.storefront.hero`)
+   - **Requires state:** none (public; a sent token is ignored).
+   - **Side effects:** none. Embed each video by `youtube_video_id`; show the quote, the ProductCard and, when set, `display_price` beside the card's price. `[]` → hide the hero.
+   - *Failure — `RATE_LIMIT_EXCEEDED` (429):* keep the last slides.
+2. **Store / Product page** — open the slide's product by `product.slug` →
+   the inventory product detail `(cross-app: inventory)`.
+
 ---
 
 ## Endpoint coverage
@@ -259,13 +309,20 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 | `content.blog_post.delete` | `DELETE /api/v1/content/admin/blog/<id>/` | Write and publish a blog post | The cover file goes too |
 | `content.storefront.blog_posts` | `GET /api/v1/content/public/blog/` | Read the FAQ and the blog | PUBLIC; paginated, newest first |
 | `content.storefront.blog_post` | `GET /api/v1/content/public/blog/<slug>/` | Read the FAQ and the blog | PUBLIC; 404 unless published |
+| `content.hero_slide.list` | `GET /api/v1/content/admin/hero/` | Set up the home hero | Staff; paginated; `is_live`, `is_visible` |
+| `content.hero_slide.create` | `POST /api/v1/content/admin/hero/` | Set up the home hero | At most 20; YouTube links only |
+| `content.hero_slide.read` | `GET /api/v1/content/admin/hero/<id>/` | Set up the home hero | Live or not |
+| `content.hero_slide.update` | `PATCH /api/v1/content/admin/hero/<id>/` | Set up the home hero | Product, window, position, publishing |
+| `content.hero_slide.delete` | `DELETE /api/v1/content/admin/hero/<id>/` | Set up the home hero | Immediate |
+| `content.storefront.hero` | `GET /api/v1/content/public/hero/` | See the home hero | PUBLIC; live slides with ProductCards |
 | `content.storefront.blog_cover` | `GET /api/v1/content/blog/<id>/cover/` | Write and publish a blog post; Read the FAQ and the blog | PUBLIC while published; staff preview |
 
 ## Cross-app dependencies
 
 - **This app references (outbound):** every staff write emits a central audit event **(cross-app: audit)**.
   "Browse a collection" calls the inventory listing (`inventory.storefront.browse`) with `?collection=`;
-  "Build a collection" uses the inventory staff product list for its picker **(cross-app: inventory)**.
+  "Build a collection" and "Set up the home hero" use the inventory staff product list for their pickers, and
+  "See the home hero" links to the inventory product page **(cross-app: inventory)**.
 - **Referenced by other apps (inbound):** `concepts/inventory_flows.md` names the collection grid under its
   listing flow; no other flow file calls a content endpoint.
 

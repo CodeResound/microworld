@@ -1,10 +1,10 @@
 # Data Contract — Content
 
 **Owner app:** `content`
-**Version:** 1.2.0
+**Version:** 1.3.0
 **Status:** Active
 **Created:** 2026-12-08
-**Purpose:** Owns the storefront's editorial data (`concepts/content.txt`). It holds standing policy and help pages (return policy, warranty, terms) as Markdown without HTML, and curated collections of hand-picked products, the storefront FAQ, and blog posts. It does not own products, which collections only reference.
+**Purpose:** Owns the storefront's editorial data (`concepts/content.txt`). It holds standing policy and help pages (return policy, warranty, terms) as Markdown without HTML, and curated collections of hand-picked products, the storefront FAQ, blog posts, and the home hero slides. It does not own products, which collections only reference.
 
 ---
 
@@ -16,6 +16,7 @@
 | 1.0.0 | 2026-12-08 | AI (Claude Opus 5.5) | Initial contract (ROADMAP.md §20 Phase 3, storefront CON-2): `Page`, migration `0001_initial` |
 | 1.1.1 | 2026-12-08 | AI (Claude Opus 5.5) | Image validation and re-encoding come from `core.media` (moved from inventory, ROADMAP.md §11.1). No schema change |
 | 1.2.0 | 2026-12-09 | AI (Claude Opus 5.5) | `FaqItem` (§4) and `BlogPost` (§5) (ROADMAP.md §21 Phase 5), migration `0003_faq_and_blog` |
+| 1.3.0 | 2026-12-09 | AI (Claude Opus 5.5) | `HeroSlide` (§6) (ROADMAP.md §21 Phase 6, part of storefront CON-3), migration `0004_hero_slides` |
 
 ---
 
@@ -314,3 +315,64 @@ N/A — a post is deleted outright by staff (audited), and its cover file is del
 - `audit` (service call): every staff write records one event (`blog_post_created`, `blog_post_updated`, `blog_post_deleted`).
 - `core.media` (shared utility, §2): cover validation, re-encoding and the versioned URL.
 - No model references another app, and no other app references `BlogPost`.
+
+---
+
+## 6. HeroSlide
+
+**Purpose:** One rotating home hero slide: a product, a YouTube video and a quote, with an optional display-only alternate price.
+**Table:** `content_heroslide`
+
+| Field | Type | Required | Nullable | Generated | Description |
+|-------|------|----------|----------|-----------|--------------|
+| id | UUID | — | No | Yes | Primary key |
+| product | FK → `inventory.Product`, CASCADE | Yes | No | No | Any status; the public hero leaves the slide out while the storefront does not show the product. Deleting the product deletes its slides |
+| youtube_url | URLField(200) | Yes | No | No | An https YouTube link: `youtube.com`/`www.`/`m.` `/watch?v=<id>`, `/shorts/<id>`, `/embed/<id>`, `/live/<id>`, `youtu.be/<id>`, or `youtube-nocookie.com/embed/<id>`, where `<id>` is 11 characters of `[A-Za-z0-9_-]`. Stored as entered (trimmed); the video id is derived on read |
+| quote | CharField(300) | Yes | No | No | Not blank; normalized (§39.2). Plain text |
+| display_price | DecimalField(12,2) | No | Yes | No | Display only: shown beside the product's real price, never charged, not a deal, never read by checkout. Above zero when set |
+| is_published | BooleanField | No | No | No | Default `false` |
+| shows_from | DateTimeField | No | Yes | No | Live from (inclusive). Sent without an offset, read as Nepal time |
+| shows_until | DateTimeField | No | Yes | No | Live until (exclusive); later than `shows_from` when both are set |
+| position | PositiveIntegerField | No | No | Yes | 0 to 1,000,000. Omitted on create: highest + 1 (0 for the first) |
+| created_at | DateTimeField | — | No | Yes | `auto_now_add` |
+| updated_at | DateTimeField | — | No | Yes | `auto_now` |
+
+### Validation Rules
+
+- `product` must exist (`inventory.selectors.get_product_by_id`), else `CONTENT_HERO_PRODUCT_INVALID` (400).
+- `shows_until` later than `shows_from` when both are set (checked on the merged values), else `CONTENT_HERO_WINDOW_INVALID` (400); also the `chk_hero_window_order` constraint.
+- `display_price` ≥ 0.01, 12 digits with 2 decimal places; also the `chk_hero_display_price_positive` constraint.
+- At most `HERO_SLIDES_MAX` = 20 slides, live or not; a create past it is `CONTENT_HERO_FULL` (400). Read without a lock, like the FAQ cap (§4).
+- Live: `is_published`, and `shows_from` ≤ now < `shows_until` where set (the collection rule, `selectors.live_collection_q`). Shown publicly only while the product passes `inventory.selectors.publicly_visible_q`.
+
+### Indexes
+
+- `idx_hero_published_pos` (`is_published`, `position`): the public hero, published slides in display order.
+
+### Soft Delete
+
+N/A — a slide is deleted outright by staff (audited), or with its product. Nothing references a slide.
+
+### Example payload
+
+```json
+{
+  "id": "3e2d1c0b-9a8f-4e7d-b6c5-a4b3c2d1e0f9",
+  "product": "a3c1e2f4-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+  "youtube_url": "https://youtu.be/dQw4w9WgXcQ",
+  "quote": "The laptop that keeps up with you.",
+  "display_price": "199999.00",
+  "is_published": true,
+  "shows_from": "2026-12-10T03:15:00Z",
+  "shows_until": null,
+  "position": 0,
+  "created_at": "2026-12-09T05:00:00Z",
+  "updated_at": "2026-12-09T05:00:00Z"
+}
+```
+
+### Cross-App Dependencies
+
+- `inventory` (FK): `HeroSlide.product` → `inventory.Product`, CASCADE. Recorded in inventory's `INTEGRATION.md` §2 inbound note.
+- `inventory` (selector and service call): `get_product_by_id` checks the product on write; `publicly_visible_q` filters the public read; `services.published_product_cards` renders the public ProductCards (§4: never inventory's serializers).
+- `audit` (service call): every staff write records one event (`hero_slide_created`, `hero_slide_updated`, `hero_slide_deleted`).

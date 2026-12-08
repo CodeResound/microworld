@@ -121,7 +121,7 @@
       "display_name": "Public Storefront"
     }
   ],
-  "endpoint_count": 245,
+  "endpoint_count": 251,
   "endpoints": [
     {
       "permission_key": "audit.event.facets",
@@ -1436,6 +1436,123 @@
       ]
     },
     {
+      "permission_key": "content.hero_slide.create",
+      "app_key": "content",
+      "model_key": "hero_slide",
+      "endpoint_key": "admin-hero-create",
+      "display_name": "Create Hero Slide",
+      "description": "Add a slide: a product, a YouTube video URL, a quote, an optional display-only price (never charged), an optional Nepal-time window, a position. At most 20 slides (staff).",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/content/admin/hero/",
+      "operation_type": "create",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "content",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "content.hero_slide.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use content.hero_slide.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "content.hero_slide.delete",
+      "app_key": "content",
+      "model_key": "hero_slide",
+      "endpoint_key": "admin-hero-delete",
+      "display_name": "Delete Hero Slide",
+      "description": "Delete a slide; a live one leaves the storefront hero at once (staff).",
+      "http_method": "DELETE",
+      "route_pattern": "/api/v1/content/admin/hero/<pk>/",
+      "operation_type": "delete",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "content",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "content.hero_slide.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use content.hero_slide.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "content.hero_slide.list",
+      "app_key": "content",
+      "model_key": "hero_slide",
+      "endpoint_key": "admin-hero-list",
+      "display_name": "List Hero Slides",
+      "description": "Every home hero slide, live or not, in display order, with its product and is_visible (staff).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/content/admin/hero/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "content",
+      "is_dependency_root": true,
+      "requires_superadmin": false,
+      "dependencies": []
+    },
+    {
+      "permission_key": "content.hero_slide.read",
+      "app_key": "content",
+      "model_key": "hero_slide",
+      "endpoint_key": "admin-hero-read",
+      "display_name": "Read Hero Slide",
+      "description": "One slide, live or not, with is_live and is_visible (staff).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/content/admin/hero/<pk>/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "content",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "content.hero_slide.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use content.hero_slide.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "content.hero_slide.update",
+      "app_key": "content",
+      "model_key": "hero_slide",
+      "endpoint_key": "admin-hero-update",
+      "display_name": "Update Hero Slide",
+      "description": "Partial update, including the product, publishing, the window and the position (staff).",
+      "http_method": "PATCH",
+      "route_pattern": "/api/v1/content/admin/hero/<pk>/",
+      "operation_type": "update",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "content",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "content.hero_slide.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use content.hero_slide.read."
+        }
+      ]
+    },
+    {
       "permission_key": "content.page.create",
       "app_key": "content",
       "model_key": "page",
@@ -1663,6 +1780,23 @@
       "description": "PUBLIC. Every published FAQ item in display order, unpaginated (at most 200).",
       "http_method": "GET",
       "route_pattern": "/api/v1/content/public/faq/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "storefront",
+      "is_dependency_root": true,
+      "requires_superadmin": false,
+      "dependencies": []
+    },
+    {
+      "permission_key": "content.storefront.hero",
+      "app_key": "content",
+      "model_key": "storefront",
+      "endpoint_key": "public-hero",
+      "display_name": "Home Hero",
+      "description": "PUBLIC. The live home hero slides whose product the storefront shows, in display order, unpaginated, each with the product's ProductCard.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/content/public/hero/",
       "operation_type": "list",
       "risk_level": "low",
       "version": "1.0.0",

@@ -9,13 +9,14 @@ from core.constants import ErrorCode as CoreErrorCode
 from core.nepal.text import normalize_unicode
 from django.db import IntegrityError, transaction
 from django.utils import timezone
+from inventory.services import published_product_cards
 from rest_framework import status
 
 from content import selectors
-from content.constants import COLLECTION_IMAGE_FIELDS, COLLECTION_ITEMS_MAX, FAQ_ITEMS_MAX, ErrorCode
+from content.constants import COLLECTION_IMAGE_FIELDS, COLLECTION_ITEMS_MAX, FAQ_ITEMS_MAX, HERO_SLIDES_MAX, ErrorCode
 from content.exceptions import ContentError
-from content.models import BlogPost, Collection, CollectionItem, FaqItem, Page
-from content.validators import body_safety_problems
+from content.models import BlogPost, Collection, CollectionItem, FaqItem, HeroSlide, Page
+from content.validators import body_safety_problems, youtube_video_id
 
 _PAGE_FIELDS = ("slug", "title", "body", "seo_title", "seo_description", "is_published")
 _TEXT_FIELDS = ("title", "body", "seo_title", "seo_description")
@@ -28,10 +29,11 @@ _ENTITY_TYPES: dict[type, str] = {
     Collection: "collection",
     FaqItem: "faq_item",
     BlogPost: "blog_post",
+    HeroSlide: "hero_slide",
 }
 
 
-def _audit(actor: Any, action: str, record: Page | Collection | FaqItem | BlogPost, summary: str) -> None:
+def _audit(actor: Any, action: str, record: Page | Collection | FaqItem | BlogPost | HeroSlide, summary: str) -> None:
     record_event(
         app_label="content",
         action=action,
@@ -546,3 +548,118 @@ def delete_blog_post(*, actor: Any, post: BlogPost) -> None:
     _purge_after_commit(locked.cover_image)
     _audit(actor, "blog_post_deleted", locked, f"Deleted blog post {locked.slug}.")
     locked.delete()
+
+
+# ---------------------------------------------------------------------------
+# Home hero
+# ---------------------------------------------------------------------------
+
+_HERO_FIELDS = ("youtube_url", "quote", "display_price", "is_published", "shows_from", "shows_until", "position")
+
+
+def _clean_hero(field: str, value: Any) -> Any:
+    if field in ("quote", "youtube_url") and isinstance(value, str):
+        value = normalize_unicode(value).strip()
+    return value
+
+
+def _check_hero_window(shows_from: Any, shows_until: Any) -> None:
+    if shows_from is not None and shows_until is not None and shows_until <= shows_from:
+        raise ContentError(
+            "The slide must end after it starts.",
+            code=ErrorCode.HERO_WINDOW_INVALID,
+            details={"shows_until": ["Must be later than shows_from."]},
+        )
+
+
+def _hero_product(product_id: Any) -> Any:
+    product = selectors.get_product_for_collection(product_id)
+    if product is None:
+        raise ContentError(
+            "No such product.",
+            code=ErrorCode.HERO_PRODUCT_INVALID,
+            details={"product": ["Unknown product."]},
+        )
+    return product
+
+
+@transaction.atomic
+def create_hero_slide(*, actor: Any, product_id: Any, **data: Any) -> HeroSlide:
+    """Add a slide; without a ``position`` it goes last. The product may be any
+    status: a slide whose product the storefront does not show is left out of
+    the public hero until it is. Refused past ``HERO_SLIDES_MAX`` slides."""
+    values = {field: _clean_hero(field, data[field]) for field in _HERO_FIELDS if field in data}
+    _check_hero_window(values.get("shows_from"), values.get("shows_until"))
+    product = _hero_product(product_id)
+    if selectors.hero_slide_count() >= HERO_SLIDES_MAX:
+        raise ContentError(
+            f"The hero holds at most {HERO_SLIDES_MAX} slides.",
+            code=ErrorCode.HERO_FULL,
+            details={"product": [f"At most {HERO_SLIDES_MAX} slides."]},
+        )
+    if values.get("position") is None:
+        values["position"] = selectors.next_hero_position()
+    slide = HeroSlide.objects.create(product=product, **values)
+    _audit(actor, "hero_slide_created", slide, f"Created hero slide {slide.id} for product {product.slug}.")
+    return slide
+
+
+@transaction.atomic
+def update_hero_slide(*, actor: Any, slide: HeroSlide, product_id: Any = None, **data: Any) -> HeroSlide:
+    locked = selectors.lock_hero_slide(slide.pk)
+    if locked is None:
+        raise _not_found("Hero slide")
+    slide = locked
+    changed: list[str] = []
+    if product_id is not None:
+        product = _hero_product(product_id)
+        if slide.product_id != product.pk:
+            slide.product = product
+            changed.append("product")
+    for field in _HERO_FIELDS:
+        if field not in data:
+            continue
+        value = _clean_hero(field, data[field])
+        if getattr(slide, field) != value:
+            setattr(slide, field, value)
+            changed.append(field)
+    _check_hero_window(slide.shows_from, slide.shows_until)
+    if not changed:
+        return slide
+    slide.save(update_fields=[*changed, "updated_at"])
+    _audit(actor, "hero_slide_updated", slide, f"Updated hero slide {slide.id}: {', '.join(sorted(changed))}.")
+    return slide
+
+
+@transaction.atomic
+def delete_hero_slide(*, actor: Any, slide: HeroSlide) -> None:
+    locked = selectors.lock_hero_slide(slide.pk)
+    if locked is None:
+        return
+    _audit(actor, "hero_slide_deleted", locked, f"Deleted hero slide {locked.id}.")
+    locked.delete()
+
+
+def public_hero_slides() -> list[dict[str, Any]]:
+    """The storefront hero: each live slide with its product's card, in display
+    order. Cards come from inventory's ``published_product_cards`` (one
+    prefetched read; §4: never its serializers); a slide whose card is missing
+    (its product stopped showing since the slide query) is left out."""
+    slides = selectors.list_live_hero_slides()
+    cards = {card["id"]: card for card in published_product_cards([slide.product_id for slide in slides])}
+    payload: list[dict[str, Any]] = []
+    for slide in slides:
+        card = cards.get(str(slide.product_id))
+        if card is None:
+            continue
+        payload.append(
+            {
+                "id": str(slide.id),
+                "youtube_url": slide.youtube_url,
+                "youtube_video_id": youtube_video_id(slide.youtube_url),
+                "quote": slide.quote,
+                "display_price": None if slide.display_price is None else f"{slide.display_price:.2f}",
+                "product": card,
+            }
+        )
+    return payload

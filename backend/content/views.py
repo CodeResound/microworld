@@ -1,5 +1,5 @@
 """Thin views for the content app (§6): staff management of pages, collections,
-FAQ items and blog posts; their public reads; and the collection and blog image
+FAQ items, blog posts and home hero slides; their public reads; and the collection and blog image
 streams. Access is the interim §9.3 staff check."""
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from rest_framework.views import APIView
 
 from content import selectors, services
 from content.exceptions import ContentError
-from content.models import BlogPost, Collection, FaqItem, Page
+from content.models import BlogPost, Collection, FaqItem, HeroSlide, Page
 from content.serializers import (
     BlogAdminRowSerializer,
     BlogAdminSerializer,
@@ -42,6 +42,8 @@ from content.serializers import (
     FaqListQuerySerializer,
     FaqPublicSerializer,
     FaqWriteSerializer,
+    HeroSlideAdminSerializer,
+    HeroSlideWriteSerializer,
     PageAdminRowSerializer,
     PageAdminSerializer,
     PageLinkPublicSerializer,
@@ -447,3 +449,73 @@ class BlogCoverFileView(APIView):
         response = FileResponse(post.cover_image.open("rb"))
         response["Cache-Control"] = PUBLIC_MEDIA_CACHE_CONTROL if post.is_published else PREVIEW_MEDIA_CACHE_CONTROL
         return response
+
+
+# ---------------------------------------------------------------------------
+# Home hero
+# ---------------------------------------------------------------------------
+
+
+def _hero_slide_or_404(pk: Any) -> HeroSlide:
+    slide = selectors.get_hero_slide_admin(_uuid_or_404(pk))
+    if slide is None:
+        raise NotFound
+    return slide
+
+
+def _hero_response(slide: HeroSlide, *, http_status: int = status.HTTP_200_OK) -> Response:
+    """The HeroSlideAdmin of ``slide``, re-read with its product and visibility."""
+    return success_response(
+        HeroSlideAdminSerializer(selectors.get_hero_slide_admin(slide.pk)).data, http_status=http_status
+    )
+
+
+class HeroSlideAdminView(APIView):
+    permission_classes = [IsStaff]
+
+    def get(self, request: Request) -> Response:
+        paginator = StandardPagination()
+        page = paginator.paginate_queryset(selectors.list_hero_slides_admin(), request)
+        return paginator.get_paginated_response(HeroSlideAdminSerializer(page, many=True).data)
+
+    def post(self, request: Request) -> Response:
+        serializer = HeroSlideWriteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = dict(serializer.validated_data)
+        try:
+            slide = services.create_hero_slide(actor=request.user, product_id=data.pop("product"), **data)
+        except ContentError as exc:
+            return _domain_error(exc)
+        return _hero_response(slide, http_status=status.HTTP_201_CREATED)
+
+
+class HeroSlideAdminDetailView(APIView):
+    permission_classes = [IsStaff]
+
+    def get(self, request: Request, pk: str) -> Response:
+        return success_response(HeroSlideAdminSerializer(_hero_slide_or_404(pk)).data)
+
+    def patch(self, request: Request, pk: str) -> Response:
+        slide = _hero_slide_or_404(pk)
+        serializer = HeroSlideWriteSerializer(slide, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        data = dict(serializer.validated_data)
+        try:
+            slide = services.update_hero_slide(
+                actor=request.user, slide=slide, product_id=data.pop("product", None), **data
+            )
+        except ContentError as exc:
+            return _domain_error(exc)
+        return _hero_response(slide)
+
+    def delete(self, request: Request, pk: str) -> Response:
+        services.delete_hero_slide(actor=request.user, slide=_hero_slide_or_404(pk))
+        return success_response(message="Deleted.")
+
+
+class HeroPublicView(_PublicView):
+    """The live home hero slides with their product cards, unpaginated (at most
+    ``HERO_SLIDES_MAX``)."""
+
+    def get(self, request: Request) -> Response:
+        return success_response(services.public_hero_slides())

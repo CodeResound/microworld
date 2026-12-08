@@ -577,3 +577,104 @@ POLICY_ENDPOINTS += [
         risk_level="low",
     ),
 ]
+
+
+_HERO_REASON = (
+    "Content home hero (ROADMAP.md §21 Phase 6; part of storefront request CON-3): rotating slides on the "
+    "owner's decision of 2026-12-08, shapes per concepts/content.txt revision 2026-12-09. New endpoints, no "
+    "prior consumers, no compatibility impact (§22)."
+)
+_SLIDES = "/api/v1/content/admin/hero/"
+_SLIDE = "/api/v1/content/admin/hero/<pk>/"
+_HERO_FIELDS = {
+    "model_key": "hero_slide",
+    "model_display_name": "Hero Slide",
+    "category": _CATEGORY,
+    "change_reason": _HERO_REASON,
+}
+
+POLICY_ENDPOINTS += [
+    _entry(
+        **_HERO_FIELDS,
+        endpoint_key="admin-hero-list",
+        action="list",
+        operation_type="list",
+        display_name="List Hero Slides",
+        description="Every home hero slide, live or not, in display order, with its product and is_visible (staff).",
+        http_method="GET",
+        route_pattern=_SLIDES,
+        view="HeroSlideAdminView",
+        risk_level="low",
+    ),
+    _entry(
+        **_HERO_FIELDS,
+        endpoint_key="admin-hero-create",
+        action="create",
+        operation_type="create",
+        display_name="Create Hero Slide",
+        description=(
+            "Add a slide: a product, a YouTube video URL, a quote, an optional display-only price (never "
+            "charged), an optional Nepal-time window, a position. At most 20 slides (staff)."
+        ),
+        http_method="POST",
+        route_pattern=_SLIDES,
+        view="HeroSlideAdminView",
+        risk_level="medium",
+        requires="content.hero_slide.list",
+    ),
+    _entry(
+        **_HERO_FIELDS,
+        endpoint_key="admin-hero-read",
+        action="read",
+        operation_type="read",
+        display_name="Read Hero Slide",
+        description="One slide, live or not, with is_live and is_visible (staff).",
+        http_method="GET",
+        route_pattern=_SLIDE,
+        view="HeroSlideAdminDetailView",
+        risk_level="low",
+        requires="content.hero_slide.list",
+    ),
+    _entry(
+        **_HERO_FIELDS,
+        endpoint_key="admin-hero-update",
+        action="update",
+        operation_type="update",
+        display_name="Update Hero Slide",
+        description="Partial update, including the product, publishing, the window and the position (staff).",
+        http_method="PATCH",
+        route_pattern=_SLIDE,
+        view="HeroSlideAdminDetailView",
+        risk_level="medium",
+        requires="content.hero_slide.read",
+    ),
+    _entry(
+        **_HERO_FIELDS,
+        endpoint_key="admin-hero-delete",
+        action="delete",
+        operation_type="delete",
+        display_name="Delete Hero Slide",
+        description="Delete a slide; a live one leaves the storefront hero at once (staff).",
+        http_method="DELETE",
+        route_pattern=_SLIDE,
+        view="HeroSlideAdminDetailView",
+        risk_level="medium",
+        requires="content.hero_slide.read",
+    ),
+    _entry(
+        **_PUBLIC,
+        change_reason=_HERO_REASON,
+        endpoint_key="public-hero",
+        action="hero",
+        operation_type="list",
+        display_name="Home Hero",
+        description=(
+            "PUBLIC. The live home hero slides whose product the storefront shows, in display order, "
+            "unpaginated, each with the product's ProductCard."
+        ),
+        http_method="GET",
+        route_pattern="/api/v1/content/public/hero/",
+        view="HeroPublicView",
+        risk_level="low",
+    ),
+]

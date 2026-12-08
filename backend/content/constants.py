@@ -40,6 +40,18 @@ BLOG_BODY_MAX_LENGTH = 100_000
 BLOG_AUTHOR_MAX_LENGTH = 100
 BLOG_SEARCH_MAX_LENGTH = 100
 
+HERO_QUOTE_MAX_LENGTH = 300
+HERO_YOUTUBE_URL_MAX_LENGTH = 200
+# The storefront reads every live slide in one call; the cap keeps it small.
+HERO_SLIDES_MAX = 20
+# A display-only figure: shown beside the product's real price, never charged.
+HERO_DISPLAY_PRICE_MAX_DIGITS = 12
+HERO_DISPLAY_PRICE_DECIMAL_PLACES = 2
+# YouTube hosts a slide's video URL may use (https only).
+YOUTUBE_HOSTS = frozenset(
+    {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be", "www.youtube-nocookie.com", "youtube-nocookie.com"}
+)
+
 
 class ErrorCode:
     PAGE_SLUG_TAKEN = "CONTENT_PAGE_SLUG_TAKEN"
@@ -54,3 +66,6 @@ class ErrorCode:
     FAQ_FULL = "CONTENT_FAQ_FULL"
     BLOG_SLUG_TAKEN = "CONTENT_BLOG_SLUG_TAKEN"
     BLOG_BODY_UNSAFE = "CONTENT_BLOG_BODY_UNSAFE"
+    HERO_PRODUCT_INVALID = "CONTENT_HERO_PRODUCT_INVALID"
+    HERO_WINDOW_INVALID = "CONTENT_HERO_WINDOW_INVALID"
+    HERO_FULL = "CONTENT_HERO_FULL"

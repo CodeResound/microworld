@@ -10,7 +10,7 @@ from django.db.models import BooleanField, Count, ExpressionWrapper, F, Q, Query
 from django.utils import timezone
 from inventory.selectors import get_product_by_id, publicly_visible_q
 
-from content.models import BlogPost, Collection, CollectionItem, FaqItem, Page
+from content.models import BlogPost, Collection, CollectionItem, FaqItem, HeroSlide, Page
 
 
 def list_pages_admin(*, query: str = "") -> QuerySet[Page]:
@@ -273,3 +273,50 @@ def list_published_blog_posts() -> QuerySet[BlogPost]:
 
 def get_published_blog_post(slug: str) -> BlogPost | None:
     return BlogPost.objects.filter(is_published=True, slug=slug).first()
+
+
+# ---------------------------------------------------------------------------
+# Home hero
+# ---------------------------------------------------------------------------
+
+
+def _hero_is_visible() -> ExpressionWrapper:
+    return ExpressionWrapper(publicly_visible_q("product__"), output_field=BooleanField())
+
+
+def list_hero_slides_admin() -> QuerySet[HeroSlide]:
+    """Every slide in display order, with its product and whether the storefront
+    shows that product (``is_visible``)."""
+    return (
+        HeroSlide.objects.select_related("product")
+        .annotate(is_visible=_hero_is_visible())
+        .order_by("position", "created_at")
+    )
+
+
+def get_hero_slide_admin(pk: uuid.UUID) -> HeroSlide | None:
+    return list_hero_slides_admin().filter(pk=pk).first()
+
+
+def lock_hero_slide(pk: uuid.UUID) -> HeroSlide | None:
+    return HeroSlide.objects.select_for_update().filter(pk=pk).first()
+
+
+def hero_slide_count() -> int:
+    return HeroSlide.objects.count()
+
+
+def next_hero_position() -> int:
+    last = HeroSlide.objects.order_by("-position").values_list("position", flat=True).first()
+    return 0 if last is None else last + 1
+
+
+def list_live_hero_slides() -> list[HeroSlide]:
+    """The storefront hero: live slides (published, inside their window) whose
+    product the storefront shows, in display order. "Live" is the collection
+    rule (``live_collection_q``: published, from inclusive, until exclusive)."""
+    return list(
+        HeroSlide.objects.filter(live_collection_q(), publicly_visible_q("product__")).order_by(
+            "position", "created_at"
+        )
+    )

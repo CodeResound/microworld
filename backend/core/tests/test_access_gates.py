@@ -39,6 +39,7 @@ PUBLIC_VIEWS = {
     "content.views.CollectionListPublicView",
     "content.views.CollectionPublicView",
     "content.views.FaqPublicView",
+    "content.views.HeroPublicView",
     "content.views.PageListPublicView",
     "content.views.PagePublicView",
     "customers.views.EmailRevertView",
