@@ -1,7 +1,7 @@
 # Roadmap — Microworld V2
 
 **Owner app:** `core`
-**Version:** 1.11.2
+**Version:** 1.12.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -11,6 +11,7 @@
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
+| 1.12.0 | 2026-12-08 | AI (Claude Opus 5.5) | §19.3: Phase 2 done (PR #48); Phase 3 is release v0.2.0, the first release, which also upgraded Django, DRF and Pillow for known vulnerabilities. §19.4: read `main` at `v0.2.0` |
 | 1.11.2 | 2026-12-08 | AI (Claude Opus 5.5) | §19.3: Phase 1 done (PR #47), Phase 2 in progress. §19.4: the shipped forms of INV-3, INV-5, INV-7, INV-9, INV-13 and ORD-5 |
 | 1.11.1 | 2026-12-08 | AI (Claude Opus 5.5) | §19.3: Phase 0 done (PR #46), Phase 1 in progress |
 | 1.11.0 | 2026-12-08 | AI (Claude Opus 5.5) | §19 added: the storefront's second request list (2026-12-01), triaged against `dev`, with the owner's decisions, the phase plan, the hand-back and the breaking changes the storefront has not seen |
@@ -851,13 +852,13 @@ predates several breaking changes (§19.5). Every item was checked against `dev`
 |---|---|---|
 | 0 — triage and doc fixes | This section; stale lines in orders, customers and core `INTEGRATION.md` and `deploy.md`; `concepts/content.txt` revision | done (PR #46) |
 | 1 — inventory | INV-13, INV-9, INV-5, INV-3 (migration) | done (PR #47) |
-| 2 — orders | ORD-5, INV-7 | in progress |
-| 3 — first release | `/release`, which also refreshes `deploy.md` | pending |
+| 2 — orders | ORD-5, INV-7 | done (PR #48) |
+| 3 — first release | `/release`, which also refreshes `deploy.md` | done: v0.2.0 (release audit: Django 6.1.4, DRF 3.18.3, Pillow 13.0.0 for known vulnerabilities) |
 
 ### 19.4 Hand-back to the storefront
 
-**Read `dev` until the first release.** Every contract named below is on `dev`; `main` catches up when
-Phase 3 ships. Re-run the contract intake then, and check §19.5 before anything else. Where the API
+**Read `main` at the `v0.2.0` tag** (the first release, 2026-12-08). Every contract named below is in it.
+Re-run the contract intake from that tag, and check §19.5 before anything else. Where the API
 differs from the proposal in `changes_for_backend.md`, the shipped form is:
 
 | Item | Shipped as |
@@ -895,7 +896,7 @@ differs from the proposal in `changes_for_backend.md`, the shipped form is:
 
 | Q | Answer |
 |---|---|
-| 1 | No. The deployed build will be the first release, cut from `dev` after this track (§19.1). |
+| 1 | No. The deployed build is the first release, `v0.2.0`, cut from `dev` after this track (§19.1); deploy that tag. |
 | 2 | The storefront origin goes in `CORS_ALLOWED_ORIGINS`, exactly (scheme, host, port). It is also the `Origin` allow-list for customer login, login/verify, refresh and logout. The origin itself is the operator's input (`deploy.md` §7). |
 | 3 | It must be same-site. The API host shares the storefront's registrable domain (for example `api.<domain>` and `<domain>`); a storefront on an unrelated domain cannot keep a shopper signed in (`deploy.md` §4). |
 | 4 | 15 minutes. `CUSTOMERS_ACCOUNT_LOCKED` carries `error.details.locked_until` (ISO 8601 UTC); there is no `Retry-After`, because it is a lock, not a rate limit. |

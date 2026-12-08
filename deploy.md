@@ -1,4 +1,4 @@
-# Microworld API — Deployment Contract (v0.1.0, 2026-09-26)
+# Microworld API — Deployment Contract (v0.2.0, 2026-12-08)
 
 This document takes a fresh Ubuntu server to a running Microworld API, and covers keeping it running: upgrades, backups, rollback and daily operations. Microworld is the backend of a single-vendor tech store. One API serves two browser apps, the public storefront and the staff admin portal. Those two frontends are built and hosted separately and are **not** covered here. You need only this file, the `deploy/` directory and the release.
 
@@ -20,8 +20,7 @@ Decide or obtain these before starting. The first column is the placeholder used
 | `<API_HOST>` | The API's public host name | `api.microworld.com.np` | Your choice; must share a registrable domain with the storefront (§4) |
 | `<STOREFRONT_ORIGIN>` | Storefront origin, scheme included | `https://microworld.com.np` | From the storefront's host |
 | `<ADMIN_ORIGIN>` | Admin portal origin | `https://admin.microworld.com.np` | From the admin portal's host |
-| `<VERSION>` | The release to deploy | `0.1.0` | A `vN.M.P` tag, from the repository owner |
-| `<COMMIT>` | Only before the first release is tagged (§22): the commit to deploy | a 40-character SHA | From the repository owner |
+| `<VERSION>` | The release to deploy | `0.2.0` | A `vN.M.P` tag: the latest GitHub release, or the one the repository owner names |
 | `<DEPLOY_KEY_FILE>` | A read-only SSH deploy key for `github.com:CodeResound/microworld` | `/root/microworld_deploy` (private key file) | From the repository owner |
 | `<DB_PASSWORD>` | Database password | 32+ random characters | `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'` |
 | — | `SECRET_KEY` and `MFA_BACKUP_CODE_KEY` (two different values) | 64+ random characters each | `python3 -c 'import secrets; print(secrets.token_urlsafe(64))'`, run twice |
@@ -185,8 +184,8 @@ Deploy a release tag. A tag is immutable; a branch moves.
 [ -d /srv/microworld/.git ] || git clone git@github.com:CodeResound/microworld.git /srv/microworld
 cd /srv/microworld
 git fetch --tags
-git checkout --detach v<VERSION>          # before the first release only: git checkout --detach <COMMIT>
-git describe --tags --exact-match         # before the first release only: git rev-parse HEAD
+git checkout --detach v<VERSION>
+git describe --tags --exact-match
 cat VERSION
 
 # Directories the application expects inside the tree
@@ -195,7 +194,7 @@ install -d -m 755 -o root -g root /srv/microworld/backend/staticfiles
 ```
 
 Expected:
-- `git describe` prints `v<VERSION>` (pre-release: `git rev-parse HEAD` prints `<COMMIT>`).
+- `git describe` prints `v<VERSION>`.
 - `cat VERSION` prints `<VERSION>`.
 
 **The two directories:**
@@ -776,14 +775,13 @@ Run §16, then `rm /var/backups/microworld/upgrade_state /var/backups/microworld
    - `migrate <app> zero`;
    - `createsuperuser` (use `bootstrap_superadmin`);
    - any `git push`, `git tag` or commit, or any edit inside `/srv/microworld` other than the env file.
-5. Deploy tags only (`vN.M.P`), never a branch. The single exception is `<COMMIT>` before the first release (§22).
+5. Deploy tags only (`vN.M.P`), never a branch or a bare commit.
 6. Never print, log, commit or paste secrets, the environment files, or the output of `bootstrap_superadmin` or `reset_superadmin_password`. Those two write to root-only files that a human handles (§12, §19).
 7. Never set `THROTTLE_SINGLE_WORKER=true` with more than one gunicorn worker.
 8. **Success** is every §16 line matching its expected output. Report the version from `/health/`, the time, and any deviation.
 
 ## 22. Gaps
 
-- **No release is tagged yet.** Version 0.1.0 is prepared but unreleased, so §6 uses `<COMMIT>` until the first release. `/health/` then reports `0.1.0` with no tag behind it.
 - **Upgrades take the API down** for their duration (§14). Zero-downtime upgrades would need side-by-side release directories, which this contract does not provide yet.
 - **Single host.** No high availability, container image or orchestration. A second API host could share PostgreSQL and the database cache, but media is on local disk and would need shared storage first.
 - **No monitoring or alerting.** Only the §15 probes exist. Error-rate, disk, certificate-expiry and email-queue alerts are the operator's to add.
