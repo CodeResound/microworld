@@ -13,6 +13,13 @@ urlpatterns = [
         views.CampaignItemAdminDetailView.as_view(),
         name="admin-campaign-item-detail",
     ),
+    path("admin/coupons/", views.CouponAdminView.as_view(), name="admin-coupons"),
+    path("admin/coupons/<str:pk>/", views.CouponAdminDetailView.as_view(), name="admin-coupon-detail"),
+    path(
+        "admin/coupons/<str:pk>/redemptions/",
+        views.CouponRedemptionAdminView.as_view(),
+        name="admin-coupon-redemptions",
+    ),
     path("public/campaigns/", views.LiveCampaignListPublicView.as_view(), name="public-campaigns"),
     path(
         "public/campaigns/<str:code>/products/",

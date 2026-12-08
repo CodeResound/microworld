@@ -113,6 +113,8 @@ def _context(order: Order, event: str, *, note: str = "", payment: PaymentRecord
         "placed_on": _when(order.created_at),
         "lines": lines,
         "subtotal": order.subtotal,
+        "coupon_code": order.coupon_code,
+        "discount_amount": order.discount_amount if order.discount_amount > 0 else None,
         "delivery_fee": order.delivery_fee,
         "grand_total": order.grand_total,
         "note": note[:_NOTE_LIMIT],

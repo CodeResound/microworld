@@ -1,7 +1,7 @@
 # Integration — Promotions
 
 **Owner app:** `promotions`
-**Version:** 1.0.0
+**Version:** 1.1.0
 **Status:** Active
 **Created:** 2026-12-08
 
@@ -12,12 +12,13 @@
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
 | 1.0.0 | 2026-12-08 | AI (Claude Opus 5.5) | Initial contract (ROADMAP.md §20 Phase 1, storefront request PRO-1): campaigns with hand-picked deal prices — 9 staff endpoints and 2 public reads. The deal itself appears on inventory's cards and variants and on orders' cart lines. §19.5 consumer review applied before first publication: window boundaries and end-of-day guidance, code length and case, filter validation, list ordering, the deal code is not a coupon, cross-module field names, overlap and item rules, four new gaps |
+| 1.1.0 | 2026-12-08 | AI (Claude Opus 5.5) | ROADMAP.md §20 Phase 2 (storefront PRO-2): coupons. Staff CRUD under `admin/coupons/` and the redemption ledger (6 endpoints); new **CouponAdmin** and **CouponRedemption** models and the `CouponAdmin.state`, `CouponAdmin.kind`, `CouponRedemption.kind` enums. Shoppers apply a code through the orders module's cart; the refusal codes `PROMOTIONS_COUPON_*` are defined here. §2 gains `customers` (FK) and the orders inbound calls. A §19.5 consumer review then fixed §3 (pagination, IDs, list params and Times cover coupons), a stale "not built yet" line, the example order number's year, and stated the minimum-spend base, null meanings, what an update may change, the redemption `amount` sign and `customer_email`, and why the ledger and the orders report differ; two gaps added |
 
 ---
 
 ## 1. Module
 
-- **Name:** Promotions — time-boxed sales ("campaigns") in which staff hand-pick variants and give each a deal price. While a campaign is live, every surface that shows or charges a price uses its deal price: product cards and variants show it as `deal` (inventory module), and the cart, checkout and staff-placed orders charge it (orders module). This module owns *why* a price is lower and *for how long*; the price itself stays with the inventory module. Coupon codes are not in this version.
+- **Name:** Promotions — time-boxed sales ("campaigns") in which staff hand-pick variants and give each a deal price. While a campaign is live, every surface that shows or charges a price uses its deal price: product cards and variants show it as `deal` (inventory module), and the cart, checkout and staff-placed orders charge it (orders module). This module owns *why* a price is lower and *for how long*; the price itself stays with the inventory module. It also owns **coupons**: codes a shopper types at checkout that take a percentage or a fixed amount off the lines that are **not** on a deal. A shopper applies one through the orders module's cart; this module decides whether it applies and records each use.
 - **Base path:** `/api/v1/promotions/`
 - **Auth:** the two `public/…` endpoints need no auth, and a Bearer token sent to them is ignored, never refused. The `admin/…` endpoints need a Bearer **staff** access token with administrator authority (`is_staff`), issued by the authenticate module.
 - **Status:** active
@@ -30,8 +31,9 @@
 | `authenticate` | framework | The staff request user behind the `admin/…` access check | Every admin endpoint answers 401/403 |
 | `inventory` | FK + service call | A campaign item points at an inventory variant (foreign key); adding one reads the variant's regular price; the public product list renders inventory ProductCards. Inventory reads deals back through a provider this module registers at start-up, so inventory never calls this module directly | No campaign can hold a variant; campaign products cannot be shown; cards and the cart show no deal |
 | `audit` | service call | Every staff write records one central audit event | Staff writes fail |
+| `customers` | FK | A coupon redemption names the customer who used it (PROTECT: the ledger outlives the account's anonymisation) | No use can be recorded, so no coupon can be charged |
 
-**Consumed by (inbound):** the inventory module reads live deals through the registered provider and shows them as `deal` on ProductCard and on each product-detail variant. The orders module reads them through inventory to price cart lines, checkout and staff-placed orders, and snapshots the campaign on each order line.
+**Consumed by (inbound):** the inventory module reads live deals through the registered provider and shows them as `deal` on ProductCard and on each product-detail variant. The orders module reads them through inventory to price cart lines, checkout and staff-placed orders, and snapshots the campaign on each order line. The orders module also calls this module's coupon services directly: to evaluate the cart's code on every cart read, to evaluate it with the coupon locked and record its use at checkout, and to record a reversal when an order is cancelled.
 
 ## 3. Conventions
 
@@ -48,14 +50,14 @@
 ```
 
 - **Auth failures** (admin endpoints only): `AUTHENTICATION_REQUIRED` (401) with no token; `AUTHENTICATION_FAILED` (401) for a bad, expired or revoked token or a shopper's token (`error.details.reason` says which); `PERMISSION_DENIED` (403) for a signed-in account without `is_staff`.
-- **Pagination:** three endpoints paginate — the staff campaign list, a campaign's items, and a live campaign's products: `?page=` / `?page_size=` (default 20, max 100). Paginated `data` is a **bare array**, with `meta` carrying `count`, `page`, `page_size`, `next`, `previous` (absolute URLs or null). `public/campaigns/` returns a bare, unpaginated array (live campaigns are few).
+- **Pagination:** five endpoints paginate — the staff campaign list, a campaign's items, a live campaign's products, the staff coupon list and a coupon's redemptions: `?page=` / `?page_size=` (default 20, max 100). Paginated `data` is a **bare array**, with `meta` carrying `count`, `page`, `page_size`, `next`, `previous` (absolute URLs or null). `public/campaigns/` returns a bare, unpaginated array (live campaigns are few).
 - **Throttling:** the public endpoints use the per-IP `storefront_read` scope (120/minute, shared with the inventory storefront's reads). Staff endpoints use the project default (1000/hour). A trip returns `RATE_LIMIT_EXCEEDED` (429) with `Retry-After`.
 - **Caching:** a successful public response carries `Cache-Control: public, max-age=60`, so a campaign can appear or end up to a minute late on a cached page. Prices charged at checkout are never cached.
 - **Write statuses:** creates answer 201; updates and deletes 200.
-- **IDs:** UUID strings for campaigns and items. A campaign also has a `code`: 3–40 characters in total, capital letters and digits in hyphen-separated groups (e.g. `WEEKEND-DEALS`). It may be sent in any case and is stored upper-case, so uniqueness ignores case. The public products endpoint is addressed by it, case-insensitively.
-- **Times:** ISO 8601. Responses are UTC (`…Z`). On writes, a datetime **without** an offset is read as **Nepal time** (UTC+05:45); one with an offset is taken as given. `starts_at_bs` / `ends_at_bs` are the Bikram Sambat date in Nepal time: `{ year, month, day, month_name, display }`. A campaign is live from `starts_at` (inclusive) to `ends_at` (exclusive): to end a sale at Nepali midnight on Sunday, send Monday `00:00` (e.g. `2026-12-14T00:00:00+05:45`), not Sunday `23:59`. Send a full date-time. `starts_at` may be in the past; a published campaign is then live at once. The 90-day limit is measured exactly: `ends_at` at most 90 × 24 hours after `starts_at`. A PATCH that sends only one end of the window is checked against the stored other end. The server has no clock endpoint: a countdown runs on the client's clock, and only the cart and checkout decide whether a deal still applies.
+- **IDs:** UUID strings for campaigns, items, coupons and redemptions. A campaign and a coupon each also have a `code` (two separate sets, one format): 3–40 characters in total, capital letters and digits in hyphen-separated groups (e.g. `WEEKEND-DEALS`). It may be sent in any case and is stored upper-case, so uniqueness ignores case. The public products endpoint is addressed by a campaign's code, case-insensitively; a shopper's coupon code is matched case-insensitively too.
+- **Times:** ISO 8601. Responses are UTC (`…Z`). On writes, a datetime **without** an offset is read as **Nepal time** (UTC+05:45); one with an offset is taken as given. `starts_at_bs` / `ends_at_bs` are the Bikram Sambat date in Nepal time: `{ year, month, day, month_name, display }`. A campaign is live from `starts_at` (inclusive) to `ends_at` (exclusive): to end a sale at Nepali midnight on Sunday, send Monday `00:00` (e.g. `2026-12-14T00:00:00+05:45`), not Sunday `23:59`. Send a full date-time. `starts_at` may be in the past; a published campaign is then live at once. The 90-day limit is measured exactly: `ends_at` at most 90 × 24 hours after `starts_at`. A PATCH that sends only one end of the window is checked against the stored other end. The server has no clock endpoint: a countdown runs on the client's clock, and only the cart and checkout decide whether a deal still applies. A coupon's window follows the same rules (offset-less writes are Nepal time; `starts_at` inclusive, `ends_at` exclusive) except that either end may be null (no start, no end) and there is no 90-day limit.
 - **Money:** decimal strings with two places, in NPR (`"229000.00"`).
-- **List/search/filter/order params:** staff campaign list — `?state=draft|scheduled|live|ended`, `?q=` (case-insensitive substring of name or code, at most 100 characters); another `state` value or a longer `q` is a `VALIDATION_ERROR`. Order is fixed: the staff list by `starts_at` newest first, then name; the public list by `ends_at` soonest first, then name; items in the order added. Nothing else filters or sorts.
+- **List/search/filter/order params:** staff campaign list — `?state=draft|scheduled|live|ended`, `?q=` (case-insensitive substring of name or code, at most 100 characters); another `state` value or a longer `q` is a `VALIDATION_ERROR`. Staff coupon list — `?state=draft|scheduled|active|ended`, `?q=` (case-insensitive substring of code or description, at most 100 characters), same validation. Order is fixed: the staff campaign list by `starts_at` newest first, then name; the coupon list newest created first, then code; a coupon's redemptions newest first; the public list by `ends_at` soonest first, then name; items in the order added. Nothing else filters or sorts.
 
 ## 4. Models
 
@@ -73,10 +75,24 @@
 
 **Deal** (shown by other modules) — `{ campaign, code, price, ends_at, ends_at_bs:json }`
 - The inventory module defines it and puts it on ProductCard (`deal`) and on each product-detail variant; the orders module puts it on each cart line. `campaign` is the campaign's name, `code` its code (the storefront's "Offer Code"), `price` the deal price, `ends_at` when it stops. `null` when no live campaign covers that variant below its regular price.
-- `code` is shown, never typed: it is not a coupon, and no endpoint accepts it as one. Coupons are a separate code type, not built yet (§9).
+- `code` is shown, never typed: it is not a coupon, and no endpoint accepts it as one. Coupons are a separate set of codes (§4 CouponAdmin), applied through the orders module's cart.
 - Field names differ by module: the orders module's cart line carries the regular price as `regular_price` and its order line as `regular_unit_price`, with the campaign as `campaign_name` / `campaign_code` — the same facts as `campaign` / `code` here.
 
 **ProductCard** (inventory module) — the storefront card, with `deal`; returned by the campaign products endpoint. Its shape is defined in the inventory module's contract.
+
+**CouponAdmin** — `{ id, code, description, kind:[enum], value, max_discount?, min_spend?, starts_at?, starts_at_bs?:json, ends_at?, ends_at_bs?:json, usage_limit?, per_customer_limit, is_published, first_published_at?, state:[enum], net_uses, discount_given, created_at, updated_at }`
+- `kind: percent` — `value` is the percentage off (above 0, at most 100); `max_discount`, when set, is the most it takes off in rupees. `kind: fixed` — `value` is the rupees off; `max_discount` is always null.
+- `min_spend` is measured over the cart's **orderable** lines (the orders module's `is_available: true`) **not on a deal** (a cart line is on a deal exactly when its `deal` is not null). `min_spend`, `max_discount`, `starts_at`, `ends_at` and `usage_limit` null mean no minimum, no cap, no start, no end and no total limit. `starts_at` / `ends_at` are optional: null means no start or no end (live from `starts_at` inclusive to `ends_at` exclusive).
+- `usage_limit` caps the **net uses** across everyone (null = unlimited); `per_customer_limit` (default 1) caps one customer's net uses. Net uses = redemptions minus reversals, so a cancelled order gives its use back.
+- `net_uses` and `discount_given` (rupees, decimal string) are the ledger's totals, reversals subtracted.
+- `description` is internal: it is never shown to shoppers. `state` is derived when read: `draft` (unpublished), `scheduled` (published, not started), `active`, `ended`. A coupon whose uses ran out stays `active` — compare `net_uses` with `usage_limit`.
+- The code freezes once `first_published_at` is set; a coupon with any redemption cannot be deleted.
+
+**CouponRedemption** — `{ id, kind:[enum], customer, customer_email, order, order_number, amount, created_at }`
+- One row per use (`redemption`) and one per give-back (`reversal`, written when the order is cancelled). Append-only: rows are never edited or deleted. `order` is the orders module's order UUID; `customer` the customers module's customer UUID. `amount` is the discount the order received, always positive — a `reversal` repeats it, and `kind` says which way it counts. `customer` is never null; `customer_email` is read live from the customers module, so after an account deletion it shows the anonymised address. `net_uses` and `discount_given` count `pending` orders and keep a returned order's use, so they do not equal the orders module's reported `discount`, which leaves out cancelled and returned orders.
+
+**Coupon on a cart** (shown by the orders module) — `{ code, is_applicable, reason?, message?, amount_needed? }`
+- The orders module's Cart carries this as `coupon`, with `discount` and `payable_total` beside it. `reason` is one of the refusal codes in §7 (Coupons on the cart) when `is_applicable` is false; `message` is the matching sentence for the shopper; `amount_needed` (rupees) is set only with `PROMOTIONS_COUPON_MIN_SPEND`.
 
 ### Worked examples
 
@@ -125,17 +141,60 @@ A **Deal**, as it appears on a card's `deal`:
 { "campaign": "Weekend deals", "code": "WEEKEND-DEALS", "price": "229000.00", "ends_at": "2026-12-13T18:14:00Z", "ends_at_bs": { "year": 2083, "month": 8, "day": 27, "month_name": "Mangsir", "display": "2083 Mangsir 27" } }
 ```
 
+`GET /api/v1/promotions/admin/coupons/<id>/` → 200, **CouponAdmin** (as `data`):
+
+```json
+{
+  "id": "4d3c2b1a-0f9e-4d8c-b7a6-5e4d3c2b1a0f",
+  "code": "DASHAIN10",
+  "description": "Dashain newsletter",
+  "kind": "percent",
+  "value": "10.00",
+  "max_discount": "5000.00",
+  "min_spend": "20000.00",
+  "starts_at": null,
+  "starts_at_bs": null,
+  "ends_at": "2026-12-31T18:15:00Z",
+  "ends_at_bs": { "year": 2083, "month": 9, "day": 17, "month_name": "Poush", "display": "2083 Poush 17" },
+  "usage_limit": 500,
+  "per_customer_limit": 1,
+  "is_published": true,
+  "first_published_at": "2026-12-08T11:00:00Z",
+  "state": "active",
+  "net_uses": 42,
+  "discount_given": "131250.00",
+  "created_at": "2026-12-08T10:50:00Z",
+  "updated_at": "2026-12-08T11:00:00Z"
+}
+```
+
+`GET /api/v1/promotions/admin/coupons/<id>/redemptions/` → 200, list[**CouponRedemption**] (one row shown):
+
+```json
+{ "id": "8a7b6c5d-4e3f-4a2b-9c1d-0e9f8a7b6c5d", "kind": "redemption", "customer": "2b3c4d5e-6f70-4812-9a3b-4c5d6e7f8091", "customer_email": "sita@example.com", "order": "9f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a", "order_number": "MW-2026-000042", "amount": "3125.00", "created_at": "2026-12-09T08:30:00Z" }
+```
+
+A cart's **coupon** that stopped applying, as the orders module returns it:
+
+```json
+{ "code": "DASHAIN10", "is_applicable": false, "reason": "PROMOTIONS_COUPON_MIN_SPEND", "message": "Add Rs. 1500.00 more of items not on a deal to use this code.", "amount_needed": "1500.00" }
+```
+
 ## 5. Enums
 
 - `CampaignAdmin.state`: `draft` | `scheduled` | `live` | `ended`
+- `CouponAdmin.state`: `draft` | `scheduled` | `active` | `ended`
+- `CouponAdmin.kind`: `percent` | `fixed`
+- `CouponRedemption.kind`: `redemption` | `reversal`
 
 ## 6. Dependency order
 
 - A campaign needs nothing; create it first.
 - A campaign item needs a campaign and an active inventory variant `(inventory module)`.
 - A public campaign needs to be published, inside its window, and to hold at least one variant of a product the storefront shows.
+- A coupon needs nothing; it applies to carts once published. A redemption needs a coupon, a customer `(customers module)` and an order `(orders module)`; it is written only by checkout.
 
-**Start here:** staff — `POST /api/v1/promotions/admin/campaigns/`. Storefront — `GET /api/v1/promotions/public/campaigns/`.
+**Start here:** staff — `POST /api/v1/promotions/admin/campaigns/` (deals) or `POST /api/v1/promotions/admin/coupons/` (codes). Storefront — `GET /api/v1/promotions/public/campaigns/`.
 
 ## 7. Endpoints
 
@@ -229,6 +288,71 @@ A **Deal**, as it appears on a card's `deal`:
 **Errors:**
 - `NOT_FOUND` (404) — no campaign with this code, or it is not live (draft, scheduled or ended).
 
+### Coupons — `/api/v1/promotions/admin/coupons/`
+
+**Use it when:** the admin coupons screen — the list with uses and discount given, the create form and the edit form, including the publish switch.
+**Methods:**
+- `GET /api/v1/promotions/admin/coupons/` — paginated list, newest first (permission: `promotions.coupon.list`, risk: low)
+- `POST /api/v1/promotions/admin/coupons/` — create (permission: `promotions.coupon.create`, risk: high)
+- `GET /api/v1/promotions/admin/coupons/<id>/` — one coupon (permission: `promotions.coupon.read`, risk: low)
+- `PATCH /api/v1/promotions/admin/coupons/<id>/` — partial update, including `is_published` (permission: `promotions.coupon.update`, risk: high)
+- `DELETE /api/v1/promotions/admin/coupons/<id>/` — delete a never-used coupon (permission: `promotions.coupon.delete`, risk: medium)
+**Send (create/update):**
+- create: `code` (required), `kind` (required), `value` (required), `max_discount`, `min_spend`, `starts_at`, `ends_at`, `usage_limit` (at least 1), `per_customer_limit` (1–1000, default 1), `description` (at most 500), `is_published` (default `false`) — every optional one may be `null` where the model allows it
+- update: any subset of the same fields. Only `code` freezes (once published); `kind`, `value`, the cap, minimum spend, window and limits stay editable on a used coupon and apply to future uses only. `usage_limit` may be set below `net_uses`: the coupon is then used up. A PATCH sending one end of the window is checked against the stored other end.
+**Returns:** CouponAdmin (list: list[CouponAdmin]).
+**Requires state:** an administrator token. Update and delete need the coupon to exist; delete needs it never to have been used.
+**Side effects:**
+- Every write records one audit event `(audit module)`.
+- A published coupon can be applied to carts at once. A change to a coupon applies to every cart holding its code on the cart's next read, and checkout's total check refuses a total shown before the change `(orders module)`.
+**Notes:**
+- `starts_at` / `ends_at` follow §3 Times (no offset = Nepal time). List filters: `?state=draft|scheduled|active|ended`, `?q=` (substring of code or description, at most 100 characters); another `state` value is a `VALIDATION_ERROR`. Order: newest created first, then code.
+- Codes share the campaign code format (§3 IDs) but are a separate set: a coupon and a campaign may not be told apart by format, and a campaign code typed as a coupon is `PROMOTIONS_COUPON_UNKNOWN`.
+**Errors:**
+- `VALIDATION_ERROR` (400) — a missing or malformed field, a code not matching the pattern, an unknown `kind`, `usage_limit` below 1, `per_customer_limit` outside 1–1000; per field in `error.details`.
+- `PROMOTIONS_COUPON_VALUE_INVALID` (400) — a percentage outside 0–100, a fixed value of 0 or less, a cap on a fixed coupon or a cap of 0 or less, or a negative minimum spend; `error.details` names the field.
+- `PROMOTIONS_COUPON_WINDOW_INVALID` (400) — `ends_at` not after `starts_at`.
+- `PROMOTIONS_COUPON_CODE_TAKEN` (409) — another coupon has this code.
+- `PROMOTIONS_COUPON_CODE_LOCKED` (409) — a code change on a coupon that has been published.
+- `PROMOTIONS_COUPON_DELETE_BLOCKED` (409) — the coupon has been used; unpublish it instead.
+- `NOT_FOUND` (404) — no coupon with this id.
+
+### Coupon redemptions — `/api/v1/promotions/admin/coupons/<id>/redemptions/`
+
+**Use it when:** the coupon's redemptions tab — who used it, on which order, for how much, and which uses were given back.
+**Methods:**
+- `GET /api/v1/promotions/admin/coupons/<id>/redemptions/` — paginated, newest first (permission: `promotions.coupon_redemption.list`, risk: medium)
+**Send (create/update):** none.
+**Returns:** list[CouponRedemption].
+**Requires state:** an administrator token; the coupon exists.
+**Side effects:** none.
+**Notes:**
+- Rows are written only by the orders module: one `redemption` when an order is placed with the coupon, one `reversal` when that order is cancelled. A returned order keeps its redemption.
+- `order` opens the order in the orders module's staff detail (`GET /api/v1/orders/admin/<id>/`).
+**Errors:**
+- `NOT_FOUND` (404) — no coupon with this id.
+
+### Coupons on the cart — the refusal codes (served by the orders module)
+
+**Use it when:** the checkout coupon field: showing why a code was refused, or why a code on the cart no longer applies.
+**Methods:**
+- none in this module — the shopper applies and removes a code with `POST` / `DELETE /api/v1/orders/cart/coupon/` (permissions `orders.cart.apply_coupon`, `orders.cart.remove_coupon`) `(orders module)`.
+**Send (create/update):** none.
+**Returns:** none.
+**Requires state:** none.
+**Side effects:** none.
+**Notes:**
+- A code is checked in this order, and the first failure is the answer: unknown, not started, expired, used up, already used by this customer, nothing eligible, below the minimum spend. On apply each is a 400 with that code; on a cart read the cart keeps the code and shows it as `is_applicable: false` with the same code as `reason`.
+- The discount is a percentage (half up, to the paisa, then capped) or a fixed amount, of the cart's orderable lines that are not on a deal, never more than those lines are worth. The orders module spreads it over those lines in proportion to their value and records each line's share.
+**Errors:**
+- `PROMOTIONS_COUPON_UNKNOWN` (400) — no published coupon has this code.
+- `PROMOTIONS_COUPON_NOT_STARTED` (400) — `starts_at` is in the future; the message names the BS date it starts.
+- `PROMOTIONS_COUPON_EXPIRED` (400) — `ends_at` has passed.
+- `PROMOTIONS_COUPON_EXHAUSTED` (400) — the net uses reached `usage_limit`.
+- `PROMOTIONS_COUPON_ALREADY_USED` (400) — this customer's net uses reached `per_customer_limit`.
+- `PROMOTIONS_COUPON_NOTHING_ELIGIBLE` (400) — every orderable line in the cart is on a deal.
+- `PROMOTIONS_COUPON_MIN_SPEND` (400) — the lines not on a deal total less than `min_spend`; `error.details.amount_needed` (and the cart's `coupon.amount_needed`) is how much more.
+
 ## 8. Flows
 
 **Run a weekend sale (staff)**
@@ -247,12 +371,32 @@ A **Deal**, as it appears on a card's `deal`:
    - `NOT_FOUND` → the campaign ended between the calls; reload step 1.
 3. "Add to cart" posts the card's `default_variant` to the cart `(orders module)`; the cart line's `unit_price` is the deal price while it is live.
 
+**Run a coupon (staff)**
+1. `POST /api/v1/promotions/admin/coupons/` `{ code: "DASHAIN10", kind: "percent", value: "10", max_discount: "5000", min_spend: "20000", ends_at: "2027-01-01T00:00:00", usage_limit: 500, is_published: true }` → 201 CouponAdmin (`state: "active"`).
+   - `PROMOTIONS_COUPON_VALUE_INVALID` → fix the field in `error.details`.
+   - `PROMOTIONS_COUPON_CODE_TAKEN` → choose another code.
+2. Shoppers use it at checkout `(orders module)`; `GET /api/v1/promotions/admin/coupons/<id>/` shows `net_uses` and `discount_given`.
+3. `GET /api/v1/promotions/admin/coupons/<id>/redemptions/` → the ledger; a cancelled order shows a `reversal` row.
+4. To stop it: `PATCH /api/v1/promotions/admin/coupons/<id>/` `{ is_published: false }`. Carts holding it show it as `PROMOTIONS_COUPON_UNKNOWN`; a checkout with a total shown before is refused with the current total.
+
+**Use a coupon (shopper — the calls are the orders module's)**
+1. `POST /api/v1/orders/cart/coupon/` `{ code }` → 200 Cart with `coupon`, `discount`, `payable_total`.
+   - Any `PROMOTIONS_COUPON_*` (400) → show `error.message` under the field; with `PROMOTIONS_COUPON_MIN_SPEND` also `error.details.amount_needed`.
+2. `POST /api/v1/orders/checkout/` `{ address, expected_total: <payable_total> }` → 201; the order shows `coupon_code` and `discount_amount`, each line its share.
+   - `ORDERS_CHECKOUT_PRICE_CHANGED` (409) → the coupon stopped applying (or a price moved) since the cart was read; re-read the cart.
+
 **End a sale early (staff)**
 1. `PATCH /api/v1/promotions/admin/campaigns/<id>/` `{ is_published: false }` (or an `ends_at` in the past) → 200; every variant returns to its regular price at once. A cart then shows the regular price, and a checkout with the old total is refused with the current one `(orders module)`.
 
 ## 9. Gaps
 
-- **Coupon codes are not in this version.** They are ROADMAP.md §20 Phase 2.
+- **One coupon per cart.** Applying a second code replaces the first; codes do not stack.
+- **Coupons are online-only.** Staff-placed orders take no coupon (owner decision in `concepts/promotions.txt`).
+- **No bulk or single-use codes, no free-shipping coupons, no category or brand restrictions.** A coupon applies to every line not on a deal.
+- **Refusal codes are 400s on an orders endpoint.** They are defined here because the rules are this module's; the orders module passes them through unchanged.
+- **Shoppers cannot read a coupon's terms.** No public endpoint describes a code (minimum spend, cap, expiry); the storefront advertises codes in its own copy. The start date of a not-yet-started coupon appears only in the refusal's `message`, which is not contractual.
+- **No dedicated throttle on applying codes.** The orders cart coupon endpoint runs under the project default (1000/hour per customer).
+- **No coupon report beyond the ledger.** Net uses and discount given are per coupon; the orders module's sales reports show the total discount per day.
 - **No percentage, category-wide or brand-wide deals, and no bundles.** Each variant is priced by hand (owner decision, 2026-12-08).
 - **Deals do not move listing filters or sorts.** The inventory listing's price filters and price ordering use the regular price.
 - **An overlap the check misses is resolved, not refused.** Two staff saving at the same moment can leave one variant in two published campaigns; every surface then uses the lower deal price, the earlier end, then the code, so all agree.

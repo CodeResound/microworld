@@ -118,7 +118,17 @@ class ClearCartTests(OrdersBase):
         response = self.client_c.delete(reverse("v1:orders:cart-items"))
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertTrue(response.data["success"])
-        self.assertEqual(response.data["data"], {"items": [], "total": "0.00", "orderable_total": "0.00"})
+        self.assertEqual(
+            response.data["data"],
+            {
+                "items": [],
+                "total": "0.00",
+                "orderable_total": "0.00",
+                "coupon": None,
+                "discount": "0.00",
+                "payable_total": "0.00",
+            },
+        )
         self.assertEqual(CartItem.objects.filter(cart__customer=other).count(), 1)
 
     def test_clearing_an_empty_or_missing_cart_is_fine(self) -> None:

@@ -27,6 +27,7 @@ from inventory.exceptions import StockError
 from inventory.models import ProductVariant
 from inventory.selectors import LiveDeal, effective_price, is_product_publicly_visible, live_deals
 from inventory.services import consume_stock_for_sale, published_product_cards, restore_stock
+from promotions.services import CouponLine, CouponQuote, evaluate_coupon, record_redemption, reverse_redemption
 
 from orders import mail as order_mail
 from orders import selectors
@@ -108,6 +109,91 @@ def unorderable_reason(variant: ProductVariant, *, product_on_sale: bool) -> str
     if not product_on_sale:
         return CartLineUnavailableReason.UNPUBLISHED
     return None
+
+
+def cart_line_unavailable_reason(item: CartItem) -> str | None:
+    """Why checkout would refuse this cart line now, or None when it can be ordered.
+
+    ``item.product_on_sale`` is annotated by the cart selectors
+    (``selectors.get_cart_with_items`` / ``get_cart_item`` /
+    ``get_cart_lines_for_checkout``).
+    """
+    reason = unorderable_reason(item.variant, product_on_sale=item.product_on_sale)
+    if reason is not None:
+        return reason
+    if item.variant.stock_cached < item.quantity:
+        return CartLineUnavailableReason.INSUFFICIENT_STOCK
+    return None
+
+
+def orderable_lines(items: Iterable[CartItem]) -> list[tuple[ProductVariant, int]]:
+    """The ``(variant, quantity)`` of the cart lines checkout would accept now —
+    what ``orderable_total`` and the coupon are measured over."""
+    return [(item.variant, item.quantity) for item in items if cart_line_unavailable_reason(item) is None]
+
+
+# ---------------------------------------------------------------------------
+# Coupons (evaluated by the promotions app; concepts/promotions.txt rules 3–8)
+# ---------------------------------------------------------------------------
+
+
+def coupon_lines(lines: Iterable[tuple[ProductVariant, int]], deals: dict[Any, LiveDeal]) -> list[CouponLine]:
+    """Lines as a coupon sees them: their total at the price charged now, and
+    whether a live deal priced them (a coupon skips those, pricing rule 3)."""
+    result = []
+    for variant, quantity in lines:
+        price, deal = effective_price(variant, deals)
+        result.append(CouponLine(key=variant.id, amount=line_total(price, quantity), is_deal=deal is not None))
+    return result
+
+
+def quote_coupon(
+    *,
+    coupon_code: str,
+    customer_id: Any,
+    lines: list[tuple[ProductVariant, int]],
+    deals: dict[Any, LiveDeal],
+    lock: bool = False,
+) -> CouponQuote | None:
+    """The cart's coupon evaluated against ``lines`` now, or None without a code."""
+    if not coupon_code:
+        return None
+    return evaluate_coupon(coupon_code, customer_id=customer_id, lines=coupon_lines(lines, deals), lock=lock)
+
+
+def applied_discount(quote: CouponQuote | None) -> Decimal:
+    """What the coupon takes off: its discount when it applies, else zero."""
+    return quote.discount if quote is not None and quote.is_applicable else Decimal("0.00")
+
+
+@transaction.atomic
+def apply_coupon(*, customer: Customer, code: str) -> None:
+    """Put a coupon code on the cart, refusing one that does not apply to it now
+    with the reason's own ``PROMOTIONS_COUPON_*`` code (concepts/promotions.txt
+    flow 3). A code already on the cart is replaced."""
+    cart = _lock_cart(customer)
+    items = selectors.get_cart_lines_for_checkout(cart)
+    if not items:
+        raise CartError("Add something to your cart before using a code.", code=ErrorCode.CART_EMPTY)
+    lines = orderable_lines(items)
+    quote = quote_coupon(coupon_code=code, customer_id=customer.id, lines=lines, deals=deals_for(v for v, _q in lines))
+    assert quote is not None  # a non-empty code always gets a quote
+    if not quote.is_applicable:
+        details = {"code": [quote.message]}
+        if quote.amount_needed is not None:
+            details["amount_needed"] = [str(quote.amount_needed)]
+        raise CartError(quote.message, code=quote.reason or ErrorCode.CART_EMPTY, details=details)
+    cart.coupon_code = quote.code
+    cart.save(update_fields=["coupon_code", "updated_at"])
+
+
+@transaction.atomic
+def remove_coupon(*, customer: Customer) -> None:
+    """Take the coupon code off the cart (nothing happens without one)."""
+    cart = _lock_cart(customer)
+    if cart.coupon_code:
+        cart.coupon_code = ""
+        cart.save(update_fields=["coupon_code", "updated_at"])
 
 
 def _require_orderable(variant: ProductVariant, *, product_on_sale: bool) -> None:
@@ -304,6 +390,7 @@ def _build_order(
     placed_by: Any | None,
     actor_type: str,
     actor_label: str,
+    coupon: CouponQuote | None = None,
 ) -> Order:
     """Shared placement core (checkout + staff-placed orders). Caller-validated
     lines; runs inside one transaction; variants locked in ``variant_lock_key``
@@ -311,10 +398,18 @@ def _build_order(
 
     ``deals`` is the caller's one read of the live deals, so the lines are
     priced exactly as the caller's drift guard priced them. Each line
-    snapshots the price charged, the regular price and the deal's campaign."""
+    snapshots the price charged, the regular price and the deal's campaign.
+
+    ``coupon`` is the caller's evaluation of the cart's coupon over these same
+    lines; when it applies, the order records its code and discount and each
+    line its share (pricing rule 5). Prices include VAT, so VAT is taken from
+    the amount after the discount."""
     priced = [(variant, quantity, *effective_price(variant, deals)) for variant, quantity in lines]
     subtotal = lines_total((price, quantity) for _variant, quantity, price, _deal in priced)
-    vat_amount = (subtotal * VAT_RATE / (1 + VAT_RATE)).quantize(_TWO_PLACES, rounding=ROUND_HALF_UP)
+    discount = applied_discount(coupon)
+    shares = coupon.allocations if coupon is not None and discount > 0 else {}
+    taxable = subtotal - discount
+    vat_amount = (taxable * VAT_RATE / (1 + VAT_RATE)).quantize(_TWO_PLACES, rounding=ROUND_HALF_UP)
     order = Order.objects.create(
         order_number=_allocate_order_number(),
         customer=customer,
@@ -322,8 +417,10 @@ def _build_order(
         shipping_address=shipping_address,
         billing_address=billing_address,
         subtotal=subtotal,
+        coupon_code=coupon.code if coupon is not None and discount > 0 else "",
+        discount_amount=discount,
         vat_amount=vat_amount,
-        grand_total=subtotal,  # delivery_fee starts at 0
+        grand_total=taxable,  # delivery_fee starts at 0
         customer_note=customer_note,
         placed_by=placed_by,
     )
@@ -351,6 +448,7 @@ def _build_order(
                 campaign_code=deal.campaign_code if deal else "",
                 quantity=quantity,
                 line_total=line_total(price, quantity),
+                discount_amount=shares.get(variant.id, Decimal("0.00")),
             )
             for variant, quantity, price, deal in priced
         ]
@@ -384,10 +482,15 @@ def checkout(
     snapshotted like the shipping address. None, or the shipping address itself,
     is stored as null ("same as shipping").
 
-    ``expected_total`` (required, owner decision 2026-09-27) is the cart total
-    the client last showed the shopper; if live prices have drifted, placement
-    is refused with the current total in ``details`` so the client re-confirms
-    (concepts/orders.txt flow 1).
+    ``expected_total`` (required, owner decision 2026-09-27) is the cart's
+    ``payable_total`` the client last showed the shopper — the lines at the
+    prices charged now, less the coupon discount. If anything moved it (a price,
+    a deal starting or ending, the coupon ceasing to apply), placement is
+    refused with the current total in ``details`` so the client re-confirms
+    (concepts/orders.txt flow 1; concepts/promotions.txt pricing rule 7).
+
+    A coupon on the cart is evaluated with its row locked, so two orders racing
+    for its last use serialize; the use is recorded with the order (rule 8).
 
     The cart row is locked for the whole placement. Without the lock two
     concurrent calls — a double-clicked button, a client retry after a slow
@@ -429,9 +532,23 @@ def checkout(
     for item in items:
         _require_orderable(item.variant, product_on_sale=item.product_on_sale)
         lines.append((item.variant, item.quantity))
-    # One read of the live deals prices both the drift guard and the order lines.
+    for variant, quantity in lines:
+        # A line the cart already shows as short of stock is left out of its
+        # payable_total, so the drift guard below would misreport it as a price
+        # change. Refuse it as what it is; the locked consume in _build_order
+        # still catches stock that runs out after this read.
+        if variant.stock_cached < quantity:
+            raise CheckoutError(
+                f"Insufficient stock for {variant.sku}.",
+                code=ErrorCode.CHECKOUT_STOCK_INSUFFICIENT,
+                details={"sku": [variant.sku]},
+            )
+    # One read of the live deals prices the drift guard, the coupon and the order lines.
     deals = deals_for(variant for variant, _quantity in lines)
-    live_total = lines_total((unit_price(variant, deals), quantity) for variant, quantity in lines)
+    coupon = quote_coupon(coupon_code=cart.coupon_code, customer_id=customer.id, lines=lines, deals=deals, lock=True)
+    live_total = lines_total((unit_price(variant, deals), quantity) for variant, quantity in lines) - applied_discount(
+        coupon
+    )
     if live_total != expected_total.quantize(_TWO_PLACES):
         raise CheckoutError(
             "Prices changed since the cart was shown.",
@@ -449,7 +566,13 @@ def checkout(
         placed_by=None,
         actor_type=LogActorType.CUSTOMER,
         actor_label=customer.email,
+        coupon=coupon,
     )
+    if order.discount_amount > 0 and coupon is not None:
+        record_redemption(quote=coupon, customer_id=customer.id, order_id=order.id, order_number=order.order_number)
+        # Used: a code left on the cart would only read "already used" next time.
+        cart.coupon_code = ""
+        cart.save(update_fields=["coupon_code", "updated_at"])
     # Only the lines this order was built from: anything else in the cart was
     # not ordered and stays.
     CartItem.objects.filter(pk__in=[item.pk for item in items]).delete()
@@ -560,6 +683,10 @@ def transition_order(
         for item in items:
             restore_stock(variant=item.variant, quantity=item.quantity, order_reference=order.order_number)
         _derive_payment_status(order)
+    if to_status == OrderStatus.CANCELLED:
+        # A cancelled order gives its coupon use back; a returned one keeps it
+        # (concepts/promotions.txt pricing rule 8).
+        reverse_redemption(order_id=order.id)
     log = _log(
         order,
         from_status=from_status,
@@ -599,7 +726,7 @@ def set_delivery_fee(*, actor: Any, order: Order, delivery_fee: Decimal, note: s
         raise TransitionError("The delivery fee is locked once processing starts.", code=ErrorCode.ORDER_FEE_LOCKED)
     previous_fee = order.delivery_fee
     order.delivery_fee = delivery_fee.quantize(_TWO_PLACES)
-    order.grand_total = (order.subtotal + order.delivery_fee).quantize(_TWO_PLACES)
+    order.grand_total = (order.subtotal - order.discount_amount + order.delivery_fee).quantize(_TWO_PLACES)
     order.save(update_fields=["delivery_fee", "grand_total", "updated_at"])
     _derive_payment_status(order)
     log = _log(

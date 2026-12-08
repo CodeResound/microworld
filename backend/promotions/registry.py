@@ -27,6 +27,7 @@ def _entry(
     risk_level: str,
     category: dict[str, str],
     requires: str | None = None,
+    change_reason: str = _REASON,
 ) -> dict[str, Any]:
     entry: dict[str, Any] = {
         "app_key": "promotions",
@@ -45,7 +46,7 @@ def _entry(
         "version": "1.0.0",
         "is_internal": False,
         "change_summary": f"Initial registration: {display_name}.",
-        "change_reason": _REASON,
+        "change_reason": change_reason,
         **category,
     }
     if requires:
@@ -246,5 +247,121 @@ POLICY_ENDPOINTS: list[dict[str, Any]] = [
         view="LiveCampaignProductsPublicView",
         risk_level="low",
         category=_STOREFRONT,
+    ),
+]
+
+_COUPON_REASON = (
+    "Promotions Phase 2 (ROADMAP.md §20; storefront request PRO-2): coupons per concepts/promotions.txt pricing "
+    "rules 3-8, approved by the owner on 2026-12-08 (a coupon skips deal-priced lines; reports count revenue net "
+    "of coupons). New endpoints, no prior consumers, no compatibility impact (§22)."
+)
+_COUPONS = "/api/v1/promotions/admin/coupons/"
+_COUPON = "/api/v1/promotions/admin/coupons/<pk>/"
+
+POLICY_ENDPOINTS += [
+    _entry(
+        model_key="coupon",
+        model_display_name="Coupon",
+        endpoint_key="admin-coupon-list",
+        action="list",
+        operation_type="list",
+        display_name="List Coupons",
+        description="Every coupon with its derived state, net uses and discount given, newest first; ?state=, ?q= (staff).",
+        http_method="GET",
+        route_pattern=_COUPONS,
+        view="CouponAdminView",
+        risk_level="low",
+        category=_CATEGORY,
+        change_reason=_COUPON_REASON,
+    ),
+    _entry(
+        model_key="coupon",
+        model_display_name="Coupon",
+        endpoint_key="admin-coupon-create",
+        action="create",
+        operation_type="create",
+        display_name="Create Coupon",
+        description=(
+            "Create a checkout code: percentage (with an optional rupee cap) or fixed amount, optional minimum "
+            "spend, window and total limit, a per-customer limit. Once published, shoppers can take money off "
+            "with it. Audited."
+        ),
+        http_method="POST",
+        route_pattern=_COUPONS,
+        view="CouponAdminView",
+        risk_level="high",
+        category=_CATEGORY,
+        requires="promotions.coupon.list",
+        change_reason=_COUPON_REASON,
+    ),
+    _entry(
+        model_key="coupon",
+        model_display_name="Coupon",
+        endpoint_key="admin-coupon-read",
+        action="read",
+        operation_type="read",
+        display_name="Read Coupon",
+        description="One coupon with its derived state, net uses and discount given (staff).",
+        http_method="GET",
+        route_pattern=_COUPON,
+        view="CouponAdminDetailView",
+        risk_level="low",
+        category=_CATEGORY,
+        requires="promotions.coupon.list",
+        change_reason=_COUPON_REASON,
+    ),
+    _entry(
+        model_key="coupon",
+        model_display_name="Coupon",
+        endpoint_key="admin-coupon-update",
+        action="update",
+        operation_type="update",
+        display_name="Update Coupon",
+        description=(
+            "Partial update, including publishing, the value and the limits, which decide what shoppers are "
+            "charged; carts re-evaluate on their next read. The code freezes once published. Audited."
+        ),
+        http_method="PATCH",
+        route_pattern=_COUPON,
+        view="CouponAdminDetailView",
+        risk_level="high",
+        category=_CATEGORY,
+        requires="promotions.coupon.read",
+        change_reason=_COUPON_REASON,
+    ),
+    _entry(
+        model_key="coupon",
+        model_display_name="Coupon",
+        endpoint_key="admin-coupon-delete",
+        action="delete",
+        operation_type="delete",
+        display_name="Delete Coupon",
+        description="Delete a coupon that was never used; refused (409) once it has a redemption. Audited.",
+        http_method="DELETE",
+        route_pattern=_COUPON,
+        view="CouponAdminDetailView",
+        risk_level="medium",
+        category=_CATEGORY,
+        requires="promotions.coupon.read",
+        change_reason=_COUPON_REASON,
+    ),
+    _entry(
+        model_key="coupon_redemption",
+        model_display_name="Coupon Redemption",
+        endpoint_key="admin-coupon-redemptions",
+        action="list",
+        operation_type="list",
+        display_name="List Coupon Redemptions",
+        description=(
+            "A coupon's append-only use ledger, newest first: each redemption and reversal with the customer, "
+            "the order and the amount (staff)."
+        ),
+        http_method="GET",
+        route_pattern="/api/v1/promotions/admin/coupons/<pk>/redemptions/",
+        view="CouponRedemptionAdminView",
+        risk_level="medium",
+        category=_CATEGORY,
+        requires="promotions.coupon.read",
+        change_reason=_COUPON_REASON,
     ),
 ]

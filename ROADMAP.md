@@ -1,7 +1,7 @@
 # Roadmap — Microworld V2
 
 **Owner app:** `core`
-**Version:** 1.13.1
+**Version:** 1.13.2
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -11,6 +11,7 @@
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
+| 1.13.2 | 2026-12-08 | AI (Claude Opus 5.5) | §20.2: Phase 1 done (PR #53), Phase 2 in progress |
 | 1.13.1 | 2026-12-08 | AI (Claude Opus 5.5) | §20.2: Phase 0 done (PR #52), Phase 1 in progress |
 | 1.13.0 | 2026-12-08 | AI (Claude Opus 5.5) | §20 added: promotions and content, built from the storefront's PRO-1, PRO-2, CON-1 and CON-2 with the owner's decisions; the concepts rewritten and approved. §7 and §8 point to it; CON-3 deferred until the storefront sends its field lists |
 | 1.12.0 | 2026-12-08 | AI (Claude Opus 5.5) | §19.3: Phase 2 done (PR #48); Phase 3 is release v0.2.0, the first release, which also upgraded Django, DRF and Pillow for known vulnerabilities. §19.4: read `main` at `v0.2.0` |
@@ -976,8 +977,8 @@ Design choices recorded with the decisions (`concepts/promotions.txt` "Pricing r
 | Phase | Scope | Status |
 |---|---|---|
 | 0 — concepts and plan | `concepts/promotions.txt` and `concepts/content.txt` rewritten; revision notes in the orders, inventory, company and overview concepts; this section | done (PR #52) |
-| 1 — deals (PRO-1) | New `promotions` app: campaigns and their variants, staff CRUD, public live campaigns and their products. `deal` on ProductCard and VariantPublic. Cart, checkout and staff-placed orders charge the deal price; order lines snapshot the regular price and the campaign | in progress |
-| 2 — coupons (PRO-2) | Coupons and redemptions, staff CRUD; apply and remove on the cart; discount on cart, checkout and order; reversal on cancellation; revenue net of coupons | pending |
+| 1 — deals (PRO-1) | New `promotions` app: campaigns and their variants, staff CRUD, public live campaigns and their products. `deal` on ProductCard and VariantPublic. Cart, checkout and staff-placed orders charge the deal price; order lines snapshot the regular price and the campaign | done (PR #53) |
+| 2 — coupons (PRO-2) | Coupons and redemptions, staff CRUD; apply and remove on the cart; discount on cart, checkout and order; reversal on cancellation; revenue net of coupons | in progress |
 | 3 — policy pages (CON-2) | New `content` app: pages, staff CRUD, public list and read | pending |
 | 4 — collections (CON-1) | Collections with images and ordered products, staff CRUD, public list, detail and filtered product listing | pending |
 

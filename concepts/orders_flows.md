@@ -32,7 +32,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 2. **Store / Cart** — render lines with availability + price warnings and the totals preview →
    `GET /api/v1/orders/cart/` (`orders.cart.read`)
    - **Requires state:** signed-in customer.
-   - **Side effects:** none. Prices are live — keep the returned `total` for step 5's drift guard; flag `is_available: false` lines by their `unavailable_reason` (checkout will refuse them) and, for `insufficient_stock`, offer `available_quantity`; show `orderable_total` as "you pay". Each line shows its `primary_image`. `unit_price` is the price charged now — a live campaign deal price when the line has a `deal` **(cross-app: promotions**, read through inventory**)**: show `regular_price` struck through beside it and the countdown to `deal.ends_at`.
+   - **Side effects:** none. Prices are live — keep the returned `payable_total` for step 6's drift guard; flag `is_available: false` lines by their `unavailable_reason` (checkout will refuse them) and, for `insufficient_stock`, offer `available_quantity`; show `payable_total` as "you pay" (`orderable_total` less any coupon `discount`). With a code on the cart, `coupon` says whether it applies now; when `is_applicable` is false show `coupon.message` under the code field. Each line shows its `primary_image`. `unit_price` is the price charged now — a live campaign deal price when the line has a `deal` **(cross-app: promotions**, read through inventory**)**: show `regular_price` struck through beside it and the countdown to `deal.ends_at`.
 3. **Store / Cart** — adjust or drop a line →
    `PATCH /api/v1/orders/cart/items/<id>/` (`orders.cart_item.update`) /
    `DELETE /api/v1/orders/cart/items/<id>/` (`orders.cart_item.delete`), or empty the cart →
@@ -40,21 +40,29 @@ Authored and updated by the backend author in the same commit as any endpoint ch
    - **Requires state:** the line belongs to the caller (clear needs only the session).
    - **Side effects:** none beyond the line itself.
    - *Failure — `NOT_FOUND`:* the line vanished (removed in another tab, or just ordered by a checkout there) — refresh the cart.
-4. **Store / Checkout** — address picker reads the customer's saved address book →
+4. **Store / Cart or Checkout** — type a coupon code, or take it off →
+   `POST /api/v1/orders/cart/coupon/` (`orders.cart.apply_coupon`) with `{ code }` /
+   `DELETE /api/v1/orders/cart/coupon/` (`orders.cart.remove_coupon`)
+   - **Requires state:** a non-empty cart; the code is a published coupon that applies to this cart now **(cross-app: promotions** — staff create the codes there; the checks are its rules**)**.
+   - **Side effects:** the code is stored on the cart (one per cart; a new one replaces it). Nothing is spent until step 6. The response is the Cart: re-render `discount` and `payable_total`. A coupon never takes money off a deal-priced line.
+   - *Failure — `PROMOTIONS_COUPON_UNKNOWN` / `_NOT_STARTED` / `_EXPIRED` / `_EXHAUSTED` / `_ALREADY_USED` / `_NOTHING_ELIGIBLE` (400):* show `error.message` under the field; nothing was stored.
+   - *Failure — `PROMOTIONS_COUPON_MIN_SPEND` (400):* show `error.message` ("Add Rs. 1500.00 more…"); `error.details.amount_needed` is the amount.
+   - *Failure — `ORDERS_CART_EMPTY`:* the cart is empty — add something first.
+5. **Store / Checkout** — address picker reads the customer's saved address book →
    `GET /api/v1/customers/me/addresses/` (`customers.address.list`) **(cross-app: customers** — the picker *is* the customers address book; orders snapshots the chosen address at placement and never references it again**)**
    - **Requires state:** signed-in customer; at least one saved address (route to the address form in Store / Account if empty).
    - **Side effects:** none.
-5. **Store / Checkout** — place the order →
-   `POST /api/v1/orders/checkout/` (`orders.order.checkout`) with `{ address, expected_total: <total from step 2>, billing_address?, customer_note? }` — `expected_total` is required; offer "bill to a different address" from the same book
+6. **Store / Checkout** — place the order →
+   `POST /api/v1/orders/checkout/` (`orders.order.checkout`) with `{ address, expected_total: <payable_total from the last cart read>, billing_address?, customer_note? }` — `expected_total` is required; offer "bill to a different address" from the same book
    - **Requires state:** the customer's email is verified **(cross-app: customers)**; non-empty cart, every line still orderable, the address belongs to the caller.
-   - **Side effects:** one transaction — order number allocated, prices (deal price, regular price and campaign per line) + address snapshotted, **stock consumed line-by-line in inventory's ledger (reference = order number)** **(cross-app: inventory)**, opening timeline row written, an `order_placed` activity event appended to the customer's timeline **(cross-app: customers)**, an order confirmation emailed **(cross-app: notifications)**, and the ordered lines removed from the cart. Show the confirmation screen from the response (`order_number` is the headline).
+   - **Side effects:** one transaction — order number allocated, prices (deal price, regular price and campaign per line) + address snapshotted, **stock consumed line-by-line in inventory's ledger (reference = order number)** **(cross-app: inventory)**, opening timeline row written, an `order_placed` activity event appended to the customer's timeline **(cross-app: customers)**, an order confirmation emailed **(cross-app: notifications)**, and the ordered lines removed from the cart. With an applicable coupon the order keeps its `coupon_code` and `discount_amount`, one use is written to the coupon's ledger **(cross-app: promotions)**, and the code leaves the cart. Show the confirmation screen from the response (`order_number` is the headline).
    - *Failure — `ORDERS_PLACE_CUSTOMER_INACTIVE` (400):* the account was blocked or deleted while checkout ran; sign the shopper out and show the account-closed message.
    - *Failure — `ORDERS_CHECKOUT_EMAIL_UNVERIFIED` (403):* show "confirm your email to place an order" with a resend button → `POST /api/v1/customers/me/verify-email/resend/` (`customers.customer.resend_verification`) **(cross-app: customers)**; keep the cart; retry after the link is opened.
    - *Failure — `ORDERS_CHECKOUT_STOCK_INSUFFICIENT` (409):* flag the `details.sku` line in the cart, let the shopper adjust, retry — nothing was placed.
-   - *Failure — `ORDERS_CHECKOUT_PRICE_CHANGED` (409):* show the old vs new total (`details.current_total`), re-confirm, retry with the new `expected_total`. A deal ending (or starting) between the cart read and the click lands here too — re-read the cart so each line shows its new price.
+   - *Failure — `ORDERS_CHECKOUT_PRICE_CHANGED` (409):* show the old vs new total (`details.current_total`), re-confirm, retry with the new `expected_total`. A deal ending (or starting), or the coupon ceasing to apply (expired, unpublished, its last use taken by someone else), between the cart read and the click lands here too — re-read the cart so each line and the coupon show their new state.
    - *Failure — `ORDERS_CART_EMPTY`:* placed in another tab — refresh to Store / My orders.
    - *Failure — `ORDERS_CHECKOUT_ADDRESS_INVALID`:* re-open the picker (the address was deleted meanwhile).
-   - *Failure — `VALIDATION_ERROR` with `details.expected_total`:* the client sent no total — a client bug; send the cart's `total`.
+   - *Failure — `VALIDATION_ERROR` with `details.expected_total`:* the client sent no total — a client bug; send the cart's `payable_total`.
 
 ## Flow: Fulfil an order to delivery
 
@@ -103,7 +111,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 1. **Store / My orders + Order detail** — cancel button (rendered only while `pending`/`confirmed`) →
    `POST /api/v1/orders/mine/<id>/cancel/` (`orders.order.cancel`) with `{ reason? }`
    - **Requires state:** the order belongs to the caller and is `pending` or `confirmed`.
-   - **Side effects:** status → `cancelled`; **stock restored line-by-line in inventory's ledger** **(cross-app: inventory)**; `closed_at` stamped; `payment_status` re-derived; the reason lands in the customer-visible timeline.
+   - **Side effects:** status → `cancelled`; **stock restored line-by-line in inventory's ledger** **(cross-app: inventory)**; a coupon use given back (a reversal in the coupon's ledger, so the code can be used again) **(cross-app: promotions)**; `closed_at` stamped; `payment_status` re-derived; the reason lands in the customer-visible timeline.
    - *Failure — `ORDERS_ORDER_TRANSITION_FORBIDDEN`:* the order reached `processing` — show a support path; cancellation is now a staff decision.
    - *Failure — `ORDERS_ORDER_TRANSITION_INVALID`:* already shipped/delivered — hide the button, refresh.
 2. **Admin / Order detail** — staff cancel (customer phoned in, or a `processing` order must be pulled) →
@@ -302,18 +310,20 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 
 | `permission_key` | `METHOD /path` | Used by flow(s) | Notes |
 |------------------|----------------|-----------------|-------|
-| `orders.cart.read` | `GET /api/v1/orders/cart/` | Build a cart and place the order | Live prices; `total` feeds the drift guard |
+| `orders.cart.read` | `GET /api/v1/orders/cart/` | Build a cart and place the order | Live prices and coupon; `payable_total` feeds the drift guard |
+| `orders.cart.apply_coupon` | `POST /api/v1/orders/cart/coupon/` | Build a cart and place the order | One code per cart; refusals are `PROMOTIONS_COUPON_*` (400) |
+| `orders.cart.remove_coupon` | `DELETE /api/v1/orders/cart/coupon/` | Build a cart and place the order | Returns the Cart |
 | `orders.cart_item.create` | `POST /api/v1/orders/cart/items/` | Build a cart and place the order | Sets quantity on duplicates; `mode: increment` adds |
 | `orders.cart.clear` | `DELETE /api/v1/orders/cart/items/` | Build a cart and place the order | Empties the cart; returns the empty cart |
 | `orders.order.reorder` | `POST /api/v1/orders/mine/<id>/reorder/` | Buy again | Skipped lines listed |
 | `orders.cart_item.update` | `PATCH /api/v1/orders/cart/items/<id>/` | Build a cart and place the order | Quantity 1–20 |
 | `orders.cart_item.delete` | `DELETE /api/v1/orders/cart/items/<id>/` | Build a cart and place the order | |
-| `orders.order.checkout` | `POST /api/v1/orders/checkout/` | Build a cart and place the order | Needs a verified email (403) and `expected_total`; consumes inventory stock; removes the ordered lines |
+| `orders.order.checkout` | `POST /api/v1/orders/checkout/` | Build a cart and place the order | Needs a verified email (403) and `expected_total` (= `payable_total`); consumes inventory stock; records a coupon use; removes the ordered lines |
 | `orders.order.list_own` | `GET /api/v1/orders/mine/` | Track my order | Paginated; BS date twins; date and fiscal-year filters |
 | `orders.order.read_own` | `GET /api/v1/orders/mine/<id>/` | Track my order | Timeline + net payments only |
 | `orders.order.read_own_by_number` | `GET /api/v1/orders/mine/by-number/<order_number>/` | Track my order | Same detail by `MW-…` number; another customer's is 404 |
 | `orders.bestseller.list` | `GET /api/v1/orders/public/bestsellers/` | Show the home bestseller strip | **Public**; inventory ProductCards by units sold; no figures; `days` 1–90, `limit` 1–24 |
-| `orders.order.cancel` | `POST /api/v1/orders/mine/<id>/cancel/` | Cancel an order | `pending`/`confirmed` only; restores stock |
+| `orders.order.cancel` | `POST /api/v1/orders/mine/<id>/cancel/` | Cancel an order | `pending`/`confirmed` only; restores stock; gives a coupon use back |
 | `orders.order.request_return` | `POST /api/v1/orders/mine/<id>/return/` | Return a delivered order | `delivered` only, within 7 days of delivery; moves nothing yet |
 | `orders.order.list` | `GET /api/v1/orders/admin/` | Fulfil an order to delivery; Return a delivered order; Read the Today board; See catalogue and customer sales | Status tabs, payment badge, search; date/fiscal-year and product/variant filters; `amount_paid`/`balance_due` |
 | `orders.order.place` | `POST /api/v1/orders/admin/` | Place an order for a customer | `phone`/`walk_in`; inline address; `customer` optional for `walk_in` |
@@ -342,8 +352,10 @@ Authored and updated by the backend author in the same commit as any endpoint ch
     cards are inventory ProductCards rendered server-side (`published_product_cards`), and the strip
     links into the inventory product detail **(cross-app: inventory)**. Cart and order line prices
     take the live campaign deal through inventory's deal selectors (`live_deals`/`effective_price`).
-  - **promotions** — no endpoint call and no import: the promotions module supplies live deals to
-    inventory, and the cart, checkout and staff placement charge them **(cross-app: promotions)**.
+  - **promotions** — no endpoint call. Deals: no import — the promotions module supplies live deals
+    to inventory, and the cart, checkout and staff placement charge them. Coupons: a service call —
+    the cart's code is checked by promotions' rules on every cart read, on apply and at checkout,
+    checkout writes the use to its ledger, and a cancellation gives it back **(cross-app: promotions)**.
   - **customers** — Store / Checkout's address picker is the customers address book
     (`customers.address.list`); staff placement finds the buyer via `customers.customer.list`;
     every placement logs an `order_placed` activity event into the customer's behavioural timeline
@@ -351,8 +363,10 @@ Authored and updated by the backend author in the same commit as any endpoint ch
   - **audit** — every staff-side placement, transition, fee change, and payment fact emits a central
     audit event through the audit `record_event` service — visible in the audit app's log screen,
     not through an orders endpoint **(cross-app: audit)**.
-- **Referenced by other apps (inbound):** none yet — no other flow file references an orders
-  endpoint. (`concepts/customers_flows.md` anticipated this app's arrival in its inbound section:
+- **Referenced by other apps (inbound):** `concepts/promotions_flows.md` — "Shop a deal" and
+  "Use a coupon at checkout" call the cart, coupon and checkout endpoints (`orders.cart_item.create`,
+  `orders.cart.read`, `orders.cart.apply_coupon`, `orders.order.checkout`), and "Watch a coupon's
+  uses" links a redemption to the staff order detail (`orders.order.read`). (`concepts/customers_flows.md` anticipated this app's arrival in its inbound section:
   the `order_placed` activity events and the checkout address-book read described there are now live.)
 
 When an endpoint here is added, changed, or deprecated, grep `concepts/*_flows.md` for its
