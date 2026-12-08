@@ -9,9 +9,7 @@ onto the standard error envelope here.
 
 from __future__ import annotations
 
-import re
 import uuid
-from decimal import Decimal
 from typing import Any
 
 from authenticate.authentication import OptionalStaffJWTAuthentication
@@ -32,12 +30,8 @@ from rest_framework.views import APIView
 
 from inventory import selectors, services
 from inventory.constants import (
-    CURATED_ORDERING,
     IMAGE_DERIVATIVE_WIDTHS,
-    PUBLIC_ORDERINGS,
     PUBLIC_QUERY_MAX_LENGTH,
-    PUBLIC_RELEASE_YEARS_MAX,
-    PUBLIC_VALUES_MAX,
     ErrorCode,
     ProductStatus,
     StockMovementReason,
@@ -82,8 +76,12 @@ from inventory.serializers import (
     StockMovementReadSerializer,
     VariantAdminReadSerializer,
     VariantWriteSerializer,
+    checked_flag,
+    checked_text,
+    parse_bool,
+    parse_public_listing_params,
 )
-from inventory.validators import parse_decimal_bound, parse_uuid, validate_query_text
+from inventory.validators import parse_uuid
 
 # Media stream caching: a public image may sit in any cache for a day (its URL
 # is versioned or immutable); a staff preview of something the storefront does
@@ -129,38 +127,6 @@ def _uuid_param(request: Request, key: str) -> uuid.UUID | None:
         return parse_uuid(raw)
     except DjangoValidationError as exc:
         raise ValidationError({key: exc.messages}) from exc
-
-
-def _checked_text(params: Any, key: str, errors: dict[str, list[str]], *, max_length: int | None = None) -> str:
-    """A text query parameter run through ``validate_query_text``; on failure the
-    message goes to ``errors[key]`` and an empty string comes back."""
-    try:
-        return validate_query_text(params.get(key, ""), max_length=max_length)
-    except DjangoValidationError as exc:
-        errors[key] = exc.messages
-        return ""
-
-
-def _parse_bool(raw: str | None) -> bool | None:
-    """``true``/``1`` → True, ``false``/``0`` → False, absent → None; anything else raises ValueError."""
-    if raw is None or raw == "":
-        return None
-    lowered = raw.lower()
-    if lowered in ("true", "1"):
-        return True
-    if lowered in ("false", "0"):
-        return False
-    raise ValueError(raw)
-
-
-def _checked_flag(params: Any, key: str, errors: dict[str, list[str]]) -> bool | None:
-    """A boolean query parameter through ``_parse_bool``, the one parser every list uses;
-    an unrecognised value goes to ``errors[key]`` (a 400) instead of silently meaning false."""
-    try:
-        return _parse_bool(params.get(key))
-    except ValueError:
-        errors[key] = ["Must be 'true' or 'false' (or '1' / '0')."]
-        return None
 
 
 def _is_staff(request: Request) -> bool:
@@ -382,10 +348,10 @@ class ProductAdminView(APIView):
         if category_id:
             category = _get_or_404(Category, category_id)
         errors: dict[str, list[str]] = {}
-        is_featured = _checked_flag(params, "featured", errors)
+        is_featured = checked_flag(params, "featured", errors)
         # Text reaches a query only after validate_query_text: a NUL byte is a
         # PostgreSQL DataError (500) otherwise (DEBUG_HISTORY.md 2026-09-27).
-        query = _checked_text(params, "q", errors).strip()
+        query = checked_text(params, "q", errors).strip()
         product_status = params.get("status") or None
         if product_status and product_status not in ProductStatus.values:
             errors["status"] = [f"Must be one of: {', '.join(ProductStatus.values)}."]
@@ -562,8 +528,8 @@ class VariantListView(APIView):
     def get(self, request: Request) -> Response:
         params = request.query_params
         errors: dict[str, list[str]] = {}
-        flags = {key: _checked_flag(params, key, errors) for key in ("active", "on_offer")}
-        query = _checked_text(params, "q", errors).strip()
+        flags = {key: checked_flag(params, key, errors) for key in ("active", "on_offer")}
+        query = checked_text(params, "q", errors).strip()
         product_status = params.get("product_status") or None
         if product_status and product_status not in ProductStatus.values:
             errors["product_status"] = [f"Must be one of: {', '.join(ProductStatus.values)}."]
@@ -724,143 +690,6 @@ class BrandListPublicView(PublicCacheMixin, APIView):
         return success_response(BrandPublicSerializer(selectors.get_brands_public(), many=True).data)
 
 
-def _parse_public_filters(request: Request) -> tuple[dict[str, Any], str | None, dict[str, list[str]]]:
-    """Validate the storefront listing params; returns (filters, ordering, field errors)."""
-    params = request.query_params
-    kwargs: dict[str, Any] = {}
-    errors: dict[str, list[str]] = {}
-    category = None
-    # Text reaches a query only after validate_query_text: a NUL byte is a
-    # PostgreSQL DataError (500) otherwise (DEBUG_HISTORY.md 2026-09-27).
-    category_slug = _checked_text(params, "category", errors)
-    if category_slug:
-        category = selectors.get_category_by_slug_public(category_slug)
-        if category is None:
-            errors["category"] = ["Unknown category."]
-    kwargs["category"] = category
-    department_slug = _checked_text(params, "department", errors)
-    if department_slug:
-        kwargs["department"] = selectors.get_department_by_slug_public(department_slug)
-        if kwargs["department"] is None:
-            errors["department"] = ["Unknown department."]
-    for key in ("release_year", "release_year_min"):
-        raw = params.get(key)
-        if raw:
-            if raw.isdigit() and 1900 <= int(raw) <= 2999:
-                kwargs[key] = int(raw)
-            else:
-                errors[key] = ["Must be a four-digit year."]
-    raw_years = params.get("release_years", "")
-    if raw_years:
-        chunks = [chunk.strip() for chunk in raw_years.split(",") if chunk.strip()]
-        if not all(chunk.isdigit() and 1900 <= int(chunk) <= 2999 for chunk in chunks):
-            errors["release_years"] = ["Must be a comma-separated list of four-digit years."]
-        elif len(set(chunks)) > PUBLIC_RELEASE_YEARS_MAX:
-            errors["release_years"] = [f"At most {PUBLIC_RELEASE_YEARS_MAX} years."]
-        elif chunks:
-            kwargs["release_years"] = sorted({int(chunk) for chunk in chunks})
-    brands = _checked_text(params, "brands", errors)
-    if brands:
-        kwargs["brand_slugs"] = [slug.strip() for slug in brands.split(",") if slug.strip()]
-    price_field = ProductVariant._meta.get_field("price")
-    for bound in ("price_min", "price_max"):
-        raw = params.get(bound)
-        if raw:
-            try:
-                kwargs[bound] = parse_decimal_bound(
-                    raw, max_digits=price_field.max_digits, decimal_places=price_field.decimal_places
-                )
-            except DjangoValidationError as exc:
-                errors[bound] = exc.messages
-    kwargs["in_stock_only"] = bool(_checked_flag(params, "in_stock", errors))
-    kwargs["featured_only"] = bool(_checked_flag(params, "featured", errors))
-    kwargs["on_sale_only"] = bool(_checked_flag(params, "on_sale", errors))
-    _checked_flag(params, "include_facets", errors)  # read by the view; validated with the rest
-    kwargs["query"] = _checked_text(params, "q", errors, max_length=PUBLIC_QUERY_MAX_LENGTH).strip()
-    ordering = params.get("ordering") or None  # absent: newest, or relevance for a typo-tolerant match
-    if ordering is not None and ordering not in PUBLIC_ORDERINGS:
-        errors["ordering"] = [f"Must be one of: {', '.join(PUBLIC_ORDERINGS)}."]
-    # ?collection= scopes the listing to a live collection's products (the
-    # content app provides them; collection_product_ids). Its own order is the
-    # default there, and only there.
-    collection_slug = _checked_text(params, "collection", errors)
-    if collection_slug:
-        product_ids = selectors.collection_product_ids(collection_slug.strip().lower())
-        if product_ids is None:
-            errors["collection"] = ["Unknown collection."]
-        else:
-            kwargs["product_ids"] = product_ids
-            if ordering is None:
-                ordering = CURATED_ORDERING
-    if ordering == CURATED_ORDERING and not collection_slug:
-        errors["ordering"] = ["'curated' needs ?collection=."]
-    raw_values = params.get("values", "")
-    if raw_values:
-        value_ids: list[str] = []
-        for chunk in raw_values.split(","):
-            chunk = chunk.strip()
-            if not chunk:
-                continue
-            try:
-                uuid.UUID(chunk)
-                value_ids.append(chunk)
-            except ValueError:
-                errors["values"] = ["Must be a comma-separated list of attribute value ids."]
-                break
-        if "values" not in errors and len(value_ids) > PUBLIC_VALUES_MAX:
-            errors["values"] = [f"At most {PUBLIC_VALUES_MAX} attribute value ids."]
-        if "values" not in errors and value_ids:
-            kwargs["attribute_filters"] = selectors.group_attribute_value_ids(value_ids)
-    ranges = _parse_attribute_ranges(params, category, errors)
-    if ranges:
-        kwargs["attribute_ranges"] = ranges
-    return kwargs, ordering, errors
-
-
-_ATTR_RANGE_PARAM = re.compile(r"^attr\.([a-z][a-z0-9_]*)_(min|max)$")
-_ATTR_RANGE_LIMIT = 10
-
-
-def _parse_attribute_ranges(
-    params: Any, category: Any, errors: dict[str, list[str]]
-) -> list[tuple[list[Any], Decimal | None, Decimal | None]]:
-    """``?attr.<code>_min=`` / ``?attr.<code>_max=`` on numeric attributes (inclusive bounds)."""
-    bounds: dict[str, dict[str, Decimal]] = {}
-    number_field = AttributeValue._meta.get_field("value_number")
-    for key in params:
-        match = _ATTR_RANGE_PARAM.match(key)
-        if match is None:
-            continue
-        code, side = match.groups()
-        try:
-            value = parse_decimal_bound(
-                params[key],
-                max_digits=number_field.max_digits,
-                decimal_places=number_field.decimal_places,
-                allow_negative=True,
-            )
-        except DjangoValidationError as exc:
-            errors[key] = exc.messages
-            continue
-        bounds.setdefault(code, {})[side] = value
-    if len(bounds) > _ATTR_RANGE_LIMIT:
-        errors["attr"] = [f"At most {_ATTR_RANGE_LIMIT} attribute ranges."]
-        return []
-    product_type_id = getattr(category, "product_type_id", None)
-    ranges: list[tuple[list[Any], Decimal | None, Decimal | None]] = []
-    for code, sides in bounds.items():
-        low, high = sides.get("min"), sides.get("max")
-        if low is not None and high is not None and low > high:
-            errors[f"attr.{code}_min"] = ["Must not be greater than the maximum."]
-            continue
-        attribute_ids = selectors.get_numeric_filter_attribute_ids(code, product_type_id=product_type_id)
-        if not attribute_ids:
-            errors[f"attr.{code}"] = ["Unknown numeric attribute."]
-            continue
-        ranges.append((attribute_ids, low, high))
-    return ranges
-
-
 class ProductListPublicView(PublicCacheMixin, APIView):
     """The storefront listing/search engine (published products only)."""
 
@@ -870,7 +699,7 @@ class ProductListPublicView(PublicCacheMixin, APIView):
     throttle_scope = "storefront_read"
 
     def get(self, request: Request) -> Response:
-        filters, ordering, errors = _parse_public_filters(request)
+        filters, ordering, errors = parse_public_listing_params(request.query_params)
         if errors:
             return error_response("VALIDATION_ERROR", "Invalid input.", details=errors)
         fuzzy = selectors.public_search_is_fuzzy(**filters)  # decided once, for the rows and the facets
@@ -878,7 +707,7 @@ class ProductListPublicView(PublicCacheMixin, APIView):
         paginator = StandardPagination()
         page = paginator.paginate_queryset(rows, request)
         response = paginator.get_paginated_response(ProductCardSerializer(page, many=True).data)
-        if _parse_bool(request.query_params.get("include_facets")):
+        if parse_bool(request.query_params.get("include_facets")):
             facets = selectors.get_listing_facets(filters, fuzzy=fuzzy)
             response.data["meta"]["facets"] = ListingFacetsSerializer(facets).data
         return response
@@ -922,7 +751,7 @@ class SearchAutocompleteView(PublicCacheMixin, APIView):
 
     def get(self, request: Request) -> Response:
         errors: dict[str, list[str]] = {}
-        query = _checked_text(request.query_params, "q", errors, max_length=PUBLIC_QUERY_MAX_LENGTH).strip()
+        query = checked_text(request.query_params, "q", errors, max_length=PUBLIC_QUERY_MAX_LENGTH).strip()
         if errors:
             return error_response("VALIDATION_ERROR", "Invalid input.", details=errors)
         if len(query) < 2:

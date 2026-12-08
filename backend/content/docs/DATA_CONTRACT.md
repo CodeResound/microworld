@@ -1,7 +1,7 @@
 # Data Contract — Content
 
 **Owner app:** `content`
-**Version:** 1.1.0
+**Version:** 1.1.1
 **Status:** Active
 **Created:** 2026-12-08
 **Purpose:** Owns the storefront's editorial data (`concepts/content.txt`). It holds standing policy and help pages (return policy, warranty, terms) as Markdown without HTML, and curated collections of hand-picked products. It does not own products, which collections only reference.
@@ -14,6 +14,7 @@
 |---------|------|--------|---------|
 | 1.1.0 | 2026-12-08 | AI (Claude Opus 5.5) | `Collection` and `CollectionItem` (ROADMAP.md §20 Phase 4, storefront CON-1), migration `0002_collections`; the collection provider inventory's listing calls |
 | 1.0.0 | 2026-12-08 | AI (Claude Opus 5.5) | Initial contract (ROADMAP.md §20 Phase 3, storefront CON-2): `Page`, migration `0001_initial` |
+| 1.1.1 | 2026-12-08 | AI (Claude Opus 5.5) | Image validation and re-encoding come from `core.media` (moved from inventory, ROADMAP.md §11.1). No schema change |
 
 ---
 
@@ -95,7 +96,7 @@ N/A — a page is deleted outright by staff (audited). Nothing references a page
 | page_title | CharField(150) | Yes | No | No | The collection page's heading; not blank; normalized |
 | tagline | CharField(200), blank | No | No | No | Normalized; plain text |
 | description | TextField(2000), blank | No | No | No | Normalized; plain text (rendered as text, never HTML) |
-| header_image | ImageField, `content/collections/` | No | Yes | No | Page header. JPEG/PNG/WEBP, ≤ 5 MB, ≤ 40 MP (`inventory.validators.validate_image_upload`), stored re-encoded without metadata under a UUID name (`inventory.validators.sanitized_image_upload`); not resized. Streamed, never URL-served |
+| header_image | ImageField, `content/collections/` | No | Yes | No | Page header. JPEG/PNG/WEBP, ≤ 5 MB, ≤ 40 MP (`core.media.validate_image_upload`), stored re-encoded without metadata under a UUID name (`core.media.sanitized_image_upload`); not resized. Streamed, never URL-served |
 | card_image | ImageField, `content/collections/` | No | Yes | No | Home card image; same checks |
 | text_color | CharField(7), blank | No | No | No | `#RRGGBB`, stored upper-case, or `""` |
 | action_color | CharField(7), blank | No | No | No | `#RRGGBB`, stored upper-case, or `""` |
@@ -151,7 +152,7 @@ N/A — a collection is deleted outright by staff (audited), with its items and 
 ### Cross-App Dependencies
 
 - `audit` (service call): `collection_created`, `collection_updated`, `collection_deleted`.
-- `inventory` (service call): `inventory.validators.validate_image_upload` and `inventory.constants.IMAGE_MAX_BYTES` check the images and `inventory.validators.sanitized_image_upload` re-encodes them; `inventory.selectors.publicly_visible_q` decides the visible counts.
+- `inventory` (service call): `inventory.selectors.publicly_visible_q` decides the visible counts. The images are checked and re-encoded by `core.media` (`validate_image_upload`, `IMAGE_MAX_BYTES`, `sanitized_image_upload`), a shared utility.
 - `inventory` (inbound, provider): `content.selectors.live_collection_product_ids` is registered with `inventory.selectors.register_collection_provider` in `ContentConfig.ready()`. Inventory's listing calls it for `?collection=<slug>`; inventory never imports content.
 
 ---

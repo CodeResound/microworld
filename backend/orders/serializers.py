@@ -54,10 +54,6 @@ def _bs(value: Any) -> dict[str, Any] | None:
     return to_bs(value).to_dict() if value else None
 
 
-def _normalize(value: str | None) -> str | None:
-    return normalize_unicode(value) if value else value
-
-
 # ---------------------------------------------------------------------------
 # Cart
 # ---------------------------------------------------------------------------
@@ -207,7 +203,7 @@ class ReasonSerializer(serializers.Serializer):
     reason = serializers.CharField(max_length=255, required=False, allow_blank=True, default="")
 
     def validate_reason(self, value: str) -> str:
-        return _normalize(value) if value else value
+        return normalize_unicode(value) if value else value
 
 
 class CheckoutSerializer(serializers.Serializer):
@@ -220,7 +216,7 @@ class CheckoutSerializer(serializers.Serializer):
     expected_total = serializers.DecimalField(max_digits=12, decimal_places=2)
 
     def validate_customer_note(self, value: str) -> str:
-        return _normalize(value) if value else value
+        return normalize_unicode(value) if value else value
 
 
 # ---------------------------------------------------------------------------
@@ -416,7 +412,7 @@ class TransitionSerializer(serializers.Serializer):
     note = serializers.CharField(max_length=255, required=False, allow_blank=True, default="")
 
     def validate_note(self, value: str) -> str:
-        return _normalize(value) if value else value
+        return normalize_unicode(value) if value else value
 
 
 class DeliveryFeeSerializer(serializers.Serializer):
@@ -424,7 +420,7 @@ class DeliveryFeeSerializer(serializers.Serializer):
     note = serializers.CharField(max_length=255, required=False, allow_blank=True, default="")
 
     def validate_note(self, value: str) -> str:
-        return _normalize(value) if value else value
+        return normalize_unicode(value) if value else value
 
 
 class PaymentCreateSerializer(serializers.Serializer):
@@ -435,17 +431,17 @@ class PaymentCreateSerializer(serializers.Serializer):
     note = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
 
     def validate_reference(self, value: str) -> str:
-        return _normalize(value) if value else value
+        return normalize_unicode(value) if value else value
 
     def validate_note(self, value: str) -> str:
-        return _normalize(value) if value else value
+        return normalize_unicode(value) if value else value
 
 
 class StaffNoteSerializer(serializers.Serializer):
     staff_note = serializers.CharField(max_length=500, allow_blank=True, trim_whitespace=True)
 
     def validate_staff_note(self, value: str) -> str:
-        return _normalize(value) if value else value
+        return normalize_unicode(value) if value else value
 
 
 class AddressPayloadSerializer(serializers.Serializer):
@@ -462,7 +458,7 @@ class AddressPayloadSerializer(serializers.Serializer):
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
         for field in ("label", "recipient_name", "street", "city", "district", "landmark"):
             if attrs.get(field):
-                attrs[field] = _normalize(attrs[field])
+                attrs[field] = normalize_unicode(attrs[field])
         return attrs
 
 
@@ -480,7 +476,7 @@ class AdminPlaceSerializer(serializers.Serializer):
     customer_note = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
 
     def validate_customer_note(self, value: str) -> str:
-        return _normalize(value) if value else value
+        return normalize_unicode(value) if value else value
 
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
         if attrs.get("customer") is None and attrs.get("channel") != OrderChannel.WALK_IN:

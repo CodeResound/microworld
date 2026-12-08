@@ -209,6 +209,31 @@ class ProductAdminEndpointTests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(response.data["error"]["code"], ErrorCode.RELATED_SELF_LINK)
 
+    def test_unlinking_a_related_product(self) -> None:
+        """ROADMAP.md §11.5: the unlink path had no test."""
+        from audit.models import AuditEvent
+
+        from inventory.models import RelatedProduct
+
+        product, _ = make_product(self.taxonomy, self.admin)
+        other, _ = make_product(self.taxonomy, self.admin, name="TUF A15", slug="tuf-a15", sku="TUF-A15")
+        created = self.client.post(
+            reverse("v1:inventory:related-create", args=[product.id]),
+            {"to_product": str(other.id), "relation": "similar"},
+        )
+        url = reverse("v1:inventory:related-detail", args=[created.data["data"]["id"]])
+        anonymous = self.client_class().delete(url)
+        self.assertEqual(anonymous.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(anonymous.data["error"]["code"], "AUTHENTICATION_REQUIRED")
+        response = self.client.delete(url)
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        self.assertTrue(response.data["success"])
+        self.assertFalse(RelatedProduct.objects.filter(from_product=product).exists())
+        self.assertTrue(AuditEvent.objects.filter(action="related_unlinked").exists())
+        again = self.client.delete(url)
+        self.assertEqual(again.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertFalse(again.data["success"])
+
     def test_image_upload_and_content_validation(self) -> None:
         product, _ = make_product(self.taxonomy, self.admin, publish=False, stock=0)
         response = self.client.post(

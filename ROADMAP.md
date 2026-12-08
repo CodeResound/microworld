@@ -279,22 +279,32 @@ multi-table service functions that currently write without one in `atomic()` —
    (`orders/views.py:82`). **DONE 2026-09-26** (§18 Phase 1, PR #32: `"0.00"`).
 3. `set_delivery_fee` writes an `OrderStatusLog` row with `from_status == to_status`
    (`orders/services.py:369`). A fee change is not a transition and should not appear in the
-   customer-facing timeline.
+   customer-facing timeline. **Open** (re-checked 2026-12-08, §21 Phase 4): removing the row changes
+   what the customer timeline shows, so it waits for an owner decision on what a fee change should
+   look like there.
 4. `to_status` is a bare `CharField` (`orders/serializers.py:239`) where every other status parameter
    in the project is a `ChoiceField`; `PaymentCreateSerializer.amount` has no upper bound
-   (`orders/serializers.py:255`), so a mistyped figure is accepted.
+   (`orders/serializers.py:255`), so a mistyped figure is accepted. **Open** (re-checked 2026-12-08):
+   both change which error code a bad value returns (§29), and an upper bound on a payment is a
+   business number the owner has not given.
 5. `edit_review` takes a `customer` argument it never references (`customers/services.py:416`) —
-   it reads as ownership enforcement that is not there. Either assert it or drop it.
+   it reads as ownership enforcement that is not there. Either assert it or drop it. **DONE
+   2026-12-08** (§21 Phase 4): dropped. Ownership is the view's scoped `get_own_review` lookup.
 6. `reset_dev_data`'s docstring claims no `PROTECT` relationships exist outside `policy_engine`
    (`core/management/commands/reset_dev_data.py:34`). There are 16, so the command raises
    `ProtectedError` partway and leaves the database half-wiped. The same docstring references an
    `organization` app that does not exist in this repository — text carried over from the template.
+   **DONE 2026-12-08** (§21 Phase 4): the docstring was corrected on 2026-09-27; the command now
+   deletes in passes inside one transaction, so it clears a populated database or rolls back whole
+   (`core/docs/DEBUG_HISTORY.md` 2026-12-08).
 7. Duplicate registration returns a **case-dependent** error code: DRF's `UniqueValidator` runs on the
    raw value before `validate_email` lowercases it (`customers/serializers.py:46-59`), so a
    differently-cased duplicate yields `CUSTOMERS_EMAIL_TAKEN` and a same-cased one yields
-   `VALIDATION_ERROR`.
+   `VALIDATION_ERROR`. **Resolved earlier** (re-checked 2026-12-08): registration no longer reveals a
+   taken address at all (customers `SECURITY.md` §2, 2026-09-26). The email field is declared
+   without a uniqueness validator, so case cannot change the answer.
 8. `core/settings/base.py:129` cites a guard test `core/tests/test_throttle_backend.py`; the file is
-   `core/tests/test_production_throttle_cache.py`.
+   `core/tests/test_production_throttle_cache.py`. **DONE 2026-12-08** (§21 Phase 4).
 
 ---
 
@@ -489,7 +499,25 @@ No new app required; high storefront visibility.
 
 ## 11. Track 8 — Engineering hygiene
 
-> **2026-12-08:** the 2026-09-27 audit (Batch D) removed part of this list, but it has not been re-checked item by item. §21 Phase 4 re-checks every item below and fixes what remains; §4 item 4 is §21 Phase 3.
+> **Re-checked item by item 2026-12-08 (§21 Phase 4).** The original text below is kept as the record; the outcome of each item is here.
+>
+> | Item | Outcome |
+> |---|---|
+> | §11.1 `_require_staff` / `_require_customer` | Done in §21 Phase 3: `core.permissions.IsStaff` / `IsCustomer` |
+> | §11.1 `_normalize` helpers, `NormalizedTextMixin` | Done: one `normalize_unicode` (empty values pass through) and one `NormalizedTextMixin`, both in `core.nepal.text`; the per-app copies are gone |
+> | §11.1 `validate_image_upload` and the image limits | Done: moved to `core.media` (`validate_image_upload`, `sanitized_image_upload`, the size, format and pixel limits). `company` and `content` import them from `core`, so `company` no longer depends on `inventory` |
+> | §11.1 `_domain_error` (5) and the audit-emitter wrappers (6) | **Kept, deliberately.** Each maps its own app's exception or audit vocabulary onto the shared helper (`core.responses.error_response`, `audit.services.record_event`) in a few lines; one shared version would need every app's error types or a registry, which is more coupling than the repetition costs |
+> | §11.2 `core/querying.py` | Resolved earlier: `parse_date_window` is used by audit, inventory, notifications and orders |
+> | §11.2 `core/validators.py` | Done: `validate_fiscal_year_label` is used (through `parse_date_window`). The unused `validate_contact_number` and `validate_currency_code` were removed rather than wired: wiring the phone rule would tighten validation on five apps' phone fields, a contract change nobody has asked for. Phone validation stays an open product question |
+> | §11.3 `models.py` imports | Done: every remaining cross-app model import is for type annotations only, under `TYPE_CHECKING`. `customers` importing inventory's `ProductCardSerializer` is **kept, deliberately**: the wishlist and recently-viewed cards are meant to be the catalogue's card, and the dependency is recorded in customers `INTEGRATION.md` §2 |
+> | §11.4 | Resolved 2026-09-26 (below) |
+> | §11.5 tests | The named untested paths all have tests; the last, `unlink_related`, was added in this phase. The concurrency defects §3.5, §3.7, §3.8 and §3.11 have PostgreSQL-only tests in each app's `test_transaction_safety.py` |
+> | §11.6 enum literals | Done: the remaining literals in `core/policy_engine/selectors.py` use `DependencyDirection` and `RiskLevel`; the others were fixed earlier |
+> | §11.6 listing parameters in the view | Done: `parse_public_listing_params` and its helpers moved to `inventory/serializers.py`. The cart total uses `cart_payload` (fixed earlier) |
+> | §11.6 ordering vocabulary defined twice | Done: `PUBLIC_ORDERINGS` is the one list; the selector raises on an ordering it does not implement instead of falling back, and a test walks every accepted value |
+> | §11.6 `get_duplicate_permission_keys()` | **Kept, deliberately**: it is one of `validate_policy_engine`'s rules and guards the registry should a migration ever relax the unique constraint; it costs one grouped query |
+> | §11.6 throttling | Resolved earlier: staff password change has `auth_password_check`, checkout `orders_checkout`, media `storefront_media`. Staff endpoints use the default user rate, accepted for a small known staff |
+> | §11.6 documentation debt | Done: `DEBUG_HISTORY.md` exists for `audit`, `customers` and `inventory`; `orders/docs/SECURITY.md` written in this phase |
 
 ### 11.1 Duplication to consolidate into `core/`
 
@@ -1042,7 +1070,7 @@ WhatsApp conversation. That settles most of the open questions left by §6–§1
 | 1 — returns | `RETURN_WINDOW_DAYS` = 3, docs and tests | done |
 | 2 — performance | §3.5 order number allocated last; §3.6 grouped facet aggregate; §3.12 the two missing indexes | done |
 | 3 — access checks and small debts | §4 item 4 (`IsStaff` / `IsCustomer`); company uploads stripped of metadata; the unknown-host log noise (CHANGELOG `### Deferred`) | done |
-| 4 — hygiene re-check | §11, item by item | pending |
+| 4 — hygiene re-check | §11, item by item; §3.13 items 5, 6 and 8 | done |
 | 5 — FAQ and blog | `content`: FAQ items and blog posts, staff CRUD, public reads | pending |
 | 6 — home hero | `content`: hero slides, staff CRUD, public list | pending |
 | 7 — database backups | A superadmin-only backup trigger and history, a scheduled runner, retention of 14 | pending |

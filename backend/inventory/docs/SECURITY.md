@@ -1,7 +1,7 @@
 # Security — Inventory
 
 **Owner app:** `inventory`
-**Version:** 1.6.0
+**Version:** 1.6.1
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -18,6 +18,7 @@
 | 1.4.0 | 2026-09-27 | AI (Claude Opus 5.5) | §2 the category image stream, the WebP copies behind `?w=`, and `video_url` (https only, never fetched) |
 | 1.5.0 | 2026-09-27 | AI (Claude Opus 5.5) | §1 the visibility rule includes the department, and the product image stream uses it; §2 a 40-megapixel cap read from the header (decompression bombs); new §7 public input bounds |
 | 1.6.0 | 2026-09-27 | AI (Claude Opus 5.5) | §2 uploads re-encoded without metadata under UUID names with the detected extension; the derivative build applies the pixel cap; staff previews never publicly cached. §3 the `storefront_media` scope and the search scope on listing searches. §7 staff list params and boolean flags. New §8 the Django admin is read-only where services own the rules |
+| 1.6.1 | 2026-12-08 | AI (Claude Opus 5.5) | §2: the image validator now lives in `core.media`, shared with company and content. No behaviour change |
 
 ---
 
@@ -31,7 +32,7 @@ Both staff tiers (`superadmin`, `admin`) carry Django `is_staff` and pass the in
 
 The legacy system validated uploads by filename extension (accepted PDFs on ImageFields) and stored raw HTML spec sheets that rendered unsanitized on the public product page (stored XSS). The rebuild:
 
-- validates every upload by **decoding it with Pillow** (`validators.validate_image_upload`) — format allowlist JPEG/PNG/WEBP, size caps (5 MB product and category images, 2 MB logos) enforced before decode, and a 40-megapixel cap (`IMAGE_MAX_PIXELS`) on width × height read from the header before any pixel is decoded. A small, highly compressed file that declares a huge canvas (a decompression bomb) is refused at upload. Pillow's `DecompressionBombWarning` is escalated to the same rejection;
+- validates every upload by **decoding it with Pillow** (`core.media.validate_image_upload`, shared with company and content since 2026-12-08) — format allowlist JPEG/PNG/WEBP, size caps (5 MB product and category images, 2 MB logos) enforced before decode, and a 40-megapixel cap (`IMAGE_MAX_PIXELS`) on width × height read from the header before any pixel is decoded. A small, highly compressed file that declares a huge canvas (a decompression bomb) is refused at upload. Pillow's `DecompressionBombWarning` is escalated to the same rejection;
 - stores every upload (product images, brand logos, category images) **re-encoded without metadata** (`validators.sanitized_image_upload`): the pixels are decoded (inside the pixel cap), the EXIF orientation applied, and the image saved again in its own format, so EXIF (a phone photo's GPS position, camera serial, time taken), XMP, comments and PNG text chunks never reach storage or the public stream. Only the ICC colour profile is kept. Files stored before 2026-09-27 were streamed byte for byte and are not rewritten; replace them to strip them;
 - stores files under server-generated UUID names with the extension of the **detected** format — the client's filename and extension never touch the filesystem (product images, and since 2026-09-27 brand logos and category images, which used to keep the uploaded filename);
 - keeps specifications as structured plain-text rows; no HTML is accepted or emitted anywhere in this app;

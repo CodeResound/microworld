@@ -1,7 +1,7 @@
 # API Documentation — Content
 
 **Owner app:** `content`
-**Version:** 1.1.0
+**Version:** 1.1.1
 **Status:** Active
 **Created:** 2026-12-08
 **Base prefix:** `/api/v1/content/`
@@ -17,6 +17,7 @@
 |---------|------|--------|---------|
 | 1.1.0 | 2026-12-08 | AI (Claude Opus 5.5) | Collections (ROADMAP.md §20 Phase 4, CON-1): staff collections and items (§3), public cards and header (§4.1, §4.2), the image stream (§4.3); the grid is inventory's listing with `?collection=` |
 | 1.0.0 | 2026-12-08 | AI (Claude Opus 5.5) | Initial API (ROADMAP.md §20 Phase 3, CON-2): staff pages and the public page list and read |
+| 1.1.1 | 2026-12-08 | AI (Claude Opus 5.5) | Image validation is `core.media.validate_image_upload` (moved from inventory). No contract change |
 
 ---
 
@@ -101,7 +102,7 @@ The staff page list (§1.1) uses `core.pagination.StandardPagination`: `data` is
 { "slug": "gaming-rigs", "label": "Gaming", "card_title": "Gaming Rigs", "page_title": "Gaming rigs for every budget", "tagline": "Frames, not excuses.", "description": "", "text_color": "#ffffff", "action_color": "#FF5500", "is_published": false, "shows_from": "2026-12-10T09:00:00", "shows_until": null, "position": 1 }
 ```
 **Response:** CollectionAdmin (`INTEGRATION.md` §4): the `DATA_CONTRACT.md` §2 fields minus the image file names, plus `header_image_url`, `card_image_url`, `shows_from_bs`, `shows_until_bs`, `is_live`, `item_count`, `visible_item_count`. POST answers 201.
-**Validation Rules:** `DATA_CONTRACT.md` §2. A naive datetime is Nepal time (`default_timezone=Asia/Kathmandu`). Images go through `inventory.validators.validate_image_upload` (`IMAGE_MAX_BYTES`, 5 MB; JPEG/PNG/WEBP decoded by Pillow; 40 MP cap) and are stored as `sanitized_image_upload` re-encodes them: no EXIF/metadata, orientation applied, a UUID file name (§14 file-upload rules: the original file name is not kept).
+**Validation Rules:** `DATA_CONTRACT.md` §2. A naive datetime is Nepal time (`default_timezone=Asia/Kathmandu`). Images go through `core.media.validate_image_upload` (`IMAGE_MAX_BYTES`, 5 MB; JPEG/PNG/WEBP decoded by Pillow; 40 MP cap) and are stored as `sanitized_image_upload` re-encodes them: no EXIF/metadata, orientation applied, a UUID file name (§14 file-upload rules: the original file name is not kept).
 **Error codes:** `VALIDATION_ERROR` (400), `BAD_REQUEST` (400, more than one file), `CONTENT_COLLECTION_WINDOW_INVALID` (400), `CONTENT_COLLECTION_SLUG_TAKEN` (409).
 **Business rules:** audited (`collection_created`). A collection may be created published; it is live once its window allows.
 **Query access pattern:** `selectors.list_collections_admin` — one query: two `COUNT(DISTINCT)` annotations over `items` (all, and those whose product passes `inventory.selectors.publicly_visible_q("items__product__")`, joining product, brand, category, department).

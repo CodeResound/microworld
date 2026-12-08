@@ -121,6 +121,17 @@ class NewSortTests(ListingFilterBase):
         ProductViewDaily.objects.create(product=self.lenovo, day=today - timedelta(days=1), count=8)
         self.assertEqual(self._slugs(ordering="popular"), ["zephyrus-g14", "thinkpad-x1"])  # 10 vs 8
 
+    def test_every_accepted_ordering_is_implemented(self) -> None:
+        """The view's vocabulary and the selector's branches cannot drift
+        (ROADMAP.md §11.6): an accepted value with no branch raises."""
+        from inventory.constants import CURATED_ORDERING, PUBLIC_ORDERINGS
+
+        for ordering in PUBLIC_ORDERINGS:
+            if ordering == CURATED_ORDERING:
+                continue  # needs ?collection=, covered by the collection tests
+            with self.subTest(ordering=ordering):
+                self.assertEqual(self._list(ordering=ordering).status_code, status.HTTP_200_OK)
+
     def test_unknown_ordering_lists_the_accepted_ones(self) -> None:
         response = self._list(ordering="cheapest")
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)

@@ -1,7 +1,7 @@
 # API Documentation — Inventory
 
 **Owner app:** `inventory`
-**Version:** 1.16.1
+**Version:** 1.16.2
 **Status:** Active
 **Created:** 2026-08-18
 **Base prefix:** `/api/v1/inventory/`
@@ -36,6 +36,7 @@
 | 1.13.0 | 2026-09-27 | AI (Claude Opus 5.5) | Integrity audit (`DEBUG_HISTORY.md` 2026-09-27). §13 media streams use their own `storefront_media` scope (600/minute/IP) and a staff preview of something the storefront does not show is `Cache-Control: private, no-store`; §12.3 a `q` search also spends `storefront_search`, tags match only tag text, and `in_stock`/`featured`/`on_sale`/`include_facets` reject values other than `true`/`false`/`1`/`0` (400). §14 uploads are re-encoded without metadata, orientation applied, and every file is stored under a UUID name with the detected format's extension. §2 a move counts the moved subtree's depth, and a category with children cannot change department. §5/§6 an attribute in use cannot change `product_type`/`is_variant_axis`, and a value in use cannot move (409 `*_IN_USE`); a moved value is validated against its new attribute. §7.1 `status`, `q`, `featured` validated (400); §7.4 a type-changing move drops the old type's product links; §7.5 a protected draft delete is `INVENTORY_PRODUCT_DELETE_BLOCKED`, not a 500; §7.9 and §8.1 validate the body in serializers (a missing or malformed `to_product` is 400, not 404). §9 the default stays on an active variant, a published product keeps an active variant and an image (`INVENTORY_PRODUCT_PUBLISH_BLOCKED` on deactivate/delete), a deleted variant's images are removed with their files, and a SKU taken concurrently is `VALIDATION_ERROR`. Files are purged only after the delete commits |
 | 1.12.0 | 2026-09-27 | AI (Claude Opus 5.5) | Security hardening (`DEBUG_HISTORY.md` 2026-09-27). §12 visibility adds the department: a product under an inactive department leaves listing, detail, beacon, autocomplete and facets, and §13.1 streams an image only for a product the storefront shows. §12.3 caps: `values` ≤ 50 ids, `q` ≤ 200 characters, no NUL in `q`/`category`/`department`/`brands`, price bounds within the price column (≤ 9999999999.99), `attr.*` bounds within the value column; attribute groups are `Exists()` subqueries. §12.5 `q` capped likewise. §14 images over 40 megapixels are refused. §9.1 SKU uniqueness is checked after uppercasing; a second coordinate-less variant is `INVENTORY_VARIANT_COORDINATES_TAKEN`. §5/§6/§7.1 malformed UUID filters and §7.9 non-UUID ids are `VALIDATION_ERROR`. Every change turns a 500 into a documented 400 or narrows public results to the stated rule |
 | 1.16.1 | 2026-12-08 | AI (Claude Opus 5.5) | §12.3 query access pattern: facets count every unfiltered attribute in one grouped query (ROADMAP.md §3.6); the default order has an index (§3.12). No contract change |
+| 1.16.2 | 2026-12-08 | AI (Claude Opus 5.5) | Image validation lives in `core.media` (re-exported by `inventory.validators`); the storefront listing's query parameters are validated by `parse_public_listing_params` in the serializer layer (ROADMAP.md §11). No contract change |
 
 ---
 
@@ -71,7 +72,7 @@
 | Rule | Product images | Brand logos | Category images |
 |------|----------------|-------------|-----------------|
 | Allowed types | JPEG, PNG, WEBP | JPEG, PNG, WEBP | JPEG, PNG, WEBP |
-| MIME validation | Pillow decode (`validators.validate_image_upload`) — content is verified by decoding, never by filename extension | same | same |
+| MIME validation | Pillow decode (`core.media.validate_image_upload`, re-exported by `inventory.validators`) — content is verified by decoding, never by filename extension | same | same |
 | Max size | 5 MB (`IMAGE_MAX_BYTES`) | 2 MB (`LOGO_MAX_BYTES`) | 5 MB (`CATEGORY_IMAGE_MAX_BYTES`) |
 | Max pixels | 40 megapixels, width × height (`IMAGE_MAX_PIXELS`), read from the file header before any decode; Pillow's decompression-bomb warning also rejects | same | same |
 | Storage location | `MEDIA_ROOT/inventory/products/<product_id>/`, and beside each original its WebP copies `<name>_w320.webp`, `_w640.webp`, `_w1024.webp` (only the widths narrower than the original) | `MEDIA_ROOT/inventory/brands/` | `MEDIA_ROOT/inventory/categories/` |

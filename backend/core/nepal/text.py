@@ -15,10 +15,27 @@ are now stored once, in English, so there is nothing to transliterate.
 from __future__ import annotations
 
 import unicodedata
+from typing import Any
 
 
 def normalize_unicode(text: str) -> str:
-    """NFC-normalize a string. Apply to all user-entered text on write."""
+    """NFC-normalize a string. Apply to all user-entered text on write.
+
+    Empty values (``""``, ``None``) are returned as they are, so optional
+    fields can be passed straight through."""
     if not text:
         return text
     return unicodedata.normalize("NFC", text)
+
+
+class NormalizedTextMixin:
+    """Serializer mixin: NFC-normalizes the fields named in ``normalized_fields``
+    during ``validate()`` (§39.2). Shared by every app's serializers (§2)."""
+
+    normalized_fields: tuple[str, ...] = ()
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        for field in self.normalized_fields:
+            if field in attrs and isinstance(attrs[field], str):
+                attrs[field] = normalize_unicode(attrs[field])
+        return super().validate(attrs)  # type: ignore[misc]

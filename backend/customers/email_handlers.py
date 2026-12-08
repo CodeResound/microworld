@@ -17,7 +17,7 @@ never imports this app.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from django.conf import settings
 from notifications.handlers import (
@@ -26,7 +26,6 @@ from notifications.handlers import (
     register_recovery_resolver,
     register_security_renderer,
 )
-from notifications.models import OutboundEmail
 from notifications.services import render_email
 
 from customers import services
@@ -55,6 +54,10 @@ from customers.selectors import (
     get_newsletter_recipients,
     is_newsletter_recipient,
 )
+
+# Annotations only: another app's model is never used at runtime here (§4).
+if TYPE_CHECKING:
+    from notifications.models import OutboundEmail
 
 _CODE_HEADLINES: dict[str, str] = {
     ChallengePurpose.LOGIN: "Your sign-in code",

@@ -73,24 +73,22 @@ class ErrorCode:
     RELATED_DUPLICATE = "INVENTORY_RELATED_DUPLICATE"
 
 
-# Upload limits (§14; enforced in validators.validate_image_upload).
-IMAGE_MAX_BYTES = 5 * 1024 * 1024
-LOGO_MAX_BYTES = 2 * 1024 * 1024
+# Upload limits and formats (§14) are shared with content and company, so they
+# live in core.media; imported here for this app's callers.
+from core.media import (  # noqa: E402, F401
+    IMAGE_ALLOWED_FORMATS,
+    IMAGE_FORMAT_EXTENSIONS,
+    IMAGE_MAX_BYTES,
+    IMAGE_MAX_PIXELS,
+    IMAGE_REENCODE_QUALITY,
+    LOGO_MAX_BYTES,
+)
+
 CATEGORY_IMAGE_MAX_BYTES = 5 * 1024 * 1024
 # Widths of the WebP copies written beside each product image (?w= on the
 # image stream). Only widths narrower than the original are written.
 IMAGE_DERIVATIVE_WIDTHS = (320, 640, 1024)
 IMAGE_DERIVATIVE_QUALITY = 80
-IMAGE_ALLOWED_FORMATS = ("JPEG", "PNG", "WEBP")
-# Stored extension per detected format: a file is named for what it is, never
-# for what the client called it (validators.sanitized_image_upload).
-IMAGE_FORMAT_EXTENSIONS = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp"}
-# Quality of the metadata-stripping re-encode of an uploaded JPEG/WEBP original.
-IMAGE_REENCODE_QUALITY = 90
-# Decompression-bomb guard: width x height read from the header, before any
-# full decode. Far above any real product photo (a 24 MP camera frame is
-# 6000 x 4000) and well under Pillow's own 89 MP warning threshold.
-IMAGE_MAX_PIXELS = 40_000_000
 
 # Public listing / search input caps (a bounded query per request).
 PUBLIC_QUERY_MAX_LENGTH = 200
