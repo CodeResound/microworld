@@ -1,0 +1,104 @@
+CONCEPT — Backups
+=================
+
+Status note: drafted 2026-12-09 by Claude, under the owner's delegation of
+concept authorship (2026-09-27). It writes down the owner's decision of
+2026-12-08 (ROADMAP.md §21.1): "Database backup button (superadmin): queued,
+run on the server with pg_dump by a scheduled job, never downloadable over
+HTTP; keep the last 14." It is the requirement document for the app (§26 item
+2), subject to the new-app compatibility review and the §25/§26 gates.
+
+
+Purpose
+-------
+The owner wants to take a database backup on demand: before a large catalogue
+import, before an upgrade, or simply to be sure one exists. The host already
+runs a nightly backup as root (deploy/backup.sh: the database and the media,
+kept 14 days). That job is out of reach from the admin portal and runs at a
+fixed time.
+
+This app adds a button. A superadmin asks for a backup; the request is queued;
+a server job takes a pg_dump of the database into a private directory on the
+host; and the portal shows the history of runs with their outcome, size and
+checksum.
+
+The dump never leaves the server through the API. It holds every customer's
+details and every password hash, so one leaked superadmin token must not be
+able to download the whole database in a single request (ROADMAP.md §1.1).
+Getting a dump off the host is an operator's job, over SSH, as it already is
+for the nightly backups.
+
+
+Actors / Users
+--------------
+- Superadmin (the owner): requests a backup, watches it finish, reads the
+  history.
+- Admin: no access. The button, the history and the run details are
+  superadmin-only, like account management and the structural deletes.
+- The server job (system): picks up a queued request, runs pg_dump, records
+  the outcome, and deletes the files beyond the newest 14.
+- The operator (over SSH, not through the API): copies dumps off the host and
+  restores one when needed (deploy.md §17).
+
+
+Core entities
+-------------
+- Backup run: one request for a database backup.
+  - Who asked for it, and when.
+  - Its status: queued -> running -> succeeded or failed.
+  - When it started and finished.
+  - For a success: the file name on the server, its size in bytes and its
+    SHA-256 checksum, so an operator can match a copied file to its run.
+  - For a failure: a short reason with no secrets in it (no password, no
+    connection string, no pg_dump output).
+  - Whether the file is still on the server, or was removed by retention.
+  - At most one run is open (queued or running) at a time; a second request
+    is refused until it finishes.
+
+
+Key user flows
+--------------
+1. Take a backup now (superadmin):
+   open Backups -> press "Back up now" -> the run appears as queued -> within
+   about a minute it is running -> it ends as succeeded, with the file name,
+   size and checksum.
+   - A run is already queued or running -> refused; show the open run.
+   - It fails -> the run shows failed with its reason; the owner asks the
+     operator to look at the server log.
+2. Check the history (superadmin):
+   open Backups -> the runs, newest first -> each shows who asked, when, how
+   long it took, the outcome, and whether the file is still kept.
+3. Retention (system): after each successful run, the job keeps the newest 14
+   successful dumps and deletes older ones; their runs stay in the history,
+   marked as no longer kept.
+
+
+UI screens & wireframe notes
+----------------------------
+- Backups (admin portal, superadmin only; hidden from admins):
+  - A "Back up now" button, disabled while a run is open.
+  - A short line explaining that the file stays on the server and that the
+    nightly backup also runs.
+  - The history table, newest first: requested at, requested by, status badge
+    (queued / running / succeeded / failed), duration, size, file name, kept
+    or removed, and the checksum (shortened, copyable).
+  - While a run is open, poll the run every few seconds until it ends.
+
+
+Constraints / Out of scope
+--------------------------
+- Never downloadable, never listed with a server path, never restorable over
+  HTTP. There is no restore button: a restore replaces all data and is an
+  operator action (deploy.md §17).
+- Database only. The media files are in the nightly backup.
+- Local disk only (§37): no cloud upload. Off-host copies stay the operator's
+  job.
+- One run at a time. No scheduling from the portal; the nightly job is the
+  schedule.
+- Retention is by count: the newest 14 successful on-demand dumps. It does not
+  touch the nightly backups.
+
+
+Open questions
+--------------
+- None. Retention (14) and the trigger-only design were decided 2026-12-08.

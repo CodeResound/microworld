@@ -63,6 +63,7 @@ INSTALLED_APPS = [
     "notifications",
     "promotions",
     "content",
+    "backups",
 ]
 
 # Switch off every app's signal side effects for this process (§11). Set it for
@@ -285,6 +286,20 @@ MEDIA_ROOT = Path(config("MEDIA_ROOT", default=str(BASE_DIR / "mediafiles")))
 # Files land on disk readable by the owner and the group only. Django's default
 # (0o644) would make every applicant document world-readable to any account on
 # the host.
+# ---------------------------------------------------------------------------
+# On-demand database backups (backups app; deploy.md §17 (Backup and restore)).
+#
+# BACKUP_DIR is where the run_backups job writes pg_dump files: a private
+# directory on the host, never under MEDIA_ROOT and never served. The default
+# lands in backend/backupfiles/, which .gitignore covers; production sets
+# /var/lib/microworld/backups. BACKUP_KEEP is how many successful dumps stay on
+# disk (owner decision 2026-12-08: the last 14).
+# ---------------------------------------------------------------------------
+BACKUP_DIR = Path(config("BACKUP_DIR", default=str(BASE_DIR / "backupfiles")))
+BACKUP_KEEP = config("BACKUP_KEEP", default=14, cast=int)
+if BACKUP_KEEP < 1:
+    raise ImproperlyConfigured("BACKUP_KEEP must be 1 or more.")
+
 FILE_UPLOAD_PERMISSIONS = 0o640
 FILE_UPLOAD_DIRECTORY_PERMISSIONS = 0o750
 

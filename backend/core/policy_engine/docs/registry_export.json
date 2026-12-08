@@ -11,6 +11,10 @@
       "display_name": "Authenticate"
     },
     {
+      "app_key": "backups",
+      "display_name": "Backups"
+    },
+    {
       "app_key": "company",
       "display_name": "Company"
     },
@@ -81,6 +85,10 @@
       "display_name": "Customer Shopping"
     },
     {
+      "category_key": "data_protection",
+      "display_name": "Data Protection"
+    },
+    {
       "category_key": "email_delivery",
       "display_name": "Email Delivery"
     },
@@ -121,7 +129,7 @@
       "display_name": "Public Storefront"
     }
   ],
-  "endpoint_count": 251,
+  "endpoint_count": 254,
   "endpoints": [
     {
       "permission_key": "audit.event.facets",
@@ -880,6 +888,73 @@
           "dependency_type": "requires",
           "enforcement_mode": "strict",
           "reason": "Editing your profile presupposes reading it."
+        }
+      ]
+    },
+    {
+      "permission_key": "backups.backup_run.create",
+      "app_key": "backups",
+      "model_key": "backup_run",
+      "endpoint_key": "backup-run-create",
+      "display_name": "Back Up Now",
+      "description": "Queue an on-demand pg_dump of the database, written on the server and never downloadable. Refused while a run is open (SUPERADMIN ONLY).",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/backups/admin/runs/",
+      "operation_type": "create",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "data_protection",
+      "is_dependency_root": false,
+      "requires_superadmin": true,
+      "dependencies": [
+        {
+          "target_permission_key": "backups.backup_run.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use backups.backup_run.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "backups.backup_run.list",
+      "app_key": "backups",
+      "model_key": "backup_run",
+      "endpoint_key": "backup-run-list",
+      "display_name": "Backup History",
+      "description": "Database backup runs, newest first: status, requester, file name, size and checksum. Never the dump itself (SUPERADMIN ONLY).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/backups/admin/runs/",
+      "operation_type": "list",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "data_protection",
+      "is_dependency_root": true,
+      "requires_superadmin": true,
+      "dependencies": []
+    },
+    {
+      "permission_key": "backups.backup_run.read",
+      "app_key": "backups",
+      "model_key": "backup_run",
+      "endpoint_key": "backup-run-read",
+      "display_name": "Backup Run",
+      "description": "One backup run, for polling until it ends (SUPERADMIN ONLY).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/backups/admin/runs/<pk>/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "data_protection",
+      "is_dependency_root": false,
+      "requires_superadmin": true,
+      "dependencies": [
+        {
+          "target_permission_key": "backups.backup_run.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use backups.backup_run.list."
         }
       ]
     },

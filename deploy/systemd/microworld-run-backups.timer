@@ -1,0 +1,13 @@
+# Runs a superadmin's queued database backup (deploy.md §13 (Scheduled jobs),
+# §17 (Backup and restore)). Every minute: the job exits at once when nothing is
+# queued. Not caught up after a stop: a queued run simply waits for the next tick.
+[Unit]
+Description=Microworld: run a queued on-demand database backup, every minute
+
+[Timer]
+OnCalendar=*-*-* *:*:00
+AccuracySec=5s
+Unit=microworld-job@run_backups.service
+
+[Install]
+WantedBy=timers.target
