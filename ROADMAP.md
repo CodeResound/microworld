@@ -1,7 +1,7 @@
 # Roadmap — Microworld V2
 
 **Owner app:** `core`
-**Version:** 1.14.1
+**Version:** 1.15.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -11,6 +11,7 @@
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
+| 1.15.0 | 2026-12-09 | AI (Claude Opus 5.5) | §21.2: Phases 1–7 done (PRs #60–#66); Track 15 complete. §1.1: the superadmin backup trigger shipped (app `backups`) |
 | 1.14.1 | 2026-12-08 | AI (Claude Opus 5.5) | §21.2: Phase 0 done (PR #57); release `0.3.0` cut |
 | 1.14.0 | 2026-12-08 | AI (Claude Opus 5.5) | Housekeeping and the owner's WhatsApp-MVP decisions. §20.2: Phase 4 done (PR #56), track complete. New §21 (Track 15): sales over WhatsApp, so no payments, no cart or shopper accounts in the MVP storefront, no SMTP; 3-day returns; home hero, blog, FAQ and database backups to build; all listed tech debt to fix. §3.8–3.11 marked done (fixed in the 2026-09-27 audit, verified against the code); §3.12 partly; §1.1, §6, §9, §10, §11, §12, §14 statuses brought up to date |
 | 1.13.4 | 2026-12-08 | AI (Claude Opus 5.5) | §20.2: Phase 3 done (PR #55), Phase 4 in progress |
@@ -92,7 +93,7 @@ its concept file (§36).
 | `audit.ActorType.STAFF` is **retained**, marked historical-only — nothing writes it, but the append-only log stays able to decode it | §20 |
 | ✅ **Shipped 2026-08-18** — Admin does everything except: admin-account CRUD, the 8 **structural** inventory deletes (department, category, brand, product_type, attribute, attribute_value, product, variant), and triggering a database backup. Image delete and related-product unlink stay with admin as routine upkeep | §28 item 5 |
 | Audit logs stay **undeletable by everyone**, superadmin included — the log's value is that the most powerful account cannot edit it | §20 |
-| ⏳ **Not built** — the database backup is a **trigger-only** endpoint: the dump is written server-side and is never downloadable over HTTP, so one leaked superadmin token cannot exfiltrate every password hash in a single request | §28 items 10, 15 |
+| ✅ **Shipped 2026-12-09** (§21 Phase 7, app `backups`) — the database backup is a **trigger-only** endpoint: the dump is written server-side and is never downloadable over HTTP, so one leaked superadmin token cannot exfiltrate every password hash in a single request | §28 items 10, 15 |
 
 ---
 
@@ -1073,5 +1074,5 @@ WhatsApp conversation. That settles most of the open questions left by §6–§1
 | 4 — hygiene re-check | §11, item by item; §3.13 items 5, 6 and 8 | done |
 | 5 — FAQ and blog | `content`: FAQ items and blog posts, staff CRUD, public reads | done |
 | 6 — home hero | `content`: hero slides, staff CRUD, public list | done |
-| 7 — database backups | A superadmin-only backup trigger and history, a scheduled runner, retention of 14 | pending |
+| 7 — database backups | A superadmin-only backup trigger and history, a scheduled runner, retention of 14 | done (new app `backups`) |
 

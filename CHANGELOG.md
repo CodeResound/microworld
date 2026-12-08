@@ -28,6 +28,16 @@ tag (§41.2).
   charged) and an optional Nepal-time window; the storefront reads the live
   slides with their product cards in one call. Migration `content.0004` adds
   one table.
+- **On-demand database backups**, a new `backups` app (ROADMAP.md §21 Phase 7).
+  The superadmin queues a backup from the admin portal; the new
+  `microworld-run-backups` timer runs `run_backups` every minute, which takes a
+  `pg_dump` into `BACKUP_DIR` as the service user and records the run's file
+  name, size and SHA-256; the newest `BACKUP_KEEP` (14) dumps are kept. The API
+  never downloads, locates or restores a dump. New environment variables
+  `BACKUP_DIR` (set it to `/var/lib/microworld/backups`) and `BACKUP_KEEP`
+  (default 14); new timer; migration `backups.0001` adds one table. Operators:
+  run `deploy/install-units.sh` and enable the new timer (deploy.md §14 step 7
+  does both).
 
 ### Changed
 

@@ -43,7 +43,11 @@ STRONG_PW = "Str0ng-Passphrase-17"
 #   either appears here, the decision changed without this list being revisited.
 # - the eleven account-management endpoints, since an admin manages no one.
 # - the notifications test email (ROADMAP.md §17): proving the mail configuration is the owner's job.
+# - the database backup trigger and its history (ROADMAP.md §1.1, §21 Phase 7).
 EXPECTED_SUPERADMIN_ONLY = {
+    "backups.backup_run.create",
+    "backups.backup_run.list",
+    "backups.backup_run.read",
     "authenticate.user.block",
     "authenticate.user.create",
     "authenticate.user.list",

@@ -66,14 +66,14 @@ Decide or obtain these before starting. The first column is the placeholder used
 |---|---|---|
 | OS | Ubuntu 24.04 LTS (x86_64 or arm64) | Anything with Python 3.12, PostgreSQL 16, nginx ≥ 1.24, systemd ≥ 239 and certbot ≥ 2.3 works; commands here are for Ubuntu |
 | Python | 3.12 | Ubuntu 24.04's default `python3` |
-| PostgreSQL | 16 | The `pg_trgm` extension, which ships with the server package; the application creates it |
+| PostgreSQL | 16 | The `pg_trgm` extension, which ships with the server package; the application creates it. Its client `pg_dump` (installed with the server package) takes the on-demand backups (§17) |
 | nginx | 1.24 or newer | |
 | certbot | 2.3 or newer | Ubuntu 24.04 ships 2.9; §11 uses `certbot reconfigure` |
 | systemd | 239 or newer | Timers use time zones in `OnCalendar` |
 
 Every Python dependency installs from a prebuilt binary wheel on x86_64 and arm64 for Python 3.12. If `pip` ever starts compiling (it prints `Building wheel for …`), install `build-essential python3.12-dev libpq-dev` and retry.
 
-Minimum size: 2 vCPU, 4 GB RAM, 40 GB disk. The default of 3 gunicorn workers needs about 150 MB each. Uploads are at most 5 MB per product image and 2 MB per logo. Backups keep 14 nights of database and media on this disk until they are copied off (§17).
+Minimum size: 2 vCPU, 4 GB RAM, 40 GB disk. The default of 3 gunicorn workers needs about 150 MB each. Uploads are at most 5 MB per product image and 2 MB per logo. Backups keep 14 nights of database and media, plus the 14 newest on-demand database dumps, on this disk until they are copied off (§17).
 
 No Redis, message broker, container runtime or cloud service is needed. The rate-limit cache is a table in PostgreSQL.
 
@@ -123,6 +123,7 @@ id microworld-mail
 # Directories
 install -d -m 755 -o root -g root /srv/microworld /etc/microworld /var/www/certbot
 install -d -m 750 -o microworld -g microworld /var/lib/microworld /var/lib/microworld/media
+install -d -m 700 -o microworld -g microworld /var/lib/microworld/backups
 install -d -m 700 -o root -g root /var/backups/microworld
 
 # Database role and database. The application creates pg_trgm itself during migrate,
@@ -259,6 +260,8 @@ Values are read from **`/srv/microworld/.env.production`**, the repository root 
 | `MFA_BACKUP_CODE_KEY_ID` | no | `1` | Bump with the key | |
 | `OTP_TOTP_ISSUER` | no | `Microworld` | Name in authenticator apps | |
 | `MEDIA_ROOT` | yes in practice | inside the code tree | `/var/lib/microworld/media`. Keep this path: `deploy/backup.sh` and §17 use it | Uploads land in the code tree |
+| `BACKUP_DIR` | yes in practice | inside the code tree | `/var/lib/microworld/backups`, the on-demand dumps (§17). Never under `MEDIA_ROOT` | Dumps land in the code tree |
+| `BACKUP_KEEP` | no | `14` | Successful on-demand dumps kept; older ones are deleted. `0` or less refuses to start | |
 | `AXES_FAILURE_LIMIT` / `AXES_COOLOFF_MINUTES` | no | `5` / `15` | Staff login lockout, counted per (username, client IP) pair and per client IP; never per username alone | |
 | `AUTH_SESSION_IDLE_HOURS` / `AUTH_SESSION_ABSOLUTE_DAYS` | no | `12` / `7` | Staff session lifetimes | |
 | `AUTH_MAX_ACTIVE_DEVICES` / `CUSTOMER_MAX_ACTIVE_DEVICES` | no | `3` / `5` | Concurrent sessions | |
@@ -320,6 +323,7 @@ Then `nginx -t && systemctl reload nginx`. `NUM_PROXIES` stays `1`: nginx still 
 | `/srv/microworld/.env.production` | root:microworld 640 | §7 file | **copy it to the encrypted off-host store after every change**; not in the nightly backup | never |
 | `/etc/microworld/worker.env` | root:root 600 | `EMAIL_HOST_PASSWORD` | as above | never |
 | `/var/lib/microworld/media` | microworld:microworld 750 | Uploaded product, brand, store and collection images | yes (§17) | never directly |
+| `/var/lib/microworld/backups` | microworld:microworld 700, files 600 | On-demand database dumps `db-<STAMP>-<ID8>.dump`, the newest `BACKUP_KEEP` (§17); created by the job if missing | copy off-host with the nightly ones | never |
 | `/srv/microworld/backend/staticfiles` | root:root 755 | `collectstatic` output | no (regenerated) | `/static/` |
 | `/srv/microworld/logs` | microworld:microworld 755 | Must exist; unused in production | no | no |
 | `/var/www/certbot` | root:root 755 | Certificate renewal challenges | no | `/.well-known/acme-challenge/` on port 80 |
@@ -459,6 +463,7 @@ All times are Nepal time (`Asia/Kathmandu`, UTC+05:45). The timers name the zone
 | `microworld-send-stock-alerts` | `send_stock_alerts` | every 30 min (:05, :35) | Queues one email per pending back-in-stock alert whose item is on sale and in stock again, and marks it sent. **Enabled only with the email worker** (§11 step 11) | `Queued <N> back-in-stock alert(s).` | Caught up at next boot; a late run only delays the emails |
 | `microworld-snapshot-stock-at-risk` | `snapshot_stock_at_risk` | 23:55 daily | Stores the day's closing count of low-stock variants; the admin report shows it as "yesterday" | `Stock at risk on <date>: <N>.` | That day shows `null` in the report. **Not** caught up after midnight: a late run would store the wrong day |
 | `microworld-backup` | `deploy/backup.sh` | 02:30 daily | §17 | `backup <STAMP> complete: /var/backups/microworld` | Caught up at next boot |
+| `microworld-run-backups` | `run_backups` | every minute | Runs the on-demand database backup a superadmin queued from the admin portal, then keeps the newest `BACKUP_KEEP` dumps (§17). Exits at once when nothing is queued; exits 1 (unit failed) when the run fails | `Backup <ID> written: db-<STAMP>-<ID8>.dump (<N> bytes).` | The queued run waits for the next minute |
 
 - **Running by hand.** Each job is safe to run by hand: `systemctl start microworld-job@<command>.service`, which returns when the job finishes, or `/srv/microworld/deploy/manage.sh <command>`.
 - **The snapshot.** Run `snapshot_stock_at_risk` by hand only before midnight Nepal time. A second run the same day overwrites that day's figure.
@@ -587,8 +592,12 @@ After a first deploy, also complete §12 step 3, the test email.
 - It records the stamp in `latest` and keeps 14 days; change that with a drop-in (§10).
 - A failed run leaves no partial files.
 
+**On-demand database backups.** A superadmin can press "Back up now" in the admin portal (`POST /api/v1/backups/admin/runs/`). The `microworld-run-backups` timer (§13) picks the request up within a minute and, as the `microworld` user, writes `db-<STAMP>-<ID8>.dump` to `/var/lib/microworld/backups/` (`BACKUP_DIR`): a custom-format `pg_dump` of the database only, mode 600. The portal shows each run's outcome, file name, size and SHA-256; it never offers the file. The newest 14 (`BACKUP_KEEP`) successful dumps are kept. They do not replace the nightly backup, and the upgrade sequence (§14) still takes its own.
+- Check a copied file against the portal: `sha256sum /var/lib/microworld/backups/db-<STAMP>-<ID8>.dump`.
+- Restore one exactly like a nightly dump below, feeding it on stdin: `... pg_restore --no-owner --role=microworld --dbname=microworld < /var/lib/microworld/backups/db-<STAMP>-<ID8>.dump`. It holds no media; leave the media directory as it is, or restore the nightly media tarball nearest in time.
+
 **Off-host copies:**
-- Copy `/var/backups/microworld` off the host daily, **encrypted** (restic, borg, or gpg): the dumps hold customer details and password hashes.
+- Copy `/var/backups/microworld` and `/var/lib/microworld/backups` off the host daily, **encrypted** (restic, borg, or gpg): the dumps hold customer details and password hashes.
 - Copy the two environment files, the drop-ins and the local nginx files there after every change.
 
 **Not backed up:** the checkout and virtual environment (re-fetch the release), and the unit and nginx files the scripts install (they are in `deploy/`).
@@ -735,6 +744,8 @@ Run §16, then `rm /var/backups/microworld/upgrade_state /var/backups/microworld
 | Emails in spam | SPF, DKIM or DMARC missing or failing | §4 step 3; read the test email's headers |
 | Report shows yesterday's stock at risk as null | The 23:55 snapshot did not run | `systemctl status microworld-snapshot-stock-at-risk.timer` |
 | `pg_restore: error: could not open input file` | The dump was passed as a path to a `postgres` process | Feed it on stdin, as in §17 |
+| An on-demand backup stays `queued` in the portal | `microworld-run-backups.timer` is not enabled | `systemctl enable --now microworld-run-backups.timer` |
+| An on-demand backup ends `failed` with "see the server log" | `pg_dump` could not connect or write | `journalctl -u microworld-job@run_backups --since today` shows pg_dump's message |
 
 ## 20. Security posture
 
@@ -753,7 +764,7 @@ Run §16, then `rm /var/backups/microworld/upgrade_state /var/backups/microworld
   - Passwords are hashed with Argon2.
   - Email links and codes are stored only as hashes and are created at send time, so the database never holds a usable link.
   - Tokens and codes are kept out of the logs (§10). The database password never appears in the process list or shell history (§5).
-- **Least privilege.** Services run as unprivileged users with `NoNewPrivileges`. Only the backup runs as root, sandboxed. Static files are root-owned, so the web process cannot change what nginx serves. Uploaded files are content-checked and never served directly.
+- **Least privilege.** Services run as unprivileged users with `NoNewPrivileges`. Only the nightly backup runs as root, sandboxed; the on-demand backup runs as `microworld`, with its database role. Its dumps are never served: the API can queue one and read its checksum, never download it. Static files are root-owned, so the web process cannot change what nginx serves. Uploaded files are content-checked and never served directly.
 - **Audit.** Staff changes are written to an append-only audit log, which is never deleted.
 - **Accepted risks:**
   - the worker uses the same database role as the API;

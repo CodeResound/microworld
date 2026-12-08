@@ -21,6 +21,7 @@ PUBLIC_API_BASE_URL = "https://api.example.test"
 # own temp directory so they can clean up; this is the backstop that keeps a
 # test which forgets to do so from writing into backend/mediafiles/.
 MEDIA_ROOT = tempfile.mkdtemp(prefix="microworld-test-media-")
+BACKUP_DIR = tempfile.mkdtemp(prefix="microworld-test-backups-")
 
 DATABASES = {
     "default": {
