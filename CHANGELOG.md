@@ -15,6 +15,53 @@ tag (§41.2).
 
 ## [Unreleased]
 
+### Deferred
+
+<!--
+The §41.8 deferral registry. Every `/release` readiness-audit finding triaged as
+non-blocking is recorded here — one bullet per finding: what, why it was
+deferred, and the suggested bump type. A later release either ships the item,
+leaves it, or retires it with a reason. Silent deletion is forbidden.
+-->
+
+- ~~Repo-root `deploy.md` and the `deploy/` configs do not exist yet~~ —
+  **retired 2026-09-26:** authored ahead of the first release (ROADMAP §17,
+  Phase 8), with `backend/core/docs/templates/DEPLOYMENT_TEMPLATE.md`. The first
+  `/release` refreshes them (title version and date, §7, §16) rather than
+  creating them.
+- ~~`dev` does not contain `main`~~ — **retired 2026-09-26:** the merge-back
+  landed in pull request #5 on 2026-09-14 (merge commit `c148d44`), and
+  `git rev-list --count dev..main` is now `0`.
+- ~~Admin-portal request 1.1, self-service password reset~~ — **retired
+  2026-09-26:** shipped for staff (ROADMAP §17, Phase 2). The customer reset
+  follows in Phase 3.
+- ~~Admin-portal request 1.5, MFA backup codes~~ — **retired 2026-09-26:**
+  shipped (ROADMAP §17, Phase 2), in the app's own model rather than
+  `otp_static`, which stores codes in plain text and would open the Django
+  admin.
+- ~~The trading report's day-over-day "stock at risk" comparison~~ —
+  **retired 2026-09-26:** shipped as a daily snapshot (ROADMAP §17, Phase 6).
+  Product views from anonymous visitors, the related §16.3 item, shipped with
+  it.
+
+- ~~2026-09-27 code audit, **Batch B** (auth hardening)~~ — **retired
+  2026-09-27:** shipped with owner approval (§28 items 4–5); see `### Security`
+  above.
+- ~~2026-09-27 code audit, **Batch C** (migrations)~~ — **retired 2026-09-27:** shipped; see `### Fixed`.
+- ~~2026-09-27 code audit, **Batch D** (refactor)~~ — **retired 2026-09-27:**
+  shipped. The shared token and session primitives live once in
+  `core.security` (and the request-body guard in `core.network`);
+  `notifications` reads product cards through an inventory service and the
+  newsletter audience through a provider `customers` registers at start-up, so
+  it no longer imports `customers` or another app's serializer. The emailed-link
+  token flows stay per app: their rules differ (deleted accounts, revert
+  lifetime, verified-email requirement). No behaviour change.
+- ~~2026-09-27 code audit, other open items and owner decisions~~ — **retired 2026-09-27:** shipped with the owner's decisions (7-day return window, revert link lapses after verification and a password change, `expected_total` required, refunds capped); see `### Changed` and `### Fixed`. The concurrent-refresh reuse rule was kept as designed.
+
+## [0.2.0] - 2026-12-08
+
+The first release. Everything built since the remake (2026-08-18).
+
 ### Added
 
 - Colour swatches (ROADMAP §19 Phase 1, storefront INV-3). An attribute can
@@ -532,6 +579,12 @@ tag (§41.2).
 
 ### Security
 
+- Runtime dependencies upgraded for known vulnerabilities found by the release
+  audit's `pip-audit` pass: Django 6.1 → 6.1.4 (PYSEC-2026-3717),
+  djangorestframework 3.18.0 → 3.18.3 (CVE-2026-114136, -114137, -114138) and
+  Pillow 12.3.0 → 13.0.0 (42 advisories in its image decoders, which every
+  uploaded image passes through). No code change; the full suite passes on the
+  new set. Deployers reinstall `requirements/production.txt` (`deploy.md` §14).
 - Auth hardening from the 2026-09-27 code audit (owner-approved, §28 items 4–5;
   each app's `DEBUG_HISTORY.md`, 2026-09-27). **Staff clients must adapt:**
   - The API now enforces what it used to only report. While an account holds a
@@ -554,47 +607,5 @@ tag (§41.2).
   - A login code can be resent at most 3 times, and resends count against the
     5 codes an hour.
 
-### Deferred
-
-<!--
-The §41.8 deferral registry. Every `/release` readiness-audit finding triaged as
-non-blocking is recorded here — one bullet per finding: what, why it was
-deferred, and the suggested bump type. A later release either ships the item,
-leaves it, or retires it with a reason. Silent deletion is forbidden.
--->
-
-- ~~Repo-root `deploy.md` and the `deploy/` configs do not exist yet~~ —
-  **retired 2026-09-26:** authored ahead of the first release (ROADMAP §17,
-  Phase 8), with `backend/core/docs/templates/DEPLOYMENT_TEMPLATE.md`. The first
-  `/release` refreshes them (title version and date, §7, §16) rather than
-  creating them.
-- ~~`dev` does not contain `main`~~ — **retired 2026-09-26:** the merge-back
-  landed in pull request #5 on 2026-09-14 (merge commit `c148d44`), and
-  `git rev-list --count dev..main` is now `0`.
-- ~~Admin-portal request 1.1, self-service password reset~~ — **retired
-  2026-09-26:** shipped for staff (ROADMAP §17, Phase 2). The customer reset
-  follows in Phase 3.
-- ~~Admin-portal request 1.5, MFA backup codes~~ — **retired 2026-09-26:**
-  shipped (ROADMAP §17, Phase 2), in the app's own model rather than
-  `otp_static`, which stores codes in plain text and would open the Django
-  admin.
-- ~~The trading report's day-over-day "stock at risk" comparison~~ —
-  **retired 2026-09-26:** shipped as a daily snapshot (ROADMAP §17, Phase 6).
-  Product views from anonymous visitors, the related §16.3 item, shipped with
-  it.
-
-- ~~2026-09-27 code audit, **Batch B** (auth hardening)~~ — **retired
-  2026-09-27:** shipped with owner approval (§28 items 4–5); see `### Security`
-  above.
-- ~~2026-09-27 code audit, **Batch C** (migrations)~~ — **retired 2026-09-27:** shipped; see `### Fixed`.
-- ~~2026-09-27 code audit, **Batch D** (refactor)~~ — **retired 2026-09-27:**
-  shipped. The shared token and session primitives live once in
-  `core.security` (and the request-body guard in `core.network`);
-  `notifications` reads product cards through an inventory service and the
-  newsletter audience through a provider `customers` registers at start-up, so
-  it no longer imports `customers` or another app's serializer. The emailed-link
-  token flows stay per app: their rules differ (deleted accounts, revert
-  lifetime, verified-email requirement). No behaviour change.
-- ~~2026-09-27 code audit, other open items and owner decisions~~ — **retired 2026-09-27:** shipped with the owner's decisions (7-day return window, revert link lapses after verification and a password change, `expected_total` required, refunds capped); see `### Changed` and `### Fixed`. The concurrent-refresh reuse rule was kept as designed.
-
-[Unreleased]: https://github.com/CodeResound/microworld/compare/main...dev
+[Unreleased]: https://github.com/CodeResound/microworld/compare/v0.2.0...dev
+[0.2.0]: https://github.com/CodeResound/microworld/releases/tag/v0.2.0

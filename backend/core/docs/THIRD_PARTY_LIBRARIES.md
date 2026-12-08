@@ -6,7 +6,7 @@
 |-------|-------|
 | **Name** | Django |
 | **Purpose** | Web framework |
-| **Package** | `Django==6.1` |
+| **Package** | `Django==6.1.4` (6.1 → 6.1.4 on 2026-12-08, release 0.2.0: `pip-audit` reported PYSEC-2026-3717, fixed in 6.1.1) |
 | **Docs** | https://docs.djangoproject.com/en/6.1/ |
 | **Files used** | All |
 | **Alternatives considered** | FastAPI (rejected: less mature ORM + admin ecosystem for this use case) |
@@ -24,7 +24,7 @@
 |-------|-------|
 | **Name** | Django REST Framework |
 | **Purpose** | API layer — serializers, views, authentication, throttling |
-| **Package** | `djangorestframework==3.18.0` |
+| **Package** | `djangorestframework==3.18.3` (3.18.0 → 3.18.3 on 2026-12-08, release 0.2.0: `pip-audit` reported CVE-2026-114136/114137/114138, fixed in 3.18.2) |
 | **Docs** | https://www.django-rest-framework.org/ |
 | **Files used** | `core/exceptions.py`, `core/pagination.py`, `core/responses.py`, `core/views.py`, all app views/serializers |
 | **Alternatives considered** | None — standard Django API library |
@@ -245,7 +245,7 @@
 |-------|-------|
 | **Name** | Pillow |
 | **Purpose** | Image handling for the catalogue: Django `ImageField` hard-requires it, and `inventory.validators.validate_image_upload` decodes uploads with it to validate content (never filename extension — the legacy system's extension-only check accepted PDFs on ImageFields, LEGACY_ANALYSIS.md §1.7). |
-| **Package** | `Pillow==12.3.0` |
+| **Package** | `Pillow==13.0.0` (12.3.0 → 13.0.0 on 2026-12-08, release 0.2.0: `pip-audit` reported 42 decoder advisories — out-of-bounds reads/writes, use-after-free, decompression-bomb bypasses — all fixed in 13.0.0. A major version; the full suite, including upload validation, re-encoding and WebP derivatives, passed on it unchanged) |
 | **Docs** | https://pillow.readthedocs.io/ |
 | **Files used** | `inventory/validators.py`, `inventory/models.py` (ImageFields) |
 | **Alternatives considered** | None viable — Django ImageField requires Pillow specifically; `python-magic` (MIME sniffing only, no decode verification, adds a libmagic system dependency) |
