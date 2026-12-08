@@ -1,7 +1,7 @@
 # Data Contract — Orders
 
 **Owner app:** `orders`
-**Version:** 1.7.0
+**Version:** 1.8.0
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** Owns the order lifecycle: the pre-order cart (`Cart`, `CartItem`), the order of record (`Order`, `OrderItem` — snapshots of price and address at placement), the enforced status machine with its append-only customer-visible log (`OrderStatusLog`), staff-entered payment facts (`PaymentRecord` — **no gateway, no accounting**), and the per-year order-number counter (`OrderCounter`, internal). It does NOT own products or stock (`inventory` — stock moves only through inventory's `consume_stock_for_sale`/`restore_stock` services), customer identity or addresses (`customers` — orders snapshot addresses, never reference them), or payment processing (out of scope by design; project overview Non-goals).
@@ -21,6 +21,7 @@
 | 1.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | No schema change: checkout reads `customers.Customer.email_verified_at`; the deletion guard reads open orders per customer (ROADMAP.md §17 Phase 3) |
 | 1.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | `idx_order_created` on `Order.created_at` (migration `0003`); the order-number year is taken in Nepal time |
 | 1.0.1 | 2026-09-26 | AI (Claude Opus 5.5) | Status machine: added the staff-only `return_requested → delivered` (return rejected) edge that `constants.STATUS_MACHINE` has always allowed |
+| 1.8.0 | 2026-12-08 | AI (Claude Opus 5.5) | No schema change: `RETURN_WINDOW_DAYS` is 3 (was 7; owner decision, ROADMAP.md §21) |
 
 ---
 
@@ -122,7 +123,7 @@ Deviations from the legacy `orders` models (`LEGACY_ANALYSIS.md` §6), all delib
 - `confirmed` → `processing` (staff) | `cancelled` (customer or staff)
 - `processing` → `shipped` (staff) | `cancelled` (staff only)
 - `shipped` → `delivered` (staff; sets `delivered_at`)
-- `delivered` → `return_requested` (customer within `RETURN_WINDOW_DAYS` = 7 days of `delivered_at`; staff at any time)
+- `delivered` → `return_requested` (customer within `RETURN_WINDOW_DAYS` = 3 days of `delivered_at`; staff at any time)
 - `return_requested` → `returned` (staff) | `delivered` (staff — the return request is rejected; `delivered_at` unchanged)
 
 **Coupons:** checkout evaluates the cart's code with the coupon row locked (`promotions.services.evaluate_coupon(lock=True)`), charges its discount, and records one redemption in the promotions ledger inside the same transaction; `transition_order` to `cancelled` records a reversal (`promotions.services.reverse_redemption`), `returned` does not.
@@ -132,7 +133,7 @@ Deviations from the legacy `orders` models (`LEGACY_ANALYSIS.md` §6), all delib
 **Validation Rules:**
 - Every transition writes one `OrderStatusLog` row.
 - `delivery_fee` is editable only while `pending`/`confirmed`.
-- A customer's `return_requested` needs `now ≤ delivered_at + 7 days` (owner decision 2026-09-27). `delivered_at` is set once, by the first `delivered` transition, so a rejected return does not restart the window.
+- A customer's `return_requested` needs `now ≤ delivered_at + 3 days` (owner decision 2026-09-27; 3 days since 2026-12-08, was 7). `delivered_at` is set once, by the first `delivered` transition, so a rejected return does not restart the window.
 - A staff placement's `customer`, when given, must be active and not deleted (`customers.Customer.is_active`, `deleted_at`).
 - `payment_status` is recomputed after every `PaymentRecord` write and on `cancelled`/`returned`.
 - `customer` may be null only when `channel = walk_in`. The serializer, `services.place_order_for_customer` and the database check constraint all enforce this. A customerless order writes no `ActivityEvent`.

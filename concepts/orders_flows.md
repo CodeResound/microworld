@@ -130,12 +130,12 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 
 **Steps:**
 
-1. **Store / My orders + Order detail** — request-return action on a `delivered` order, shown only until `delivered_at` + 7 days →
+1. **Store / My orders + Order detail** — request-return action on a `delivered` order, shown only until `delivered_at` + 3 days →
    `POST /api/v1/orders/mine/<id>/return/` (`orders.order.request_return`) with `{ reason? }`
    - **Requires state:** the order belongs to the caller and is `delivered`.
    - **Side effects:** status → `return_requested`, timeline row written — nothing moves yet (no stock, no money).
    - *Failure — `ORDERS_ORDER_TRANSITION_INVALID`:* not delivered (or already in the return path) — refresh.
-   - *Failure — `ORDERS_RETURN_WINDOW_CLOSED`:* more than 7 days since delivery — show the support path; staff can still record the request (`orders.order.transition`, `to_status: "return_requested"`).
+   - *Failure — `ORDERS_RETURN_WINDOW_CLOSED`:* more than 3 days since delivery — show the support path; staff can still record the request (`orders.order.transition`, `to_status: "return_requested"`).
 2. **Admin / Order queue** — the `return_requested` tab surfaces it →
    `GET /api/v1/orders/admin/?status=return_requested` (`orders.order.list`)
 3. **Admin / Order detail** — goods inspected, complete the return →
@@ -324,7 +324,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 | `orders.order.read_own_by_number` | `GET /api/v1/orders/mine/by-number/<order_number>/` | Track my order | Same detail by `MW-…` number; another customer's is 404 |
 | `orders.bestseller.list` | `GET /api/v1/orders/public/bestsellers/` | Show the home bestseller strip | **Public**; inventory ProductCards by units sold; no figures; `days` 1–90, `limit` 1–24 |
 | `orders.order.cancel` | `POST /api/v1/orders/mine/<id>/cancel/` | Cancel an order | `pending`/`confirmed` only; restores stock; gives a coupon use back |
-| `orders.order.request_return` | `POST /api/v1/orders/mine/<id>/return/` | Return a delivered order | `delivered` only, within 7 days of delivery; moves nothing yet |
+| `orders.order.request_return` | `POST /api/v1/orders/mine/<id>/return/` | Return a delivered order | `delivered` only, within 3 days of delivery; moves nothing yet |
 | `orders.order.list` | `GET /api/v1/orders/admin/` | Fulfil an order to delivery; Return a delivered order; Read the Today board; See catalogue and customer sales | Status tabs, payment badge, search; date/fiscal-year and product/variant filters; `amount_paid`/`balance_due` |
 | `orders.order.place` | `POST /api/v1/orders/admin/` | Place an order for a customer | `phone`/`walk_in`; inline address; `customer` optional for `walk_in` |
 | `orders.order.read` | `GET /api/v1/orders/admin/<id>/` | Fulfil an order to delivery | Full staff view incl. payments and `customer_phone` |

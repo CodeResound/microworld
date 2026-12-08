@@ -4641,7 +4641,7 @@
       "route_pattern": "/api/v1/orders/mine/<pk>/return/",
       "operation_type": "custom",
       "risk_level": "medium",
-      "version": "1.5.0",
+      "version": "1.6.0",
       "category_key": "customer_shopping",
       "is_dependency_root": false,
       "requires_superadmin": false,
