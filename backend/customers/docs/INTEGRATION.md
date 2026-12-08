@@ -1,7 +1,7 @@
 # Integration — Customers
 
 **Owner app:** `customers`
-**Version:** 3.0.1
+**Version:** 3.0.2
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -27,6 +27,7 @@
 | 2.7.0 | 2026-09-27 | AI (Claude Opus 5.5) | Auth hardening, no shape change and no new code: an email with no account now locks after 5 failures exactly like a real account (429 `CUSTOMERS_ACCOUNT_LOCKED`), so a lockout no longer proves an account exists; `login/resend/` resends a code at most 3 times and each resend spends one of the 5 codes an hour (429 `CUSTOMERS_OTP_RATE_LIMITED`); `me/password/`, `me/email/` and `me/delete/` share a 10/hour per-customer throttle and `me/email/` has its own 5/hour (429 `RATE_LIMIT_EXCEEDED`). §3 throttling, §7 errors and §8 updated; the §7 "resend has no other limit" note retired |
 | 3.0.0 | 2026-09-27 | AI (Claude Opus 5.5) | Remaining-audit batch (owner-approved). **Breaking:** moderate requires `expected_updated_at` (ReviewModeration's new `updated_at`) and answers 409 `CUSTOMERS_REVIEW_CHANGED` when the review changed since it was read; `login` and `login/verify/` accept JSON bodies only (415 `UNSUPPORTED_MEDIA_TYPE`) and in staging/production need an allowed `Origin` (403 `CUSTOMERS_ORIGIN_NOT_ALLOWED`). **New:** 409 `CUSTOMERS_SESSION_CONFLICT`. **Changed behaviour:** a "this wasn't me" link stops working once the new address is verified and the password was changed after the email change; only a token retired by rotation counts as refresh reuse; wishlist add, review submit and activity tracking follow the storefront's visibility rule; `?status=blocked` leaves deleted accounts out; non-object bodies are `VALIDATION_ERROR`; restore's `reason` is ≤ 255. §2 documents `lock_customer_for_update` for orders' checkout; §9 gap on revert-link lifetime added |
 | 3.0.1 | 2026-09-27 | AI (Claude Opus 5.5) | §2: the `core` row names the shared auth primitives (`core.security`, `core.network.submitted_text`) this module now uses instead of its own copies; the notifications row and inbound note: the newsletter audience is a provider this module registers with notifications (no import the other way). Internal refactor: no endpoint, shape, behaviour or error-code change |
+| 3.0.2 | 2026-12-08 | AI (Claude Opus 5.5) | §3 and §4 caught up with §7 and the API (served since 2.5.0): `meta.rating` carries `breakdown`; public reviews accept `?ordering=newest\|highest\|lowest` and `?rating=1…5` (the "no sort/filter params" line was stale); the worked ReviewPublic example shows `is_verified_purchase` and `breakdown`; §7's empty-product case shows the all-zero `breakdown`. Docs only: no behaviour change |
 
 ---
 
@@ -79,11 +80,11 @@
 - **Request bodies:** JSON objects (`Content-Type: application/json`). `login` and `login/verify/` accept JSON only — a form-encoded or multipart body is 415 `UNSUPPORTED_MEDIA_TYPE`. A body that is not a JSON object (an array, a bare string) is `VALIDATION_ERROR` (400) everywhere.
 - **Write statuses:** creates (address, wishlist add, review submit, activity track) return **201**; `register`, `login/resend`, `password/reset`, `me/verify-email/resend`, `me/email`, and the first step of `me/security/otp` and `me/delete` return **202**; login/refresh/updates/actions return **200**; deletes return **200** with a confirmation `message` (never 204). Empty `data` is always `{}`.
 - **Pagination:** exactly four endpoints paginate — public product reviews, admin customer list, admin activity timeline, and the moderation queue: `?page=` / `?page_size=` (default 20, max 100); paginated `data` is a **bare array** with `meta` carrying `count`, `page`, `page_size`, `next`, `previous`. **Every other list endpoint returns an unpaginated bare array in `data`** (addresses, wishlist, own reviews, recently viewed).
-- **Rating aggregate:** the public reviews response carries `meta.rating = { average, count }` alongside the pagination keys — `average` is derived from **published** reviews only, rounded to 1 decimal with halves up, `null` when there are none. The product card in the inventory module carries the same figures (`rating_average`, `rating_count`), so a grid never needs this endpoint for its stars.
+- **Rating aggregate:** the public reviews response carries `meta.rating = { average, count, breakdown }` alongside the pagination keys — `average` is derived from **published** reviews only, rounded to 1 decimal with halves up, `null` when there are none; `breakdown` is `{ "5": n, "4": n, "3": n, "2": n, "1": n }` with every key always present. The aggregate covers every published review of the product, even when `?rating=` narrows the page. The product card in the inventory module carries the same figures (`rating_average`, `rating_count`), so a grid never needs this endpoint for its stars.
 - **IDs:** UUID strings. `device_id` is a client-chosen stable string identifying the device/browser (pick once, persist locally, reuse on every login from that device).
 - **Times:** ISO 8601 UTC. `date_of_birth` is a plain `YYYY-MM-DD` date.
 - **List/search/filter/order params:**
-  - Public reviews: `?product=<uuid>` (**required**), `?page=`/`?page_size=`. No sort/filter params — newest first, fixed.
+  - Public reviews: `?product=<uuid>` (**required**), `?ordering=newest` (default) | `highest` | `lowest`, `?rating=1…5` (one star value), `?page=`/`?page_size=`. Any other `ordering` or `rating` is a `VALIDATION_ERROR`.
   - Admin customer list: `?q=` (substring over name/email/phone, typo-tolerant on name), `?status=active` | `?status=blocked` (accounts staff blocked; deleted accounts are not included) (omitted = all; any other value is a `VALIDATION_ERROR`), `?page=`/`?page_size=`.
   - Moderation queue: `?status=` (`pending` default | `published` | `rejected` | `all`), `?customer=<uuid>` (one customer's reviews), `?page=`/`?page_size=`. Anything else is a `VALIDATION_ERROR`. Oldest first (queue order).
   - Admin activity timeline: `?page=`/`?page_size=` only. Newest first.
@@ -189,9 +190,9 @@
   "success": true,
   "message": "",
   "data": [
-    { "id": "7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e5f", "reviewer": "Sita Sharma", "rating": 5, "title": "Great battery", "body": "Two days per charge.", "is_edited": false, "created_at": "2026-08-18T09:20:00Z" }
+    { "id": "7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e5f", "reviewer": "Sita Sharma", "rating": 5, "title": "Great battery", "body": "Two days per charge.", "is_edited": false, "is_verified_purchase": true, "created_at": "2026-08-18T09:20:00Z" }
   ],
-  "meta": { "count": 1, "page": 1, "page_size": 20, "next": null, "previous": null, "rating": { "average": 5.0, "count": 1 } }
+  "meta": { "count": 1, "page": 1, "page_size": 20, "next": null, "previous": null, "rating": { "average": 5.0, "count": 1, "breakdown": { "5": 1, "4": 0, "3": 0, "2": 0, "1": 0 } } }
 }
 ```
 
@@ -511,7 +512,7 @@
 - `GET /api/v1/customers/public/reviews/?product=<uuid>` — published reviews of one product, newest first or `?ordering=highest|lowest`, optionally `?rating=1…5`; no auth; throttle `storefront_read` 120/min/IP; paginated (permission: `customers.review.list_public`, risk: low)
 **Send (create/update):** none — `?product=` is required.
 **Returns:** paginated list[ReviewPublic]; `meta.rating` carries `{ average, count, breakdown }` derived from published reviews — `breakdown` is `{ "5": n, "4": n, "3": n, "2": n, "1": n }` (every key present), for the star-bar chart. The summary covers all published reviews even when `?rating=` narrows the page.
-**Requires state:** none — an unknown product id yields an empty page with `rating: { average: null, count: 0 }`, not a 404.
+**Requires state:** none — an unknown product id yields an empty page with `rating: { average: null, count: 0, breakdown: { "5": 0, … "1": 0 } }`, not a 404.
 **Side effects:** none.
 **Notes:**
 - Only `published` reviews of a product that is itself still published appear; the reviewer is a display name only ("Former customer" once its author deleted the account).

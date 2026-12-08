@@ -243,7 +243,7 @@ Values are read from **`/srv/microworld/.env.production`**, the repository root 
 | `CACHE_LOCATION` | yes with the database cache | `microworld-default` | The cache table: `microworld_cache` | `relation "microworld_cache" does not exist` until `createcachetable` runs |
 | `CACHE_MAX_ENTRIES` | no | `10000` | Entries kept before culling (about one per client IP per rate-limit scope) | Too low: rate limits reset early under load |
 | `THROTTLE_SINGLE_WORKER` | no | `false` | `true` only with LocMemCache and exactly one worker | |
-| `CORS_ALLOWED_ORIGINS` | yes | — | `<STOREFRONT_ORIGIN>,<ADMIN_ORIGIN>`. Also the allow-list for customer cookie refresh | Browser CORS errors; customer refresh answers 403 `CUSTOMERS_ORIGIN_NOT_ALLOWED` |
+| `CORS_ALLOWED_ORIGINS` | yes | — | `<STOREFRONT_ORIGIN>,<ADMIN_ORIGIN>`. Also the `Origin` allow-list for the customer cookie endpoints (login, login/verify, refresh, logout) | Browser CORS errors; customer login and refresh answer 403 `CUSTOMERS_ORIGIN_NOT_ALLOWED` |
 | `CSRF_TRUSTED_ORIGINS` | yes | — | `https://<API_HOST>` (Django admin forms) | Django admin login answers 403 |
 | `STOREFRONT_BASE_URL` | yes, `https://` | — | `<STOREFRONT_ORIGIN>`; emailed links open `/verify-email`, `/reset-password`, `/revert-email`, `/unsubscribe`, `/account/orders/<id>` there | |
 | `ADMIN_PORTAL_BASE_URL` | yes, `https://` | — | `<ADMIN_ORIGIN>`; staff emailed links open there | |
@@ -727,7 +727,7 @@ Run §16, then `rm /var/backups/microworld/upgrade_state /var/backups/microworld
 | Browser: too many redirects | nginx not setting `X-Forwarded-Proto` | Reinstall with `deploy/install-nginx.sh` |
 | Every request answers 400 | `Host` not in `ALLOWED_HOSTS` | Fix `ALLOWED_HOSTS` |
 | Load balancer marks the node down with 400 | Probing a path other than `/health/` or `/ready/` with an IP `Host` | Probe `/ready/` |
-| Browser CORS error, or customer refresh 403 `CUSTOMERS_ORIGIN_NOT_ALLOWED` | Frontend origin missing from `CORS_ALLOWED_ORIGINS` | Add the exact origin (scheme, host, port) |
+| Browser CORS error, or customer login or refresh 403 `CUSTOMERS_ORIGIN_NOT_ALLOWED` | Frontend origin missing from `CORS_ALLOWED_ORIGINS` | Add the exact origin (scheme, host, port) |
 | All users get 429, or staff are locked out together | `NUM_PROXIES` not 1, or a load balancer in front without the §8 real-IP settings | §7, §8 |
 | 413 on image upload | nginx body limit | `client_max_body_size 6m` |
 | 502 from nginx | gunicorn down | `systemctl status microworld-web`; the journal shows why |
@@ -743,7 +743,7 @@ Run §16, then `rm /var/backups/microworld/upgrade_state /var/backups/microworld
   - staff JWTs for the admin portal;
   - customer JWTs for the storefront, a separate surface that rejects staff tokens;
   - a public read-only catalogue, plus public account endpoints (register, login, reset) that never reveal whether an address has an account;
-  - refresh tokens and customer trusted-device secrets in `Secure; HttpOnly; SameSite=Lax` cookies, and refresh requires an allowed `Origin`;
+  - refresh tokens and customer trusted-device secrets in `Secure; HttpOnly; SameSite=Lax` cookies, and the customer endpoints that read or set them (login, login/verify, refresh, logout) require an allowed `Origin`;
   - rate-limited health probes.
 - **Second factor.** Authenticator MFA is mandatory for the superadmin and optional for admins. It comes with ten single-use backup codes, hashed under their own key. Customers get an emailed code on a new device. Django admin (`/admin/`) also requires the authenticator.
 - **Brute force.** Per-IP and per-account rate limits live in the shared cache. Staff logins lock after 5 failures; second-factor attempts lock after 5 failures in 15 minutes.
