@@ -4,12 +4,11 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from core.nepal.calendar import nepal_today
 from core.nepal.constants import NEPAL_TZ
 from core.querying import narrow_to_window
-from customers.models import Customer
 from django.db.models import (
     BooleanField,
     Count,
@@ -36,6 +35,10 @@ from inventory.selectors import (
 
 from orders.constants import PRODUCT_STATS_WINDOWS, STOCK_RESTORING_STATUSES, OrderChannel, OrderStatus, PaymentStatus
 from orders.models import Cart, CartItem, Order, OrderItem, PaymentRecord
+
+# Annotations only: another app's model is never used at runtime here (§4).
+if TYPE_CHECKING:
+    from customers.models import Customer
 
 
 def _product_on_sale() -> ExpressionWrapper:

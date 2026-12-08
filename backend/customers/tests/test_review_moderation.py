@@ -64,7 +64,7 @@ class EditedAtTests(SelfServiceBase):
 
     def test_editing_stamps_edited_at_and_moderation_keeps_it(self) -> None:
         self.assertIsNone(self.review.edited_at)
-        edit_review(customer=self.customer, review=self.review, body="Better after a week.")
+        edit_review(review=self.review, body="Better after a week.")
         self.review.refresh_from_db()
         edited_at = self.review.edited_at
         self.assertIsNotNone(edited_at)

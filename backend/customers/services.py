@@ -13,7 +13,7 @@ import secrets
 import uuid
 from collections.abc import Callable
 from datetime import datetime, timedelta
-from typing import Any, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from audit.services import record_event
 from core.security import (
@@ -31,7 +31,6 @@ from django.db import IntegrityError, transaction
 from django.db.models import F, ProtectedError, RestrictedError
 from django.utils import timezone
 from django.utils.crypto import constant_time_compare, salted_hmac
-from inventory.models import Product, ProductVariant
 from inventory.selectors import is_product_publicly_visible
 from inventory.services import refresh_product_rating
 from notifications import services as mail
@@ -119,6 +118,10 @@ from customers.selectors import (
     lock_review_for_update,
     lock_token_for_update,
 )
+
+# Annotations only: another app's model is never used at runtime here (§4).
+if TYPE_CHECKING:
+    from inventory.models import Product, ProductVariant
 
 
 def _iso(moment: datetime) -> str:
@@ -844,7 +847,7 @@ def submit_review(*, customer: Customer, product: Product, **data: Any) -> Revie
 
 
 @transaction.atomic
-def edit_review(*, customer: Customer, review: Review, **data: Any) -> Review:
+def edit_review(*, review: Review, **data: Any) -> Review:
     """Editing resets moderation: the changed text must be re-approved."""
     for field, value in data.items():
         setattr(review, field, value)

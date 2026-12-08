@@ -52,7 +52,7 @@ class RatingCopyTests(APITestCase):
 
     def test_editing_takes_the_review_out_until_it_is_approved_again(self) -> None:
         review = self._published(self.alice, 5)
-        services.edit_review(customer=self.alice, review=review, rating=2)
+        services.edit_review(review=review, rating=2)
         self.assertEqual(self._copy(), (None, 0))
         services.moderate_review(actor=self.staff, review=review, approve=True)
         self.assertEqual(self._copy(), (Decimal("2.00"), 1))

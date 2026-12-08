@@ -10,13 +10,11 @@ from __future__ import annotations
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from core.media import versioned_media_url
+from core.media import IMAGE_MAX_BYTES, sanitized_image_upload, validate_image_upload, versioned_media_url
 from core.nepal.calendar import to_bs
 from core.nepal.text import normalize_unicode
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.utils import timezone
-from inventory.constants import IMAGE_MAX_BYTES
-from inventory.validators import sanitized_image_upload, validate_image_upload
 from rest_framework import serializers
 
 from content.constants import (

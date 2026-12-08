@@ -173,7 +173,7 @@ if DB_STATEMENT_TIMEOUT_MS:
 # The default stays local: §37 makes local-first the posture, and a single-process
 # deployment is correct for it. A multi-worker deployment must point CACHE_URL at
 # a shared backend (Redis/Valkey — a derived, rebuildable store per §37) or its
-# rate limits are decorative. Guarded by core/tests/test_throttle_backend.py.
+# rate limits are decorative. Guarded by core/tests/test_production_throttle_cache.py.
 # ---------------------------------------------------------------------------
 CACHES = {
     "default": {

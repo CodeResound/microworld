@@ -693,7 +693,12 @@ def list_products_public(*, ordering: str | None = None, fuzzy: bool = False, **
         "featured": "-is_featured",
         "name": "name",
     }
-    return queryset.order_by(order_map.get(ordering or "newest", "-published_at"), "-created_at")
+    if ordering is not None and ordering not in order_map:
+        # PUBLIC_ORDERINGS (validated by the view) and this function must agree:
+        # an accepted value with no branch here is a bug, not a silent fallback
+        # to "newest" (ROADMAP.md §11.6).
+        raise ValueError(f"Unhandled public ordering: {ordering!r}")
+    return queryset.order_by(order_map[ordering or "newest"], "-created_at")
 
 
 def get_numeric_filter_attribute_ids(code: str, *, product_type_id: Any = None) -> list[uuid.UUID]:

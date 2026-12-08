@@ -902,7 +902,7 @@ class MyReviewDetailView(APIView):
             raise NotFound
         serializer = ReviewWriteSerializer(review, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
-        review = services.edit_review(customer=customer, review=review, **serializer.validated_data)
+        review = services.edit_review(review=review, **serializer.validated_data)
         return success_response(ReviewOwnSerializer(review).data)
 
     def delete(self, request: Request, pk: str) -> Response:

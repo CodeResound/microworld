@@ -51,3 +51,22 @@ class TestResetDevDataGuard(TestCase):
         call_command("reset_dev_data", "--dry-run", stdout=out)
         self.assertIn("[DRY RUN]", out.getvalue())
         self.assertEqual(User.objects.count(), 1)
+
+
+class TestResetDevDataProtectedRows(TestCase):
+    """ROADMAP.md §3.13 item 6: a populated catalogue holds PROTECT references
+    (category → department, product → brand/category/type). The reset used to
+    stop at the first one with ProtectedError, half-wiped."""
+
+    @override_settings(DEBUG=True)
+    def test_a_populated_catalogue_is_cleared_completely(self) -> None:
+        from inventory.models import Brand, Category, Department, Product, ProductType
+        from inventory.tests.factories import make_product, make_taxonomy
+
+        owner = make_user("owner", AuthorityType.SUPERADMIN)
+        make_product(make_taxonomy(), owner, stock=0)
+
+        call_command("reset_dev_data", "--force", stdout=StringIO())
+
+        for model in (Product, Brand, Category, Department, ProductType, User):
+            self.assertEqual(model.objects.count(), 0, model.__name__)

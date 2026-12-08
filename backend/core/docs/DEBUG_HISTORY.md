@@ -1,5 +1,18 @@
 # Debug History — Core
 
+## 2026-12-08 — `reset_dev_data --force` stopped partway with `ProtectedError`
+
+**Endpoint/module:** `core/management/commands/reset_dev_data.py` (development only)
+**Problem:** On a populated database `reset_dev_data --force` raised `ProtectedError` at the first model still referenced through `on_delete=PROTECT` (a department by its categories) and left everything before it deleted: a half-wiped database. ROADMAP.md §3.13 item 6.
+**Root cause:** It deleted model by model in app-registry order, with no transaction and no regard for PROTECT references (category → department, product → brand/category/type, review → product, and others).
+**Changed files:** `core/management/commands/reset_dev_data.py`, `core/tests/test_reset_dev_data.py`
+**Fix summary:** The deletion runs in passes inside one transaction. Each model is deleted in its own savepoint; a model whose rows are still protected waits for the next pass. A pass that clears nothing raises `CommandError` naming the blocked models, and the outer transaction rolls everything back.
+**Contract impact:** none (a development command; flags unchanged).
+**Tests added/updated:** `test_reset_dev_data.py::TestResetDevDataProtectedRows::test_a_populated_catalogue_is_cleared_completely` (failed before: `ProtectedError` on `Category.department`).
+**Notes for future AI:** Append-only models (a `QuerySet.delete` override) are still preserved, never deleted. A new PROTECT reference from such a model to a deletable one would make the run fail cleanly and roll back, not half-wipe.
+
+---
+
 ## 2026-12-08 — A second uploaded file answered 500
 
 **Endpoint/module:** `core/exceptions.py` (`global_exception_handler`); every multipart endpoint (company profile, inventory brand/category/image uploads, content collections).
@@ -74,7 +87,7 @@
 **Fix summary:** The guard is now `core.demo_seed.require_development("reset_dev_data")`, which refuses unless `settings.DEBUG` is True. That is the loaded settings, the same check the `seed_demo_*` commands use. The `ENVIRONMENT` variable is no longer read. The docstring now states the real guard, names the real apps (it listed a non-existent `organization` app), and records the `PROTECT` known gap (ROADMAP.md §3.13 item 6) instead of claiming there is none.
 **Contract impact:** None to the API. The command's refusal condition changed from `ENVIRONMENT != development` to `settings.DEBUG is False`. `development.py` sets DEBUG True, and staging and production set it False.
 **Tests added/updated:** `core/tests/test_reset_dev_data.py`: with DEBUG False, the command refuses (`CommandError`) and deletes nothing, both when `ENVIRONMENT` is unset and when `ENVIRONMENT=development` is stale in the shell. With DEBUG True it still runs (`--dry-run`). The two refusal tests failed against the old code, and the command wiped the test database.
-**Notes for future AI:** Never gate a destructive command on an environment variable with a permissive default. Gate on the settings that are actually loaded, and fail closed. The command still is not dependency-ordered (`ProtectedError` partway on a populated database); that is a separate open item.
+**Notes for future AI:** Never gate a destructive command on an environment variable with a permissive default. Gate on the settings that are actually loaded, and fail closed. The command was later made to delete in passes inside one transaction (entry 2026-12-08).
 
 ---
 

@@ -4,12 +4,11 @@ from __future__ import annotations
 
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from django.db.models import Avg, Count, Q, QuerySet
 from django.utils import timezone
 from inventory.constants import ProductStatus
-from inventory.models import Product, ProductVariant
 from inventory.selectors import (
     card_variants_prefetch,
     get_product_by_id,
@@ -30,6 +29,10 @@ from customers.models import (
     TrustedDevice,
     WishlistItem,
 )
+
+# Annotations only: another app's model is never used at runtime here (§4).
+if TYPE_CHECKING:
+    from inventory.models import Product, ProductVariant
 
 
 def get_customer_by_email(email: str) -> Customer | None:

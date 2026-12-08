@@ -1,7 +1,7 @@
 # Integration — Company
 
 **Owner app:** `company`
-**Version:** 1.4.0
+**Version:** 1.4.1
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -16,6 +16,7 @@
 | 1.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | An image field sent as `null` clears it (the contract wrongly said `null` was rejected); a cleared or replaced file is deleted. The public profile carries `Cache-Control: public, max-age=60`. §9 gaps rewritten with the reason each stays open. Additive |
 | 1.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 1: the public endpoints ignore a sent token instead of refusing it with 401; before the first save the public profile returns the full CompanyPublic shape with defaults (it returned only `hours` and `is_open_now`); the claim that the first public read creates the row is corrected |
 | 1.4.0 | 2026-09-27 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 7: CompanyPublic and CompanyAdmin gain `whatsapp_number`, `map_url`, `vat_registered`; `pan_number` is public (owner decision, §18.1) |
+| 1.4.1 | 2026-12-08 | AI (Claude Opus 5.5) | §2: no longer requires inventory — image validation moved to `core.media` (ROADMAP.md §11.1). No contract change |
 
 ---
 
@@ -30,9 +31,8 @@
 
 | Depends on | Kind | Why | What breaks without it |
 |------------|------|-----|------------------------|
-| `core` | framework | Response envelope, global exception handler, the `storefront_read` throttle scope, Unicode normalization of user-entered text, and the Nepal timezone constant that derives `is_open_now` in NPT | Responses lose the `{ success, message, data, meta }` shape and the 401/403/404/429 codes; `is_open_now` cannot be derived in Nepal time |
+| `core` | framework | Response envelope, global exception handler, the `storefront_read` throttle scope, Unicode normalization of user-entered text, the Nepal timezone constant that derives `is_open_now` in NPT, and image upload validation and metadata stripping (`core.media`) | Responses lose the `{ success, message, data, meta }` shape and the 401/403/404/429 codes; `is_open_now` cannot be derived in Nepal time; logo/hero uploads cannot be accepted |
 | `authenticate` | framework | Supplies the staff request user for the write gate (`is_authenticated` + `is_staff`) on every `admin/…` endpoint | Every admin endpoint returns 401/403 for everyone; the profile and hours become read-only |
-| `inventory` | utility import | Shared upload validation — image uploads are content-validated (Pillow decode, format whitelist, size caps) by the inventory module's `validate_image_upload`; **no model coupling** (recorded in both apps' `DATA_CONTRACT.md`) | Logo/hero uploads cannot be validated or accepted |
 | `audit` | service call | Profile updates and hours updates each emit one central audit event through the audit module's `record_event` service (synchronous, inside the write transaction) | Admin writes fail outright; the store profile loses its change accountability trail |
 
 **Consumed by (inbound):** the storefront layout (inventory module's public surface) renders its header/footer branding, hours, and open-now badge from this module's public profile and media endpoints. No other module calls into this one server-side.

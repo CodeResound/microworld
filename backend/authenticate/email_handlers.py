@@ -13,9 +13,10 @@ from a request, and carry the token in the URL fragment.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from django.conf import settings
 from notifications.handlers import RenderedEmail, register_recovery_resolver, register_security_renderer
-from notifications.models import OutboundEmail
 from notifications.services import render_email
 
 from authenticate import services
@@ -33,6 +34,10 @@ from authenticate.constants import (
 )
 from authenticate.models import User
 from authenticate.selectors import get_user_with_security_state
+
+# Annotations only: another app's model is never used at runtime here (§4).
+if TYPE_CHECKING:
+    from notifications.models import OutboundEmail
 
 # Fixed wording per notice. Subjects never contain anything a user typed.
 _NOTICES: dict[str, tuple[str, str]] = {

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from core.nepal.text import normalize_unicode
+from core.nepal.text import NormalizedTextMixin, normalize_unicode
 from inventory.serializers import ProductCardSerializer
 from rest_framework import serializers
 
@@ -25,21 +25,6 @@ from customers.models import (
     TrustedDevice,
     WishlistItem,
 )
-
-
-def _normalize(value: str | None) -> str | None:
-    return normalize_unicode(value) if value else value
-
-
-class NormalizedTextMixin:
-    normalized_fields: tuple[str, ...] = ()
-
-    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
-        for field in self.normalized_fields:
-            if field in attrs and isinstance(attrs[field], str):
-                attrs[field] = _normalize(attrs[field])
-        return super().validate(attrs)
-
 
 # ---------------------------------------------------------------------------
 # Auth
@@ -375,7 +360,7 @@ class ActivityTrackSerializer(serializers.Serializer):
         if attrs["event_type"] == ActivityEventType.PRODUCT_SEARCHED and not attrs.get("search_query"):
             raise serializers.ValidationError({"search_query": ["Required for product_searched."]})
         if attrs.get("search_query"):
-            attrs["search_query"] = _normalize(attrs["search_query"])
+            attrs["search_query"] = normalize_unicode(attrs["search_query"])
         return attrs
 
 
@@ -441,7 +426,7 @@ class BlockSerializer(serializers.Serializer):
     reason = serializers.CharField(max_length=255)
 
     def validate_reason(self, value: str) -> str:
-        return _normalize(value)
+        return normalize_unicode(value)
 
 
 class RestoreSerializer(serializers.Serializer):
@@ -450,7 +435,7 @@ class RestoreSerializer(serializers.Serializer):
     reason = serializers.CharField(max_length=255, required=False, allow_blank=True, default="")
 
     def validate_reason(self, value: str) -> str:
-        return _normalize(value) if value else value
+        return normalize_unicode(value) if value else value
 
 
 class ModerateSerializer(serializers.Serializer):
@@ -461,4 +446,4 @@ class ModerateSerializer(serializers.Serializer):
     expected_updated_at = serializers.DateTimeField()
 
     def validate_note(self, value: str) -> str:
-        return _normalize(value) if value else value
+        return normalize_unicode(value) if value else value

@@ -13,18 +13,16 @@ from __future__ import annotations
 from collections.abc import Iterable
 from datetime import timedelta
 from decimal import ROUND_HALF_UP, Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from audit.services import record_event
 from core.nepal.calendar import nepal_today
 from customers.constants import ActivityEventType
-from customers.models import Address, Customer
 from customers.selectors import lock_customer_for_update
 from customers.services import log_activity
 from django.db import transaction
 from django.utils import timezone
 from inventory.exceptions import StockError
-from inventory.models import ProductVariant
 from inventory.selectors import LiveDeal, effective_price, is_product_publicly_visible, live_deals
 from inventory.services import consume_stock_for_sale, lock_variant_for_sale, published_product_cards, restore_stock
 from promotions.services import CouponLine, CouponQuote, evaluate_coupon, record_redemption, reverse_redemption
@@ -49,6 +47,11 @@ from orders.constants import (
 )
 from orders.exceptions import CartError, CartItemGoneError, CheckoutError, TransitionError
 from orders.models import Cart, CartItem, Order, OrderCounter, OrderItem, OrderStatusLog, PaymentRecord
+
+# Annotations only: another app's model is never used at runtime here (§4).
+if TYPE_CHECKING:
+    from customers.models import Address, Customer
+    from inventory.models import ProductVariant
 
 _TWO_PLACES = Decimal("0.01")
 

@@ -26,6 +26,13 @@ tag (§41.2).
   line in every handler (ROADMAP.md §4 item 4). Responses are unchanged; an
   anonymous call to a customer endpoint is now refused before it counts
   against the endpoint's rate limit.
+- Internal clean-up from the engineering-hygiene re-check (ROADMAP.md §11),
+  with no API change: Unicode normalization and the image-upload checks each
+  live once in `core`, so the store profile no longer depends on the catalogue
+  app. The storefront listing's query parameters are validated in the
+  serializer layer, and an ordering the listing accepts but does not implement
+  now fails loudly in tests instead of silently sorting by newest. Unused
+  validators were removed. New `orders/docs/SECURITY.md`.
 
 ### Fixed
 
@@ -48,6 +55,9 @@ tag (§41.2).
 - Store-profile images (logos, hero) are stored without their metadata
   (EXIF GPS position, camera serial) under a server-generated name, like the
   catalogue's and the collections' images.
+- Development only: `reset_dev_data --force` clears a populated database
+  completely or rolls back whole. It used to stop at the first protected
+  reference and leave the database half-wiped (ROADMAP.md §3.13 item 6).
 
 ### Deferred
 
