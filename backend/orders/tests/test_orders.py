@@ -52,10 +52,10 @@ class OrdersBase(APITestCase):
         )
 
     def _checkout(self, **overrides):
-        """Checkout with the cart's displayed total as ``expected_total`` (required) unless overridden."""
+        """Checkout with the cart's ``payable_total`` as ``expected_total`` (required) unless overridden."""
         payload = {"address": str(self.address.id)}
         if "expected_total" not in overrides:
-            payload["expected_total"] = self.client_c.get(reverse("v1:orders:cart")).data["data"]["total"]
+            payload["expected_total"] = self.client_c.get(reverse("v1:orders:cart")).data["data"]["payable_total"]
         payload.update(overrides)
         return self.client_c.post(reverse("v1:orders:checkout"), payload, format="json")
 
@@ -77,7 +77,17 @@ class CartTests(OrdersBase):
 
     def test_empty_cart_total_has_two_places(self) -> None:
         cart = self.client_c.get(reverse("v1:orders:cart"))
-        self.assertEqual(cart.data["data"], {"items": [], "total": "0.00", "orderable_total": "0.00"})
+        self.assertEqual(
+            cart.data["data"],
+            {
+                "items": [],
+                "total": "0.00",
+                "orderable_total": "0.00",
+                "coupon": None,
+                "discount": "0.00",
+                "payable_total": "0.00",
+            },
+        )
 
     def test_quantity_cap(self) -> None:
         response = self._fill_cart(quantity=21)

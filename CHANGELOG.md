@@ -29,6 +29,19 @@ tag (§41.2).
 - Orders: cart lines gain `regular_price` and `deal`; order lines gain
   `regular_unit_price`, `campaign_name` and `campaign_code` (migration
   `orders.0005`, backfilled from `unit_price`).
+- **Promotions: coupons** (ROADMAP.md §20 Phase 2, storefront PRO-2). Staff
+  CRUD under `/api/v1/promotions/admin/coupons/` and a redemption ledger
+  (`admin/coupons/<id>/redemptions/`), 6 endpoints in all: a percentage
+  (with an optional cap) or a fixed amount, a minimum spend, total and
+  per-customer use limits, and an optional window. Migration
+  `promotions.0002`.
+- Orders: `POST` / `DELETE /api/v1/orders/cart/coupon/` apply or remove a
+  code on the cart (refusals are `PROMOTIONS_COUPON_*`, 400). The Cart gains
+  `coupon`, `discount` and `payable_total`; orders gain `coupon_code` and
+  `discount_amount`, order lines `discount_amount` (each line's share); the
+  trading report gains `discount`. Migration `orders.0006`. A coupon takes
+  nothing off a deal-priced line; checkout records the use, and cancelling the
+  order gives it back.
 
 ### Changed
 
@@ -37,6 +50,18 @@ tag (§41.2).
   charged: the live deal price while the variant is in a live campaign and the
   deal is below the regular price. Checkout and staff placement charge it.
   Without a live campaign nothing changes.
+- Checkout's `expected_total` is the cart's new `payable_total`
+  (`orderable_total` less the coupon discount); without a coupon the two are
+  equal, so existing clients keep working. `grand_total` is now
+  `subtotal − discount_amount + delivery_fee`, and `vat_amount` is taken from
+  `subtotal − discount_amount`. A line already short of stock is refused
+  with `ORDERS_CHECKOUT_STOCK_INSUFFICIENT` before the total is compared, so
+  sending `payable_total` (which leaves such a line out) never misreports it
+  as a price change.
+- Sales reports (trading, top sellers, product and brand sales, product and
+  customer stats, the public bestsellers' tie-break) count revenue **net of
+  coupon discounts**: `line_total − discount_amount`. Without coupons the
+  figures are unchanged.
 
 ### Deferred
 

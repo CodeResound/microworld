@@ -38,7 +38,16 @@ from orders.constants import (
     PaymentStatus,
 )
 from orders.models import CartItem, Order, OrderItem, OrderStatusLog, PaymentRecord
-from orders.services import deals_for, line_total, lines_total, unit_price, unorderable_reason
+from orders.services import (
+    applied_discount,
+    cart_line_unavailable_reason,
+    deals_for,
+    line_total,
+    lines_total,
+    orderable_lines,
+    quote_coupon,
+    unit_price,
+)
 
 
 def _bs(value: Any) -> dict[str, Any] | None:
@@ -52,20 +61,6 @@ def _normalize(value: str | None) -> str | None:
 # ---------------------------------------------------------------------------
 # Cart
 # ---------------------------------------------------------------------------
-
-
-def cart_line_unavailable_reason(item: CartItem) -> str | None:
-    """Why checkout would refuse this line now, or None when it can be ordered.
-
-    ``item.product_on_sale`` is annotated by the cart selectors
-    (``selectors.get_cart_with_items`` / ``get_cart_item``).
-    """
-    reason = unorderable_reason(item.variant, product_on_sale=item.product_on_sale)
-    if reason is not None:
-        return reason
-    if item.variant.stock_cached < item.quantity:
-        return CartLineUnavailableReason.INSUFFICIENT_STOCK
-    return None
 
 
 class CartItemSerializer(serializers.ModelSerializer):
@@ -146,23 +141,48 @@ class CartItemSerializer(serializers.ModelSerializer):
         return max(obj.variant.stock_cached, 0)
 
 
-def cart_payload(items: list[CartItem]) -> dict[str, Any]:
-    """The cart response: lines, the live ``total`` over every line, and the
-    ``orderable_total`` over the lines checkout would accept now. Every figure
-    is at the price charged now (a live deal's price where one applies), from
-    one read of the deals."""
+def cart_payload(items: list[CartItem], *, coupon_code: str = "", customer_id: Any = None) -> dict[str, Any]:
+    """The cart response: lines, the live ``total`` over every line, the
+    ``orderable_total`` over the lines checkout would accept now, the coupon
+    evaluated against those same lines, its ``discount``, and ``payable_total``
+    (``orderable_total − discount``: what checkout charges before any delivery
+    fee, and the ``expected_total`` to send it). Every figure is at the price
+    charged now (a live deal's price where one applies), from one read of the
+    deals."""
     deals = deals_for(item.variant for item in items)
     total = lines_total((unit_price(item.variant, deals), item.quantity) for item in items)
-    orderable = lines_total(
-        (unit_price(item.variant, deals), item.quantity)
-        for item in items
-        if cart_line_unavailable_reason(item) is None
-    )
+    lines = orderable_lines(items)
+    orderable = lines_total((unit_price(variant, deals), quantity) for variant, quantity in lines)
+    quote = quote_coupon(coupon_code=coupon_code, customer_id=customer_id, lines=lines, deals=deals)
+    discount = applied_discount(quote)
     return {
         "items": CartItemSerializer(items, many=True, context={"cart_deals": deals}).data,
         "total": str(total),
         "orderable_total": str(orderable),
+        "coupon": None
+        if quote is None
+        else {
+            "code": quote.code,
+            "is_applicable": quote.is_applicable,
+            "reason": quote.reason,
+            "message": quote.message or None,
+            "amount_needed": str(quote.amount_needed) if quote.amount_needed is not None else None,
+        },
+        "discount": str(discount),
+        "payable_total": str(orderable - discount),
     }
+
+
+class CouponApplySerializer(serializers.Serializer):
+    """The code a shopper typed; matched case-insensitively, so it is upper-cased here."""
+
+    code = serializers.CharField(max_length=40)
+
+    def validate_code(self, value: str) -> str:
+        value = value.strip().upper()
+        if not value or "\x00" in value:
+            raise serializers.ValidationError("Enter a code.")
+        return value
 
 
 class CartAddSerializer(serializers.Serializer):
@@ -196,7 +216,7 @@ class CheckoutSerializer(serializers.Serializer):
     # means "same as shipping" (stored as null).
     billing_address = serializers.UUIDField(required=False, allow_null=True, default=None)
     customer_note = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
-    # Required (owner decision 2026-09-27): the cart total the shopper was shown.
+    # Required (owner decision 2026-09-27): the cart payable_total the shopper was shown.
     expected_total = serializers.DecimalField(max_digits=12, decimal_places=2)
 
     def validate_customer_note(self, value: str) -> str:
@@ -232,6 +252,7 @@ class OrderItemSerializer(serializers.ModelSerializer):
             "campaign_code",
             "quantity",
             "line_total",
+            "discount_amount",
         ]
         read_only_fields = fields
 
@@ -304,6 +325,8 @@ class OrderDetailSerializer(OrderRowSerializer):
             "shipping_address",
             "billing_address",
             "subtotal",
+            "coupon_code",
+            "discount_amount",
             "vat_amount",
             "delivery_fee",
             "customer_note",
@@ -636,6 +659,7 @@ class _SeriesPointSerializer(serializers.Serializer):
     date = serializers.DateField(read_only=True)
     date_bs = serializers.SerializerMethodField()
     revenue = _money()
+    discount = _money()
     orders = serializers.IntegerField(read_only=True)
     units = serializers.IntegerField(read_only=True)
 
@@ -645,6 +669,7 @@ class _SeriesPointSerializer(serializers.Serializer):
 
 class _DayFiguresSerializer(serializers.Serializer):
     revenue = _money()
+    discount = _money()
     orders = serializers.IntegerField(read_only=True)
     units = serializers.IntegerField(read_only=True)
     average_order = serializers.DecimalField(max_digits=14, decimal_places=2, read_only=True, allow_null=True)

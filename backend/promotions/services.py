@@ -8,12 +8,15 @@ admins editing the same campaign serialize.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from datetime import datetime, timedelta
-from decimal import Decimal
+from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
 from typing import Any
 
 from audit.services import record_event
 from core.constants import ErrorCode as CoreErrorCode
+from core.nepal.calendar import to_bs
 from core.nepal.text import normalize_unicode
 from django.db import IntegrityError, transaction
 from django.utils import timezone
@@ -21,9 +24,9 @@ from inventory.selectors import get_variant_by_id
 from rest_framework import status
 
 from promotions import selectors
-from promotions.constants import CAMPAIGN_MAX_DAYS, ErrorCode
+from promotions.constants import CAMPAIGN_MAX_DAYS, COUPON_PERCENT_MAX, CouponKind, ErrorCode, RedemptionKind
 from promotions.exceptions import PromotionsError
-from promotions.models import Campaign, CampaignItem
+from promotions.models import Campaign, CampaignItem, Coupon, CouponRedemption
 
 _TEXT_FIELDS = ("name", "headline")
 
@@ -284,3 +287,314 @@ def remove_campaign_item(*, actor: Any, item: CampaignItem) -> None:
     sku = item.variant.sku
     item.delete()
     _audit(actor, "campaign_item_removed", "campaign", locked.id, f"Removed {sku} from {locked.code}.")
+
+
+# ---------------------------------------------------------------------------
+# Coupons — staff administration
+# ---------------------------------------------------------------------------
+
+_COUPON_FIELDS = (
+    "code",
+    "description",
+    "kind",
+    "value",
+    "max_discount",
+    "min_spend",
+    "starts_at",
+    "ends_at",
+    "usage_limit",
+    "per_customer_limit",
+    "is_published",
+)
+
+
+def _coupon_not_found() -> PromotionsError:
+    return PromotionsError("Coupon not found.", code=CoreErrorCode.NOT_FOUND, http_status=status.HTTP_404_NOT_FOUND)
+
+
+def _code_taken() -> PromotionsError:
+    return PromotionsError(
+        "That code is already used by another coupon.",
+        code=ErrorCode.COUPON_CODE_TAKEN,
+        details={"code": ["Already used by another coupon."]},
+        http_status=status.HTTP_409_CONFLICT,
+    )
+
+
+def _check_coupon(coupon: Coupon) -> None:
+    """The rules a coupon's own fields must satisfy together (create and every update)."""
+    if coupon.kind == CouponKind.PERCENT and not 0 < coupon.value <= COUPON_PERCENT_MAX:
+        raise PromotionsError(
+            f"A percentage coupon takes between 0 and {COUPON_PERCENT_MAX} percent off.",
+            code=ErrorCode.COUPON_VALUE_INVALID,
+            details={"value": [f"Above 0 and at most {COUPON_PERCENT_MAX}."]},
+        )
+    if coupon.kind == CouponKind.FIXED and coupon.value <= 0:
+        raise PromotionsError(
+            "A fixed coupon takes off more than zero.",
+            code=ErrorCode.COUPON_VALUE_INVALID,
+            details={"value": ["Above 0."]},
+        )
+    if coupon.max_discount is not None and (coupon.kind != CouponKind.PERCENT or coupon.max_discount <= 0):
+        raise PromotionsError(
+            "Only a percentage coupon takes a cap, and the cap is above zero.",
+            code=ErrorCode.COUPON_VALUE_INVALID,
+            details={"max_discount": ["Percentage coupons only, above 0."]},
+        )
+    if coupon.min_spend is not None and coupon.min_spend < 0:
+        raise PromotionsError(
+            "The minimum spend cannot be negative.",
+            code=ErrorCode.COUPON_VALUE_INVALID,
+            details={"min_spend": ["0 or more."]},
+        )
+    if coupon.starts_at is not None and coupon.ends_at is not None and coupon.ends_at <= coupon.starts_at:
+        raise PromotionsError(
+            "The coupon must end after it starts.",
+            code=ErrorCode.COUPON_WINDOW_INVALID,
+            details={"ends_at": ["Must be after starts_at."]},
+        )
+
+
+def _save_coupon(coupon: Coupon, fields: list[str] | None) -> Coupon:
+    """Save, turning a lost race on the unique code into the documented refusal."""
+    try:
+        with transaction.atomic():
+            coupon.save(update_fields=fields)
+    except IntegrityError as exc:
+        raise _code_taken() from exc
+    return coupon
+
+
+@transaction.atomic
+def create_coupon(*, actor: Any, **data: Any) -> Coupon:
+    """Create a coupon from validated fields (``_COUPON_FIELDS``); audited."""
+    coupon = Coupon(**{field: data[field] for field in _COUPON_FIELDS if field in data})
+    coupon.code = coupon.code.strip().upper()
+    coupon.description = normalize_unicode(coupon.description) if coupon.description else ""
+    _check_coupon(coupon)
+    if selectors.coupon_code_taken(coupon.code):
+        raise _code_taken()
+    if coupon.is_published:
+        coupon.first_published_at = timezone.now()
+    _save_coupon(coupon, None)
+    _audit(actor, "coupon_created", "coupon", coupon.id, f"Created coupon {coupon.code}.")
+    return coupon
+
+
+@transaction.atomic
+def update_coupon(*, actor: Any, coupon: Coupon, **data: Any) -> Coupon:
+    """Apply a partial update on the locked row. The code freezes once the
+    coupon is first published (shoppers may hold it in their carts). Carts
+    re-evaluate the coupon on their next read, and checkout's total guard
+    catches a change made after a shopper saw the cart."""
+    locked = selectors.lock_coupon(coupon.pk)
+    if locked is None:
+        raise _coupon_not_found()
+    coupon = locked
+    changed: list[str] = []
+    for field, value in data.items():
+        if field not in _COUPON_FIELDS:
+            continue
+        if field == "description" and value:
+            value = normalize_unicode(value)
+        if field == "code":
+            value = value.strip().upper()
+            if value != coupon.code and coupon.first_published_at is not None:
+                raise PromotionsError(
+                    "A coupon's code cannot change once it has been published.",
+                    code=ErrorCode.COUPON_CODE_LOCKED,
+                    details={"code": ["Frozen since the coupon was first published."]},
+                    http_status=status.HTTP_409_CONFLICT,
+                )
+            if value != coupon.code and selectors.coupon_code_taken(value, exclude=coupon.pk):
+                raise _code_taken()
+        if getattr(coupon, field) != value:
+            setattr(coupon, field, value)
+            changed.append(field)
+    if not changed:
+        return coupon
+    _check_coupon(coupon)
+    if coupon.is_published and coupon.first_published_at is None:
+        coupon.first_published_at = timezone.now()
+        changed.append("first_published_at")
+    _save_coupon(coupon, [*changed, "updated_at"])
+    _audit(
+        actor, "coupon_updated", "coupon", coupon.id, f"Updated coupon {coupon.code}: {', '.join(sorted(changed))}."
+    )
+    return coupon
+
+
+@transaction.atomic
+def delete_coupon(*, actor: Any, coupon: Coupon) -> None:
+    """Delete a coupon that was never redeemed; one that was is unpublished instead
+    (its redemptions are the record of what orders received)."""
+    locked = selectors.lock_coupon(coupon.pk)
+    if locked is None:
+        return
+    if selectors.coupon_has_redemptions(locked):
+        raise PromotionsError(
+            "A coupon that has been used cannot be deleted; unpublish it instead.",
+            code=ErrorCode.COUPON_DELETE_BLOCKED,
+            http_status=status.HTTP_409_CONFLICT,
+        )
+    code = locked.code
+    locked.delete()
+    _audit(actor, "coupon_deleted", "coupon", coupon.pk, f"Deleted coupon {code}.")
+
+
+# ---------------------------------------------------------------------------
+# Coupons — evaluation and redemption (called by the orders app)
+# ---------------------------------------------------------------------------
+
+_PAISA = Decimal("0.01")
+
+
+@dataclass(frozen=True)
+class CouponLine:
+    """One cart or order line, as a coupon sees it: ``amount`` is the line total
+    at the price charged; a line priced by a live deal is never discounted."""
+
+    key: Any
+    amount: Decimal
+    is_deal: bool
+
+
+@dataclass(frozen=True)
+class CouponQuote:
+    """What a coupon does to a set of lines at a moment.
+
+    ``discount`` is the total off and ``allocations`` its share per line key
+    (summing exactly to it) when ``is_applicable``; otherwise both are zero or
+    empty and ``reason`` is the ``PROMOTIONS_COUPON_*`` code with a shopper
+    ``message`` (and ``amount_needed`` for a minimum spend)."""
+
+    code: str
+    coupon_id: Any | None
+    is_applicable: bool
+    reason: str | None = None
+    message: str = ""
+    amount_needed: Decimal | None = None
+    discount: Decimal = Decimal("0.00")
+    allocations: dict[Any, Decimal] = dataclass_field(default_factory=dict)
+
+
+def _refuse(code: str, coupon: Coupon | None, reason: str, message: str, **extra: Any) -> CouponQuote:
+    return CouponQuote(
+        code=code,
+        coupon_id=coupon.pk if coupon else None,
+        is_applicable=False,
+        reason=reason,
+        message=message,
+        **extra,
+    )
+
+
+def coupon_discount(coupon: Coupon, eligible_total: Decimal) -> Decimal:
+    """Pricing rule 4: a percentage of the eligible lines, capped; or a fixed
+    amount, never more than they are worth. Half up, to the paisa."""
+    if coupon.kind == CouponKind.PERCENT:
+        amount = (eligible_total * coupon.value / 100).quantize(_PAISA, rounding=ROUND_HALF_UP)
+        if coupon.max_discount is not None:
+            amount = min(amount, coupon.max_discount)
+    else:
+        amount = coupon.value
+    return min(amount, eligible_total).quantize(_PAISA)
+
+
+def allocate(discount: Decimal, lines: list[CouponLine]) -> dict[Any, Decimal]:
+    """Pricing rule 5: spread ``discount`` over ``lines`` in proportion to their
+    amounts. Each share is rounded down to the paisa, and the paisa left over go
+    one each to the lines with the largest remainders (ties in line order), so
+    the shares always sum to exactly ``discount``."""
+    total = sum((line.amount for line in lines), Decimal("0.00"))
+    if not lines or total <= 0 or discount <= 0:
+        return {line.key: Decimal("0.00") for line in lines}
+    exact = [(line, discount * line.amount / total) for line in lines]
+    shares = {line.key: value.quantize(_PAISA, rounding=ROUND_DOWN) for line, value in exact}
+    left = int(((discount - sum(shares.values())) / _PAISA).to_integral_value())
+    by_remainder = sorted(
+        range(len(exact)), key=lambda index: (-(exact[index][1] - shares[exact[index][0].key]), index)
+    )
+    for index in by_remainder[:left]:
+        shares[exact[index][0].key] += _PAISA
+    return shares
+
+
+def evaluate_coupon(
+    code: str, *, customer_id: Any, lines: list[CouponLine], at: datetime | None = None, lock: bool = False
+) -> CouponQuote:
+    """Whether the coupon ``code`` applies to ``lines`` for this customer now,
+    and what it takes off (``concepts/promotions.txt`` pricing rules 3–7).
+
+    The checks run in a fixed order, so a shopper always sees the first thing
+    to fix: unknown (or unpublished), not started, expired, used up, already
+    used by this customer, nothing eligible, below the minimum spend. With
+    ``lock`` the coupon row is locked for the caller's transaction (checkout),
+    so two orders racing for its last use serialize (pricing rule 8)."""
+    at = at or timezone.now()
+    code = code.strip().upper()
+    coupon = selectors.get_coupon_by_code(code, lock=lock)
+    if coupon is None or not coupon.is_published:
+        return _refuse(code, None, ErrorCode.COUPON_UNKNOWN, "This code is not recognised.")
+    if coupon.starts_at is not None and at < coupon.starts_at:
+        when = to_bs(coupon.starts_at).to_dict()["display"]
+        return _refuse(code, coupon, ErrorCode.COUPON_NOT_STARTED, f"This code can be used from {when}.")
+    if coupon.ends_at is not None and at >= coupon.ends_at:
+        return _refuse(code, coupon, ErrorCode.COUPON_EXPIRED, "This code has expired.")
+    if coupon.usage_limit is not None and selectors.net_uses(coupon) >= coupon.usage_limit:
+        return _refuse(code, coupon, ErrorCode.COUPON_EXHAUSTED, "This code has been fully used.")
+    if selectors.net_uses(coupon, customer_id=customer_id) >= coupon.per_customer_limit:
+        return _refuse(code, coupon, ErrorCode.COUPON_ALREADY_USED, "You have already used this code.")
+    eligible = [line for line in lines if not line.is_deal and line.amount > 0]
+    if not eligible:
+        return _refuse(
+            code, coupon, ErrorCode.COUPON_NOTHING_ELIGIBLE, "This code does not apply to items already on a deal."
+        )
+    eligible_total = sum((line.amount for line in eligible), Decimal("0.00"))
+    if coupon.min_spend is not None and eligible_total < coupon.min_spend:
+        needed = (coupon.min_spend - eligible_total).quantize(_PAISA)
+        return _refuse(
+            code,
+            coupon,
+            ErrorCode.COUPON_MIN_SPEND,
+            f"Add Rs. {needed} more of items not on a deal to use this code.",
+            amount_needed=needed,
+        )
+    discount = coupon_discount(coupon, eligible_total)
+    return CouponQuote(
+        code=code, coupon_id=coupon.pk, is_applicable=True, discount=discount, allocations=allocate(discount, eligible)
+    )
+
+
+def record_redemption(*, quote: CouponQuote, customer_id: Any, order_id: Any, order_number: str) -> None:
+    """Record one use of an applicable coupon on a just-placed order. Called by
+    the orders app inside its placement transaction, after ``evaluate_coupon``
+    with ``lock=True`` — the coupon row stays locked until that commits."""
+    if not quote.is_applicable or quote.discount <= 0:
+        return
+    CouponRedemption.objects.create(
+        coupon_id=quote.coupon_id,
+        customer_id=customer_id,
+        order_id=order_id,
+        order_number=order_number,
+        kind=RedemptionKind.REDEMPTION,
+        amount=quote.discount,
+    )
+
+
+def reverse_redemption(*, order_id: Any) -> bool:
+    """Give a cancelled order's coupon use back (pricing rule 8): one reversing
+    row, never an edit. Idempotent — an order without a redemption, or already
+    reversed, is left alone. Returns whether a reversal was written."""
+    redemption = selectors.get_order_redemption(order_id)
+    if redemption is None or selectors.order_redemption_reversed(order_id):
+        return False
+    CouponRedemption.objects.create(
+        coupon_id=redemption.coupon_id,
+        customer_id=redemption.customer_id,
+        order_id=order_id,
+        order_number=redemption.order_number,
+        kind=RedemptionKind.REVERSAL,
+        amount=redemption.amount,
+    )
+    return True

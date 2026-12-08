@@ -6,13 +6,15 @@ The access pattern of every list is documented in ``promotions/docs/API.md``.
 from __future__ import annotations
 
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
-from django.db.models import Count, Min, Q, QuerySet
+from django.db.models import Count, DecimalField, Min, Q, QuerySet, Sum, Value
+from django.db.models.functions import Coalesce
 from inventory.selectors import LiveDeal, publicly_visible_q
 
-from promotions.constants import CampaignState
-from promotions.models import Campaign, CampaignItem
+from promotions.constants import CampaignState, CouponState, RedemptionKind
+from promotions.models import Campaign, CampaignItem, Coupon, CouponRedemption
 
 
 def live_q(at: datetime, prefix: str = "") -> Q:
@@ -163,3 +165,127 @@ def live_campaign_product_ids(campaign: Campaign) -> list[Any]:
         .order_by("first_added", "variant__product_id")
     )
     return [row["variant__product_id"] for row in rows]
+
+
+# ---------------------------------------------------------------------------
+# Coupons
+# ---------------------------------------------------------------------------
+
+
+def coupon_state(coupon: Coupon, at: datetime) -> str:
+    """The state a coupon is in at ``at`` (``CouponState``); derived, never stored."""
+    if not coupon.is_published:
+        return CouponState.DRAFT
+    if coupon.starts_at is not None and at < coupon.starts_at:
+        return CouponState.SCHEDULED
+    if coupon.ends_at is not None and at >= coupon.ends_at:
+        return CouponState.ENDED
+    return CouponState.ACTIVE
+
+
+def coupon_state_q(state: str, at: datetime) -> Q:
+    """The filter for one ``CouponState`` at ``at``, matching ``coupon_state``."""
+    if state == CouponState.DRAFT:
+        return Q(is_published=False)
+    if state == CouponState.SCHEDULED:
+        return Q(is_published=True, starts_at__gt=at)
+    if state == CouponState.ENDED:
+        return Q(is_published=True, ends_at__lte=at)
+    return (
+        Q(is_published=True)
+        & (Q(starts_at__isnull=True) | Q(starts_at__lte=at))
+        & (Q(ends_at__isnull=True) | Q(ends_at__gt=at))
+    )
+
+
+_MONEY = DecimalField(max_digits=12, decimal_places=2)
+
+
+def _signed_count(kind: str, prefix: str = "") -> Count:
+    return Count(f"{prefix}id", filter=Q(**{f"{prefix}kind": kind}))
+
+
+def _with_usage(rows: QuerySet[Coupon]) -> QuerySet[Coupon]:
+    """``net_uses`` (redemptions minus reversals) and ``discount_given`` (their
+    amounts likewise), in one grouped query."""
+    return rows.annotate(
+        redeemed=_signed_count(RedemptionKind.REDEMPTION, "redemptions__"),
+        reversed_count=_signed_count(RedemptionKind.REVERSAL, "redemptions__"),
+        redeemed_amount=Coalesce(
+            Sum("redemptions__amount", filter=Q(redemptions__kind=RedemptionKind.REDEMPTION)),
+            Value(Decimal("0.00")),
+            output_field=_MONEY,
+        ),
+        reversed_amount=Coalesce(
+            Sum("redemptions__amount", filter=Q(redemptions__kind=RedemptionKind.REVERSAL)),
+            Value(Decimal("0.00")),
+            output_field=_MONEY,
+        ),
+    )
+
+
+def list_coupons_admin(*, state: str | None, query: str, at: datetime) -> QuerySet[Coupon]:
+    """Every coupon with its usage figures, newest first; optionally one state or a code/description match."""
+    rows = _with_usage(Coupon.objects.all())
+    if state:
+        rows = rows.filter(coupon_state_q(state, at))
+    if query:
+        rows = rows.filter(Q(code__icontains=query) | Q(description__icontains=query))
+    return rows.order_by("-created_at", "code", "id")
+
+
+def get_coupon_admin(pk: Any) -> Coupon | None:
+    return _with_usage(Coupon.objects.filter(pk=pk)).first()
+
+
+def lock_coupon(pk: Any) -> Coupon | None:
+    """The coupon row, locked for the rest of the transaction."""
+    return Coupon.objects.select_for_update().filter(pk=pk).first()
+
+
+def coupon_code_taken(code: str, *, exclude: Any = None) -> bool:
+    rows = Coupon.objects.filter(code=code)
+    if exclude is not None:
+        rows = rows.exclude(pk=exclude)
+    return rows.exists()
+
+
+def get_coupon_by_code(code: str, *, lock: bool = False) -> Coupon | None:
+    """The coupon with this code (any case), published or not; locked when asked."""
+    rows = Coupon.objects.filter(code=code.strip().upper())
+    if lock:
+        rows = rows.select_for_update()
+    return rows.first()
+
+
+def net_uses(coupon: Coupon, *, customer_id: Any = None) -> int:
+    """Redemptions minus reversals, overall or for one customer. One query."""
+    rows = CouponRedemption.objects.filter(coupon=coupon)
+    if customer_id is not None:
+        rows = rows.filter(customer_id=customer_id)
+    counts = rows.aggregate(
+        redeemed=_signed_count(RedemptionKind.REDEMPTION), reversed_count=_signed_count(RedemptionKind.REVERSAL)
+    )
+    return counts["redeemed"] - counts["reversed_count"]
+
+
+def coupon_has_redemptions(coupon: Coupon) -> bool:
+    return CouponRedemption.objects.filter(coupon=coupon).exists()
+
+
+def get_order_redemption(order_id: Any) -> CouponRedemption | None:
+    """The redemption recorded for an order, if it used a coupon."""
+    return (
+        CouponRedemption.objects.filter(order_id=order_id, kind=RedemptionKind.REDEMPTION)
+        .select_related("coupon")
+        .first()
+    )
+
+
+def order_redemption_reversed(order_id: Any) -> bool:
+    return CouponRedemption.objects.filter(order_id=order_id, kind=RedemptionKind.REVERSAL).exists()
+
+
+def list_coupon_redemptions(coupon: Coupon) -> QuerySet[CouponRedemption]:
+    """A coupon's ledger, newest first, with the customer (one join)."""
+    return CouponRedemption.objects.filter(coupon=coupon).select_related("customer").order_by("-created_at", "-id")

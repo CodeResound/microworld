@@ -1,7 +1,7 @@
 # Data Contract — Promotions
 
 **Owner app:** `promotions`
-**Version:** 1.0.0
+**Version:** 1.1.0
 **Status:** Active
 **Created:** 2026-12-08
 **Purpose:** Owns time-boxed sales: a `Campaign` and its `CampaignItem`s, each a hand-picked inventory variant at a deal price (owner decision 2026-12-08, `concepts/promotions.txt`). It does NOT own the price — inventory's `ProductVariant.price` stays the regular price and this app never writes to it — nor order lines, which snapshot the deal themselves (orders `DATA_CONTRACT.md`). Coupons are a later phase (ROADMAP.md §20).
@@ -13,6 +13,7 @@
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
 | 1.0.0 | 2026-12-08 | AI (Claude Opus 5.5) | Initial contract (ROADMAP.md §20 Phase 1): `Campaign`, `CampaignItem`; the live-deal provider registered with inventory |
+| 1.1.0 | 2026-12-08 | AI (Claude Opus 5.5) | Migration `0002_coupons` (ROADMAP.md §20 Phase 2): `Coupon`, `CouponRedemption` (append-only); the computed `CouponQuote` the orders app reads |
 
 ---
 
@@ -94,3 +95,91 @@ The 2026-08-18 concept draft is narrowed by the owner's 2026-12-08 decisions:
 **Rules:** one query over `CampaignItem` joined to live campaigns (`idx_campaign_live`). When two rows cover one variant, `inventory.selectors.live_deals` keeps the lowest `price`, then the earliest `ends_at`, then the lowest `campaign_code`. A deal applies only while its price is below the variant's current price (`inventory.selectors.effective_price`). The public form is inventory's **Deal** (`{ campaign, code, price, ends_at, ends_at_bs }`).
 
 **Soft Delete:** N/A — not stored.
+
+---
+
+## 4. Coupon
+
+**Purpose:** A code a shopper types at checkout that takes a percentage or a fixed amount off the cart lines not on a deal (`concepts/promotions.txt` pricing rules 3–8).
+**Table:** `promotions_coupon`
+**`kind` choices:** `percent`, `fixed`
+
+| Field | Type | Required | Nullable | Generated | Description |
+|-------|------|----------|----------|-----------|--------------|
+| id | UUID | — | No | Yes | Primary key |
+| code | CharField(40), unique | Yes | No | No | ASCII (§39.7), stored upper-case, same format as a campaign code; frozen once `first_published_at` is set |
+| description | CharField(500), blank | No | No | No | Internal note, never shown to shoppers; normalized (§39.2) |
+| kind | CharField(10) | Yes | No | No | `percent` or `fixed` |
+| value | DecimalField(12,2) | Yes | No | No | Percent (0 < value ≤ 100) or NPR (> 0) per `kind` |
+| max_discount | DecimalField(12,2) | No | Yes | No | Percent coupons only: the most taken off, NPR, > 0 |
+| min_spend | DecimalField(12,2) | No | Yes | No | NPR ≥ 0, measured over the lines not on a deal |
+| starts_at | DateTimeField | No | Yes | No | Null = no start; written in Nepal time when sent without an offset |
+| ends_at | DateTimeField | No | Yes | No | Null = no end; exclusive |
+| usage_limit | PositiveIntegerField | No | Yes | No | ≥ 1; caps net uses across all customers; null = unlimited |
+| per_customer_limit | PositiveSmallIntegerField | No | No | No | ≥ 1, default 1 (the API caps it at 1000) |
+| is_published | BooleanField | No | No | No | Default `false`; only a published coupon applies to carts |
+| first_published_at | DateTimeField | — | Yes | Auto | Set on first publish, never cleared |
+| created_at / updated_at | DateTimeField | — | No | Yes | |
+
+**Validation Rules:** the field rules above, together (`PROMOTIONS_COUPON_VALUE_INVALID`, `PROMOTIONS_COUPON_WINDOW_INVALID`), checked in the service on create and on every partial update against the merged row; unique code (`PROMOTIONS_COUPON_CODE_TAKEN`, 409, also on a lost insert race); no code change after first publish (`PROMOTIONS_COUPON_CODE_LOCKED`); delete only without redemptions (`PROMOTIONS_COUPON_DELETE_BLOCKED`, and `PROTECT` from `CouponRedemption`). State is derived, never stored: `draft` / `scheduled` / `active` / `ended`.
+
+**Constraints:** `chk_coupon_value_positive`, `chk_coupon_percent_max` (`kind = fixed OR value ≤ 100`), `chk_coupon_cap_percent_only`, `chk_coupon_min_spend`, `chk_coupon_window`, `chk_coupon_per_customer_min`, `chk_coupon_usage_min`.
+
+**Indexes:** the unique index on `code` serves the case-insensitive lookup (codes are stored upper-case and looked up upper-cased).
+
+**Soft Delete:** N/A — a used coupon is unpublished, never deleted; an unused one is deleted outright.
+
+**Example:**
+```json
+{ "id": "4d3c2b1a-0f9e-4d8c-b7a6-5e4d3c2b1a0f", "code": "DASHAIN10", "kind": "percent", "value": "10.00", "max_discount": "5000.00", "min_spend": "20000.00", "starts_at": null, "ends_at": "2026-12-31T18:15:00Z", "usage_limit": 500, "per_customer_limit": 1, "is_published": true }
+```
+
+---
+
+## 5. CouponRedemption
+
+**Purpose:** The append-only ledger of coupon uses. One `redemption` row when an order is placed with a coupon; one `reversal` row when that order is cancelled. Net uses = redemptions − reversals.
+**Table:** `promotions_couponredemption`
+**`kind` choices:** `redemption`, `reversal`
+
+| Field | Type | Required | Nullable | Generated | Description |
+|-------|------|----------|----------|-----------|--------------|
+| id | UUID | — | No | Yes | Primary key |
+| coupon | FK → `Coupon`, PROTECT | Yes | No | No | `related_name="redemptions"` |
+| customer | FK → `customers.Customer`, PROTECT | Yes | No | No | Who used it (customers are anonymised, never deleted) |
+| order_id | UUIDField | Yes | No | No | The orders app's `Order.id` — a reference, **not** a foreign key: orders calls this app, so a key back would make each depend on the other |
+| order_number | CharField(20) | Yes | No | No | Snapshot for the ledger screen |
+| kind | CharField(12) | Yes | No | No | `redemption` or `reversal` |
+| amount | DecimalField(12,2) | Yes | No | No | The discount the order received; the reversal repeats it |
+| created_at / updated_at | DateTimeField | — | No | Yes | |
+
+**Validation Rules:** written only through `services.record_redemption` (checkout, inside the order's transaction, the coupon row locked) and `services.reverse_redemption` (order cancelled; idempotent). Never updated or deleted.
+
+**Constraints:** `uniq_redemption_order_kind` (`order_id`, `kind`) — one redemption per order and at most one reversal; `chk_redemption_amount_positive`.
+
+**Indexes:**
+- `idx_redemption_customer` (`coupon`, `customer`, `kind`) — the per-customer net-use count every evaluation makes.
+- `idx_redemption_coupon` (`coupon`, `kind`) — the total net-use count and the staff figures.
+
+**Migration & rollback (0002):** two new tables; no data change. Reversing drops both tables and with them the coupon ledger; order rows keep their own `coupon_code` and `discount_amount` (orders `DATA_CONTRACT.md` §3).
+
+**Soft Delete:** N/A — append-only; a use is undone by a reversal row.
+
+**Example:**
+```json
+{ "id": "8a7b6c5d-4e3f-4a2b-9c1d-0e9f8a7b6c5d", "coupon": "4d3c2b1a-0f9e-4d8c-b7a6-5e4d3c2b1a0f", "customer": "2b3c4d5e-6f70-4812-9a3b-4c5d6e7f8091", "order_id": "9f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a", "order_number": "MW-2083-000042", "kind": "redemption", "amount": "3125.00" }
+```
+
+**Cross-App Dependencies:** FK `customer` → `customers.Customer` (recorded in customers `DATA_CONTRACT.md`); `order_id` references `orders.Order` by value.
+
+---
+
+## 6. CouponQuote (computed, never stored)
+
+**Purpose:** What a coupon does to a set of lines at a moment — the one evaluation the cart read, apply and checkout share.
+**Owner:** `promotions.services.evaluate_coupon(code, customer_id, lines, at, lock)` → `CouponQuote(code, coupon_id, is_applicable, reason, message, amount_needed, discount, allocations)`. Lines are `CouponLine(key, amount, is_deal)`.
+
+**Rules:** checks in order — unknown or unpublished, not started, expired, total net uses ≥ `usage_limit`, the customer's net uses ≥ `per_customer_limit`, no line that is not on a deal, eligible total < `min_spend`. The discount is `value`% of the eligible total (half up, to the paisa, capped by `max_discount`) or `value`, never more than the eligible total. `allocations` spreads it over the eligible lines in proportion to their amounts: each share rounded down to the paisa, the leftover paisa one each to the largest remainders (ties in line order), so the shares sum exactly. With `lock` the coupon row is `SELECT … FOR UPDATE` for the caller's transaction.
+
+**Soft Delete:** N/A — not stored.
+

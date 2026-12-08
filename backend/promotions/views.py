@@ -20,7 +20,7 @@ from rest_framework.views import APIView
 
 from promotions import selectors, services
 from promotions.exceptions import PromotionsError
-from promotions.models import Campaign, CampaignItem
+from promotions.models import Campaign, CampaignItem, Coupon
 from promotions.serializers import (
     CampaignAdminSerializer,
     CampaignItemCreateSerializer,
@@ -29,6 +29,10 @@ from promotions.serializers import (
     CampaignListQuerySerializer,
     CampaignPublicSerializer,
     CampaignWriteSerializer,
+    CouponAdminSerializer,
+    CouponListQuerySerializer,
+    CouponRedemptionSerializer,
+    CouponWriteSerializer,
 )
 
 
@@ -208,3 +212,86 @@ class LiveCampaignProductsPublicView(_PublicView):
         paginator = StandardPagination()
         page = paginator.paginate_queryset(selectors.live_campaign_product_ids(campaign), request)
         return paginator.get_paginated_response(published_product_cards(list(page)))
+
+
+# ---------------------------------------------------------------------------
+# Staff — coupons
+# ---------------------------------------------------------------------------
+
+
+def _coupon_or_404(pk: Any) -> Coupon:
+    coupon = selectors.get_coupon_admin(_uuid_or_404(pk))
+    if coupon is None:
+        raise NotFound
+    return coupon
+
+
+def _coupon_payload(pk: Any) -> dict[str, Any]:
+    """Re-read through the selector so writes answer with the usage figures."""
+    return CouponAdminSerializer(selectors.get_coupon_admin(pk)).data
+
+
+class CouponAdminView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request: Request) -> Response:
+        _require_staff(request)
+        query = CouponListQuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
+        rows = selectors.list_coupons_admin(
+            state=query.validated_data.get("state"),
+            query=query.validated_data.get("q", ""),
+            at=timezone.now(),
+        )
+        paginator = StandardPagination()
+        page = paginator.paginate_queryset(rows, request)
+        return paginator.get_paginated_response(CouponAdminSerializer(page, many=True).data)
+
+    def post(self, request: Request) -> Response:
+        _require_staff(request)
+        serializer = CouponWriteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            coupon = services.create_coupon(actor=request.user, **serializer.validated_data)
+        except PromotionsError as exc:
+            return _domain_error(exc)
+        return success_response(_coupon_payload(coupon.pk), http_status=status.HTTP_201_CREATED)
+
+
+class CouponAdminDetailView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request: Request, pk: str) -> Response:
+        _require_staff(request)
+        return success_response(CouponAdminSerializer(_coupon_or_404(pk)).data)
+
+    def patch(self, request: Request, pk: str) -> Response:
+        _require_staff(request)
+        coupon = _coupon_or_404(pk)
+        serializer = CouponWriteSerializer(coupon, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        try:
+            coupon = services.update_coupon(actor=request.user, coupon=coupon, **serializer.validated_data)
+        except PromotionsError as exc:
+            return _domain_error(exc)
+        return success_response(_coupon_payload(coupon.pk))
+
+    def delete(self, request: Request, pk: str) -> Response:
+        _require_staff(request)
+        coupon = _coupon_or_404(pk)
+        try:
+            services.delete_coupon(actor=request.user, coupon=coupon)
+        except PromotionsError as exc:
+            return _domain_error(exc)
+        return success_response(message="Deleted.")
+
+
+class CouponRedemptionAdminView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request: Request, pk: str) -> Response:
+        _require_staff(request)
+        coupon = _coupon_or_404(pk)
+        paginator = StandardPagination()
+        page = paginator.paginate_queryset(selectors.list_coupon_redemptions(coupon), request)
+        return paginator.get_paginated_response(CouponRedemptionSerializer(page, many=True).data)
