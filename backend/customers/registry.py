@@ -1121,3 +1121,19 @@ for _rev_entry in POLICY_ENDPOINTS:
     if _rev_entry["permission_key"] in _AUDIT_REST_REVISIONS:
         _version, _summary = _AUDIT_REST_REVISIONS[_rev_entry["permission_key"]]
         _rev_entry.update(version=_version, change_summary=_summary, change_reason=_AUDIT_REST_REASON)
+
+# Storefront requests, round 2, Phase 1 (ROADMAP.md §19): inventory's ProductCard gained swatches.
+_R2_REASON = (
+    "Storefront requests round 2, Phase 1 (ROADMAP.md §19, INV-3): inventory's ProductCard gained swatches "
+    "[{id, code, value, swatch_hex}]. Every card embedded here carries it. Additive."
+)
+_R2_REVISIONS: dict[str, tuple[str, str]] = {
+    "customers.wishlist_item.list": ("1.4.0", "Each entry's product card carries swatches."),
+    "customers.wishlist_item.create": ("1.2.0", "The returned entry's product card carries swatches."),
+    "customers.wishlist_item.list_admin": ("1.3.0", "Each entry's product card carries swatches."),
+    "customers.activity_event.recently_viewed": ("1.4.0", "Each product card carries swatches."),
+}
+for _rev_entry in POLICY_ENDPOINTS:
+    if _rev_entry["permission_key"] in _R2_REVISIONS:
+        _version, _summary = _R2_REVISIONS[_rev_entry["permission_key"]]
+        _rev_entry.update(version=_version, change_summary=_summary, change_reason=_R2_REASON)

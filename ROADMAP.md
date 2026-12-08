@@ -1,7 +1,7 @@
 # Roadmap — Microworld V2
 
 **Owner app:** `core`
-**Version:** 1.11.0
+**Version:** 1.11.1
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -11,6 +11,7 @@
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
+| 1.11.1 | 2026-12-08 | AI (Claude Opus 5.5) | §19.3: Phase 0 done (PR #46), Phase 1 in progress |
 | 1.11.0 | 2026-12-08 | AI (Claude Opus 5.5) | §19 added: the storefront's second request list (2026-12-01), triaged against `dev`, with the owner's decisions, the phase plan, the hand-back and the breaking changes the storefront has not seen |
 | 1.10.0 | 2026-09-27 | AI (Claude Opus 5.5) | §18 complete: Phase 7 done (PRs #39, #40); §18.5 hand-back to the storefront |
 | 1.9.7 | 2026-09-27 | AI (Claude Opus 5.5) | §18.4: Phase 6 done (PR #38), Phase 7 in progress |
@@ -847,8 +848,8 @@ predates several breaking changes (§19.5). Every item was checked against `dev`
 
 | Phase | Scope | Status |
 |---|---|---|
-| 0 — triage and doc fixes | This section; stale lines in orders, customers and core `INTEGRATION.md` and `deploy.md`; `concepts/content.txt` revision | in progress |
-| 1 — inventory | INV-13, INV-9, INV-5, INV-3 (migration) | pending |
+| 0 — triage and doc fixes | This section; stale lines in orders, customers and core `INTEGRATION.md` and `deploy.md`; `concepts/content.txt` revision | done (PR #46) |
+| 1 — inventory | INV-13, INV-9, INV-5, INV-3 (migration) | in progress |
 | 2 — orders | ORD-5, INV-7 | pending |
 | 3 — first release | `/release`, which also refreshes `deploy.md` | pending |
 

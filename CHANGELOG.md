@@ -17,6 +17,17 @@ tag (§41.2).
 
 ### Added
 
+- Colour swatches (ROADMAP §19 Phase 1, storefront INV-3). An attribute can
+  be shown as swatches (`display_as: swatch`) and each value carries a
+  `swatch_hex` (`#RRGGBB`). Product cards carry `swatches` (at most 6, each with
+  the value's `id` and the axis `code`), listing facets carry `display_as` and
+  each value's `swatch_hex`, and each variant coordinate carries `unit`,
+  `display_as` and `swatch_hex`, so the picker can read "16 GB". Migration `inventory.0006`.
+- The public listing takes `?ordering=discount` (largest percentage off on the
+  card first) and `?release_years=2024,2025` (any of the years, at most 10),
+  and its facets gain `release_years` (ROADMAP §19 Phase 1, storefront INV-5,
+  INV-9).
+
 - `pip-audit==2.10.1` as dev tooling (owner-approved 2026-09-27): the CVE pass
   for releases, `pip-audit -r requirements/base.txt -r requirements/production.txt`
   (`requirements/README.md`). First run: no known vulnerabilities in the
@@ -271,6 +282,12 @@ tag (§41.2).
   default of 300 let counters be culled early.
 
 ### Changed
+
+- `?on_sale=true` on the public listing means the variant the card shows is
+  discounted and in stock, so every card it returns has a strike-through. It
+  matched any active variant, which listed cards showing no discount. Owner
+  decision 2026-12-08 (ROADMAP §19.1); taken in place on `/api/v1/` because
+  nothing is released.
 
 - Remaining findings of the 2026-09-27 code audit, with owner decisions. **Clients
   must adapt** (pre-release, taken in place on `/api/v1/`):

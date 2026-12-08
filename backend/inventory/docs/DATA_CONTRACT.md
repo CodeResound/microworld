@@ -1,7 +1,7 @@
 # Data Contract — Inventory
 
 **Owner app:** `inventory`
-**Version:** 1.7.2
+**Version:** 1.8.0
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** Owns the catalogue and stock: classification (`Department`, `Category`, `Brand`, `ProductType`), the typed attribute system (`Attribute`, `AttributeValue`), sellable items (`Product`, `ProductVariant`, `VariantAttributeValue`, `ProductAttributeValue`), presentation (`ProductSpecification`, `ProductImage`, `RelatedProduct`), and the append-only stock ledger (`StockMovement`). It does NOT own customers, wishlists, or reviews (`customers` app), orders or price-at-sale snapshots (`orders` app — order lines snapshot variant data into their own tables), or the store profile (`company` app).
@@ -25,6 +25,7 @@
 | 1.7.0 | 2026-09-27 | AI (Claude Opus 5.5) | §2 Category `image`, `meta_title`, `meta_description`; §3 Brand `meta_title`, `meta_description`; §7 Product `video_url` (migration `0005_landing_content_video`); §12 the WebP image copies. ROADMAP.md §18 Phase 7 |
 | 1.7.1 | 2026-09-27 | AI (Claude Opus 5.5) | No schema change. Image validation adds the 40-megapixel cap (§2, §3, §12); §8 SKU uniqueness is checked after uppercasing, and the empty coordinate combination is unique per product like any other (`DEBUG_HISTORY.md` 2026-09-27) |
 | 1.7.2 | 2026-09-27 | AI (Claude Opus 5.5) | No schema change; integrity audit (`DEBUG_HISTORY.md` 2026-09-27). §2 depth counts a moved subtree, and a category with children keeps its department; §2/§3/§12 uploads are re-encoded without metadata and stored under a UUID name with the detected format's extension; §5 `product_type`/`is_variant_axis` locked while the attribute is used; §6 a value is validated against the attribute it moves to, and a used value cannot move; §7 a type-changing category move drops the old type's product links, and a published product keeps an active variant and an image through variant deactivation and deletion; §8 the default is kept on an active variant, and SKU or combination races surface as their documented errors; §12 a deleted variant's images go through the image-delete path and every file purge waits for the commit. Derived table: `usage_count` computed from two subqueries (same numbers); image copies skip originals over the pixel cap |
+| 1.8.0 | 2026-12-08 | AI (Claude Opus 5.5) | Migration `0006_attribute_swatches` (ROADMAP.md §19 Phase 1, storefront INV-3): §5 `Attribute.display_as` (`text` default, `swatch`); §6 `AttributeValue.swatch_hex` (`#RRGGBB` or blank). Additive with defaults: no backfill, reversible. §8 `ProductVariant` default ordering gains `id` as a final tie-break (Meta option only, no SQL), so the card's variant is the same row in Python and SQL |
 
 ---
 
@@ -168,6 +169,7 @@ Deviations from the legacy schema (`LEGACY_ANALYSIS.md` §6), all deliberate:
 **Purpose:** One typed axis of a product type ("RAM", int, GB; "Colour", text). Drives storefront facets (`is_filterable`) and variant axes (`is_variant_axis`).
 **Table:** `inventory_attribute`
 **`value_type` choices:** `text`, `integer`, `decimal`, `boolean`
+**`display_as` choices:** `text`, `swatch` (`AttributeDisplay`)
 
 | Field | Type | Required | Nullable | Generated | Description |
 |-------|------|----------|----------|-----------|--------------|
@@ -179,6 +181,7 @@ Deviations from the legacy schema (`LEGACY_ANALYSIS.md` §6), all deliberate:
 | unit | CharField(20), blank | No | No | No | e.g. `GB`, `inch` — display only |
 | is_filterable | BooleanField, default True | No | No | No | Appears as a public facet |
 | is_variant_axis | BooleanField, default False | No | No | No | May distinguish variants of one product |
+| display_as | CharField(10), choices, default `text` | No | No | No | **Choices above.** `swatch`: the storefront draws each value as a colour dot from `AttributeValue.swatch_hex`, on product cards (`swatches`, variant axes only), variant coordinates and listing facets. Presentation only; no filter or lock depends on it (added 2026-12-08, ROADMAP.md §19) |
 | display_order | PositiveSmallIntegerField, default 0 | No | No | No | |
 | created_at / updated_at | DateTimeField | — | No | Yes | |
 
@@ -193,7 +196,7 @@ Deviations from the legacy schema (`LEGACY_ANALYSIS.md` §6), all deliberate:
 
 **Example:**
 ```json
-{ "id": "…", "product_type": "…", "name": "RAM", "code": "ram", "value_type": "integer", "unit": "GB", "is_filterable": true, "is_variant_axis": true, "display_order": 1 }
+{ "id": "…", "product_type": "…", "name": "RAM", "code": "ram", "value_type": "integer", "unit": "GB", "is_filterable": true, "is_variant_axis": true, "display_as": "text", "display_order": 1 }
 ```
 
 ---
@@ -209,6 +212,7 @@ Deviations from the legacy schema (`LEGACY_ANALYSIS.md` §6), all deliberate:
 | attribute | FK → Attribute, PROTECT | Yes | No | No | |
 | value_text | CharField(100) | Yes | No | No | Canonical display value ("16", "Space Grey", "true") |
 | value_number | DecimalField(12,3) | No | Yes | Auto | Set by the service from `value_text` when the attribute is numeric; null otherwise |
+| swatch_hex | CharField(7), blank | No | No | No | `#RRGGBB`, stored uppercase; `""` when unset. Shown on the storefront only when the attribute's `display_as` is `swatch` (added 2026-12-08, ROADMAP.md §19) |
 | display_order | PositiveSmallIntegerField, default 0 | No | No | No | |
 | created_at / updated_at | DateTimeField | — | No | Yes | |
 
@@ -216,6 +220,7 @@ Deviations from the legacy schema (`LEGACY_ANALYSIS.md` §6), all deliberate:
 - Unique `(attribute, value_text)`.
 - For `integer`/`decimal` attributes, `value_text` must parse as that numeric type (service sets `value_number`); for `boolean`, must be `true`/`false`. The check and `value_number` always use the attribute the value ends up on, so an update that moves a value to another attribute is validated against the new one.
 - A value used by a product link or a variant coordinate cannot move to another attribute (`INVENTORY_ATTRIBUTE_VALUE_IN_USE`, 409); the links carry the attribute denormalized.
+- `swatch_hex` is blank or matches `^#[0-9A-Fa-f]{6}$` (`validators.validate_swatch_hex`); the admin serializer uppercases it.
 
 **Indexes:** `(attribute, display_order)`, `value_number`.
 
@@ -223,7 +228,7 @@ Deviations from the legacy schema (`LEGACY_ANALYSIS.md` §6), all deliberate:
 
 **Example:**
 ```json
-{ "id": "…", "attribute": "…", "value_text": "16", "value_number": "16.000", "display_order": 3 }
+{ "id": "…", "attribute": "…", "value_text": "16", "value_number": "16.000", "swatch_hex": "", "display_order": 3 }
 ```
 
 ---
@@ -308,6 +313,7 @@ Deviations from the legacy schema (`LEGACY_ANALYSIS.md` §6), all deliberate:
 - `sku` matches `^[A-Za-z0-9._-]+$`, stored uppercase.
 - Variant coordinates: one `VariantAttributeValue` per `is_variant_axis` attribute the product uses; `coordinates_key` derived by the service; unique `(product, coordinates_key)` rejects duplicate combinations, the empty one included (a variant without coordinates has key `""`, so a product holds at most one). `services.create_variant` checks the key before the insert and raises `INVENTORY_VARIANT_COORDINATES_TAKEN`.
 - `compare_at_price > price` when present; prices > 0.
+- Default ordering `-is_default, name_suffix, id`: the default first, then by label, with `id` breaking ties (added 2026-12-08). The first active variant in this order is the one a product card prices from when no active default exists. `selectors.card_variant_subquery` reproduces the choice in SQL for `on_sale` and `ordering=discount`, so the order must stay total.
 - Deleting a variant is allowed only while no `StockMovement` and no order line references it; otherwise `is_active=False`. Its bound images (§12 `variant`) are deleted through the image-delete path first: files purged after commit, the primary moved to the lowest-`display_order` survivor.
 - The default is kept on an active variant: deactivating the default, or creating an inactive one as default, moves the flag to the oldest active variant when one exists; deleting the default moves it to the oldest remaining variant, active first.
 - Every write that decides from the product's other variants (first variant is the default, the default swap) holds the product row lock (`select_for_update`). The INSERT/UPDATE runs in a savepoint: a SKU or combination committed concurrently past the pre-checks surfaces as `VALIDATION_ERROR` (`sku`) or `INVENTORY_VARIANT_COORDINATES_TAKEN`, never as an IntegrityError.

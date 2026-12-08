@@ -61,6 +61,14 @@ Core entities
 - AttributeValue: one allowed value of an attribute ("16", "Space Grey"),
   with display ordering. Typed storage matches the attribute's type so
   numeric filtering ("RAM >= 16") works in SQL, not string-compare.
+  - REVISION 2026-12-08 (owner, ROADMAP.md §19): an attribute can be shown
+    as colour swatches (display_as = swatch), and each value then carries
+    a hex colour. Product cards show up to six swatch dots, and the variant
+    picker shows the colour and the attribute's unit ("16 GB"). Separately,
+    "on sale" on the storefront now means what the card shows: the variant
+    the card prices from is discounted and in stock. The listing can sort
+    by the biggest discount and filter by several release years at once,
+    with a release-year facet.
 - Product: the sellable concept ("MacBook Air M3"): name, slug, brand,
   category, product type, description, marketing copy, meta/SEO fields,
   tags, warranty terms, release year, featured flag, lifecycle status

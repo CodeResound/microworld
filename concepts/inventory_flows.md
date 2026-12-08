@@ -1,7 +1,7 @@
 # FLOWS — Inventory
 
 **Owner app:** `inventory`
-**Updated:** 2026-09-27
+**Updated:** 2026-12-08
 **Purpose:** The user-flow binding layer for the inventory app — connects the product intent in
 `concepts/inventory.txt` to the callable endpoints in `backend/inventory/docs/INTEGRATION.md`.
 Authored and updated by the backend author in the same commit as any endpoint change (CLAUDE.md §36).
@@ -29,7 +29,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
    `POST /api/v1/inventory/attributes/` (`inventory.attribute.create`),
    `POST /api/v1/inventory/attribute-values/` (`inventory.attribute_value.create`).
    - **Requires state:** the product type exists before its attributes; an attribute exists before its values.
-   - **Side effects:** audit events; `is_filterable` attributes become storefront facets once products link their values.
+   - **Side effects:** audit events; `is_filterable` attributes become storefront facets once products link their values. A colour axis set to `display_as: swatch`, with a `swatch_hex` on each value, shows as colour dots on product cards and in the variant picker.
    - *Failure — `INVENTORY_ATTRIBUTE_VALUE_INVALID`:* inline field error — the value text does not parse as the attribute's type (when a value is moved to another attribute, the new attribute's type).
    - *Failure — `INVENTORY_ATTRIBUTE_IN_USE` (409) on `PATCH /api/v1/inventory/attributes/<id>/` (`inventory.attribute.update`):* the attribute's product type or variant-axis flag cannot change while products or variants use its values; disable those two controls once the attribute is in use.
    - *Failure — `INVENTORY_ATTRIBUTE_VALUE_IN_USE` (409) on `PATCH /api/v1/inventory/attribute-values/<id>/` (`inventory.attribute_value.update`):* a value in use cannot move to another attribute.
@@ -109,15 +109,15 @@ Authored and updated by the backend author in the same commit as any endpoint ch
    - **Side effects:** none.
 2. **Store / Category listing** — load the listing with the facet panel →
    `GET /api/v1/inventory/public/products/?category=<slug>&include_facets=true` (`inventory.storefront.browse`)
-   - **Requires state:** none; refine with `brands`, `price_min`/`price_max`, `in_stock`, `on_sale`, `release_year`/`release_year_min`, `values` (facet value ids), numeric sliders as `attr.<code>_min`/`attr.<code>_max` (e.g. `attr.ram_min=16`, slider ends from the facet's `min`/`max`), `ordering` (including `rating` and `popular`), `page`. A department link lists `?department=<slug>` instead of a category.
-   - **Side effects:** none. Facets arrive under `meta.facets` and are disjunctive: keep showing every option of a group after the shopper ticks one — no second request for sibling options. Attribute facets appear whenever the listing has one product type. The listing header uses the category's `description`, `image_url`, `meta_title` and `meta_description` from step 1's navigation. Each card carries `default_variant` (so "Add to cart" can post it straight to the orders module), `price_min`/`price_max` (show "from `price_min`" when they differ — the price sorts use it) and `rating_average`/`rating_count` for stars.
+   - **Requires state:** none; refine with `brands`, `price_min`/`price_max`, `in_stock`, `on_sale`, `release_year`/`release_year_min`, `release_years` (the release-year facet's multiselect), `values` (facet value ids), numeric sliders as `attr.<code>_min`/`attr.<code>_max` (e.g. `attr.ram_min=16`, slider ends from the facet's `min`/`max`), `ordering` (including `rating`, `popular` and `discount`), `page`. A sale strip is `?on_sale=true&ordering=discount`: every card it returns shows a strike-through. A department link lists `?department=<slug>` instead of a category.
+   - **Side effects:** none. Facets arrive under `meta.facets` and are disjunctive: keep showing every option of a group after the shopper ticks one — no second request for sibling options. Attribute facets appear whenever the listing has one product type; one with `display_as: swatch` draws its values as colour dots from each value's `swatch_hex`. The listing header uses the category's `description`, `image_url`, `meta_title` and `meta_description` from step 1's navigation. Each card carries `default_variant` (so "Add to cart" can post it straight to the orders module), `price_min`/`price_max` (show "from `price_min`" when they differ — the price sorts use it) and `rating_average`/`rating_count` for stars, and `swatches` for the colour dots under the image.
    - *Failure — `VALIDATION_ERROR`:* fix the offending param from `error.details`; treat an unknown category slug as a 404-style empty state. Send booleans (`in_stock`, `on_sale`, `featured`, `include_facets`) only as `true`/`false`; `yes` is refused.
    - *Brand listing (`?brands=<slug>`):* the header comes from `GET /api/v1/inventory/public/brands/<slug>/` (`inventory.storefront.brand_detail`) — name, logo, description; a 404 means the brand is gone, so show the empty state.
    - *Failure — `RATE_LIMIT_EXCEEDED` (429):* back off for `Retry-After` seconds.
 3. **Store / Product detail** — open a card →
    `GET /api/v1/inventory/public/products/<slug>/` (`inventory.storefront.detail`)
    - **Requires state:** the product is published, under an active brand, an active category and an active department.
-   - **Side effects:** none. A `video_url` (https) adds a video button — embed only allow-listed players, else link out. Variant picker chips come from `variants[].coordinates`, preselecting the variant with `is_default`; spec accordion from `specifications`; related strip from `related`, whose entries are full cards (image, price, availability) needing no further call.
+   - **Side effects:** none. A `video_url` (https) adds a video button — embed only allow-listed players, else link out. Variant picker chips come from `variants[].coordinates` (label with `unit`, e.g. "16 GB"; draw a `display_as: swatch` axis as colour dots from `swatch_hex`), preselecting the variant with `is_default`; spec accordion from `specifications`; related strip from `related`, whose entries are full cards (image, price, availability) needing no further call.
    - *Failure — `NOT_FOUND`:* the product was unpublished/archived (or its brand, category or department deactivated) since the listing loaded — show not-found with a back-to-category link.
 4. **Store / Product detail** — count the view, once per page open, without waiting →
    `POST /api/v1/inventory/public/products/<slug>/view/` (`inventory.storefront.record_view`)
@@ -213,12 +213,12 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 | `inventory.attribute.list` | `GET /api/v1/inventory/attributes/` | Build the catalogue | `?product_type=` scoping in the type editor |
 | `inventory.attribute.read` | `GET /api/v1/inventory/attributes/<id>/` | — | `admin utility — one record for a deep link or refresh, same shape and counts as a list row` |
 | `inventory.attribute.create` | `POST /api/v1/inventory/attributes/` | Build the catalogue | |
-| `inventory.attribute.update` | `PATCH /api/v1/inventory/attributes/<id>/` | Build the catalogue | `value_type` locked once values exist; `product_type`/`is_variant_axis` locked while in use (409) |
+| `inventory.attribute.update` | `PATCH /api/v1/inventory/attributes/<id>/` | Build the catalogue | `display_as: swatch` for a colour axis; `value_type` locked once values exist; `product_type`/`is_variant_axis` locked while in use (409) |
 | `inventory.attribute.delete` | `DELETE /api/v1/inventory/attributes/<id>/` | — | `admin utility — guarded cleanup, 409 while values exist` |
 | `inventory.attribute_value.list` | `GET /api/v1/inventory/attribute-values/` | Build the catalogue | `?attribute=` scoping |
 | `inventory.attribute_value.read` | `GET /api/v1/inventory/attribute-values/<id>/` | — | `admin utility — one record for a deep link or refresh, same shape and counts as a list row` |
 | `inventory.attribute_value.create` | `POST /api/v1/inventory/attribute-values/` | Build the catalogue | |
-| `inventory.attribute_value.update` | `PATCH /api/v1/inventory/attribute-values/<id>/` | Build the catalogue | A used value cannot move to another attribute (409) |
+| `inventory.attribute_value.update` | `PATCH /api/v1/inventory/attribute-values/<id>/` | Build the catalogue | `swatch_hex` for a swatch axis's colour; a used value cannot move to another attribute (409) |
 | `inventory.attribute_value.delete` | `DELETE /api/v1/inventory/attribute-values/<id>/` | — | `admin utility — guarded cleanup, 409 while linked` |
 | `inventory.product.list` | `GET /api/v1/inventory/products/` | Publish lifecycle | Admin product table; paginated; `?ordering=`; row figures (thumbnail, price range, stock) |
 | `inventory.product.create` | `POST /api/v1/inventory/products/` | Build the catalogue | |
@@ -245,7 +245,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 | `inventory.storefront.navigation` | `GET /api/v1/inventory/public/navigation/` | Shop the catalogue | PUBLIC |
 | `inventory.storefront.brands` | `GET /api/v1/inventory/public/brands/` | Shop the catalogue | PUBLIC |
 | `inventory.storefront.brand_detail` | `GET /api/v1/inventory/public/brands/<slug>/` | Shop the catalogue | PUBLIC; brand listing header; cacheable 60 s |
-| `inventory.storefront.browse` | `GET /api/v1/inventory/public/products/` | Shop the catalogue; Search | PUBLIC; paginated; facets under `meta.facets`; numeric `attr.<code>_min`/`_max` ranges; cacheable 60 s; with `q` also the `storefront_search` throttle |
+| `inventory.storefront.browse` | `GET /api/v1/inventory/public/products/` | Shop the catalogue; Search | PUBLIC; paginated; facets under `meta.facets` (brands, price, release years, attributes); numeric `attr.<code>_min`/`_max` ranges; sale strip `on_sale` + `ordering=discount`; cacheable 60 s; with `q` also the `storefront_search` throttle |
 | `inventory.storefront.detail` | `GET /api/v1/inventory/public/products/<slug>/` | Shop the catalogue | PUBLIC; slug-addressed |
 | `inventory.storefront.record_view` | `POST /api/v1/inventory/public/products/<slug>/view/` | Shop the catalogue | PUBLIC; fire and forget; `storefront_view` throttle; identity-free |
 | `inventory.storefront.autocomplete` | `GET /api/v1/inventory/public/search/autocomplete/` | Search | PUBLIC; `storefront_search` throttle |

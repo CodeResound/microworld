@@ -35,6 +35,7 @@ from inventory.constants import (
     IMAGE_DERIVATIVE_WIDTHS,
     PUBLIC_ORDERINGS,
     PUBLIC_QUERY_MAX_LENGTH,
+    PUBLIC_RELEASE_YEARS_MAX,
     PUBLIC_VALUES_MAX,
     ErrorCode,
     ProductStatus,
@@ -780,6 +781,15 @@ def _parse_public_filters(request: Request) -> tuple[dict[str, Any], str | None,
                 kwargs[key] = int(raw)
             else:
                 errors[key] = ["Must be a four-digit year."]
+    raw_years = params.get("release_years", "")
+    if raw_years:
+        chunks = [chunk.strip() for chunk in raw_years.split(",") if chunk.strip()]
+        if not all(chunk.isdigit() and 1900 <= int(chunk) <= 2999 for chunk in chunks):
+            errors["release_years"] = ["Must be a comma-separated list of four-digit years."]
+        elif len(set(chunks)) > PUBLIC_RELEASE_YEARS_MAX:
+            errors["release_years"] = [f"At most {PUBLIC_RELEASE_YEARS_MAX} years."]
+        elif chunks:
+            kwargs["release_years"] = sorted({int(chunk) for chunk in chunks})
     brands = _checked_text(params, "brands", errors)
     if brands:
         kwargs["brand_slugs"] = [slug.strip() for slug in brands.split(",") if slug.strip()]

@@ -1,7 +1,7 @@
 # Integration — Inventory
 
 **Owner app:** `inventory`
-**Version:** 1.13.1
+**Version:** 1.14.1
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -13,24 +13,26 @@
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial integration contract — 51 endpoints: admin taxonomy/product/variant/image/stock surface + public storefront |
 | 1.0.1 | 2026-08-18 | AI (Claude Fable 5) | §19.5 consumer-review fixes: throttle-replacement semantics and `Retry-After` stated; `is_staff`-vs-`staff`-tier terminology disambiguated; write statuses (201/200) and slug rules stated; `in_stock` semantics defined; staff draft-image preview and public `meta_title`/`meta_description` documented (code changed in the same commit); eight residual unknowns added to §9 |
+| 1.1.0 | 2026-08-18 | AI (Claude Opus 5) | §3: the single-variant rule for `price_min`/`price_max`/`in_stock` stated, with the caveat that card `price` is the default variant's and may fall outside a filtered range |
 | 1.2.0 | 2026-08-18 | AI (Claude Opus 5) | The eight structural deletes are superadmin-only: an admin gets 403 `PERMISSION_DENIED`. An admin portal should not render a delete control for taxonomy, products, or variants on an admin session — the endpoint's `requires_superadmin` flag in the exported registry and `x-requires-superadmin` in the OpenAPI doc say which |
+| 1.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | Admin-portal reads (ROADMAP.md §16, items 2.4 and 3.1–3.11), all additive: catalogue-wide variant list `GET variants/` and `GET variants/<id>/`; single-record GET on all six taxonomy resources; `product_count`(`_total`) on Category, `product_count` on Brand, `usage_count` on AttributeValue; `product_id`/`product_name` on VariantAdmin; `primary_image_url`/`price_min`/`price_max`/`stock_total` on ProductAdminRow; `?ordering=` on the admin product list; `?reason=`/`?date_from=`/`?date_to=` on stock movements; `logo: null` documented as removing a brand logo (the file is now purged) |
+| 1.4.0 | 2026-09-26 | AI (Claude Opus 5.5) | StockMovement gains `balance_after`, the stock on hand right after the row, so a ledger page can show a balance column without a full walk (admin-portal request 3.7). Additive |
+| 1.4.1 | 2026-09-26 | AI (Claude Opus 5.5) | §2 inbound note: orders is live and reads catalogue selectors for its sales reports. §9 now points sales figures at the orders report endpoints. No endpoint change |
 | 1.5.0 | 2026-09-26 | AI (Claude Opus 5.5) | Brand logo URLs are versioned (`?v=`), and Brand (admin) gains `logo_url` (admin-portal request 5.3). Additive |
 | 1.5.1 | 2026-09-26 | AI (Claude Opus 5.5) | Brands: a successful delete also removes the logo file |
-| 1.4.1 | 2026-09-26 | AI (Claude Opus 5.5) | §2 inbound note: orders is live and reads catalogue selectors for its sales reports. §9 now points sales figures at the orders report endpoints. No endpoint change |
 | 1.5.2 | 2026-09-26 | AI (Claude Opus 5.5) | §2 inbound note: notifications reads published products for announcements. No endpoint change |
+| 1.6.0 | 2026-09-26 | AI (Claude Opus 5.5) | The product-view beacon `POST public/products/<slug>/view/` (`inventory.storefront.record_view`, throttle `storefront_view` 30/min): an identity-free daily count of product-page opens for the trading report. §2 inbound note: orders reads the view count and the daily stock-at-risk snapshot. Additive |
 | 1.7.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §17 Phase 7: numeric attribute ranges `?attr.<code>_min=`/`_max=` on the public listing; successful public JSON reads carry `Cache-Control: public, max-age=60`; the stale staff-tier note and the stale "declared codes never fire" gap removed; §9 gaps say why each stays open. Additive |
+| 1.8.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 1 (storefront 0.1, 0.2, 0.7): a Bearer token sent to a public route is ignored, never refused (it used to 401 a customer token); only products under an active brand and an active category are listed, shown, counted or suggested; `?q=` falls back to a typo-tolerant trigram match when its substring match finds nothing, ranked best match first unless `ordering` is given. No field renamed or removed |
+| 1.9.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 2 (storefront 2.1–2.3, 2.10–2.12): ProductCard gains `default_variant`, `price_min`, `price_max`, `rating_average`, `rating_count`; VariantPublic gains `is_default`; `related` entries are full cards; categories and brands carry `description`; new `GET public/brands/<slug>/`; autocomplete `data` is `{ products, categories, brands }` (was a list of names — changed in place, nothing released). §2 inbound note: customers writes the rating copy. §9 autocomplete gap retired |
+| 1.10.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 3 (storefront 2.4–2.9, 2.15): listing params `department`, `on_sale`, `release_year`, `release_year_min`; `ordering=rating`/`popular`; disjunctive facet counts; `min`/`max` on numeric attribute facets; attribute facets without `category` when results share a type. §9 facet gaps retired |
+| 1.10.1 | 2026-09-26 | AI (Claude Opus 5.5) | §2 inbound note: orders reads `selectors.primary_image_ref` for cart and order line pictures. No endpoint change |
 | 1.11.0 | 2026-09-27 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 7 (storefront 2.12–2.14): categories gain `image` / `image_url`, `meta_title`, `meta_description` and a public image stream; brands gain `meta_title`, `meta_description`; products gain `video_url`; product images take `?w=320|640|1024` for WebP copies. §9 image-derivatives gap retired |
+| 1.12.0 | 2026-09-27 | AI (Claude Opus 5.5) | Security hardening. The storefront also hides products under an **inactive department** (listing, detail, beacon, autocomplete, facets), and a product image streams publicly only for a product the storefront shows. New public input caps (§3): `values` ≤ 50 ids, `q` ≤ 200 characters (listing and autocomplete), no NUL character in `q`/`category`/`department`/`brands`, price bounds ≤ 9999999999.99, `attr.*` bounds ≤ 999999999.999 in magnitude — each a 400 `VALIDATION_ERROR` where some used to 500. Uploads over 40 megapixels are refused. Admin: a SKU is taken whatever its case; a second variant without coordinates is `INVENTORY_VARIANT_COORDINATES_TAKEN`; malformed `?brand=`/`?product_type=`/`?attribute=` UUIDs and non-UUID `attribute_value_ids` are `VALIDATION_ERROR`. No field renamed or removed |
 | 1.13.0 | 2026-09-27 | AI (Claude Opus 5.5) | Integrity audit. Media streams have their own throttle (`storefront_media`, 600/minute) and staff previews are `Cache-Control: private, no-store`; a listing `q` also spends `storefront_search`; boolean params reject anything but `true`/`false`/`1`/`0` (400) on the listing and admin lists; admin `status`/`q` validated; tags match only tag text. Uploads are stripped of metadata and stored under UUID names. New refusals with existing codes: category moves that would push a subtree below depth 3 or change a parent's department (`INVENTORY_CATEGORY_TREE_INVALID`); attribute `product_type`/`is_variant_axis` changes and attribute-value moves while in use (409 `*_IN_USE`); deactivating or deleting a published product's last active variant, or a variant holding its last images (`INVENTORY_PRODUCT_PUBLISH_BLOCKED`); a protected draft delete (`INVENTORY_PRODUCT_DELETE_BLOCKED`). A related-link `to_product` that is missing or not a UUID is 400 (was 404). A variant's images go with it; the default stays on an active variant; a type-changing category move drops the old type's product links. No field renamed or removed |
 | 1.13.1 | 2026-09-27 | AI (Claude Opus 5.5) | §2 inbound note: notifications reads announcement product cards through the new internal service `published_product_cards` (same ProductCard shape) instead of importing the serializer. No endpoint change |
-| 1.12.0 | 2026-09-27 | AI (Claude Opus 5.5) | Security hardening. The storefront also hides products under an **inactive department** (listing, detail, beacon, autocomplete, facets), and a product image streams publicly only for a product the storefront shows. New public input caps (§3): `values` ≤ 50 ids, `q` ≤ 200 characters (listing and autocomplete), no NUL character in `q`/`category`/`department`/`brands`, price bounds ≤ 9999999999.99, `attr.*` bounds ≤ 999999999.999 in magnitude — each a 400 `VALIDATION_ERROR` where some used to 500. Uploads over 40 megapixels are refused. Admin: a SKU is taken whatever its case; a second variant without coordinates is `INVENTORY_VARIANT_COORDINATES_TAKEN`; malformed `?brand=`/`?product_type=`/`?attribute=` UUIDs and non-UUID `attribute_value_ids` are `VALIDATION_ERROR`. No field renamed or removed |
-| 1.10.1 | 2026-09-26 | AI (Claude Opus 5.5) | §2 inbound note: orders reads `selectors.primary_image_ref` for cart and order line pictures. No endpoint change |
-| 1.10.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 3 (storefront 2.4–2.9, 2.15): listing params `department`, `on_sale`, `release_year`, `release_year_min`; `ordering=rating`/`popular`; disjunctive facet counts; `min`/`max` on numeric attribute facets; attribute facets without `category` when results share a type. §9 facet gaps retired |
-| 1.9.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 2 (storefront 2.1–2.3, 2.10–2.12): ProductCard gains `default_variant`, `price_min`, `price_max`, `rating_average`, `rating_count`; VariantPublic gains `is_default`; `related` entries are full cards; categories and brands carry `description`; new `GET public/brands/<slug>/`; autocomplete `data` is `{ products, categories, brands }` (was a list of names — changed in place, nothing released). §2 inbound note: customers writes the rating copy. §9 autocomplete gap retired |
-| 1.8.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 1 (storefront 0.1, 0.2, 0.7): a Bearer token sent to a public route is ignored, never refused (it used to 401 a customer token); only products under an active brand and an active category are listed, shown, counted or suggested; `?q=` falls back to a typo-tolerant trigram match when its substring match finds nothing, ranked best match first unless `ordering` is given. No field renamed or removed |
-| 1.6.0 | 2026-09-26 | AI (Claude Opus 5.5) | The product-view beacon `POST public/products/<slug>/view/` (`inventory.storefront.record_view`, throttle `storefront_view` 30/min): an identity-free daily count of product-page opens for the trading report. §2 inbound note: orders reads the view count and the daily stock-at-risk snapshot. Additive |
-| 1.4.0 | 2026-09-26 | AI (Claude Opus 5.5) | StockMovement gains `balance_after`, the stock on hand right after the row, so a ledger page can show a balance column without a full walk (admin-portal request 3.7). Additive |
-| 1.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | Admin-portal reads (ROADMAP.md §16, items 2.4 and 3.1–3.11), all additive: catalogue-wide variant list `GET variants/` and `GET variants/<id>/`; single-record GET on all six taxonomy resources; `product_count`(`_total`) on Category, `product_count` on Brand, `usage_count` on AttributeValue; `product_id`/`product_name` on VariantAdmin; `primary_image_url`/`price_min`/`price_max`/`stock_total` on ProductAdminRow; `?ordering=` on the admin product list; `?reason=`/`?date_from=`/`?date_to=` on stock movements; `logo: null` documented as removing a brand logo (the file is now purged) |
-| 1.1.0 | 2026-08-18 | AI (Claude Opus 5) | §3: the single-variant rule for `price_min`/`price_max`/`in_stock` stated, with the caveat that card `price` is the default variant's and may fall outside a filtered range |
+| 1.14.0 | 2026-12-08 | AI (Claude Opus 5.5) | ROADMAP.md §19 Phase 1 (storefront INV-3, INV-5, INV-9, INV-13). **Changed in place (nothing released):** `?on_sale=true` means the card's own variant is discounted and in stock (it was any active variant, which returned cards with no strike-through). **Added:** `?ordering=discount`; `?release_years=` (OR list) and the `release_years` facet; ProductCard `swatches`; VariantPublic coordinates carry `unit`, `display_as`, `swatch_hex`; Attribute `display_as` and AttributeValue `swatch_hex` (admin read/write) |
+| 1.14.1 | 2026-12-08 | AI (Claude Opus 5.5) | §19.5 consumer-review fixes. **Shape (unreleased, so in place):** card `swatches` items gain `id` and `code`; attribute facets gain `display_as` and each facet value `swatch_hex`. **Corrected:** ten public endpoints (not nine) and three media routes (not two); six cached JSON endpoints; `AUTHENTICATION_FAILED` beside `AUTHENTICATION_REQUIRED`; the `price_min`/`price_max` filters are per variant (§4 said otherwise); autocomplete returns three lists, never suggestion strings; price-facet basis. **Stated:** `on_sale` stock includes `low_stock`; `discount` tie-break; `release_years` bounds, blanks, repeats and AND with the single-year params; `release_year_min` inclusive; `display_as` edges; `swatch_hex` refusals; coordinate `value` and `unit` rendering. Worked examples made consistent; this table sorted; new §9 gaps |
 
 ---
 
@@ -38,7 +40,7 @@
 
 - **Name:** Inventory — Microworld's catalogue and stock backbone: classification (departments, category tree, brands, product types), the typed attribute system, products with SKU-bearing variants, images, structured specifications, cross-sell links, and the append-only stock ledger. Serves both the admin catalogue tooling and the public storefront browse/search/filter surface.
 - **Base path:** `/api/v1/inventory/`
-- **Auth:** Admin endpoints require a Bearer access token AND administrator authority (`is_staff`). The nine storefront endpoints (§7, marked **PUBLIC**) require no auth at all — they are anonymous, throttled per IP. A Bearer token sent to them (a signed-in shopper's, or an expired one) is **ignored, never refused**, so a client may attach its token to every call. The two media routes still honour a valid staff session (§7 Media files).
+- **Auth:** Admin endpoints require a Bearer access token AND administrator authority (`is_staff`). The ten storefront endpoints (§7, marked **PUBLIC**: seven JSON routes and three media routes) require no auth at all — they are anonymous, throttled per IP. A Bearer token sent to them (a signed-in shopper's, or an expired one) is **ignored, never refused**, so a client may attach its token to every call. The three media routes still honour a valid staff session (§7 Media files).
 - **Status:** active
 
 ## 2. Requires
@@ -46,7 +48,7 @@
 | Depends on | Kind | Why | What breaks without it |
 |------------|------|-----|------------------------|
 | `core` | framework | Response envelope, pagination, global exception handler, throttle scopes (`storefront_read` 120/min, `storefront_search` 60/min, `storefront_media` 600/min, `storefront_view` 30/min), Unicode normalization of user-entered text | Responses lose the `{ success, message, data, meta }` shape; pagination meta and the 401/403/404/429 error codes disappear; public endpoints lose their rate limits |
-| `authenticate` | framework | Supplies the request user for the staff gate (`is_authenticated` + `is_staff`), and an optional staff authenticator on the two media routes (a staff session previews unpublished images; any other token is ignored); FK target for `Product.created_by` and `StockMovement.created_by` | Every admin endpoint returns 401/403 for everyone; catalogue and ledger writes lose their author attribution |
+| `authenticate` | framework | Supplies the request user for the staff gate (`is_authenticated` + `is_staff`), and an optional staff authenticator on the three media routes (a staff session previews unpublished images; any other token is ignored); FK target for `Product.created_by` and `StockMovement.created_by` | Every admin endpoint returns 401/403 for everyone; catalogue and ledger writes lose their author attribution |
 | `audit` | service call | Every consequential staff mutation (taxonomy, product, variant, image, stock) emits one central audit event through the audit `record_event` service | Admin mutations fail (the emit is called synchronously inside the write path); the catalogue loses its change history |
 | `Pillow` | framework | Content-validates image/logo uploads by decoding (never by filename extension) and re-encodes them without metadata | Image and logo uploads cannot be validated or accepted |
 
@@ -65,7 +67,7 @@
 { "success": false, "error": { "code": "INVENTORY_STOCK_INSUFFICIENT", "message": "Insufficient stock: 3 on hand, 5 requested.", "details": {} }, "meta": {} }
 ```
 
-- **Auth failures:** `AUTHENTICATION_REQUIRED` (401) — no/invalid token; `PERMISSION_DENIED` (403) — authenticated but not an administrator. Public endpoints never return these, whatever token is sent.
+- **Auth failures:** `AUTHENTICATION_REQUIRED` (401) — no or malformed token; `AUTHENTICATION_FAILED` (401) — a token presented but rejected (expired, revoked, stale session), with `error.details.reason` (refresh only on `token_not_valid` — `core/docs/INTEGRATION.md` §3); `PERMISSION_DENIED` (403) — authenticated but not an administrator. Public endpoints never return these, whatever token is sent.
 - **Throttling:** the public endpoints **and the three media routes** are governed by their per-IP scopes alone (`storefront_read` 120/minute on navigation, brands, listing and detail; `storefront_search` 60/minute on autocomplete and, in addition to `storefront_read`, on every listing request with `q` — one shared bucket; `storefront_media` 600/minute on the media files; the view beacon `storefront_view` 30/minute) — the scoped throttle **replaces** the project's 100/hour anonymous default, which does not stack. A trip returns `RATE_LIMIT_EXCEEDED` (429) with a `Retry-After` header (seconds). Admin endpoints use the project default (1000/hour authenticated).
 - **Who can call the admin surface:** every admin endpoint is gated on the Django `is_staff` flag, which both staff tiers (`superadmin` and `admin`) carry. Where this contract says "staff" it means either tier.
 - **Write statuses:** every create returns **201** with the created resource in `data`; updates and the lifecycle/bulk-set actions return **200**; deletes return **200** with an empty `data` and a confirmation `message` (never 204). Slugs are client-supplied (never auto-generated from the name); a duplicate slug or SKU returns `VALIDATION_ERROR` (400) from the uniqueness validator, not a domain code.
@@ -77,7 +79,7 @@
 - **IDs:** UUID strings. Public product detail is addressed by **slug**, not UUID; public listing filters use category/brand **slugs**.
 - **Times:** ISO 8601 UTC. Money is NPR, serialized as decimal strings (`"215000.00"`).
 - **Domain error statuses:** in-use/conflict codes (`*_IN_USE`, `INVENTORY_STOCK_INSUFFICIENT`, `INVENTORY_VARIANT_DELETE_BLOCKED`) return HTTP 409; every other `INVENTORY_*` code returns 400. Missing records return the generic `NOT_FOUND` (404).
-- **Caching:** a successful GET on the five public JSON endpoints (navigation, brands, listing, detail, autocomplete) carries `Cache-Control: public, max-age=60` — a price or availability shown from a cache is at most a minute old; checkout always re-reads both. Errors, 429s, the view beacon and every admin response carry no public cache header.
+- **Caching:** a successful GET on the six cached public JSON endpoints (navigation, brand list, brand, listing, detail, autocomplete) carries `Cache-Control: public, max-age=60` — a price or availability shown from a cache is at most a minute old; checkout always re-reads both. Errors, 429s, the view beacon and every admin response carry no public cache header.
 - **File streaming:** the three media endpoints (product image file, brand logo, category image) return **raw file bytes** — not the JSON envelope — with `Cache-Control: public, max-age=86400`, or `private, no-store` when a staff session previews something the storefront does not show. Every image URL in a JSON response is a **relative path** to one of them (e.g. `/api/v1/inventory/images/<id>/file/`); prefix your API origin.
 - **List/search/filter/order params:**
   - Admin product list: `?status=` (`draft`/`published`/`archived`), `?category=<uuid>` (includes descendants), `?brand=<uuid>`, `?q=` (name or variant SKU substring), `?featured=` (`true`/`false`), `?ordering=`:
@@ -87,10 +89,10 @@
   - Stock movements: `?reason=` (one StockMovement reason), `?date_from=`/`?date_to=` (`YYYY-MM-DD`, inclusive, read as Nepal-time days).
   - A malformed admin filter (unknown `ordering`/`status`/`reason`/`product_status`, a non-boolean flag, a NUL character in `q`, an unparseable or inverted date) returns `VALIDATION_ERROR` (400) with per-field messages.
   - Admin attribute list: `?product_type=<uuid>`. Admin attribute-value list: `?attribute=<uuid>`. A malformed UUID in these or in the admin product list's `?brand=` is `VALIDATION_ERROR` (400) under that key.
-  - Public product listing: `?category=<slug>` (includes descendants), `?department=<slug>` (every category of that department), `?brands=<slug,slug>`, `?on_sale=` (`true`/`1` — an active variant has a `compare_at_price`), `?release_year=` / `?release_year_min=` (four-digit year), `?price_min=` / `?price_max=` (non-negative decimals, at most 9999999999.99), `?in_stock=` (`true`/`1`), `?featured=` (`true`/`1`), `?values=<uuid,uuid>` (attribute-value multiselect — OR within one attribute, AND across attributes; at most 50 ids), `?attr.<code>_min=` / `?attr.<code>_max=` (inclusive bounds on a numeric attribute, e.g. `?attr.ram_min=16`; finite, at most 999999999.999 in magnitude; met by one product-level value or one active variant's value; several codes AND; at most 10; `category` bound to a product type narrows the code to that type), `?q=` (at most 200 characters; a substring of the product, brand or category name or a tag — tags only when `q` has a letter or digit and no `"` or `\`, so `[` or `"` alone match nothing; when that matches nothing, a typo-tolerant match on product and brand names, so `thinkpda` finds ThinkPad), `?ordering=` (`newest` / `price_asc` / `price_desc` / `featured` / `name` / `rating` / `popular`; absent means `newest`, except that typo-tolerant results come best match first; `rating` puts unrated products last; `popular` = page views over the last 30 Nepal-time days), `?include_facets=` (`true`/`1`).
-  - Autocomplete: `?q=` (minimum 2 characters; shorter returns an empty list, not an error; at most 200 characters).
+  - Public product listing: `?category=<slug>` (includes descendants), `?department=<slug>` (every category of that department), `?brands=<slug,slug>`, `?on_sale=` (`true`/`1` — the variant the card shows is discounted and in stock: the card's own `compare_at_price` is above its `price` and it has stock, `low_stock` included; a discount on any other variant does not qualify the product), `?release_year=` / `?release_year_min=` (a year 1900–2999; `release_year_min` is inclusive), `?release_years=<year,year>` (any of the listed years, 1900–2999 each; at most 10 distinct; blank entries, spaces and repeats are ignored; combined with `release_year`/`release_year_min` by AND, like every other param), `?price_min=` / `?price_max=` (non-negative decimals, at most 9999999999.99), `?in_stock=` (`true`/`1`), `?featured=` (`true`/`1`), `?values=<uuid,uuid>` (attribute-value multiselect — OR within one attribute, AND across attributes; at most 50 ids), `?attr.<code>_min=` / `?attr.<code>_max=` (inclusive bounds on a numeric attribute, e.g. `?attr.ram_min=16`; finite, at most 999999999.999 in magnitude; met by one product-level value or one active variant's value; several codes AND; at most 10; `category` bound to a product type narrows the code to that type), `?q=` (at most 200 characters; a substring of the product, brand or category name or a tag — tags only when `q` has a letter or digit and no `"` or `\`, so `[` or `"` alone match nothing; when that matches nothing, a typo-tolerant match on product and brand names, so `thinkpda` finds ThinkPad), `?ordering=` (`newest` / `price_asc` / `price_desc` / `featured` / `name` / `rating` / `popular` / `discount`; absent means `newest` (publish time), except that typo-tolerant results come best match first; `rating` puts unrated products last; `popular` = page views over the last 30 Nepal-time days; `discount` = the largest percentage off on the card's variant first, undiscounted products last, newest first among equals), `?include_facets=` (`true`/`1`).
+  - Autocomplete: `?q=` (minimum 2 characters; shorter returns all three lists empty, not an error; at most 200 characters).
   - No text parameter (`q`, `category`, `department`, `brands`) may contain a NUL character (`%00`); one that does is `VALIDATION_ERROR` (400) under its key, on the listing and on autocomplete.
-  - A malformed public filter (unknown category or department slug, a boolean param other than `true`/`false`/`1`/`0`, a year that is not four digits, a price that is negative, not a finite number or above 9999999999.99, bad UUID in `values` or more than 50 ids, `q` over 200 characters, unknown `ordering`) returns `VALIDATION_ERROR` (400) with per-field messages — it does not 500. For ranges the keys are `attr.<code>_min`/`attr.<code>_max` (not a finite number, or beyond 999999999.999 in magnitude; min above max is reported on `_min`), `attr.<code>` (no numeric, filterable attribute has that code) and `attr` (more than 10 codes). A parameter that does not match `attr.<lowercase code>_min|_max` is ignored.
+  - A malformed public filter (unknown category or department slug, a boolean param other than `true`/`false`/`1`/`0`, a year outside 1900–2999 (in `release_years`: any entry, or more than 10 distinct years; key `release_years`), a price that is negative, not a finite number or above 9999999999.99, bad UUID in `values` or more than 50 ids, `q` over 200 characters, unknown `ordering`) returns `VALIDATION_ERROR` (400) with per-field messages — it does not 500. For ranges the keys are `attr.<code>_min`/`attr.<code>_max` (not a finite number, or beyond 999999999.999 in magnitude; min above max is reported on `_min`), `attr.<code>` (no numeric, filterable attribute has that code) and `attr` (more than 10 codes). A parameter that does not match `attr.<lowercase code>_min|_max` is ignored.
 
 ## 4. Models
 
@@ -107,9 +109,11 @@
 
 **ProductType** — `{ id, name, description, created_at, updated_at }`
 
-**Attribute** — `{ id, product_type, name, code, value_type:[enum], unit, is_filterable, is_variant_axis, display_order, created_at, updated_at }`
+**Attribute** — `{ id, product_type, name, code, value_type:[enum], unit, is_filterable, is_variant_axis, display_as:[enum], display_order, created_at, updated_at }`
+- `display_as` (default `text`): `swatch` makes the storefront show each value as a colour dot from its `swatch_hex` — on cards (`swatches`) and in the variant picker (`coordinates`). Meaningful on a variant axis.
 
-**AttributeValue** — `{ id, attribute, value_text, value_number?, display_order, usage_count, created_at, updated_at }`
+**AttributeValue** — `{ id, attribute, value_text, value_number?, swatch_hex, display_order, usage_count, created_at, updated_at }`
+- `swatch_hex`: `#RRGGBB` (uppercase), or `""` when unset. Shown on the storefront only when the attribute's `display_as` is `swatch`.
 - `value_number` is server-derived from `value_text` for `integer`/`decimal` attributes; read-only.
 - `usage_count`: products (any status) using this value, through a product-level link or any variant's coordinates. Each product counts once. Read-only.
 
@@ -143,24 +147,25 @@
 **BrandPublic** — `{ id, name, slug, logo_url?, description, meta_title, meta_description }`
 - `logo_url` is `/api/v1/inventory/brands/<id>/logo/?v=<version>`. The version changes whenever the brand is saved, so a replaced logo never comes back stale from the one-day cache. Keep `?v=` when requesting it.
 
-**ProductCard (public)** — `{ id, name, slug, brand_name, category_slug, short_description, is_featured, default_variant?, price?, compare_at_price?, price_min?, price_max?, availability:[enum], primary_image?:json, rating_average?:number, rating_count }`
+**ProductCard (public)** — `{ id, name, slug, brand_name, category_slug, short_description, is_featured, default_variant?, price?, compare_at_price?, price_min?, price_max?, availability:[enum], primary_image?:json, rating_average?:number, rating_count, swatches:json }`
 - `default_variant` is the id of the variant the card shows (null when no active variant) — send it as `variant` to the orders module's add-to-cart, no detail read needed.
-- `price`/`compare_at_price` come from that default variant; `price_min`/`price_max` span every active variant and are what `ordering=price_asc|price_desc` and the `price_min`/`price_max` filters use, so show "from `price_min`" on a sorted grid. All null when no active variant.
+- `price`/`compare_at_price` come from that default variant; `price_min`/`price_max` span every active variant, and `ordering=price_asc|price_desc` sorts by `price_min`, so show "from `price_min`" on a sorted grid. The `price_min`/`price_max` **filters** are judged per variant instead (§3). All null when no active variant.
 - `availability` is the best across active variants; `primary_image` is `{ url, alt_text }` or null.
 - `rating_average` is a JSON number to one decimal place (halves round up; null with no published review) and `rating_count` an integer — the same figures as the review list's `meta.rating` in the customers module.
+- `swatches`: `[ { id, code, value, swatch_hex } ]`, the distinct values of the product's swatch-displayed variant axes (`Attribute.display_as = swatch`) across its active variants, in stock or not. Ordered by the attribute's display order, then the value's; at most 6, with no marker when more exist. `id` is the attribute value's id (feed it to `?values=`); `code` is the axis (`colour`), which keeps two swatch axes apart. `swatch_hex` is `#RRGGBB` (uppercase), or `""` when staff have not set the colour (draw a neutral dot or the name). `[]` when the product has no swatch axis.
 
 **ProductDetailPublic** — ProductCard plus `{ brand:BrandPublic, description, tags:json, warranty_months?, warranty_note, release_year?, meta_title, meta_description, video_url, variants:[VariantPublic], images:[Image], specifications:[SpecificationRow], attributes:json, related:json }`
-- `attributes` items: `{ attribute, code, unit, value }`. `related` items (targets still on the storefront only): a full ProductCard plus `product_id` (equal to `id`, kept for older clients) and `relation:[enum]`.
+- `attributes` items: `{ attribute, code, unit, value }` — product-level values, always text: a colour recorded here (not as a variant axis) has no swatch. `related` items (targets still on the storefront only): a full ProductCard plus `product_id` (equal to `id`, kept for older clients) and `relation:[enum]`.
 - Never contains `cost_price`, `stock_cached`, or draft/archived data.
 
 **VariantPublic** — `{ id, sku, name_suffix, is_default, price, compare_at_price?, availability:[enum], coordinates:json }`
 - `is_default` marks the variant to preselect (exactly one per product); it is the card's `default_variant`.
-- `coordinates` items: `{ attribute, code, value }` — the variant picker's axes.
+- `coordinates` items: `{ attribute, code, value, unit, display_as:[enum], swatch_hex }` — the variant picker's axes. `value` is the value's text as staff entered it (`"16"`, not `"16.000"`). `unit` is the attribute's free-text unit (`"GB"`, or `""`); spacing is the client's choice (`16 GB`, but `15.6"`). `display_as` says whether to draw the axis as swatches; `swatch_hex` is `#RRGGBB` (uppercase) on a swatch axis whose value has a colour, otherwise `""`. Build each axis by grouping coordinates on `code`; axes and values come in display order.
 
-**Facets** — `{ brands:json, price:json, attributes:json }` (delivered under `meta.facets`, only when `include_facets=true`)
-- `brands` items: `{ id, name, slug, product_count }`. `price`: `{ min?, max? }` (decimal strings or null). `attributes` items: `{ attribute_id, name, code, value_type:[enum], unit, values: [ { id, value_text, value_number?, product_count } ], min?, max? }`.
-- **Disjunctive:** each group is counted under every filter except its own — a ticked brand keeps its sibling brands, a ticked value keeps the other values of its attribute, and `price` spans the result without `price_min`/`price_max`. Render every listed option; the counts say what the listing would hold if that option were added (OR within a group).
-- `attributes` covers the listing's product type: the `category`'s, or, without `category`, the one type every result shares. It is empty when results span several types.
+**Facets** — `{ brands:json, price:json, release_years:json, attributes:json }` (delivered under `meta.facets`, only when `include_facets=true`)
+- `brands` items: `{ id, name, slug, product_count }`. `price`: `{ min?, max? }` (decimal strings or null) — the lowest and highest price of any active variant of the matching products, so it can exceed a card's `price`. `release_years` items: `{ year:number, product_count }`, newest first, only years present (products without a release year are not counted, so the counts may sum to less than `meta.count`); feed it to `?release_years=`, at most 10 ticked (it may list more). `attributes` items: `{ attribute_id, name, code, value_type:[enum], unit, display_as:[enum], values: [ { id, value_text, value_number?, swatch_hex, product_count } ], min?, max? }`. `display_as` = `swatch` means draw the values as colour dots from `swatch_hex` (`""` when unset, and always `""` on a text attribute).
+- **Disjunctive:** each group is counted under every filter except its own — a ticked brand keeps its sibling brands, a ticked value keeps the other values of its attribute, `release_years` ignores every release-year filter, and `price` spans the result without `price_min`/`price_max`. Render every listed option; the counts say what the listing would hold if that option were added (OR within a group).
+- `attributes` covers the filterable attributes (`is_filterable`) of the listing's product type — product-level and variant-axis alike: the `category`'s, or, without `category`, the one type every result shares. It is empty when results span several types.
 - `min`/`max` (strings, like `value_number`) appear on integer and decimal attributes only: the lowest and highest value listed — a range slider's ends for `attr.<code>_min`/`_max`.
 
 **Autocomplete** — `{ products:[AutocompleteProduct], categories:json, brands:json }`
@@ -192,18 +197,34 @@
       "availability": "in_stock",
       "primary_image": { "url": "/api/v1/inventory/images/a1b2c3d4-e5f6-4a70-8b1c-2d3e4f5a6b7c/file/", "alt_text": "MacBook Air M3 front view" },
       "rating_average": 4.5,
-      "rating_count": 12
+      "rating_count": 12,
+      "swatches": [
+        { "id": "e1f2a3b4-c5d6-4e70-8f81-9a0b1c2d3e4f", "code": "colour", "value": "Midnight", "swatch_hex": "#1C2433" },
+        { "id": "e2f3a4b5-c6d7-4e80-8f91-0a1b2c3d4e5f", "code": "colour", "value": "Starlight", "swatch_hex": "#F0E6D8" }
+      ]
     }
   ],
   "meta": {
     "count": 1, "page": 1, "page_size": 20, "next": null, "previous": null,
     "facets": {
       "brands": [ { "id": "b1c2d3e4-f5a6-4b70-8c1d-2e3f4a5b6c7d", "name": "Apple", "slug": "apple", "product_count": 1 } ],
-      "price": { "min": "215000.00", "max": "215000.00" },
+      "price": { "min": "215000.00", "max": "249000.00" },
+      "release_years": [ { "year": 2024, "product_count": 1 } ],
       "attributes": [
         {
-          "attribute_id": "c2d3e4f5-a6b7-4c80-9d1e-2f3a4b5c6d7e", "name": "RAM", "code": "ram", "value_type": "integer", "unit": "GB",
-          "values": [ { "id": "d3e4f5a6-b7c8-4d90-8e1f-2a3b4c5d6e7f", "value_text": "16", "value_number": "16.000", "product_count": 1 } ]
+          "attribute_id": "c2d3e4f5-a6b7-4c80-9d1e-2f3a4b5c6d7e", "name": "RAM", "code": "ram", "value_type": "integer", "unit": "GB", "display_as": "text",
+          "values": [
+            { "id": "d3e4f5a6-b7c8-4d90-8e1f-2a3b4c5d6e7f", "value_text": "16", "value_number": "16.000", "swatch_hex": "", "product_count": 1 },
+            { "id": "d4e5f6a7-b8c9-4da0-8e1f-2a3b4c5d6e80", "value_text": "24", "value_number": "24.000", "swatch_hex": "", "product_count": 1 }
+          ],
+          "min": "16.000", "max": "24.000"
+        },
+        {
+          "attribute_id": "c3d4e5f6-a7b8-4c90-9d1e-2f3a4b5c6d7f", "name": "Colour", "code": "colour", "value_type": "text", "unit": "", "display_as": "swatch",
+          "values": [
+            { "id": "e1f2a3b4-c5d6-4e70-8f81-9a0b1c2d3e4f", "value_text": "Midnight", "value_number": null, "swatch_hex": "#1C2433", "product_count": 1 },
+            { "id": "e2f3a4b5-c6d7-4e80-8f91-0a1b2c3d4e5f", "value_text": "Starlight", "value_number": null, "swatch_hex": "#F0E6D8", "product_count": 1 }
+          ]
         }
       ]
     }
@@ -226,7 +247,18 @@
     {
       "id": "e4f5a6b7-c8d9-4ea0-9f10-2b3c4d5e6f70", "sku": "MBA-M3-16-512-MID", "name_suffix": "16GB / 512GB / Midnight", "is_default": true,
       "price": "215000.00", "compare_at_price": "229000.00", "availability": "in_stock",
-      "coordinates": [ { "attribute": "RAM", "code": "ram", "value": "16" } ]
+      "coordinates": [
+        { "attribute": "RAM", "code": "ram", "value": "16", "unit": "GB", "display_as": "text", "swatch_hex": "" },
+        { "attribute": "Colour", "code": "colour", "value": "Midnight", "unit": "", "display_as": "swatch", "swatch_hex": "#1C2433" }
+      ]
+    },
+    {
+      "id": "e5f6a7b8-c9da-4eb0-9f10-2b3c4d5e6f71", "sku": "MBA-M3-24-1TB-STA", "name_suffix": "24GB / 1TB / Starlight", "is_default": false,
+      "price": "249000.00", "compare_at_price": null, "availability": "low_stock",
+      "coordinates": [
+        { "attribute": "RAM", "code": "ram", "value": "24", "unit": "GB", "display_as": "text", "swatch_hex": "" },
+        { "attribute": "Colour", "code": "colour", "value": "Starlight", "unit": "", "display_as": "swatch", "swatch_hex": "#F0E6D8" }
+      ]
     }
   ],
   "images": [ { "id": "a1b2c3d4-e5f6-4a70-8b1c-2d3e4f5a6b7c", "variant": null, "url": "/api/v1/inventory/images/a1b2c3d4-e5f6-4a70-8b1c-2d3e4f5a6b7c/file/", "alt_text": "MacBook Air M3 front view", "display_order": 0, "is_primary": true } ],
@@ -259,7 +291,8 @@
 - `StockMovement.reason`: `initial` | `goods_received` | `sale` | `cancellation_return` | `correction` | `damage` — `sale` and `cancellation_return` are order-driven and rejected on the HTTP API
 - `RelatedLink.relation`: `accessory` | `similar`
 - `availability` (derived, read-only): `in_stock` | `low_stock` | `out_of_stock`
-- Public listing `ordering` param: `newest` | `price_asc` | `price_desc` | `featured` | `name` | `rating` | `popular`
+- Public listing `ordering` param: `newest` | `price_asc` | `price_desc` | `featured` | `name` | `rating` | `popular` | `discount`
+- `Attribute.display_as`: `text` | `swatch`
 
 ## 6. Dependency order
 
@@ -363,13 +396,15 @@
 - `PATCH /api/v1/inventory/attributes/<id>/` (permission: `inventory.attribute.update`, risk: medium)
 - `DELETE /api/v1/inventory/attributes/<id>/` (permission: `inventory.attribute.delete`, risk: high) — **superadmin only**
 **Send (create/update):**
-- `product_type`, `name`, `code` (ASCII snake_case, unique per type), `value_type`, `unit`, `is_filterable`, `is_variant_axis`, `display_order`
+- `product_type`, `name`, `code` (ASCII snake_case, unique per type), `value_type`, `unit`, `is_filterable`, `is_variant_axis`, `display_as` (`text` default, or `swatch`), `display_order`
 **Returns:** list[Attribute] (unpaginated) | Attribute.
 **Requires state:** an administrator token; the `product_type` must exist.
 **Side effects:** audit event per write.
 **Notes:**
 - `value_type` is immutable once any value exists; `product_type` and `is_variant_axis` are immutable while any product or variant uses one of its values.
+- `display_as` may change at any time, and the storefront follows within its one-minute cache. `swatch` is accepted on any attribute, but cards and the variant picker draw swatches only for a variant axis; facets show the dots for any filterable attribute.
 **Errors:**
+- `VALIDATION_ERROR` (400) — `display_as` other than `text` or `swatch` (key `display_as`).
 - `INVENTORY_ATTRIBUTE_TYPE_LOCKED` (400) — `value_type` change after values exist.
 - `INVENTORY_ATTRIBUTE_IN_USE` (409) — delete while values reference it, or a `product_type`/`is_variant_axis` change while products or variants use its values.
 
@@ -383,13 +418,14 @@
 - `PATCH /api/v1/inventory/attribute-values/<id>/` (permission: `inventory.attribute_value.update`, risk: medium)
 - `DELETE /api/v1/inventory/attribute-values/<id>/` (permission: `inventory.attribute_value.delete`, risk: high) — **superadmin only**
 **Send (create/update):**
-- `attribute`, `value_text`, `display_order` (`value_number` is server-derived, read-only)
+- `attribute`, `value_text`, `swatch_hex` (optional; exactly `#` and six hex digits in either case, stored uppercase; `""` clears it; `null`, `#FFF` and `rgb()` are refused), `display_order` (`value_number` is server-derived, read-only)
 **Returns:** list[AttributeValue] (unpaginated) | AttributeValue.
 **Requires state:** an administrator token; the `attribute` must exist; moving a value to another `attribute` requires that no product or variant uses it.
 **Side effects:** audit event per write.
 **Notes:**
 - Sending `attribute` re-validates the value (sent or stored `value_text`) against the new attribute and re-derives `value_number` from it.
 **Errors:**
+- `VALIDATION_ERROR` (400) — `swatch_hex` not in the form `#RRGGBB` (key `swatch_hex`).
 - `INVENTORY_ATTRIBUTE_VALUE_INVALID` (400) — `value_text` does not parse as the (new) attribute's `value_type` (or is not `true`/`false` for boolean).
 - `INVENTORY_ATTRIBUTE_VALUE_IN_USE` (409) — delete while product/variant links reference it, or a move of such a value to another attribute.
 
@@ -585,16 +621,17 @@
 **Use it when:** the category listing page and the search results page — one endpoint serves both.
 **Methods:**
 - `GET /api/v1/inventory/public/products/` — no auth; throttle `storefront_read`, plus `storefront_search` when `q` is sent; paginated (permission: `inventory.storefront.browse`, risk: low)
-**Send (create/update):** none — filters are the query params in §3 (`category`, `department`, `brands`, `price_min`/`price_max`, `in_stock`, `featured`, `on_sale`, `release_year`/`release_year_min`, `values`, `attr.<code>_min`/`_max`, `q`, `ordering`, `include_facets`).
+**Send (create/update):** none — filters are the query params in §3 (`category`, `department`, `brands`, `price_min`/`price_max`, `in_stock`, `featured`, `on_sale`, `release_year`/`release_year_min`/`release_years`, `values`, `attr.<code>_min`/`_max`, `q`, `ordering`, `include_facets`).
 **Returns:** paginated list[ProductCard]; with `include_facets=true`, **Facets** under `meta.facets`.
 **Requires state:** none — published products under an active brand, an active category and an active department only; an empty result is valid.
 **Side effects:** none.
 **Notes:**
 - Attribute facets appear when the listing has one product type: from `?category=`, or when every result shares a type (a search for "thinkpad"). Brand and price facets always compute. Counts are disjunctive (§4 Facets).
 - Numeric attributes also take ranges: `?attr.<code>_min=` / `?attr.<code>_max=` (§3), e.g. "16 GB or more" is `?attr.ram_min=16`.
+- A sale strip is `?on_sale=true&ordering=discount`: every row's card shows a strike-through (`compare_at_price` above `price`), biggest cut first.
 - A successful response carries `Cache-Control: public, max-age=60` (§3).
 **Errors:**
-- `VALIDATION_ERROR` (400) — unknown category or department slug, a boolean param (`in_stock`, `featured`, `on_sale`, `include_facets`) other than `true`/`false`/`1`/`0`, a NUL character in a text param, `q` over 200 characters, a year that is not four digits, bad or out-of-range price bound, malformed `values` or more than 50 ids, unknown `ordering`, or a bad attribute range (keys `attr.<code>_min`/`_max`, `attr.<code>`, `attr` — §3); per-field messages in `error.details`.
+- `VALIDATION_ERROR` (400) — unknown category or department slug, a boolean param (`in_stock`, `featured`, `on_sale`, `include_facets`) other than `true`/`false`/`1`/`0`, a NUL character in a text param, `q` over 200 characters, a year that is not four digits (or a bad or eleventh entry in `release_years`), bad or out-of-range price bound, malformed `values` or more than 50 ids, unknown `ordering`, or a bad attribute range (keys `attr.<code>_min`/`_max`, `attr.<code>`, `attr` — §3); per-field messages in `error.details`.
 
 ### Storefront product detail — `/api/v1/inventory/public/products/<slug>/` — **PUBLIC**
 
@@ -683,7 +720,7 @@
 4. Render images via `GET /api/v1/inventory/images/<id>/file/` (and brand logos via the logo endpoint).
 
 **Search (anonymous visitor)**
-1. Per keystroke (≥ 2 chars, debounced): `GET /api/v1/inventory/public/search/autocomplete/?q=<term>` → suggestion strings.
+1. Per keystroke (≥ 2 chars, debounced): `GET /api/v1/inventory/public/search/autocomplete/?q=<term>` → `{ products, categories, brands }`; link each by its `slug`.
 2. On submit: `GET /api/v1/inventory/public/products/?q=<term>&include_facets=true` → the same listing shell as browsing, with facets.
 
 ## 9. Gaps
@@ -700,4 +737,8 @@
 - **Variant-axis coverage is not enforced on create** — a variant may omit an axis (its `coordinates_key` simply reflects the values given); duplicate combinations are what is rejected, the empty one included. Complete coordinates are a client-side authoring concern for now.
 - On the public listing, `ordering=featured` sorts featured first then newest; `ordering=name` is plain alphabetical.
 - **Sales figures are not on inventory rows.** Units sold and revenue for products and brands come from the orders module's report endpoints (`/api/v1/orders/admin/reports/products/`, `…/products/<id>/`, `…/brands/`), not from ProductAdminRow or Brand.
+- **Card swatches stop at six, silently.** `swatches` carries at most six values and no total; the product detail's `variants[].coordinates` carry every one. Render a "+ more" from the detail, not the card.
+- **Colour is a swatch only as a variant axis.** A colour recorded as a product-level value (detail `attributes[]`) is plain text with no `swatch_hex`; staff who want dots on cards must model colour as an axis.
+- **No discount figure.** Cards carry `price` and `compare_at_price` only; compute the badge as `1 − price ÷ compare_at_price` on the client. `on_sale` and `ordering=discount` look only at the card's variant, so a product discounted only on another variant is not on sale.
+- **Coordinates carry no value id.** A picker cannot link a coordinate straight to `?values=`; card `swatches` and facet values do carry ids.
 - **Product views are page opens, not people.** The beacon keeps no identity, so one visitor opening a page five times counts five, up to the 30-per-minute-per-IP throttle. Shoppers behind one shared IP share that limit.
