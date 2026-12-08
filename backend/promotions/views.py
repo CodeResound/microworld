@@ -1,0 +1,210 @@
+"""Thin views for the promotions app (§6): staff campaign management and the
+public live-campaign reads. Access is the interim §9.3 staff check."""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any
+
+from core.pagination import StandardPagination
+from core.responses import PublicCacheMixin, error_response, success_response
+from django.utils import timezone
+from inventory.services import published_product_cards
+from rest_framework import status
+from rest_framework.exceptions import NotAuthenticated, NotFound, PermissionDenied
+from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.request import Request
+from rest_framework.response import Response
+from rest_framework.throttling import ScopedRateThrottle
+from rest_framework.views import APIView
+
+from promotions import selectors, services
+from promotions.exceptions import PromotionsError
+from promotions.models import Campaign, CampaignItem
+from promotions.serializers import (
+    CampaignAdminSerializer,
+    CampaignItemCreateSerializer,
+    CampaignItemSerializer,
+    CampaignItemUpdateSerializer,
+    CampaignListQuerySerializer,
+    CampaignPublicSerializer,
+    CampaignWriteSerializer,
+)
+
+
+def _require_staff(request: Request) -> None:
+    """Interim access check (§9.3): promotions management is staff-only."""
+    if not request.user.is_authenticated:
+        raise NotAuthenticated("Authentication required.")
+    if not request.user.is_staff:
+        raise PermissionDenied("Staff access required.")
+
+
+def _domain_error(exc: PromotionsError) -> Response:
+    return error_response(exc.code, exc.message, details=exc.details or None, http_status=exc.http_status)
+
+
+def _uuid_or_404(pk: Any) -> uuid.UUID:
+    try:
+        return uuid.UUID(str(pk))
+    except (TypeError, ValueError) as exc:
+        raise NotFound from exc
+
+
+def _campaign_or_404(pk: Any) -> Campaign:
+    campaign = selectors.get_campaign_admin(_uuid_or_404(pk))
+    if campaign is None:
+        raise NotFound
+    return campaign
+
+
+def _item_or_404(campaign: Campaign, pk: Any) -> CampaignItem:
+    item = selectors.get_campaign_item(campaign, _uuid_or_404(pk))
+    if item is None:
+        raise NotFound
+    return item
+
+
+def _campaign_payload(pk: Any) -> dict[str, Any]:
+    """Re-read through the selector so writes answer with the list's item count."""
+    return CampaignAdminSerializer(selectors.get_campaign_admin(pk)).data
+
+
+class CampaignAdminView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request: Request) -> Response:
+        _require_staff(request)
+        query = CampaignListQuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
+        rows = selectors.list_campaigns_admin(
+            state=query.validated_data.get("state"),
+            query=query.validated_data.get("q", ""),
+            at=timezone.now(),
+        )
+        paginator = StandardPagination()
+        page = paginator.paginate_queryset(rows, request)
+        return paginator.get_paginated_response(CampaignAdminSerializer(page, many=True).data)
+
+    def post(self, request: Request) -> Response:
+        _require_staff(request)
+        serializer = CampaignWriteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            campaign = services.create_campaign(actor=request.user, **serializer.validated_data)
+        except PromotionsError as exc:
+            return _domain_error(exc)
+        return success_response(_campaign_payload(campaign.pk), http_status=status.HTTP_201_CREATED)
+
+
+class CampaignAdminDetailView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request: Request, pk: str) -> Response:
+        _require_staff(request)
+        return success_response(CampaignAdminSerializer(_campaign_or_404(pk)).data)
+
+    def patch(self, request: Request, pk: str) -> Response:
+        _require_staff(request)
+        campaign = _campaign_or_404(pk)
+        serializer = CampaignWriteSerializer(campaign, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        try:
+            campaign = services.update_campaign(actor=request.user, campaign=campaign, **serializer.validated_data)
+        except PromotionsError as exc:
+            return _domain_error(exc)
+        return success_response(_campaign_payload(campaign.pk))
+
+    def delete(self, request: Request, pk: str) -> Response:
+        _require_staff(request)
+        campaign = _campaign_or_404(pk)
+        try:
+            services.delete_campaign(actor=request.user, campaign=campaign)
+        except PromotionsError as exc:
+            return _domain_error(exc)
+        return success_response(message="Deleted.")
+
+
+class CampaignItemAdminView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request: Request, pk: str) -> Response:
+        _require_staff(request)
+        campaign = _campaign_or_404(pk)
+        paginator = StandardPagination()
+        page = paginator.paginate_queryset(selectors.list_campaign_items(campaign), request)
+        return paginator.get_paginated_response(CampaignItemSerializer(page, many=True).data)
+
+    def post(self, request: Request, pk: str) -> Response:
+        _require_staff(request)
+        campaign = _campaign_or_404(pk)
+        serializer = CampaignItemCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            item = services.add_campaign_item(
+                actor=request.user,
+                campaign=campaign,
+                variant_id=serializer.validated_data["variant"],
+                deal_price=serializer.validated_data["deal_price"],
+            )
+        except PromotionsError as exc:
+            return _domain_error(exc)
+        return success_response(
+            CampaignItemSerializer(selectors.get_campaign_item(campaign, item.pk)).data,
+            http_status=status.HTTP_201_CREATED,
+        )
+
+
+class CampaignItemAdminDetailView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def patch(self, request: Request, pk: str, item_pk: str) -> Response:
+        _require_staff(request)
+        campaign = _campaign_or_404(pk)
+        item = _item_or_404(campaign, item_pk)
+        serializer = CampaignItemUpdateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            item = services.update_campaign_item(
+                actor=request.user, item=item, deal_price=serializer.validated_data["deal_price"]
+            )
+        except PromotionsError as exc:
+            return _domain_error(exc)
+        return success_response(CampaignItemSerializer(selectors.get_campaign_item(campaign, item.pk)).data)
+
+    def delete(self, request: Request, pk: str, item_pk: str) -> Response:
+        _require_staff(request)
+        campaign = _campaign_or_404(pk)
+        item = _item_or_404(campaign, item_pk)
+        try:
+            services.remove_campaign_item(actor=request.user, item=item)
+        except PromotionsError as exc:
+            return _domain_error(exc)
+        return success_response(message="Removed.")
+
+
+class _PublicView(PublicCacheMixin, APIView):
+    authentication_classes: list = []  # public: a sent token is ignored, never refused
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "storefront_read"
+
+
+class LiveCampaignListPublicView(_PublicView):
+    """PUBLIC. The live campaigns, soonest-ending first (the home deals strip)."""
+
+    def get(self, request: Request) -> Response:
+        rows = selectors.list_live_campaigns(timezone.now())
+        return success_response(CampaignPublicSerializer(rows, many=True).data)
+
+
+class LiveCampaignProductsPublicView(_PublicView):
+    """PUBLIC. A live campaign's storefront-visible products, as inventory ProductCards."""
+
+    def get(self, request: Request, code: str) -> Response:
+        campaign = selectors.get_live_campaign_by_code(code, timezone.now())
+        if campaign is None:
+            raise NotFound
+        paginator = StandardPagination()
+        page = paginator.paginate_queryset(selectors.live_campaign_product_ids(campaign), request)
+        return paginator.get_paginated_response(published_product_cards(list(page)))

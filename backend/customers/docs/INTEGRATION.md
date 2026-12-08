@@ -1,7 +1,7 @@
 # Integration — Customers
 
 **Owner app:** `customers`
-**Version:** 3.1.0
+**Version:** 3.2.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -28,6 +28,7 @@
 | 3.0.0 | 2026-09-27 | AI (Claude Opus 5.5) | Remaining-audit batch (owner-approved). **Breaking:** moderate requires `expected_updated_at` (ReviewModeration's new `updated_at`) and answers 409 `CUSTOMERS_REVIEW_CHANGED` when the review changed since it was read; `login` and `login/verify/` accept JSON bodies only (415 `UNSUPPORTED_MEDIA_TYPE`) and in staging/production need an allowed `Origin` (403 `CUSTOMERS_ORIGIN_NOT_ALLOWED`). **New:** 409 `CUSTOMERS_SESSION_CONFLICT`. **Changed behaviour:** a "this wasn't me" link stops working once the new address is verified and the password was changed after the email change; only a token retired by rotation counts as refresh reuse; wishlist add, review submit and activity tracking follow the storefront's visibility rule; `?status=blocked` leaves deleted accounts out; non-object bodies are `VALIDATION_ERROR`; restore's `reason` is ≤ 255. §2 documents `lock_customer_for_update` for orders' checkout; §9 gap on revert-link lifetime added |
 | 3.0.1 | 2026-09-27 | AI (Claude Opus 5.5) | §2: the `core` row names the shared auth primitives (`core.security`, `core.network.submitted_text`) this module now uses instead of its own copies; the notifications row and inbound note: the newsletter audience is a provider this module registers with notifications (no import the other way). Internal refactor: no endpoint, shape, behaviour or error-code change |
 | 3.0.2 | 2026-12-08 | AI (Claude Opus 5.5) | §3 and §4 caught up with §7 and the API (served since 2.5.0): `meta.rating` carries `breakdown`; public reviews accept `?ordering=newest\|highest\|lowest` and `?rating=1…5` (the "no sort/filter params" line was stale); the worked ReviewPublic example shows `is_verified_purchase` and `breakdown`; §7's empty-product case shows the all-zero `breakdown`. Docs only: no behaviour change |
+| 3.2.0 | 2026-12-08 | AI (Claude Opus 5.5) | Embedded ProductCards (wishlist, recently viewed) gain `deal`: the live campaign deal on the card's variant, or null (ROADMAP.md §20 Phase 1, storefront PRO-1). Additive |
 | 3.1.0 | 2026-12-08 | AI (Claude Opus 5.5) | Embedded ProductCards (wishlist, recently viewed) gain `swatches` (ROADMAP.md §19 Phase 1, storefront INV-3). §2 inventory row: the card rows are loaded with `inventory.selectors.card_variants_prefetch`. Additive |
 
 ---
@@ -115,7 +116,7 @@
 
 **WishlistItem** — `{ id, product:ProductCard, variant?, created_at }`
 - `variant` is the saved variant's id, or null for a product-level entry — then add the card's `default_variant` to the cart.
-- `product` is inventory's public **ProductCard** shape exactly as defined in the inventory module's integration contract §4 (`id, name, slug, brand_name, category_slug, short_description, is_featured, default_variant?, price?, compare_at_price?, price_min?, price_max?, availability:[enum], primary_image?:json, rating_average?, rating_count, swatches`). `swatches` is `[ { id, code, value, swatch_hex } ]`, the colour dots (at most 6; `[]` without a colour axis). `default_variant` lets a wishlist row go straight to the orders module's add-to-cart. Image URLs inside it are relative paths to inventory's media endpoints.
+- `product` is inventory's public **ProductCard** shape exactly as defined in the inventory module's integration contract §4 (`id, name, slug, brand_name, category_slug, short_description, is_featured, default_variant?, price?, compare_at_price?, price_min?, price_max?, availability:[enum], primary_image?:json, rating_average?, rating_count, swatches, deal?:json`). `deal` is the inventory module's **Deal** `{ campaign, code, price, ends_at, ends_at_bs }` — the live campaign price on the card's variant, read at request time — or null. `swatches` is `[ { id, code, value, swatch_hex } ]`, the colour dots (at most 6; `[]` without a colour axis). `default_variant` lets a wishlist row go straight to the orders module's add-to-cart. Image URLs inside it are relative paths to inventory's media endpoints.
 
 **ReviewOwn** — `{ id, product, product_name, product_slug, rating, title, body, status:[enum], is_edited, moderation_note, created_at, updated_at }`
 - The owner's view: includes moderation `status` and the staff `moderation_note` (how a rejection reason reaches the customer). Moderator identity/timestamps are never exposed.

@@ -1,7 +1,7 @@
 # Data Contract — Orders
 
 **Owner app:** `orders`
-**Version:** 1.5.0
+**Version:** 1.6.0
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** Owns the order lifecycle: the pre-order cart (`Cart`, `CartItem`), the order of record (`Order`, `OrderItem` — snapshots of price and address at placement), the enforced status machine with its append-only customer-visible log (`OrderStatusLog`), staff-entered payment facts (`PaymentRecord` — **no gateway, no accounting**), and the per-year order-number counter (`OrderCounter`, internal). It does NOT own products or stock (`inventory` — stock moves only through inventory's `consume_stock_for_sale`/`restore_stock` services), customer identity or addresses (`customers` — orders snapshot addresses, never reference them), or payment processing (out of scope by design; project overview Non-goals).
@@ -14,6 +14,7 @@
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial contract for the orders rebuild (concepts/orders.txt) |
 | 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | Migration `0002_walk_in_and_payment_reversal`: `Order.customer` nullable only for `walk_in` (`chk_order_customer_or_walk_in`); `PaymentRecord.reverses` + `note`; `staff_note` gains an API write path. Rollback notes added |
+| 1.6.0 | 2026-12-08 | AI (Claude Opus 5.5) | Migration `0005_order_item_deal_snapshot` (ROADMAP.md §20 Phase 1, deals): `OrderItem.regular_unit_price` (backfilled from `unit_price`), `campaign_name`, `campaign_code`. `unit_price` is now the price charged — the live deal price when the variant was in a live campaign at placement (read through inventory's `live_deals`/`effective_price`), otherwise the regular price |
 | 1.5.0 | 2026-09-27 | AI (Claude Opus 5.5) | Migration `0004`: `idx_order_payment_time` (`payment_status, created_at`) and `idx_order_number_trgm` (GIN trigram on `order_number`). Rules: a customer return request only within 7 days of `delivered_at`; an unlinked refund ≤ the net paid; a cancelled/returned order takes refunds only; staff placement refuses a blocked or deleted customer; orderability is inventory's storefront rule (`publicly_visible_q`) |
 | 1.4.0 | 2026-09-26 | AI (Claude Opus 5.5) | No schema change: `billing_address` is now written by checkout when a different address-book entry is chosen; order and payment events queue customer email through notifications (ROADMAP.md §17 Phase 4) |
 | 1.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | No schema change: checkout reads `customers.Customer.email_verified_at`; the deletion guard reads open orders per customer (ROADMAP.md §17 Phase 3) |
@@ -169,21 +170,26 @@ Deviations from the legacy `orders` models (`LEGACY_ANALYSIS.md` §6), all delib
 | product_name | CharField(255) | — | No | Auto | Snapshot |
 | variant_suffix | CharField(150), blank | — | No | Auto | Snapshot |
 | sku | CharField(50) | — | No | Auto | Snapshot |
-| unit_price | DecimalField(12,2) | — | No | Auto | Snapshot at placement |
+| unit_price | DecimalField(12,2) | — | No | Auto | The price charged, snapshot at placement: the live deal price when the variant was in a live campaign and the deal was below its regular price, otherwise the regular price |
+| regular_unit_price | DecimalField(12,2) | — | No | Auto | The variant's regular price at placement. Equals `unit_price` when no deal applied |
+| campaign_name | CharField(150), blank | — | No | Auto | The campaign whose deal priced the line; `""` when none |
+| campaign_code | CharField(40), blank | — | No | Auto | That campaign's ASCII code (the storefront's "offer code"); `""` when none |
 | quantity | PositiveSmallIntegerField | Yes | No | No | |
 | line_total | DecimalField(12,2) | — | No | Auto | `unit_price × quantity` |
 | created_at / updated_at | DateTimeField | — | No | Yes | |
 
-**Validation Rules:** immutable after placement — no update path exists.
+**Validation Rules:** immutable after placement — no update path exists. A later change to the campaign, its deal price or the variant never alters a placed line.
+
+**Migration & rollback (0005):** `regular_unit_price` is added nullable, backfilled with each line's `unit_price` (every line placed before deals existed was charged its regular price), then made non-null; the two campaign columns are added blank with default `""`. Reversing drops the three columns, losing only the deal snapshot of lines placed after the migration — their `unit_price` (the amount charged) is untouched.
 
 **Soft Delete:** N/A — lives and dies with the order (which never dies).
 
 **Example:**
 ```json
-{ "id": "…", "product_name": "Zephyrus G14", "sku": "ZEP-G14-16", "unit_price": "250000.00", "quantity": 1, "line_total": "250000.00" }
+{ "id": "…", "product_name": "Zephyrus G14", "sku": "ZEP-G14-16", "unit_price": "229000.00", "regular_unit_price": "250000.00", "campaign_name": "Dashain Deals", "campaign_code": "DASHAIN-DEALS", "quantity": 1, "line_total": "229000.00" }
 ```
 
-**Cross-App Dependencies:** `inventory.ProductVariant` (FK, PROTECT — recorded in inventory's contract).
+**Cross-App Dependencies:** `inventory.ProductVariant` (FK, PROTECT — recorded in inventory's contract). Deal prices are read through inventory's `selectors.live_deals` / `effective_price`, which the `promotions` app feeds through a registered provider; orders never imports promotions.
 
 ---
 

@@ -32,7 +32,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 2. **Store / Cart** — render lines with availability + price warnings and the totals preview →
    `GET /api/v1/orders/cart/` (`orders.cart.read`)
    - **Requires state:** signed-in customer.
-   - **Side effects:** none. Prices are live — keep the returned `total` for step 5's drift guard; flag `is_available: false` lines by their `unavailable_reason` (checkout will refuse them) and, for `insufficient_stock`, offer `available_quantity`; show `orderable_total` as "you pay". Each line shows its `primary_image`.
+   - **Side effects:** none. Prices are live — keep the returned `total` for step 5's drift guard; flag `is_available: false` lines by their `unavailable_reason` (checkout will refuse them) and, for `insufficient_stock`, offer `available_quantity`; show `orderable_total` as "you pay". Each line shows its `primary_image`. `unit_price` is the price charged now — a live campaign deal price when the line has a `deal` **(cross-app: promotions**, read through inventory**)**: show `regular_price` struck through beside it and the countdown to `deal.ends_at`.
 3. **Store / Cart** — adjust or drop a line →
    `PATCH /api/v1/orders/cart/items/<id>/` (`orders.cart_item.update`) /
    `DELETE /api/v1/orders/cart/items/<id>/` (`orders.cart_item.delete`), or empty the cart →
@@ -47,11 +47,11 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 5. **Store / Checkout** — place the order →
    `POST /api/v1/orders/checkout/` (`orders.order.checkout`) with `{ address, expected_total: <total from step 2>, billing_address?, customer_note? }` — `expected_total` is required; offer "bill to a different address" from the same book
    - **Requires state:** the customer's email is verified **(cross-app: customers)**; non-empty cart, every line still orderable, the address belongs to the caller.
-   - **Side effects:** one transaction — order number allocated, prices + address snapshotted, **stock consumed line-by-line in inventory's ledger (reference = order number)** **(cross-app: inventory)**, opening timeline row written, an `order_placed` activity event appended to the customer's timeline **(cross-app: customers)**, an order confirmation emailed **(cross-app: notifications)**, and the ordered lines removed from the cart. Show the confirmation screen from the response (`order_number` is the headline).
+   - **Side effects:** one transaction — order number allocated, prices (deal price, regular price and campaign per line) + address snapshotted, **stock consumed line-by-line in inventory's ledger (reference = order number)** **(cross-app: inventory)**, opening timeline row written, an `order_placed` activity event appended to the customer's timeline **(cross-app: customers)**, an order confirmation emailed **(cross-app: notifications)**, and the ordered lines removed from the cart. Show the confirmation screen from the response (`order_number` is the headline).
    - *Failure — `ORDERS_PLACE_CUSTOMER_INACTIVE` (400):* the account was blocked or deleted while checkout ran; sign the shopper out and show the account-closed message.
    - *Failure — `ORDERS_CHECKOUT_EMAIL_UNVERIFIED` (403):* show "confirm your email to place an order" with a resend button → `POST /api/v1/customers/me/verify-email/resend/` (`customers.customer.resend_verification`) **(cross-app: customers)**; keep the cart; retry after the link is opened.
    - *Failure — `ORDERS_CHECKOUT_STOCK_INSUFFICIENT` (409):* flag the `details.sku` line in the cart, let the shopper adjust, retry — nothing was placed.
-   - *Failure — `ORDERS_CHECKOUT_PRICE_CHANGED` (409):* show the old vs new total (`details.current_total`), re-confirm, retry with the new `expected_total`.
+   - *Failure — `ORDERS_CHECKOUT_PRICE_CHANGED` (409):* show the old vs new total (`details.current_total`), re-confirm, retry with the new `expected_total`. A deal ending (or starting) between the cart read and the click lands here too — re-read the cart so each line shows its new price.
    - *Failure — `ORDERS_CART_EMPTY`:* placed in another tab — refresh to Store / My orders.
    - *Failure — `ORDERS_CHECKOUT_ADDRESS_INVALID`:* re-open the picker (the address was deleted meanwhile).
    - *Failure — `VALIDATION_ERROR` with `details.expected_total`:* the client sent no total — a client bug; send the cart's `total`.
@@ -234,7 +234,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 2. **Admin / Order queue (new order form)** — enter lines (variant + quantity), channel (`phone` / `walk_in`), and the dictated shipping address →
    `POST /api/v1/orders/admin/` (`orders.order.place`)
    - **Requires state:** the customer exists and is neither blocked nor deleted (optional only for `walk_in`) **(cross-app: customers)**; every variant active, on a product that is on the storefront, in stock **(cross-app: inventory)**. The line picker can use `GET /api/v1/inventory/variants/?q=` (`inventory.variant.list`) **(cross-app: inventory)**. The address is typed inline — the customer's saved book is *not* consulted.
-   - **Side effects:** same placement core as checkout — stock consumed **(cross-app: inventory)**, `order_placed` activity on the customer's timeline **(cross-app: customers)**, skipped for a customerless walk-in — plus the staff placer recorded on the order and an audit event **(cross-app: audit)**. No cart, no price-drift guard.
+   - **Side effects:** same placement core as checkout — stock consumed **(cross-app: inventory)**, `order_placed` activity on the customer's timeline **(cross-app: customers)**, skipped for a customerless walk-in — plus the staff placer recorded on the order and an audit event **(cross-app: audit)**. No cart, no price-drift guard. A variant in a live campaign is charged its deal price, as at checkout.
    - *Failure — `ORDERS_PLACE_CUSTOMER_INACTIVE`:* the account is blocked or deleted (`details.customer`) — sell as walk-in or ask the owner; nothing was placed.
    - *Failure — `ORDERS_PLACE_ITEMS_INVALID`:* a variant id was mistyped (`details.variant`) — fix the line.
    - *Failure — `VALIDATION_ERROR` with `details.customer`:* a phone order without a customer; pick one.
@@ -340,7 +340,10 @@ Authored and updated by the backend author in the same commit as any endpoint ch
     No inventory endpoint is called by the frontend for this; variant ids come from the inventory
     storefront (`inventory.storefront.detail`) **(cross-app: inventory)**. The bestseller strip's
     cards are inventory ProductCards rendered server-side (`published_product_cards`), and the strip
-    links into the inventory product detail **(cross-app: inventory)**.
+    links into the inventory product detail **(cross-app: inventory)**. Cart and order line prices
+    take the live campaign deal through inventory's deal selectors (`live_deals`/`effective_price`).
+  - **promotions** — no endpoint call and no import: the promotions module supplies live deals to
+    inventory, and the cart, checkout and staff placement charge them **(cross-app: promotions)**.
   - **customers** — Store / Checkout's address picker is the customers address book
     (`customers.address.list`); staff placement finds the buyer via `customers.customer.list`;
     every placement logs an `order_placed` activity event into the customer's behavioural timeline

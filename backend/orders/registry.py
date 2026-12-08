@@ -693,3 +693,40 @@ POLICY_ENDPOINTS += [
         ),
     ),
 ]
+
+# Promotions Phase 1 (ROADMAP.md §20, PRO-1): deal prices are charged.
+_PROMO1_REASON = (
+    "Promotions Phase 1 (ROADMAP.md §20, PRO-1; owner decision 2026-12-08): while a campaign is live, the cart, "
+    "checkout and staff-placed orders charge its deal price, and order lines snapshot the regular price and the "
+    "campaign. Additive in shape (§22); unit_price on a cart line now means the price charged, which equals the "
+    "regular price whenever no deal is live."
+)
+_CART_LINE = (
+    "Each line's unit_price and line_total are at the price charged now (the live deal price where one applies); "
+    "new regular_price and deal (the Deal shape, or null)."
+)
+_ORDER_LINE = "Each order line gains regular_unit_price, campaign_name and campaign_code (the deal snapshot)."
+_PROMO1_REVISIONS: dict[str, tuple[str, str]] = {
+    "orders.cart.read": ("1.3.0", _CART_LINE + " total and orderable_total are at those prices."),
+    "orders.cart_item.create": ("1.3.0", _CART_LINE),
+    "orders.cart_item.update": ("1.2.0", _CART_LINE),
+    "orders.order.checkout": (
+        "2.1.0",
+        "Charges live deal prices; expected_total is the cart's orderable_total at those prices. " + _ORDER_LINE,
+    ),
+    "orders.order.place": ("1.4.0", "Charges live deal prices. " + _ORDER_LINE),
+    "orders.order.read_own": ("1.3.0", _ORDER_LINE),
+    "orders.order.read_own_by_number": ("1.1.0", _ORDER_LINE),
+    "orders.order.cancel": ("1.3.0", _ORDER_LINE),
+    "orders.order.request_return": ("1.4.0", _ORDER_LINE),
+    "orders.order.read": ("1.2.0", _ORDER_LINE),
+    "orders.order.read_by_number": ("1.2.0", _ORDER_LINE),
+    "orders.order.set_fee": ("1.2.0", _ORDER_LINE),
+    "orders.order.set_staff_note": ("1.2.0", _ORDER_LINE),
+    "orders.order.transition": ("1.3.0", _ORDER_LINE),
+    "orders.bestseller.list": ("1.1.0", "Each ProductCard carries deal (inventory, additive)."),
+}
+for _rev_entry in POLICY_ENDPOINTS:
+    if _rev_entry["permission_key"] in _PROMO1_REVISIONS:
+        _version, _summary = _PROMO1_REVISIONS[_rev_entry["permission_key"]]
+        _rev_entry.update(version=_version, change_summary=_summary, change_reason=_PROMO1_REASON)

@@ -1137,3 +1137,19 @@ for _rev_entry in POLICY_ENDPOINTS:
     if _rev_entry["permission_key"] in _R2_REVISIONS:
         _version, _summary = _R2_REVISIONS[_rev_entry["permission_key"]]
         _rev_entry.update(version=_version, change_summary=_summary, change_reason=_R2_REASON)
+
+# Promotions Phase 1 (ROADMAP.md §20): inventory's ProductCard gained deal.
+_PROMO1_REASON = (
+    "Promotions Phase 1 (ROADMAP.md §20, PRO-1): inventory's ProductCard gained deal, the live deal on the card's "
+    "variant or null. Additive (§22); no change in this app."
+)
+_PROMO1_REVISIONS: dict[str, tuple[str, str]] = {
+    "customers.wishlist_item.list": ("1.5.0", "Each entry's product card carries deal."),
+    "customers.wishlist_item.create": ("1.3.0", "The returned entry's product card carries deal."),
+    "customers.wishlist_item.list_admin": ("1.4.0", "Each entry's product card carries deal."),
+    "customers.activity_event.recently_viewed": ("1.5.0", "Each product card carries deal."),
+}
+for _rev_entry in POLICY_ENDPOINTS:
+    if _rev_entry["permission_key"] in _PROMO1_REVISIONS:
+        _version, _summary = _PROMO1_REVISIONS[_rev_entry["permission_key"]]
+        _rev_entry.update(version=_version, change_summary=_summary, change_reason=_PROMO1_REASON)

@@ -14,7 +14,8 @@ from typing import Any
 from core.nepal.calendar import to_bs
 from core.nepal.text import normalize_unicode
 from core.querying import parse_date_window
-from inventory.selectors import primary_image_ref
+from inventory.selectors import effective_price, primary_image_ref
+from inventory.services import public_deal
 from rest_framework import serializers
 
 from orders.constants import (
@@ -37,7 +38,7 @@ from orders.constants import (
     PaymentStatus,
 )
 from orders.models import CartItem, Order, OrderItem, OrderStatusLog, PaymentRecord
-from orders.services import line_total, lines_total, unorderable_reason
+from orders.services import deals_for, line_total, lines_total, unit_price, unorderable_reason
 
 
 def _bs(value: Any) -> dict[str, Any] | None:
@@ -76,7 +77,9 @@ class CartItemSerializer(serializers.ModelSerializer):
     primary_image = serializers.SerializerMethodField()
     sku = serializers.CharField(source="variant.sku", read_only=True)
     variant_suffix = serializers.CharField(source="variant.name_suffix", read_only=True)
-    unit_price = serializers.CharField(source="variant.price", read_only=True)
+    unit_price = serializers.SerializerMethodField()
+    regular_price = serializers.CharField(source="variant.price", read_only=True)
+    deal = serializers.SerializerMethodField()
     line_total = serializers.SerializerMethodField()
     is_available = serializers.SerializerMethodField()
     unavailable_reason = serializers.SerializerMethodField()
@@ -94,6 +97,8 @@ class CartItemSerializer(serializers.ModelSerializer):
             "sku",
             "variant_suffix",
             "unit_price",
+            "regular_price",
+            "deal",
             "quantity",
             "line_total",
             "is_available",
@@ -105,8 +110,27 @@ class CartItemSerializer(serializers.ModelSerializer):
     def get_primary_image(self, obj: CartItem) -> dict[str, Any] | None:
         return primary_image_ref(obj.variant.product)
 
+    def _deals(self) -> dict[Any, Any]:
+        """The live deals on the lines being rendered: passed in by
+        ``cart_payload`` for a whole cart, read once here for a single line."""
+        deals = self.context.get("cart_deals")
+        if deals is None:
+            instance = self.root.instance
+            items = instance if isinstance(instance, list) else [instance]
+            deals = deals_for(item.variant for item in items)
+            self.context["cart_deals"] = deals
+        return deals
+
+    def get_unit_price(self, obj: CartItem) -> str:
+        """The price charged now: the live deal price, else the regular price."""
+        return str(unit_price(obj.variant, self._deals()))
+
+    def get_deal(self, obj: CartItem) -> dict[str, Any] | None:
+        _price, deal = effective_price(obj.variant, self._deals())
+        return public_deal(deal)
+
     def get_line_total(self, obj: CartItem) -> str:
-        return str(line_total(obj.variant.price, obj.quantity))
+        return str(line_total(unit_price(obj.variant, self._deals()), obj.quantity))
 
     def get_is_available(self, obj: CartItem) -> bool:
         return cart_line_unavailable_reason(obj) is None
@@ -124,13 +148,18 @@ class CartItemSerializer(serializers.ModelSerializer):
 
 def cart_payload(items: list[CartItem]) -> dict[str, Any]:
     """The cart response: lines, the live ``total`` over every line, and the
-    ``orderable_total`` over the lines checkout would accept now."""
-    total = lines_total((item.variant.price, item.quantity) for item in items)
+    ``orderable_total`` over the lines checkout would accept now. Every figure
+    is at the price charged now (a live deal's price where one applies), from
+    one read of the deals."""
+    deals = deals_for(item.variant for item in items)
+    total = lines_total((unit_price(item.variant, deals), item.quantity) for item in items)
     orderable = lines_total(
-        (item.variant.price, item.quantity) for item in items if cart_line_unavailable_reason(item) is None
+        (unit_price(item.variant, deals), item.quantity)
+        for item in items
+        if cart_line_unavailable_reason(item) is None
     )
     return {
-        "items": CartItemSerializer(items, many=True).data,
+        "items": CartItemSerializer(items, many=True, context={"cart_deals": deals}).data,
         "total": str(total),
         "orderable_total": str(orderable),
     }
@@ -198,6 +227,9 @@ class OrderItemSerializer(serializers.ModelSerializer):
             "variant_suffix",
             "sku",
             "unit_price",
+            "regular_unit_price",
+            "campaign_name",
+            "campaign_code",
             "quantity",
             "line_total",
         ]

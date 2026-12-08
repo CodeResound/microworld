@@ -116,7 +116,14 @@ class OrderItem(BaseModel):
     product_name = models.CharField(max_length=255)
     variant_suffix = models.CharField(max_length=150, blank=True)
     sku = models.CharField(max_length=50)
+    # The price charged: the live deal price when a campaign covered the
+    # variant at placement, else the regular price (ROADMAP.md §20).
     unit_price = models.DecimalField(max_digits=12, decimal_places=2)
+    # The variant's regular price at placement, equal to unit_price without a deal.
+    regular_unit_price = models.DecimalField(max_digits=12, decimal_places=2)
+    # The campaign whose deal set unit_price, snapshotted; blank without one.
+    campaign_name = models.CharField(max_length=150, blank=True)
+    campaign_code = models.CharField(max_length=40, blank=True)
     quantity = models.PositiveSmallIntegerField()
     line_total = models.DecimalField(max_digits=12, decimal_places=2)
 

@@ -15,6 +15,29 @@ tag (§41.2).
 
 ## [Unreleased]
 
+### Added
+
+- **Promotions: deals with a countdown** (ROADMAP.md §20 Phase 1, storefront
+  PRO-1). New `promotions` app: time-boxed campaigns with hand-picked deal
+  prices per variant, staff CRUD under `/api/v1/promotions/admin/campaigns/`
+  (11 endpoints in all), and two public reads — the live campaigns
+  (`public/campaigns/`) and a live campaign's products as ProductCards
+  (`public/campaigns/<code>/products/`).
+- Inventory ProductCard and VariantPublic gain `deal` (`{ campaign, code,
+  price, ends_at, ends_at_bs }` or null); so do the cards embedded in the
+  wishlist, recently viewed and new announcement snapshots.
+- Orders: cart lines gain `regular_price` and `deal`; order lines gain
+  `regular_unit_price`, `campaign_name` and `campaign_code` (migration
+  `orders.0005`, backfilled from `unit_price`).
+
+### Changed
+
+- A cart line's `unit_price` (and so `line_total`, `total`,
+  `orderable_total` and checkout's `expected_total` guard) is now the price
+  charged: the live deal price while the variant is in a live campaign and the
+  deal is below the regular price. Checkout and staff placement charge it.
+  Without a live campaign nothing changes.
+
 ### Deferred
 
 <!--

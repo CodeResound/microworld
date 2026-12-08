@@ -250,7 +250,7 @@ class Command(BaseCommand):
                 customer=customer,
                 address=address,
                 customer_note=spec.get("note", ""),
-                expected_total=services.lines_total((variant.price, quantity) for variant, quantity in lines),
+                expected_total=services.priced_total(lines),
             )
         else:
             order = services.place_order_for_customer(
