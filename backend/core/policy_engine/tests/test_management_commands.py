@@ -672,3 +672,63 @@ class SyncPolicyRegistryCommandTest(TestCase):
             with self.assertRaises(SystemExit):
                 call_command("sync_policy_registry", stdout=StringIO(), stderr=err)
         self.assertIn("missing required key 'permission_key'", err.getvalue())
+
+    def test_dependency_declared_before_its_target_is_added_in_one_sync(self):
+        """Declaration order must not matter.
+
+        The dependent endpoint is listed first, so on the first pass its target
+        does not exist yet. The single sync must still end with the dependency
+        and no leftover warning. Before 2026-09-26 it appeared only on a second
+        sync, which the idempotency test (test_sync_idempotency.py) caught when
+        inventory's read endpoints were added.
+        """
+        from core.policy_engine.models import PolicyDependency
+
+        dependent = dict(
+            self._VALID_CONFIG,
+            endpoint_key="user-update",
+            permission_key="auth.user.update",
+            operation_type="update",
+            display_name="Update User",
+            dependencies=[
+                {
+                    "target_permission_key": "auth.user.read",
+                    "direction": "forward",
+                    "dependency_type": "requires",
+                    "enforcement_mode": "strict",
+                    "reason": "Updating needs read.",
+                }
+            ],
+        )
+        err = StringIO()
+        with patch(_SYNC_LOADER, return_value=[dependent, dict(self._VALID_CONFIG)]):
+            call_command("sync_policy_registry", stdout=StringIO(), stderr=err)
+        self.assertTrue(
+            PolicyDependency.objects.filter(
+                source_endpoint__permission_key="auth.user.update",
+                target_endpoint__permission_key="auth.user.read",
+                is_active=True,
+            ).exists()
+        )
+        self.assertNotIn("WARN", err.getvalue())
+
+    def test_a_dependency_on_an_unknown_endpoint_is_still_reported(self):
+        broken = dict(
+            self._VALID_CONFIG,
+            dependencies=[
+                {
+                    "target_permission_key": "auth.user.nowhere",
+                    "direction": "forward",
+                    "dependency_type": "requires",
+                    "enforcement_mode": "strict",
+                    "reason": "Points at nothing.",
+                }
+            ],
+        )
+        err = StringIO()
+        with patch(_SYNC_LOADER, return_value=[broken]):
+            call_command("sync_policy_registry", stdout=StringIO(), stderr=err)
+        warnings = [line for line in err.getvalue().splitlines() if "WARN" in line]
+        # Reported once (from the second pass), not once per pass.
+        self.assertEqual(len(warnings), 1, warnings)
+        self.assertIn("auth.user.nowhere", warnings[0])

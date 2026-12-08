@@ -1,0 +1,5 @@
+{% extends "notifications/email/layout.txt" %}{% block content %}{{ headline }}.
+
+{{ detail }}
+
+If this was not you, reset your password straight away.{% endblock %}

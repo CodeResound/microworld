@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from decimal import Decimal
+from unittest import mock
 
 from authenticate.constants import AuthorityType
 from customers.models import ActivityEvent
 from customers.services import create_address
 from customers.tests.factories import customer_client, make_customer
 from django.urls import reverse
+from django.utils import timezone
 from inventory.models import StockMovement
 from inventory.tests.factories import make_product, make_taxonomy
 from inventory.tests.factories import make_user as make_staff_user
@@ -16,9 +19,10 @@ from inventory.tests.factories import token_for as staff_token
 from rest_framework import status
 from rest_framework.test import APITestCase
 
-from orders.constants import ErrorCode, OrderStatus, PaymentStatus
-from orders.models import Order
-from orders.services import record_payment, transition_order
+from orders import services
+from orders.constants import ErrorCode, LogActorType, OrderStatus, PaymentStatus
+from orders.models import Order, OrderItem
+from orders.services import place_order_for_customer, record_payment, snapshot_address, transition_order
 
 
 class OrdersBase(APITestCase):
@@ -48,7 +52,10 @@ class OrdersBase(APITestCase):
         )
 
     def _checkout(self, **overrides):
+        """Checkout with the cart's displayed total as ``expected_total`` (required) unless overridden."""
         payload = {"address": str(self.address.id)}
+        if "expected_total" not in overrides:
+            payload["expected_total"] = self.client_c.get(reverse("v1:orders:cart")).data["data"]["total"]
         payload.update(overrides)
         return self.client_c.post(reverse("v1:orders:checkout"), payload, format="json")
 
@@ -67,6 +74,10 @@ class CartTests(OrdersBase):
         self.assertEqual(updated.data["data"]["quantity"], 1)
         removed = self.client_c.delete(reverse("v1:orders:cart-item-detail", args=[item_id]))
         self.assertEqual(removed.status_code, status.HTTP_200_OK)
+
+    def test_empty_cart_total_has_two_places(self) -> None:
+        cart = self.client_c.get(reverse("v1:orders:cart"))
+        self.assertEqual(cart.data["data"], {"items": [], "total": "0.00", "orderable_total": "0.00"})
 
     def test_quantity_cap(self) -> None:
         response = self._fill_cart(quantity=21)
@@ -170,6 +181,15 @@ class StatusMachineTests(OrdersBase):
         self.assertEqual(data["status"], OrderStatus.DELIVERED)
         self.assertIsNotNone(data["delivered_at"])
         self.assertEqual(len(data["timeline"]), 5)  # placement + 4 transitions
+
+    def test_customer_timeline_names_the_store_not_the_staff_user(self) -> None:
+        self._transition("confirmed")
+        mine = self.client_c.get(reverse("v1:orders:my-order-detail", args=[self.order_id]))
+        confirmed = mine.data["data"]["timeline"][-1]
+        self.assertEqual((confirmed["actor_type"], confirmed["actor_label"]), (LogActorType.STAFF, "Store"))
+        self.assertNotEqual(mine.data["data"]["timeline"][0]["actor_label"], "Store")  # the customer's own step
+        admin = self.client_s.get(reverse("v1:orders:admin-detail", args=[self.order_id]))
+        self.assertEqual(admin.data["data"]["timeline"][-1]["actor_label"], self.staff.username)
 
     def test_illegal_edge_rejected(self) -> None:
         response = self._transition("shipped")  # pending → shipped is not an edge
@@ -378,3 +398,115 @@ class OwnershipAndAdminTests(OrdersBase):
         )
         actions = set(AuditEvent.objects.values_list("action", flat=True))
         self.assertIn("order_transitioned", actions)
+
+
+class EmailGateAndDeletionGuardTests(OrdersBase):
+    """ROADMAP.md §17, Phase 3: checkout needs a verified email; open orders block deletion."""
+
+    def test_unverified_customer_cannot_check_out(self) -> None:
+        from customers.models import Customer
+
+        Customer.objects.filter(pk=self.customer.pk).update(email_verified_at=None)
+        self._fill_cart()
+        response = self._checkout()
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(response.data["error"]["code"], ErrorCode.CHECKOUT_EMAIL_UNVERIFIED)
+        self.assertFalse(Order.objects.exists())
+
+    def test_what_counts_as_an_open_obligation(self) -> None:
+        from customers.services import open_obligations
+
+        from orders.selectors import open_order_numbers_for_customer
+
+        self._fill_cart(quantity=1)
+        order = Order.objects.get(pk=self._checkout().data["data"]["id"])
+        self.assertEqual(open_order_numbers_for_customer(self.customer), [order.order_number])  # pending
+        self.assertEqual(open_obligations(self.customer), [order.order_number])  # the registered guard
+        for step in ("confirmed", "processing", "shipped", "delivered"):
+            order = transition_order(
+                order=order, to_status=step, actor_type=LogActorType.STAFF, actor_label="t", actor=self.staff
+            )
+        self.assertEqual(open_order_numbers_for_customer(self.customer), [order.order_number])  # unpaid
+        record_payment(actor=self.staff, order=order, amount=order.grand_total, method="cash")
+        self.assertEqual(open_order_numbers_for_customer(self.customer), [])  # delivered and settled
+
+    def test_a_cancelled_order_blocks_only_while_money_is_held(self) -> None:
+        from orders.selectors import open_order_numbers_for_customer
+
+        self._fill_cart(quantity=1)
+        order = Order.objects.get(pk=self._checkout().data["data"]["id"])
+        record_payment(actor=self.staff, order=order, amount=Decimal("1000.00"), method="cash")
+        order = transition_order(
+            order=order, to_status="cancelled", actor_type=LogActorType.STAFF, actor_label="t", actor=self.staff
+        )
+        self.assertEqual(open_order_numbers_for_customer(self.customer), [order.order_number])  # refund due
+        record_payment(actor=self.staff, order=order, amount=Decimal("-1000.00"), method="cash")
+        self.assertEqual(open_order_numbers_for_customer(self.customer), [])
+
+
+class TestStockLockOrder(OrdersBase):
+    """Regression (2026-09-27): every multi-variant stock path locks variants in
+    one global order — ascending ``str(variant.id)`` — or two transactions can
+    lock the same pair in opposite orders and deadlock.
+
+    Placement already sorted its lines; the cancel/return restock walked
+    ``order.items`` in ``created_at`` (cart) order. A cancel of an order carted
+    B-then-A racing a checkout of A and B then held B wanting A while the
+    checkout held A wanting B — a PostgreSQL deadlock, surfaced as a 500. The
+    real race is ``test_transaction_safety.ConcurrentCancelAndCheckoutTests``;
+    this asserts the order the inventory hooks are called in, on any backend.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        _other_product, self.other_variant = make_product(
+            self.taxonomy, self.staff, name="Strix", slug="strix", sku="STRIX-1", stock=10
+        )
+        # Lines deliberately in *descending* id order, so cart order ≠ lock order.
+        self.lines = sorted(
+            [(self.variant, 1), (self.other_variant, 1)], key=lambda pair: str(pair[0].id), reverse=True
+        )
+        self.expected = sorted(str(variant.id) for variant, _ in self.lines)
+
+    def _place(self) -> Order:
+        order = place_order_for_customer(
+            actor=self.staff,
+            customer=self.customer,
+            items=self.lines,
+            shipping_address=snapshot_address(self.address),
+            channel="phone",
+        )
+        # Pin the items' created_at to the descending cart order, independent of clock resolution.
+        base = timezone.now()
+        for offset, (variant, _quantity) in enumerate(self.lines):
+            OrderItem.objects.filter(order=order, variant=variant).update(created_at=base + timedelta(seconds=offset))
+        self.assertEqual(
+            [str(item.variant_id) for item in order.items.all()],
+            [str(variant.id) for variant, _ in self.lines],
+        )
+        return order
+
+    def test_placement_consumes_stock_in_ascending_variant_id_order(self) -> None:
+        with mock.patch("orders.services.consume_stock_for_sale", wraps=services.consume_stock_for_sale) as consume:
+            self._place()
+        self.assertEqual([str(call.kwargs["variant"].id) for call in consume.call_args_list], self.expected)
+
+    def _restocked_ids(self, order: Order, to_status: str) -> list[str]:
+        with mock.patch("orders.services.restore_stock", wraps=services.restore_stock) as restore:
+            transition_order(
+                order=order, to_status=to_status, actor_type=LogActorType.STAFF, actor_label="t", actor=self.staff
+            )
+        return [str(call.kwargs["variant"].id) for call in restore.call_args_list]
+
+    def test_cancel_restocks_in_the_same_order_as_placement(self) -> None:
+        order = self._place()
+        self.assertEqual(self._restocked_ids(order, OrderStatus.CANCELLED), self.expected)
+
+    def test_return_restocks_in_the_same_order_as_placement(self) -> None:
+        order = self._place()
+        for step in (OrderStatus.CONFIRMED, OrderStatus.PROCESSING, OrderStatus.SHIPPED, OrderStatus.DELIVERED):
+            transition_order(order=order, to_status=step, actor_type=LogActorType.STAFF, actor_label="t")
+        transition_order(
+            order=order, to_status=OrderStatus.RETURN_REQUESTED, actor_type=LogActorType.CUSTOMER, actor_label="c"
+        )
+        self.assertEqual(self._restocked_ids(order, OrderStatus.RETURNED), self.expected)

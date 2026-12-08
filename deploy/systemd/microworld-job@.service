@@ -1,0 +1,18 @@
+# One run of a management command, named by the instance:
+# microworld-job@purge_expired_tokens.service runs `manage.py purge_expired_tokens`.
+# Started by the timers in this directory (deploy.md §13 (Scheduled jobs)).
+[Unit]
+Description=Microworld scheduled job: %i
+After=network-online.target postgresql.service
+
+[Service]
+Type=oneshot
+User=microworld
+Group=microworld
+WorkingDirectory=/srv/microworld/backend
+Environment=ENVIRONMENT=production
+ExecStart=/srv/microworld/.venv/bin/python manage.py %i
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true

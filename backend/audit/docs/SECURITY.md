@@ -1,7 +1,7 @@
 # Security — Audit
 
 **Owner app:** `audit`
-**Version:** 1.0.0
+**Version:** 1.3.0
 **Status:** Active
 **Created:** 2026-07-22
 
@@ -12,13 +12,24 @@
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
 | 1.0.0 | 2026-07-22 | AI (Claude Opus 4.8) | Initial security notes — immutable central audit log |
+| 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | §3 stale `staff`-tier wording replaced |
+| 1.2.0 | 2026-09-27 | AI (Claude Opus 5.5) | §1 updates are now blocked in code (`QuerySet.update()`/`bulk_update()`, `save()` of an existing row); before, only deletion was |
+| 1.3.0 | 2026-09-27 | AI (Claude Opus 5.5) | §1 PostgreSQL trigger refuses UPDATE and DELETE on the table, closing raw SQL and `_base_manager` |
 
 ---
 
 ## §1 Immutability
 
-`AuditEvent` is append-only. Its `QuerySet.delete()` and instance `delete()` raise
-`ImmutabilityError`, and rows are never updated. There is no write API — events are
+`AuditEvent` is append-only. Its `QuerySet.delete()`, `QuerySet.update()`,
+`QuerySet.bulk_update()`, instance `delete()`, and `save()` on an existing row all raise
+`ImmutabilityError`; only inserts succeed. (Until 2026-09-27 only deletion was blocked, so
+an update could silently rewrite an event — `docs/DEBUG_HISTORY.md`.) Raw SQL and Django's
+plain `_base_manager` bypass the model-layer guard, so the database enforces it too: on
+PostgreSQL a row-level `BEFORE UPDATE OR DELETE` trigger (`audit_auditevent_append_only`,
+migration `audit.0003_append_only_trigger`) refuses any statement that would change or
+remove a row, whatever issued it. TRUNCATE is not blocked (the test runner flushes with
+it, and it needs the table owner); a database superuser can still drop the trigger. There
+is no write API — events are
 appended only through `audit.services.record_event`, called by other apps in-process.
 The Django admin registration for `AuditEvent` disables add/change/delete. This makes
 the audit log a trustworthy accountability record: once written, an event cannot be
@@ -38,9 +49,9 @@ hard delete of the referenced user.
 ## §3 Read access — Admin/Superadmin only
 
 The read endpoints require an authenticated user with `is_staff` (Admin/Superadmin);
-Staffs have no audit access in V1. This is the interim access pattern (§9): 401
-when unauthenticated, 403 when authenticated but not staff. Own-scope Staff
-access is deferred until record ownership lives in the operational apps.
+Both staff tiers carry `is_staff`. This is the interim access pattern (§9): 401
+when unauthenticated, 403 when authenticated but not staff. (The `staff` tier this
+section once excluded was removed on 2026-08-18.)
 
 ## §4 Federated, best-effort emission
 

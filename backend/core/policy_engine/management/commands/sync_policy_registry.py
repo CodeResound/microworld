@@ -81,6 +81,12 @@ class Command(BaseCommand):
 
         success_count = 0
         error_count = 0
+        # Configs with a dependency whose target was not registered yet. A config
+        # may be declared before the endpoint it depends on (in the same app or
+        # in another app loaded later). Its dependency is retried once every
+        # endpoint exists, so the result no longer depends on declaration order.
+        # Before 2026-09-26 such a dependency appeared only on the second sync.
+        deferred: list[dict] = []
 
         for config in configs:
             permission_key = config.get("permission_key", "?")
@@ -90,13 +96,32 @@ class Command(BaseCommand):
                     created_by_type=created_by_type,
                     created_by_identifier=created_by_identifier,
                 )
-                if result.get("errors"):
-                    for err in result["errors"]:
+                if result.get("dependency_errors"):
+                    deferred.append(config)
+                for err in result.get("errors", []):
+                    if not result.get("dependency_errors") or not err.startswith("Failed to add dependency"):
                         self.stderr.write(self.style.WARNING(f"  WARN [{permission_key}]: {err}"))
                 self.stdout.write(self.style.SUCCESS(f"  ✓ Synced: {permission_key}"))
                 success_count += 1
             except Exception as exc:  # noqa: BLE001
                 self.stderr.write(self.style.ERROR(f"  ✗ Failed: {permission_key} — {exc}"))
+                error_count += 1
+
+        # Second pass: re-register only the deferred configs. Every other part of
+        # the lifecycle reconciles to a no-op, and the dependency now resolves.
+        # Whatever still fails names a target that really does not exist.
+        for config in deferred:
+            permission_key = config.get("permission_key", "?")
+            try:
+                result = register_from_config(
+                    config=config,
+                    created_by_type=created_by_type,
+                    created_by_identifier=created_by_identifier,
+                )
+                for err in result.get("errors", []):
+                    self.stderr.write(self.style.WARNING(f"  WARN [{permission_key}]: {err}"))
+            except Exception as exc:  # noqa: BLE001
+                self.stderr.write(self.style.ERROR(f"  ✗ Failed (dependency pass): {permission_key} — {exc}"))
                 error_count += 1
 
         self.stdout.write(f"\nSync complete: {success_count} succeeded, {error_count} failed.")

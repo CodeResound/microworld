@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from unittest import mock
 
 from authenticate import services as auth_services
 from authenticate.constants import AuthorityType
@@ -53,6 +54,36 @@ class TestRecordAndImmutability(TestCase):
         event = audit_services.record_event(app_label="authenticate", action="login_success")
         with self.assertRaises(ImmutabilityError):
             event.delete()
+
+    # Regression (2026-09-27): only delete was blocked, so the "append-only" log
+    # could be silently rewritten through QuerySet.update() or save().
+
+    def test_bulk_update_blocked_and_row_unchanged(self) -> None:
+        event = audit_services.record_event(app_label="authenticate", action="login_success", summary="original")
+        with self.assertRaises(ImmutabilityError):
+            AuditEvent.objects.filter(pk=event.pk).update(summary="rewritten")
+        self.assertEqual(AuditEvent.objects.get(pk=event.pk).summary, "original")
+
+    def test_bulk_update_blocked_through_bulk_update(self) -> None:
+        event = audit_services.record_event(app_label="authenticate", action="login_success", summary="original")
+        event.summary = "rewritten"
+        with self.assertRaises(ImmutabilityError):
+            AuditEvent.objects.bulk_update([event], ["summary"])
+        self.assertEqual(AuditEvent.objects.get(pk=event.pk).summary, "original")
+
+    def test_saving_an_existing_event_blocked_and_row_unchanged(self) -> None:
+        event = audit_services.record_event(app_label="authenticate", action="login_success", summary="original")
+        event.summary = "rewritten"
+        with self.assertRaises(ImmutabilityError):
+            event.save()
+        with self.assertRaises(ImmutabilityError):
+            event.save(update_fields=["summary"])
+        self.assertEqual(AuditEvent.objects.get(pk=event.pk).summary, "original")
+
+    def test_record_event_still_inserts(self) -> None:
+        audit_services.record_event(app_label="authenticate", action="login_success")
+        audit_services.record_event(app_label="authenticate", action="logout")
+        self.assertEqual(AuditEvent.objects.count(), 2)
 
 
 class TestAuditReadEndpoints(APITestCase):
@@ -214,8 +245,10 @@ class TestFiscalYearFilter(APITestCase):
         self._at("after_end", datetime(2025, 7, 17, 0, 10, tzinfo=NEPAL_TZ))
 
     def _at(self, action: str, when: datetime) -> None:
-        event = audit_services.record_event(app_label="leads", action=action, summary=action)
-        AuditEvent.objects.filter(pk=event.pk).update(created_at=when)
+        # Backdated at insert: the log refuses updates, so ``created_at`` is set by
+        # freezing the clock ``auto_now_add`` reads rather than rewriting the row.
+        with mock.patch("django.utils.timezone.now", return_value=when):
+            audit_services.record_event(app_label="leads", action=action, summary=action)
 
     def test_includes_both_ends_of_the_year_and_nothing_outside(self) -> None:
         resp = self.client.get(reverse("v1:audit:event-list"), {"fiscal_year": "2081/82", "page_size": 10})
@@ -224,6 +257,27 @@ class TestFiscalYearFilter(APITestCase):
             sorted(row["action"] for row in resp.data["data"]),
             ["first_moment", "last_day"],
         )
+
+    def test_fiscal_year_and_dates_both_apply(self) -> None:
+        # Audit intersects the two (unlike the dashboards' shared window, where an
+        # explicit date overrides the fiscal year): a date_from before the year
+        # does not widen it, and a date_to inside it narrows it.
+        resp = self.client.get(
+            reverse("v1:audit:event-list"),
+            {"fiscal_year": "2081/82", "date_from": "2020-01-01", "page_size": 10},
+        )
+        self.assertEqual(sorted(row["action"] for row in resp.data["data"]), ["first_moment", "last_day"])
+        resp = self.client.get(
+            reverse("v1:audit:event-list"),
+            {"fiscal_year": "2081/82", "date_to": "2024-07-16", "page_size": 10},
+        )
+        self.assertEqual([row["action"] for row in resp.data["data"]], ["first_moment"])
+
+    def test_a_suffix_that_is_not_the_next_year_is_400(self) -> None:
+        # Regression: ``2081/99`` used to be answered as 2081/82.
+        resp = self.client.get(reverse("v1:audit:event-list"), {"fiscal_year": "2081/99"})
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("fiscal_year", resp.data["error"]["details"])
 
 
 class TestOrdering(APITestCase):
@@ -277,12 +331,26 @@ class TestFacetsEndpoint(APITestCase):
         # Closed enum: every value is offered, including ones never observed.
         self.assertEqual(data["actor_types"], ["superadmin", "admin", "staff", "system", "ai"])
 
-    def test_empty_log_returns_empty_lists_not_an_error(self) -> None:
-        AuditEvent.objects.all().update(app_label="", action="", entity_type="")
+    def test_blank_values_are_not_offered(self) -> None:
+        # Previously exercised by blanking rows with ``update()``, which the
+        # append-only log now refuses; a blank ``entity_type`` is recorded instead.
+        audit_services.record_event(app_label="leads", action="lead_note", entity_type="")
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token_for(self.admin)}")
         resp = self.client.get(reverse("v1:audit:event-facets"))
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["data"]["entity_types"], ["lead", "offer"])
+
+
+class TestFacetsEmptyLog(APITestCase):
+    def test_empty_log_returns_empty_lists_not_an_error(self) -> None:
+        admin = make("adminempty", AuthorityType.ADMIN)
+        self.assertEqual(AuditEvent.objects.count(), 0)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token_for(admin)}")
+        resp = self.client.get(reverse("v1:audit:event-facets"))
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["data"]["apps"], [])
         self.assertEqual(resp.data["data"]["actions"], [])
+        self.assertEqual(resp.data["data"]["entity_types"], [])
 
 
 class TestEntityTimelineSelector(TestCase):
@@ -320,3 +388,30 @@ class TestAuthenticateEmitsToAudit(APITestCase):
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         after = AuditEvent.objects.filter(app_label="authenticate", action="login_success").count()
         self.assertGreater(after, before)
+
+
+class EventSourceTests(TestCase):
+    """``source`` names the public function that emitted the event (ROADMAP.md §17 Phase 7)."""
+
+    def test_explicit_source_wins(self) -> None:
+        event = audit_services.record_event(app_label="x", action="y", source="manual.origin")
+        self.assertEqual(event.source, "manual.origin")
+
+    def test_a_direct_call_names_its_caller(self) -> None:
+        event = audit_services.record_event(app_label="x", action="y")
+        self.assertEqual(event.source, f"{__name__}.test_a_direct_call_names_its_caller")
+
+    def test_every_app_emitter_is_named_past_private_helpers_and_atomic(self) -> None:
+        from company.services import update_company
+        from inventory.services import archive_product
+        from inventory.tests.factories import make_product, make_taxonomy
+
+        admin = make("src-admin", AuthorityType.ADMIN)
+        update_company(actor=admin, tagline="Hi")  # @transaction.atomic, then company's _audit
+        product, _ = make_product(make_taxonomy(), admin)
+        archive_product(actor=admin, product=product)
+        sources = set(AuditEvent.objects.values_list("action", "source"))
+        self.assertIn(("company_updated", "company.services.update_company"), sources)
+        self.assertIn(("product_published", "inventory.services.publish_product"), sources)
+        self.assertIn(("product_archived", "inventory.services.archive_product"), sources)
+        self.assertFalse(AuditEvent.objects.filter(source="").exists())

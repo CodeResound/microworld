@@ -1,0 +1,4 @@
+{% extends "notifications/email/layout.html" %}{% block content %}<p>Someone tried to create a {{ store_name }} account with this email address. You already have one, so nothing changed.</p>
+<p><a href="{{ login_url }}" style="display:inline-block;padding:10px 16px;background:#1a1a1a;color:#ffffff;text-decoration:none;border-radius:6px;">Sign in</a></p>
+<p>Forgot your password? <a href="{{ reset_url }}">Reset it here</a>.</p>
+<p>If this was not you, you can ignore this email.</p>{% endblock %}

@@ -1,0 +1,5 @@
+{% extends "notifications/email/layout.txt" %}{% block content %}Confirm that this address belongs to the admin account "{{ username }}" by opening this link within 24 hours:
+
+{{ link }}
+
+If you did not expect this, ignore this email and the address will not be added.{% endblock %}

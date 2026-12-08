@@ -8,18 +8,24 @@ is Unicode-normalized on write (§39.2). Public serializers never expose
 
 from __future__ import annotations
 
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from core.media import versioned_media_url
 from core.nepal.text import normalize_unicode
+from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 
 from inventory.constants import (
+    CARD_SWATCHES_MAX,
+    CATEGORY_IMAGE_MAX_BYTES,
     IMAGE_MAX_BYTES,
     LOGO_MAX_BYTES,
     TAG_MAX_LENGTH,
     TAGS_MAX_COUNT,
+    AttributeDisplay,
     Availability,
+    RelatedProductRelation,
 )
 from inventory.models import (
     Attribute,
@@ -35,16 +41,53 @@ from inventory.models import (
     RelatedProduct,
     StockMovement,
 )
-from inventory.validators import validate_image_upload
+from inventory.selectors import get_attribute_values_by_ids, image_file_url, primary_image_ref
+from inventory.validators import parse_uuid, sanitized_image_upload, validate_image_upload
 
 
 def _normalize(value: str | None) -> str | None:
     return normalize_unicode(value) if value else value
 
 
-def image_file_url(image_id: Any) -> str:
-    """Public path of the image-streaming endpoint (inventory.productimage.file)."""
-    return f"/api/v1/inventory/images/{image_id}/file/"
+def _clean_image_upload(value: Any, *, max_bytes: int) -> Any:
+    """Validate an uploaded image, then hand back its sanitized re-encode (§14):
+    no EXIF/metadata, orientation applied, a UUID name with the detected format's
+    extension (``validators.sanitized_image_upload``)."""
+    image_format = validate_image_upload(value, max_bytes=max_bytes)
+    return sanitized_image_upload(value, image_format)
+
+
+def _admin_value_ref(link: Any) -> dict[str, Any]:
+    """``{attribute_id, attribute_name, value_id, value}`` for a variant coordinate or a
+    product-level link, read from the prefetched value and attribute."""
+    return {
+        "attribute_id": str(link.attribute_value.attribute_id),
+        "attribute_name": link.attribute_value.attribute.name,
+        "value_id": str(link.attribute_value_id),
+        "value": link.attribute_value.value_text,
+    }
+
+
+def display_rating(average: Decimal | None) -> float | None:
+    """A rating average as the storefront shows it everywhere (cards, product
+    detail, the review list's ``meta.rating``): one decimal place, halves up."""
+    if average is None:
+        return None
+    return float(Decimal(average).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
+
+
+def category_image_url(category: Category) -> str | None:
+    """Public category-image path (inventory.category.image), versioned like a logo."""
+    if not category.image:
+        return None
+    return versioned_media_url(f"/api/v1/inventory/categories/{category.id}/image/", category.updated_at)
+
+
+def _validate_https_url(value: str) -> str:
+    """An empty string (no link) or an https URL."""
+    if value and not value.lower().startswith("https://"):
+        raise serializers.ValidationError("Must be an https:// link.")
+    return value
 
 
 def brand_logo_url(brand: Brand) -> str | None:
@@ -89,11 +132,16 @@ class DepartmentSerializer(NormalizedTextMixin, serializers.ModelSerializer):
 
 
 class CategorySerializer(NormalizedTextMixin, serializers.ModelSerializer):
-    """``product_count``/``product_count_total`` come from ``selectors.get_categories_admin``."""
+    """``product_count``/``product_count_total`` come from ``selectors.get_categories_admin``.
 
-    normalized_fields = ("name", "description")
+    ``image`` is the write field (the stored path on read); ``image_url`` is the
+    versioned streaming URL a client should render, like a brand's logo.
+    """
+
+    normalized_fields = ("name", "description", "meta_title", "meta_description")
     product_count = serializers.IntegerField(read_only=True)
     product_count_total = serializers.IntegerField(read_only=True)
+    image_url = serializers.SerializerMethodField()
 
     class Meta:
         model = Category
@@ -105,6 +153,10 @@ class CategorySerializer(NormalizedTextMixin, serializers.ModelSerializer):
             "name",
             "slug",
             "description",
+            "image",
+            "image_url",
+            "meta_title",
+            "meta_description",
             "display_order",
             "is_active",
             "product_count",
@@ -112,7 +164,13 @@ class CategorySerializer(NormalizedTextMixin, serializers.ModelSerializer):
             "created_at",
             "updated_at",
         ]
-        read_only_fields = ["id", "product_count", "product_count_total", "created_at", "updated_at"]
+        read_only_fields = ["id", "image_url", "product_count", "product_count_total", "created_at", "updated_at"]
+
+    def get_image_url(self, obj: Category) -> str | None:
+        return category_image_url(obj)
+
+    def validate_image(self, value: Any) -> Any:
+        return _clean_image_upload(value, max_bytes=CATEGORY_IMAGE_MAX_BYTES) if value is not None else value
 
 
 class BrandSerializer(NormalizedTextMixin, serializers.ModelSerializer):
@@ -122,7 +180,7 @@ class BrandSerializer(NormalizedTextMixin, serializers.ModelSerializer):
     versioned streaming URL a client should render.
     """
 
-    normalized_fields = ("name", "description")
+    normalized_fields = ("name", "description", "meta_title", "meta_description")
     product_count = serializers.IntegerField(read_only=True)
     logo_url = serializers.SerializerMethodField()
 
@@ -135,6 +193,8 @@ class BrandSerializer(NormalizedTextMixin, serializers.ModelSerializer):
             "logo",
             "logo_url",
             "description",
+            "meta_title",
+            "meta_description",
             "is_active",
             "product_count",
             "created_at",
@@ -146,9 +206,7 @@ class BrandSerializer(NormalizedTextMixin, serializers.ModelSerializer):
         return brand_logo_url(obj)
 
     def validate_logo(self, value: Any) -> Any:
-        if value is not None:
-            validate_image_upload(value, max_bytes=LOGO_MAX_BYTES)
-        return value
+        return _clean_image_upload(value, max_bytes=LOGO_MAX_BYTES) if value is not None else value
 
 
 class ProductTypeSerializer(NormalizedTextMixin, serializers.ModelSerializer):
@@ -174,6 +232,7 @@ class AttributeSerializer(NormalizedTextMixin, serializers.ModelSerializer):
             "unit",
             "is_filterable",
             "is_variant_axis",
+            "display_as",
             "display_order",
             "created_at",
             "updated_at",
@@ -194,12 +253,17 @@ class AttributeValueSerializer(NormalizedTextMixin, serializers.ModelSerializer)
             "attribute",
             "value_text",
             "value_number",
+            "swatch_hex",
             "display_order",
             "usage_count",
             "created_at",
             "updated_at",
         ]
         read_only_fields = ["id", "value_number", "usage_count", "created_at", "updated_at"]
+
+    def validate_swatch_hex(self, value: str) -> str:
+        """Stored uppercase, so one colour is one spelling (format checked by the model validator)."""
+        return value.upper()
 
 
 # ---------------------------------------------------------------------------
@@ -227,8 +291,12 @@ class ProductWriteSerializer(NormalizedTextMixin, serializers.ModelSerializer):
             "is_featured",
             "meta_title",
             "meta_description",
+            "video_url",
         ]
         read_only_fields = ["id"]
+
+    def validate_video_url(self, value: str) -> str:
+        return _validate_https_url(value)
 
     def validate_tags(self, value: list[Any]) -> list[str]:
         if not isinstance(value, list) or len(value) > TAGS_MAX_COUNT:
@@ -248,12 +316,30 @@ class ProductWriteSerializer(NormalizedTextMixin, serializers.ModelSerializer):
         return value
 
 
+class UppercaseCharField(serializers.CharField):
+    """A CharField that uppercases its input before its validators run."""
+
+    def to_internal_value(self, data: Any) -> str:
+        return super().to_internal_value(data).upper()
+
+
 class VariantWriteSerializer(NormalizedTextMixin, serializers.ModelSerializer):
+    """``sku`` is uppercased as the field parses it — before the model's
+    ``UniqueValidator`` runs — so ``mba-m3`` is caught as a duplicate of a
+    stored ``MBA-M3`` instead of reaching the unique index (the service stores
+    SKUs uppercase). A ``validate_sku`` method would run too late for that."""
+
     normalized_fields = ("name_suffix",)
 
     attribute_value_ids = serializers.PrimaryKeyRelatedField(
         queryset=AttributeValue.objects.all(), many=True, required=False, write_only=True
     )
+
+    def build_standard_field(self, field_name: str, model_field: Any) -> tuple[type, dict[str, Any]]:
+        field_class, field_kwargs = super().build_standard_field(field_name, model_field)
+        if field_name == "sku":
+            field_class = UppercaseCharField  # keeps the generated max_length and validators
+        return field_class, field_kwargs
 
     class Meta:
         model = ProductVariant
@@ -301,8 +387,7 @@ class ImageUploadSerializer(NormalizedTextMixin, serializers.ModelSerializer):
         read_only_fields = ["id"]
 
     def validate_image(self, value: Any) -> Any:
-        validate_image_upload(value, max_bytes=IMAGE_MAX_BYTES)
-        return value
+        return _clean_image_upload(value, max_bytes=IMAGE_MAX_BYTES)
 
 
 class ImageUpdateSerializer(NormalizedTextMixin, serializers.ModelSerializer):
@@ -328,6 +413,32 @@ class StockMovementCreateSerializer(NormalizedTextMixin, serializers.ModelSerial
         if value in ("sale", "cancellation_return"):
             raise serializers.ValidationError("This reason is reserved for order-driven movements.")
         return value
+
+
+class ProductAttributeSetSerializer(serializers.Serializer):
+    """``PUT products/<pk>/attributes/``: the product-level AttributeValue ids, resolved."""
+
+    attribute_value_ids = serializers.JSONField()
+
+    def validate_attribute_value_ids(self, value: Any) -> list[AttributeValue]:
+        invalid = "Must be a list of AttributeValue ids."
+        if not isinstance(value, list):
+            raise serializers.ValidationError(invalid)
+        try:
+            parsed = {parse_uuid(item) for item in value}
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(invalid) from exc
+        values = get_attribute_values_by_ids(parsed)
+        if len(values) != len(parsed):
+            raise serializers.ValidationError("One or more ids do not exist.")
+        return values
+
+
+class RelatedLinkCreateSerializer(serializers.Serializer):
+    """``POST products/<pk>/related/``: the target product and the relation (default ``similar``)."""
+
+    to_product = serializers.UUIDField()
+    relation = serializers.ChoiceField(choices=RelatedProductRelation.choices, default=RelatedProductRelation.SIMILAR)
 
 
 class RelatedLinkSerializer(serializers.ModelSerializer):
@@ -386,15 +497,7 @@ class VariantAdminReadSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
     def get_coordinates(self, obj: ProductVariant) -> list[dict[str, Any]]:
-        return [
-            {
-                "attribute_id": str(link.attribute_value.attribute_id),
-                "attribute_name": link.attribute_value.attribute.name,
-                "value_id": str(link.attribute_value_id),
-                "value": link.attribute_value.value_text,
-            }
-            for link in obj.coordinates.all()
-        ]
+        return [_admin_value_ref(link) for link in obj.coordinates.all()]
 
     def get_availability(self, obj: ProductVariant) -> str:
         return variant_availability(obj)
@@ -461,11 +564,8 @@ class ProductAdminListSerializer(serializers.ModelSerializer):
         return len(obj.variants.all())
 
     def get_primary_image_url(self, obj: Product) -> str | None:
-        images = list(obj.images.all())  # prefetched, display_order
-        if not images:
-            return None
-        primary = next((image for image in images if image.is_primary), images[0])
-        return image_file_url(primary.id)
+        ref = primary_image_ref(obj)  # prefetched images; primary, else the first
+        return ref["url"] if ref else None
 
     def _active_prices(self, obj: Product) -> list[Any]:
         return [variant.price for variant in obj.variants.all() if variant.is_active]
@@ -501,6 +601,7 @@ class ProductAdminDetailSerializer(ProductAdminListSerializer):
             "published_at",
             "meta_title",
             "meta_description",
+            "video_url",
             "variants",
             "images",
             "specifications",
@@ -510,15 +611,7 @@ class ProductAdminDetailSerializer(ProductAdminListSerializer):
         read_only_fields = fields
 
     def get_attribute_links(self, obj: Product) -> list[dict[str, Any]]:
-        return [
-            {
-                "attribute_id": str(link.attribute_value.attribute_id),
-                "attribute_name": link.attribute_value.attribute.name,
-                "value_id": str(link.attribute_value_id),
-                "value": link.attribute_value.value_text,
-            }
-            for link in obj.attribute_links.all()
-        ]
+        return [_admin_value_ref(link) for link in obj.attribute_links.all()]
 
     def get_related(self, obj: Product) -> list[dict[str, Any]]:
         return [
@@ -539,10 +632,25 @@ class ProductAdminDetailSerializer(ProductAdminListSerializer):
 
 
 class CategoryNavSerializer(serializers.ModelSerializer):
+    image_url = serializers.SerializerMethodField()
+
     class Meta:
         model = Category
-        fields = ["id", "name", "slug", "parent", "display_order"]
+        fields = [
+            "id",
+            "name",
+            "slug",
+            "parent",
+            "display_order",
+            "description",
+            "image_url",
+            "meta_title",
+            "meta_description",
+        ]
         read_only_fields = fields
+
+    def get_image_url(self, obj: Category) -> str | None:
+        return category_image_url(obj)
 
 
 class DepartmentNavSerializer(serializers.ModelSerializer):
@@ -563,7 +671,7 @@ class BrandPublicSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Brand
-        fields = ["id", "name", "slug", "logo_url"]
+        fields = ["id", "name", "slug", "logo_url", "description", "meta_title", "meta_description"]
         read_only_fields = fields
 
     def get_logo_url(self, obj: Brand) -> str | None:
@@ -578,32 +686,76 @@ class VariantPublicSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = ProductVariant
-        fields = ["id", "sku", "name_suffix", "price", "compare_at_price", "availability", "coordinates"]
+        fields = ["id", "sku", "name_suffix", "is_default", "price", "compare_at_price", "availability", "coordinates"]
         read_only_fields = fields
 
     def get_availability(self, obj: ProductVariant) -> str:
         return variant_availability(obj)
 
     def get_coordinates(self, obj: ProductVariant) -> list[dict[str, Any]]:
-        return [
-            {
-                "attribute": link.attribute_value.attribute.name,
-                "code": link.attribute_value.attribute.code,
-                "value": link.attribute_value.value_text,
-            }
-            for link in obj.coordinates.all()
-        ]
+        coordinates = []
+        for link in obj.coordinates.all():
+            value = link.attribute_value
+            attribute = value.attribute
+            is_swatch = attribute.display_as == AttributeDisplay.SWATCH
+            coordinates.append(
+                {
+                    "attribute": attribute.name,
+                    "code": attribute.code,
+                    "value": value.value_text,
+                    "unit": attribute.unit,
+                    "display_as": attribute.display_as,
+                    "swatch_hex": value.swatch_hex if is_swatch else "",
+                }
+            )
+        return coordinates
+
+
+def card_swatches(product: Product) -> list[dict[str, str]]:
+    """The distinct swatch values across a product's active variants (in stock
+    or not), ordered by attribute then value display order, at most
+    ``CARD_SWATCHES_MAX``. ``id`` is the attribute value's (it feeds
+    ``?values=``) and ``code`` the axis's, so two swatch axes stay apart.
+
+    Reads the variants and coordinates ``selectors.card_variants_prefetch``
+    loads, so it costs no query. ``swatch_hex`` is ``""`` for a value whose
+    colour staff have not set.
+    """
+    values: dict[Any, AttributeValue] = {}
+    for variant in product.variants.all():
+        for link in variant.coordinates.all():
+            value = link.attribute_value
+            if value.attribute.display_as == AttributeDisplay.SWATCH:
+                values.setdefault(value.pk, value)
+    ordered = sorted(
+        values.values(),
+        key=lambda value: (value.attribute.display_order, value.attribute.name, value.display_order, value.value_text),
+    )
+    return [
+        {"id": str(value.pk), "code": value.attribute.code, "value": value.value_text, "swatch_hex": value.swatch_hex}
+        for value in ordered[:CARD_SWATCHES_MAX]
+    ]
 
 
 class ProductCardSerializer(serializers.ModelSerializer):
-    """Listing card: primary image, brand, price range, availability."""
+    """Listing card: primary image, brand, price range, availability, rating.
+
+    Every variant figure is read from the prefetched *active* variants, so the
+    card is the same wherever it is embedded (listing, related, wishlist,
+    recently viewed, announcements) with no annotation required.
+    """
 
     brand_name = serializers.CharField(source="brand.name", read_only=True)
     category_slug = serializers.CharField(source="category.slug", read_only=True)
+    default_variant = serializers.SerializerMethodField()
     price = serializers.SerializerMethodField()
     compare_at_price = serializers.SerializerMethodField()
+    price_min = serializers.SerializerMethodField()
+    price_max = serializers.SerializerMethodField()
     availability = serializers.SerializerMethodField()
     primary_image = serializers.SerializerMethodField()
+    rating_average = serializers.SerializerMethodField()
+    swatches = serializers.SerializerMethodField()
 
     class Meta:
         model = Product
@@ -615,10 +767,16 @@ class ProductCardSerializer(serializers.ModelSerializer):
             "category_slug",
             "short_description",
             "is_featured",
+            "default_variant",
             "price",
             "compare_at_price",
+            "price_min",
+            "price_max",
             "availability",
             "primary_image",
+            "rating_average",
+            "rating_count",
+            "swatches",
         ]
         read_only_fields = fields
 
@@ -628,9 +786,24 @@ class ProductCardSerializer(serializers.ModelSerializer):
             return None
         return next((variant for variant in variants if variant.is_default), variants[0])
 
+    def get_default_variant(self, obj: Product) -> str | None:
+        variant = self._default_variant(obj)
+        return str(variant.id) if variant else None
+
     def get_price(self, obj: Product) -> str | None:
         variant = self._default_variant(obj)
         return str(variant.price) if variant else None
+
+    def get_price_min(self, obj: Product) -> str | None:
+        prices = [variant.price for variant in obj.variants.all()]
+        return str(min(prices)) if prices else None
+
+    def get_price_max(self, obj: Product) -> str | None:
+        prices = [variant.price for variant in obj.variants.all()]
+        return str(max(prices)) if prices else None
+
+    def get_rating_average(self, obj: Product) -> float | None:
+        return display_rating(obj.rating_average)
 
     def get_compare_at_price(self, obj: Product) -> str | None:
         variant = self._default_variant(obj)
@@ -648,11 +821,18 @@ class ProductCardSerializer(serializers.ModelSerializer):
         return Availability.OUT_OF_STOCK
 
     def get_primary_image(self, obj: Product) -> dict[str, Any] | None:
-        images = list(obj.images.all())  # prefetched, display_order
-        if not images:
-            return None
-        primary = next((image for image in images if image.is_primary), images[0])
-        return {"url": image_file_url(primary.id), "alt_text": primary.alt_text}
+        return primary_image_ref(obj)
+
+    def get_swatches(self, obj: Product) -> list[dict[str, str]]:
+        return card_swatches(obj)
+
+
+class AutocompleteProductSerializer(ProductCardSerializer):
+    """A search-box suggestion: enough to link to the product and show a thumbnail."""
+
+    class Meta(ProductCardSerializer.Meta):
+        fields = ["id", "name", "slug", "category_slug", "primary_image", "price"]
+        read_only_fields = fields
 
 
 class ProductDetailPublicSerializer(ProductCardSerializer):
@@ -673,6 +853,7 @@ class ProductDetailPublicSerializer(ProductCardSerializer):
             "release_year",
             "meta_title",
             "meta_description",
+            "video_url",
             "variants",
             "images",
             "specifications",
@@ -693,13 +874,73 @@ class ProductDetailPublicSerializer(ProductCardSerializer):
         ]
 
     def get_related(self, obj: Product) -> list[dict[str, Any]]:
+        """Each related product as a full ProductCard, plus ``product_id`` (the
+        same as ``id``, kept for existing clients) and ``relation``."""
         return [
             {
+                **ProductCardSerializer(link.to_product).data,
                 "product_id": str(link.to_product_id),
-                "name": link.to_product.name,
-                "slug": link.to_product.slug,
-                "brand_name": link.to_product.brand.name,
                 "relation": link.relation,
             }
             for link in obj.related_links.all()
         ]
+
+
+# ---------------------------------------------------------------------------
+# Public listing facets (``meta.facets``; the rows come from selectors.get_listing_facets)
+# ---------------------------------------------------------------------------
+
+
+class FacetBrandSerializer(serializers.Serializer):
+    id = serializers.UUIDField()
+    name = serializers.CharField()
+    slug = serializers.CharField()
+    product_count = serializers.IntegerField()
+
+
+class FacetPriceSerializer(serializers.Serializer):
+    """Price bounds as decimal strings to two places, like every price."""
+
+    min = serializers.DecimalField(max_digits=12, decimal_places=2, allow_null=True)
+    max = serializers.DecimalField(max_digits=12, decimal_places=2, allow_null=True)
+
+
+class FacetValueSerializer(serializers.Serializer):
+    id = serializers.UUIDField()
+    value_text = serializers.CharField()
+    value_number = serializers.DecimalField(max_digits=12, decimal_places=3, allow_null=True)
+    swatch_hex = serializers.CharField()
+    product_count = serializers.IntegerField()
+
+
+class AttributeFacetSerializer(serializers.Serializer):
+    """One attribute's facet; ``min``/``max`` appear only on numeric attributes."""
+
+    attribute_id = serializers.UUIDField()
+    name = serializers.CharField()
+    code = serializers.CharField()
+    value_type = serializers.CharField()
+    unit = serializers.CharField()
+    display_as = serializers.CharField()
+    values = FacetValueSerializer(many=True)
+    min = serializers.DecimalField(max_digits=12, decimal_places=3, allow_null=True, required=False)
+    max = serializers.DecimalField(max_digits=12, decimal_places=3, allow_null=True, required=False)
+
+    def to_representation(self, instance: dict[str, Any]) -> dict[str, Any]:
+        data = super().to_representation(instance)
+        for bound in ("min", "max"):
+            if bound not in instance:
+                data.pop(bound, None)
+        return data
+
+
+class FacetReleaseYearSerializer(serializers.Serializer):
+    year = serializers.IntegerField()
+    product_count = serializers.IntegerField()
+
+
+class ListingFacetsSerializer(serializers.Serializer):
+    brands = FacetBrandSerializer(many=True)
+    price = FacetPriceSerializer()
+    release_years = FacetReleaseYearSerializer(many=True)
+    attributes = AttributeFacetSerializer(many=True)

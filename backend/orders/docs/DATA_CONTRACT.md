@@ -1,7 +1,7 @@
 # Data Contract — Orders
 
 **Owner app:** `orders`
-**Version:** 1.1.0
+**Version:** 1.5.0
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** Owns the order lifecycle: the pre-order cart (`Cart`, `CartItem`), the order of record (`Order`, `OrderItem` — snapshots of price and address at placement), the enforced status machine with its append-only customer-visible log (`OrderStatusLog`), staff-entered payment facts (`PaymentRecord` — **no gateway, no accounting**), and the per-year order-number counter (`OrderCounter`, internal). It does NOT own products or stock (`inventory` — stock moves only through inventory's `consume_stock_for_sale`/`restore_stock` services), customer identity or addresses (`customers` — orders snapshot addresses, never reference them), or payment processing (out of scope by design; project overview Non-goals).
@@ -14,6 +14,10 @@
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial contract for the orders rebuild (concepts/orders.txt) |
 | 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | Migration `0002_walk_in_and_payment_reversal`: `Order.customer` nullable only for `walk_in` (`chk_order_customer_or_walk_in`); `PaymentRecord.reverses` + `note`; `staff_note` gains an API write path. Rollback notes added |
+| 1.5.0 | 2026-09-27 | AI (Claude Opus 5.5) | Migration `0004`: `idx_order_payment_time` (`payment_status, created_at`) and `idx_order_number_trgm` (GIN trigram on `order_number`). Rules: a customer return request only within 7 days of `delivered_at`; an unlinked refund ≤ the net paid; a cancelled/returned order takes refunds only; staff placement refuses a blocked or deleted customer; orderability is inventory's storefront rule (`publicly_visible_q`) |
+| 1.4.0 | 2026-09-26 | AI (Claude Opus 5.5) | No schema change: `billing_address` is now written by checkout when a different address-book entry is chosen; order and payment events queue customer email through notifications (ROADMAP.md §17 Phase 4) |
+| 1.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | No schema change: checkout reads `customers.Customer.email_verified_at`; the deletion guard reads open orders per customer (ROADMAP.md §17 Phase 3) |
+| 1.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | `idx_order_created` on `Order.created_at` (migration `0003`); the order-number year is taken in Nepal time |
 | 1.0.1 | 2026-09-26 | AI (Claude Opus 5.5) | Status machine: added the staff-only `return_requested → delivered` (return rejected) edge that `constants.STATUS_MACHINE` has always allowed |
 
 ---
@@ -66,7 +70,7 @@ Deviations from the legacy `orders` models (`LEGACY_ANALYSIS.md` §6), all delib
 | quantity | PositiveSmallIntegerField | Yes | No | No | 1–20 |
 | created_at / updated_at | DateTimeField | — | No | Yes | |
 
-**Validation Rules:** unique `(cart, variant)` (adding again adjusts quantity via the endpoint); 1 ≤ quantity ≤ 20; the variant must be active on a published product at add time.
+**Validation Rules:** unique `(cart, variant)` (adding again adjusts quantity via the endpoint); 1 ≤ quantity ≤ 20; the variant must be orderable at add time — active, and its product on the storefront by `inventory.selectors.publicly_visible_q` (published, under an active brand, category and department). Every cart write and checkout holds the `Cart` row lock (`services._lock_cart`); checkout deletes only the lines it ordered.
 
 **Soft Delete:** N/A — removed rows are deleted; checkout clears the cart.
 
@@ -90,13 +94,13 @@ Deviations from the legacy `orders` models (`LEGACY_ANALYSIS.md` §6), all delib
 | Field | Type | Required | Nullable | Generated | Description |
 |-------|------|----------|----------|-----------|--------------|
 | id | UUID | — | No | Yes | Primary key |
-| order_number | CharField(20), unique | — | No | Yes | `MW-<year>-<6-digit seq>` from `OrderCounter` |
+| order_number | CharField(20), unique | — | No | Yes | `MW-<year>-<6-digit seq>` from `OrderCounter`; `year` is the Gregorian year in Nepal time |
 | customer | FK → customers.Customer, PROTECT | Yes, except `walk_in` | Yes | No | Order history outlives everything. Null only on a walk-in counter sale with no customer record (`chk_order_customer_or_walk_in`) |
 | status | CharField(20), choices, default `pending` | — | No | Auto | **Choices above.** Transitions only through the whitelist (§ machine below) |
 | payment_status | CharField(10), choices, default `unpaid` | — | No | Auto | **Choices above.** Derived from `PaymentRecord` sums; never client-set |
 | channel | CharField(10), choices, default `online` | No | No | No | **Choices above.** `phone`/`walk_in` are staff-placed |
 | shipping_address | JSONField | Yes | No | Auto | Snapshot of the chosen address (label, recipient_name, phone, street, city, district, landmark) |
-| billing_address | JSONField | No | Yes | Auto | Snapshot; null = same as shipping |
+| billing_address | JSONField | No | Yes | Auto | Snapshot (same shape as `shipping_address`) of a billing address chosen at checkout; null = same as shipping (always null for staff placements) |
 | subtotal | DecimalField(12,2) | — | No | Auto | Sum of line totals at placement (VAT-inclusive prices) |
 | vat_amount | DecimalField(12,2) | — | No | Auto | The 13/113 share of `subtotal`, presented as an invoice line |
 | delivery_fee | DecimalField(12,2), default 0 | — | No | No | Staff-entered while `pending`/`confirmed` |
@@ -113,7 +117,7 @@ Deviations from the legacy `orders` models (`LEGACY_ANALYSIS.md` §6), all delib
 - `confirmed` → `processing` (staff) | `cancelled` (customer or staff)
 - `processing` → `shipped` (staff) | `cancelled` (staff only)
 - `shipped` → `delivered` (staff; sets `delivered_at`)
-- `delivered` → `return_requested` (customer or staff)
+- `delivered` → `return_requested` (customer within `RETURN_WINDOW_DAYS` = 7 days of `delivered_at`; staff at any time)
 - `return_requested` → `returned` (staff) | `delivered` (staff — the return request is rejected; `delivered_at` unchanged)
 
 **Stock:** consumed at placement through `inventory.services.consume_stock_for_sale` (one ledger row per line, order number as reference; oversell aborts the whole placement); restored through `restore_stock` on `cancelled` and `returned`.
@@ -121,6 +125,8 @@ Deviations from the legacy `orders` models (`LEGACY_ANALYSIS.md` §6), all delib
 **Validation Rules:**
 - Every transition writes one `OrderStatusLog` row.
 - `delivery_fee` is editable only while `pending`/`confirmed`.
+- A customer's `return_requested` needs `now ≤ delivered_at + 7 days` (owner decision 2026-09-27). `delivered_at` is set once, by the first `delivered` transition, so a rejected return does not restart the window.
+- A staff placement's `customer`, when given, must be active and not deleted (`customers.Customer.is_active`, `deleted_at`).
 - `payment_status` is recomputed after every `PaymentRecord` write and on `cancelled`/`returned`.
 - `customer` may be null only when `channel = walk_in`. The serializer, `services.place_order_for_customer` and the database check constraint all enforce this. A customerless order writes no `ActivityEvent`.
 - `staff_note` (≤ 500) is set through `services.set_staff_note`: an overwrite at any status, audited as `changes.staff_note.{from,to}`.
@@ -129,7 +135,15 @@ Deviations from the legacy `orders` models (`LEGACY_ANALYSIS.md` §6), all delib
 
 **Migration & rollback (0002):** forward is additive: NOT NULL → NULL plus a check every existing row satisfies. Reversing restores NOT NULL on `customer` and **fails while any customerless walk-in order exists**. Assign those orders to a customer, for example a dedicated counter account, before rolling back.
 
-**Indexes:** `order_number` (unique), `(status, created_at)` — the admin queue; `(customer, created_at)` — "my orders".
+**Indexes:**
+- `order_number` (unique).
+- `(status, created_at)`: the admin queue.
+- `(customer, created_at)`: "my orders".
+- `created_at` (`idx_order_created`, migration `0003`): placement-date windows across every status, used by the sales reports and the queue's date/fiscal-year filters.
+- `(payment_status, created_at)` (`idx_order_payment_time`, migration `0004`): the queue's `?payment_status=` filter, newest first, and the summary report's owing set (`payment_status IN (unpaid, partial)`).
+- `order_number` GIN `gin_trgm_ops` (`idx_order_number_trgm`, migration `0004`): the queue's `?q=` substring search (`order_number ILIKE '%…%'`), which the unique B-tree index cannot serve (§39.6).
+
+**Migration & rollback (0004):** index-only (plus the idempotent `pg_trgm` extension). No data change; reversing drops both indexes and leaves the extension.
 
 **Soft Delete:** N/A — orders are never deleted; terminal states are `delivered` (with `returned` beyond it) and `cancelled`.
 
@@ -138,7 +152,7 @@ Deviations from the legacy `orders` models (`LEGACY_ANALYSIS.md` §6), all delib
 { "id": "…", "order_number": "MW-2026-000042", "status": "confirmed", "payment_status": "partial", "channel": "online", "subtotal": "250000.00", "vat_amount": "28761.06", "delivery_fee": "300.00", "grand_total": "250300.00" }
 ```
 
-**Cross-App Dependencies:** `customers.Customer` (FK, PROTECT, nullable for walk-in), `authenticate.User` (`placed_by`, SET_NULL), `inventory` (service calls — stock; recorded in both `INTEGRATION.md` §2s). Placement logs an `order_placed` `ActivityEvent` through `customers.services.log_activity`.
+**Cross-App Dependencies:** `customers.Customer` (FK, PROTECT, nullable for walk-in; staff placement reads `is_active` and `deleted_at`), `authenticate.User` (`placed_by`, SET_NULL), `inventory` (service calls — stock; selector reads — `publicly_visible_q` / `is_product_publicly_visible` decide orderability; recorded in both `INTEGRATION.md` §2s). Placement logs an `order_placed` `ActivityEvent` through `customers.services.log_activity`. Checkout refuses a customer whose `email_verified_at` is null. `selectors.open_order_numbers_for_customer` is registered with `customers.services.register_deletion_guard`, so a customer with an open order or money owed either way cannot delete their account; a deleted customer's orders keep their shipping snapshot (recipient, phone, address) for the store's books.
 
 ---
 
@@ -228,6 +242,9 @@ Deviations from the legacy `orders` models (`LEGACY_ANALYSIS.md` §6), all delib
   - reverses a positive record on the same order;
   - uses the same method;
   - keeps `Σ reversals of it ≤ its amount`.
+- A negative record without `reverses` (an unlinked refund) may not exceed the order's net paid at that moment, so unlinked refunds never drive the net below zero (owner decision 2026-09-27).
+- A `cancelled` or `returned` order takes negative records only (owner decision 2026-09-27).
+- The net paid has one definition, `selectors._with_amount_paid` (`Σ amount`), used by every order shape, the payment-status derivation and the refund bound.
 - `payment_status` derivation: net ≤ 0 with prior payments on a `cancelled`/`returned` order → `refunded`; net ≤ 0 → `unpaid`; net < `grand_total` → `partial`; else `paid`.
 
 **Indexes:** `(order, created_at)`; `reverses` (the FK index; serves the "already reversed" sum).
@@ -253,7 +270,7 @@ Deviations from the legacy `orders` models (`LEGACY_ANALYSIS.md` §6), all delib
 | Field | Type | Required | Nullable | Generated | Description |
 |-------|------|----------|----------|-----------|--------------|
 | id | UUID | — | No | Yes | Primary key |
-| year | PositiveSmallIntegerField, unique | Yes | No | No | Gregorian year |
+| year | PositiveSmallIntegerField, unique | Yes | No | No | Gregorian year **in Nepal time** (`nepal_today().year`), so 00:00–05:45 NPT on 1 January belongs to the new year |
 | last_value | PositiveIntegerField, default 0 | — | No | Auto | Last allocated sequence number |
 | created_at / updated_at | DateTimeField | — | No | Yes | |
 

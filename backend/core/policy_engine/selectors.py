@@ -265,3 +265,51 @@ def get_duplicate_permission_keys() -> list[str]:
         .filter(cnt__gt=1)
         .values_list("permission_key", flat=True)
     )
+
+
+# ---------------------------------------------------------------------------
+# Dependency-graph reads (used by ``dependency_resolver``)
+#
+# Kept join-free on purpose: the walk resolves ids to keys in Python from one
+# small key map instead of joining the endpoint table per edge. With no planner
+# statistics (tables filled inside a transaction, as every test and a first
+# sync are) PostgreSQL planned the joined form as nested loops that rescanned
+# the endpoint table per edge (docs/DEBUG_HISTORY.md, 2026-09-27).
+# ---------------------------------------------------------------------------
+
+
+def get_endpoint_key_maps() -> tuple[dict[str, Any], dict[Any, str]]:
+    """``(id by permission_key, permission_key by id)`` for every endpoint, in
+    one small query; a traversal loads it once and then walks ids only."""
+    rows = list(PolicyEndpoint.objects.order_by().values_list("permission_key", "id"))
+    return {key: pk for key, pk in rows}, {pk: key for key, pk in rows}
+
+
+def get_forward_edge_ids(source_ids: list[Any], **extra_filters: Any) -> list[tuple[Any, Any]]:
+    """Every active forward/bidirectional edge leaving ``source_ids``, as
+    ``(source_endpoint_id, target_endpoint_id)`` pairs.
+
+    One flat query on the dependency table through its ``source_endpoint``
+    index — no join, and ``order_by()`` drops the default ordering that would
+    add two. ``extra_filters`` narrows further (``dependency_type``,
+    ``enforcement_mode__in``).
+    """
+    return list(
+        PolicyDependency.objects.filter(
+            source_endpoint_id__in=source_ids,
+            direction__in=["forward", "bidirectional"],
+            is_active=True,
+            **extra_filters,
+        )
+        .order_by()
+        .values_list("source_endpoint_id", "target_endpoint_id")
+    )
+
+
+def get_active_dependencies_with_endpoints(app_key: str | None = None) -> QuerySet[PolicyDependency]:
+    """Active dependency edges with both endpoints loaded, optionally only those
+    whose source endpoint belongs to ``app_key``."""
+    qs = PolicyDependency.objects.select_related("source_endpoint", "target_endpoint").filter(is_active=True)
+    if app_key:
+        qs = qs.filter(source_endpoint__application__key=app_key)
+    return qs

@@ -38,10 +38,12 @@ validate_currency_code = RegexValidator(
 def validate_fiscal_year_label(value: str) -> None:
     """A Nepali fiscal-year label must actually resolve to a Gregorian range.
 
-    Matching ``YYYY/YY`` is not enough: a format-valid label like ``9999/99``
+    Matching ``YYYY/YY`` is not enough: a format-valid label like ``9999/00``
     still raises inside ``fiscal_year_gregorian_range``, and a selector is the
-    wrong place for that to surface (it becomes a 500 instead of a 400). Used
-    by every list endpoint that accepts ``?fiscal_year=`` — §39.4.
+    wrong place for that to surface (it becomes a 500 instead of a 400). The
+    helper also refuses a ``YY`` that is not the following year (``2082/99``),
+    which it used to ignore and answer as ``2082/83``. Used by every list
+    endpoint that accepts ``?fiscal_year=`` — §39.4.
     """
     try:
         fiscal_year_gregorian_range(value)

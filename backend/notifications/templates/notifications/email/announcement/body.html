@@ -1,0 +1,7 @@
+{% extends "notifications/email/layout.html" %}{% block content %}{% if intro %}<p style="white-space:pre-line;">{{ intro }}</p>{% endif %}
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+{% for product in products %}<tr><td style="padding:12px 0;border-bottom:1px solid #eeeeee;">
+{% if product.image_url %}<a href="{{ product.url }}"><img src="{{ product.image_url }}" alt="{{ product.image_alt }}" width="160" style="display:block;max-width:160px;border:0;margin-bottom:8px;"></a>{% endif %}
+<a href="{{ product.url }}" style="color:#1a1a1a;font-weight:bold;text-decoration:none;">{{ product.name }}</a>{% if product.brand %} <span style="color:#6b6b6b;">{{ product.brand }}</span>{% endif %}{% if product.price %}<br>Rs. {{ product.price }}{% endif %}
+</td></tr>
+{% endfor %}</table>{% endblock %}{% block footer %}You receive this because you subscribed to {{ store_name }} product news. <a href="{{ unsubscribe_url }}" style="color:#6b6b6b;">Unsubscribe</a>{% endblock %}

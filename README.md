@@ -5,15 +5,21 @@ the governed platform template (`.claude/` rulebook + `core` infrastructure + Co
 
 Two portals consume this API:
 
-- **Admin portal** — store staff (superadmin / admin / staff tiers): catalogue, stock, orders,
+- **Admin portal** — store staff (superadmin and admin tiers): catalogue, stock, orders,
   customers, company profile, audit history.
 - **Public storefront** — customers: browse/search the catalogue, accounts, wishlists, reviews,
   orders. (No accounting and no payment-gateway integration — orders are tracked with status logs;
   payment is settled out-of-band.)
 
+> | You are | Start at |
+|---|---|
+| Deploying or operating the API | [`deploy.md`](deploy.md) — the deployer contract, with `deploy/` (env example, systemd units and timers, nginx sample, `manage.sh`, `backup.sh`) |
+| Building a client (storefront, admin portal) | `backend/core/docs/INTEGRATION.md`, then `FRONTEND_README.md` |
+| Developing the backend | Quick start below, then `requirements/README.md` |
+
 > The pre-remake codebase (MySQL, hand-rolled JWT, no permission layer) is preserved in git history
 > on `main` prior to the platform port. `LEGACY_ANALYSIS.md` records the full review that motivated
-> the rebuild. The rebuild ships six apps, 130 registered endpoints, and 500+ tests; every endpoint
+> the rebuild. The rebuild ships seven apps, 181 registered endpoints, and 800+ tests; every endpoint
 > is policy-registered, contract-documented, and CI-gated.
 
 ## Layout
@@ -32,6 +38,9 @@ backend/
   orders/                cart, atomic checkout, enforced status machine + timeline,
                          staff fulfilment, payment facts (no gateway)
   company/               singleton store profile + business hours (public read)
+  notifications/         outbound email: DB outbox, worker, delivery log, announcements
+deploy/                  deployer configs: env example, systemd units + timers, nginx, scripts
+deploy.md                the deployer contract (provision, deploy, upgrade, back up, operate)
 concepts/                per-app concept + flow docs (the frontend handoff, with each
                          app's docs/INTEGRATION.md)
 requirements/            base / development / production

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from core.responses import error_response, success_response
+from core.responses import PublicCacheMixin, error_response, success_response
 from django.http import FileResponse
 from rest_framework import status
 from rest_framework.exceptions import NotAuthenticated, NotFound, PermissionDenied
@@ -16,7 +16,7 @@ from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
 from company import selectors, services
-from company.constants import MEDIA_FIELDS
+from company.constants import DEFAULT_COMPANY_NAME, MEDIA_FIELDS
 from company.exceptions import CompanyError
 from company.models import Company
 from company.serializers import (
@@ -35,9 +35,10 @@ def _require_staff(request: Request) -> None:
         raise PermissionDenied("Staff access required.")
 
 
-class CompanyPublicView(APIView):
+class CompanyPublicView(PublicCacheMixin, APIView):
     """PUBLIC. The storefront's about/contact payload: profile + hours + open_now (NPT)."""
 
+    authentication_classes: list = []  # public: a sent token is ignored, never refused
     permission_classes = [AllowAny]
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "storefront_read"
@@ -46,7 +47,12 @@ class CompanyPublicView(APIView):
         # Read path: never create the row (a public GET must not write).
         company = selectors.get_company()
         if company is None:
-            return success_response({"hours": [], "is_open_now": None})
+            # Before the first save the storefront still gets every field,
+            # empty, from an unsaved instance (never written).
+            data = dict(CompanyPublicSerializer(Company(name=DEFAULT_COMPANY_NAME)).data)
+            data["hours"] = []
+            data["is_open_now"] = None
+            return success_response(data)
         data = CompanyPublicSerializer(company).data
         data["hours"] = BusinessHourSerializer(selectors.get_business_hours(), many=True).data
         data["is_open_now"] = selectors.is_open_now()
@@ -92,6 +98,7 @@ class BusinessHoursAdminView(APIView):
 class CompanyMediaView(APIView):
     """PUBLIC. Streams one profile image (logo_light / logo_dark / hero_image)."""
 
+    authentication_classes: list = []  # public: a sent token is ignored, never refused
     permission_classes = [AllowAny]
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "storefront_read"

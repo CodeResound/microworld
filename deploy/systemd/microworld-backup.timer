@@ -1,0 +1,11 @@
+# Nightly backup at 02:30 Nepal time (deploy.md §17 (Backup and restore)).
+[Unit]
+Description=Microworld: nightly backup
+
+[Timer]
+OnCalendar=*-*-* 02:30:00 Asia/Kathmandu
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

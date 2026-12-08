@@ -40,8 +40,16 @@ Core entities
 - Category: a tree beneath a department ("Laptops" > "Gaming Laptops").
   Decoupled from Brand — the legacy brand-scoped category was a modeling
   error. Carries a slug for SEO URLs. Depth practically 1–3 levels.
+  REVISION 2026-09-27: a category move counts the subtree it drags along, so
+  no move can push its children past the depth limit, and a category with
+  children cannot change department (its children would be left in the old
+  one).
 - Brand: the manufacturer ("Asus", "Logitech"). Own logo image. Orthogonal to
   the category tree: any brand can appear in any category.
+- REVISION 2026-09-26: categories and brands carry landing content for the
+  storefront's filtered listing header: the description they already hold,
+  SEO meta title and description, and (categories) a header image. A brand
+  has its own public detail read by slug.
 - ProductType: the template that says what KIND of thing a product is
   ("Laptop", "Mouse", "Monitor") and therefore which attributes describe it.
   A category maps to a product type (many categories can share one type).
@@ -53,11 +61,26 @@ Core entities
 - AttributeValue: one allowed value of an attribute ("16", "Space Grey"),
   with display ordering. Typed storage matches the attribute's type so
   numeric filtering ("RAM >= 16") works in SQL, not string-compare.
+  - REVISION 2026-12-08 (owner, ROADMAP.md §19): an attribute can be shown
+    as colour swatches (display_as = swatch), and each value then carries
+    a hex colour. Product cards show up to six swatch dots, and the variant
+    picker shows the colour and the attribute's unit ("16 GB"). Separately,
+    "on sale" on the storefront now means what the card shows: the variant
+    the card prices from is discounted and in stock. The listing can sort
+    by the biggest discount and filter by several release years at once,
+    with a release-year facet.
 - Product: the sellable concept ("MacBook Air M3"): name, slug, brand,
   category, product type, description, marketing copy, meta/SEO fields,
   tags, warranty terms, release year, featured flag, lifecycle status
   (draft / published / archived — archived is soft; nothing hard-deletes a
   product that an order line may reference).
+  - REVISION 2026-09-26 (storefront requests, ROADMAP.md §18): a product also
+    carries an optional video link (https only; the storefront decides how
+    to embed it) and a rating summary (average and count of published
+    reviews). The summary is a copy, never authored here: the customers app
+    owns reviews and writes the summary through this app's service whenever
+    a review is submitted, edited, moderated or deleted. Cards and the
+    detail page read it without asking customers anything.
 - ProductVariant: the SKU-bearing purchasable unit ("MacBook Air M3, 16GB,
   512GB, Midnight"). Owns: SKU (unique, ASCII), the distinguishing attribute
   values (its coordinates on the product's variant axes), price, compare-at
@@ -71,6 +94,13 @@ Core entities
   are the full human-readable sheet.
 - ProductImage: positioned gallery entry with alt text, one flagged primary.
   Owned per-product (optionally per-variant for colour shots).
+  REVISION 2026-09-26: each upload also yields fixed smaller widths for grids
+  and thumbnails. The original is kept and remains the fallback.
+  REVISION 2026-09-27: an upload over 40 megapixels is refused before it is
+  decoded (a tiny file can declare a huge image). Every accepted upload
+  (product images, brand logos, category images) is re-saved without its
+  metadata, so a phone photo's location never reaches the storefront. Files
+  stored earlier are not rewritten.
 - StockMovement: the append-only ledger — variant, signed quantity, reason
   (goods_received / sale / cancellation_return / correction / damage /
   initial), reference (e.g. order id), actor, note. A variant's stock on hand
@@ -90,15 +120,36 @@ Key user flows
    - Failure branches: duplicate SKU/slug rejected; publish blocked until at
      least one variant and one image exist; variant coordinates must be
      unique per product and complete on every variant axis.
+   - REVISION 2026-09-27: the rule holds after publishing too. A published
+     product cannot lose its last active variant or its last image, whether
+     by delete or deactivation; a removed default variant or primary image
+     hands the role to another.
 2. Receive stock (staff): find variant -> record goods_received movement with
    quantity and note -> stock and availability update everywhere at once.
 3. Shop the catalogue (visitor): land on department -> drill into category
    tree -> facet panel (brand, price range, in-stock, per-type filterable
    attributes with counts) -> sorted, paginated results -> product detail
    (variant picker by axes, gallery, spec sheet, related products).
+   - REVISION 2026-09-26: a department is a listing of its own. Filters add
+     "on sale" (any active variant priced below its compare-at price) and
+     release year. Sorts add rating and popularity, where popularity means
+     page views over the last 30 Nepal-time days (the anonymous view
+     counter); sales figures stay in orders and are not a sort input.
+   - Facets are disjunctive: each group is counted without its own filter,
+     so ticking one brand keeps the other brands visible. A search with no
+     category still gets attribute facets when every result shares one
+     product type. Numeric attributes report their min and max.
+   - Cards show the default variant (its id too, so a card can add to cart),
+     the price range across active variants, and the rating summary.
+     Related products render as full cards.
 4. Search (visitor): search box with typo-tolerant (trigram) matching over
    name/brand/category/tags -> ranked results with the same facets ->
    bounded autocomplete for the box itself.
+   - REVISION 2026-09-26: a plain substring match runs first; only when it
+     finds nothing does a trigram similarity match run, ranked by
+     similarity, so "thinkpda" still finds ThinkPad. Autocomplete returns
+     linkable suggestions (products with image and price, plus matching
+     categories and brands), not bare names.
 5. Sell (system, from orders): order placement asks inventory to consume
    stock atomically (oversell-guarded) -> 'sale' movement rows appear with
    the order as reference; cancellation writes the compensating movement.
@@ -130,6 +181,20 @@ Constraints / Out of scope
 --------------------------
 - Public reads are unauthenticated but throttled; they expose only published
   products and never cost price, supplier notes, or raw stock numbers.
+  REVISION 2026-09-26: "unauthenticated" means a token sent to a public
+  read is ignored, never refused, so a signed-in shopper's browser can call
+  them unchanged. Only published products under active brands and active
+  categories are listed.
+  REVISION 2026-09-27: and active departments. The rule was missing the
+  department, so a product under a withdrawn department stayed public. It is
+  one rule, owned here, that customers, orders and notifications reuse rather
+  than restate; images follow it too.
+  REVISION 2026-09-27: product images, logos and category images have their
+  own, more generous rate limit, since one listing page loads many of them;
+  a listing with a search term also spends the search budget.
+  REVISION 2026-09-27 (owner): the one place a shopper sees a stock count is
+  their own cart line when it asks for more than is in stock ("only 3
+  left"); everywhere else availability stays the three-state signal.
 - Money is NPR, DecimalField; prices live on variants only.
 - All names/slugs English + ASCII slugs (§39.1, §39.7); Unicode-normalized on
   write (§39.2); trigram GIN indexes on searchable names (§39.6).
@@ -164,11 +229,10 @@ Open questions
   locked? Drafted as locked once any variant exists; owner to confirm. Note
   it is not currently enforced either way, and axis coverage is not validated
   on variant create.
-- Numeric attribute range filters. AttributeValue.value_number exists and is
-  indexed precisely so "RAM >= 16" resolves in SQL, but the public listing
-  accepts only id-multiselect — so the flagship question this app was built
-  to answer ("all 16GB laptops under 150k, in stock, any brand") still cannot
-  be asked. The column is there; the parameter is not.
+- Numeric attribute range filters. RESOLVED 2026-09-26 (ROADMAP.md §17
+  Phase 7): the public listing accepts ?attr.<code>_min= / ?attr.<code>_max=
+  on integer and decimal attributes, so "all 16GB laptops under 150k, in
+  stock, any brand" is one request.
 
 
 V2 couplings (added 2026-08-18)

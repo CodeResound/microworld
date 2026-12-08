@@ -10,10 +10,12 @@ It owns:
 
 * Permanent login identity
 * Password authentication
-* Optional authenticator-based MFA
+* Optional authenticator-based MFA, with single-use backup codes
 * Account activation and blocking
 * First-login password changes
 * Administrative password resets
+* Self-service password recovery by email for MFA-enrolled accounts (REVISION 2026-09-26)
+* Staff email verification and email-change confirmation (REVISION 2026-09-26)
 * Access and refresh sessions
 * Session revocation
 * Authentication-related audit events
@@ -119,11 +121,21 @@ Development environments may use development-only credentials, but those
 credentials must never become production defaults.
 
 If the Superadmin password or authenticator is lost, recovery should occur
-through a protected management command or deployment-level procedure.
+through the email reset flow below when the account qualifies, through backup
+codes for a lost authenticator, and otherwise through a protected management
+command or deployment-level procedure. The commands remain the last resort.
 
 ## Account creation
 
 There is no public registration and no email invitation flow.
+
+REVISION 2026-09-26 — staff email. A staff account's email is optional, but
+when set it is unique (case-insensitive) and must be verified before it can
+receive anything security-related. Setting or changing it never overwrites the
+current address: the new address is held as pending and receives a
+verification link. The old address receives a notice with a "this wasn't me"
+link, valid for 7 days, that reverts the change and blocks the account pending
+Superadmin review. Existing addresses start unverified when this ships.
 
 The account hierarchy is:
 
@@ -147,16 +159,50 @@ The temporary password should:
 
 ## Password management
 
-Microworld does not provide public or self-service forgot-password recovery.
+REVISION 2026-09-26 — email self-service recovery (was: "Microworld does not
+provide public or self-service forgot-password recovery").
+
+A staff user who has forgotten their password may request a reset by username
+or email. The request always receives the same answer, whether or not the
+account exists, so it reveals nothing. A reset link is emailed only when:
+
+* The account is active
+* Its current email is verified (never a pending address)
+* It has a confirmed authenticator
+
+The last condition is what keeps recovery safe. The next login still requires
+the authenticator code or a backup code, so control of the inbox alone never
+takes over a staff account. An account without MFA, or a Superadmin who has not
+yet enrolled, is recovered by the Superadmin or by the deployment command
+instead.
+
+The link is single-use, expires after 30 minutes, and dies if the password or
+email changes in the meantime. A successful reset:
+
+* Sets the new password (strength rules apply)
+* Revokes every session
+* Clears the login lockout
+* Invalidates every other outstanding link or code for the account
+* Emails a "your password was changed" notice
+* Is audited
+
+The link token is never stored in readable form. It is created at the moment
+the email is sent and only its hash is kept.
 
 A signed-in user may change their own password after confirming their current
 password.
+
+REVISION 2026-09-27: every check of the current password after login (password
+change, email change, MFA enrolment and disabling, backup-code regeneration)
+shares one per-account rate limit. The login lockout never sees these checks,
+so without the limit a stolen session could guess the password without end.
 
 Administrative reset authority follows the account hierarchy:
 
 * Superadmin resets Admin passwords
 * An Admin resets nobody's password but their own (revised 2026-08-18)
-* Superadmin recovery uses a protected deployment command
+* Superadmin recovery uses email recovery (when MFA-enrolled) or the protected
+  deployment command
 
 After an administrative password reset:
 
@@ -190,12 +236,39 @@ Recommended policy:
 * MFA is checked for every new login session
 * Trusted-device bypass is not required in V1
 
-Because recovery codes are not planned, administrative MFA reset follows the
-same hierarchy as password reset:
+REVISION 2026-09-27 (owner): mandatory Superadmin MFA is enforced by the
+server, not left to the client. A Superadmin without a confirmed authenticator
+can reach only the enrolment steps, their own profile and logout until
+enrolment is done. Enrolling asks for the current password, so a session alone
+cannot plant the attacker's authenticator on an account. Confirming enrolment
+signs out every other device, since those sessions were opened on a password
+alone.
+
+REVISION 2026-09-26 — backup codes (was: "recovery codes are not planned").
+
+Confirming authenticator enrollment issues ten single-use backup codes. They
+are shown once and stored only as keyed hashes under a dedicated key, so
+rotating the application secret does not silently invalidate them. At login, a
+backup code may be used in place of the authenticator code. Each use is audited
+and emails the user with the number of codes left.
+
+Rules:
+
+* Regenerating the set requires the password and a live authenticator code, not
+  a backup code. Regenerating invalidates the old set.
+* Disabling MFA requires a live authenticator code.
+* Disabling or resetting MFA deletes the codes.
+* Backup codes never open the OTP-protected Django admin.
+* Authenticator and backup-code failures share one limit: five wrong attempts
+  in 15 minutes lock the second-factor step for that account.
+
+When an authenticator is lost and no backup codes remain, administrative MFA
+reset follows the same hierarchy as password reset:
 
 * Superadmin resets Admin MFA
 * An Admin resets nobody's MFA but their own (revised 2026-08-18)
-* Superadmin MFA recovery requires the deployment-level management command
+* Superadmin MFA recovery uses a backup code, or else the deployment-level
+  management command
 
 MFA secrets must be encrypted or otherwise strongly protected at rest. They
 must never appear in logs, audit payloads, access tokens, or API responses after
@@ -215,14 +288,26 @@ Locked rules:
   (`AUTH_DEVICE_LIMIT_REACHED`), not silently evicted — the user must log out
   another device first (or re-login on an existing device).
 
+REVISION 2026-09-27: only live sessions count toward the three devices. A
+session past its idle or absolute expiry no longer holds a slot or shows as
+signed in, so devices that simply went quiet cannot lock a user out of new
+ones. A login refused for the device limit no longer spends the backup code it
+carried.
+
 ## Brute-force protection
 
-Repeated failed logins are throttled and locked out at the account level by
-`django-axes`, keyed on `(username, ip_address)`. Lockout is enforced but never
-signaled to the caller — a locked attempt returns the same generic
-`AUTH_CREDENTIALS_INVALID` as any other failure, preserving non-enumeration.
-Per-IP and per-username rate throttles cap burst rate before credentials are
-even checked.
+Repeated failed logins are throttled and locked out by `django-axes`. Lockout
+is enforced but never signaled to the caller — a locked attempt returns the
+same generic `AUTH_CREDENTIALS_INVALID` as any other failure, preserving
+non-enumeration. Per-IP and per-username rate throttles cap burst rate before
+credentials are even checked.
+
+REVISION 2026-09-27: failures are counted per (username, IP) pair and per IP,
+never per username alone. The earlier setting also locked a username by
+itself, so anyone could keep any account, the Superadmin's included, locked
+out from anywhere. Guessing one account from many addresses is left to the
+rate throttles; that is preferred to handing every attacker a switch that
+locks out the owner.
 
 ## Login flow
 
@@ -246,6 +331,11 @@ The authentication process should:
 If a password change is required, the user receives only enough temporary
 authority to set a new password. Normal Microworld access is not granted until
 the password has been changed successfully.
+
+REVISION 2026-09-27 (owner): this is enforced by the server on every staff
+endpoint of every app, not only reported to the client. Until the password is
+changed, only the current-user read, logout and password change work; the
+Superadmin MFA step (see Authenticator MFA) follows the same rule.
 
 Login errors should not reveal whether the username exists, whether the password
 was wrong, whether MFA is enabled, or whether the account is blocked.
@@ -307,6 +397,10 @@ On every successful refresh:
 
 Refresh-token rotation and reuse detection are recommended for detecting copied
 refresh credentials.
+
+REVISION 2026-09-27: a refresh refused because the session expired, the account
+was blocked or the password changed since sign-in now really revokes that
+session; the revocation used to be undone along with the refusal.
 
 The stored refresh credential should be hashed or represented by a server-side
 identifier so that a database leak does not immediately expose reusable session
@@ -418,12 +512,21 @@ Authentication-related audit events should include:
 * Account blocking
 * Account restoration
 * Authority changes
+* Password reset requested and completed (REVISION 2026-09-26)
+* Email verification, email change requested, confirmed and reverted
+* Backup codes issued, regenerated and used
+* Second-factor lockout
+
+A reset request is audited with the same shape whether or not the identifier
+matched an account. Only a keyed hash of the identifier is kept, because people
+sometimes type a password into that field.
 
 Audit events should record the actor, affected account, action, time, source,
 previous state, new state, and reason where appropriate.
 
-Passwords, temporary passwords, password hashes, JWTs, refresh credentials, and
-MFA secrets must never be placed in audit records.
+Passwords, temporary passwords, password hashes, JWTs, refresh credentials, MFA
+secrets, backup codes, reset and verification tokens, and email links must
+never be placed in audit records or logs.
 
 ## Frontend contract changes
 
@@ -436,8 +539,10 @@ The current frontend authentication assumptions should be changed from:
 To:
 
 * Username and password login
-* Authenticator code when required
-* No forgot-password option
+* Authenticator code, or a backup code, when required
+* Forgot-password option that always shows the same confirmation (REVISION 2026-09-26)
+* Reset and verify pages that take the token from the URL fragment, clear it
+  immediately, load no third-party scripts, and send no referrer
 * Required-password-change screen
 * Current-user loading after authentication
 * HttpOnly refresh-session cookie where practical
@@ -457,12 +562,16 @@ support, so it should be aligned with these decisions.
 * Superadmin is provisioned outside the normal application interface
 * There is no public registration
 * There is no email invitation flow
-* There is no self-service forgot-password flow
+* Self-service password recovery by email exists for active, verified,
+  MFA-enrolled accounts only (REVISION 2026-09-26; was "no self-service
+  forgot-password flow")
 * New and reset accounts must change their password on first login
 * Passwords use Argon2id
 * Access authentication uses JWT
 * Refresh sessions are revocable and rotated
-* Authenticator-based TOTP MFA is supported
+* Authenticator-based TOTP MFA is supported, with ten single-use backup codes
+  (REVISION 2026-09-26)
+* Staff email is unique, verified, and changed only through confirmation
 * Users can view and revoke active sessions
 * Superadmin can revoke Admin sessions
 * Admin can revoke only their own sessions (revised 2026-08-18)
@@ -470,15 +579,20 @@ support, so it should be aligned with these decisions.
 * Login requires a client-supplied device identifier
 * One active session per device; at most three active devices per user
 * A login exceeding the device limit is rejected, not silently evicted
-* Brute-force lockout uses django-axes, keyed on username and IP
+* Brute-force lockout uses django-axes, per (username, IP) pair and per IP,
+  never per username alone (REVISION 2026-09-27)
+* The forced password change and mandatory Superadmin MFA are enforced by the
+  server; MFA enrolment requires the current password (REVISION 2026-09-27,
+  owner)
 
-## Out of scope for V1
+## Out of scope
 
-* Customer accounts
-* Public registration
+(REVISION 2026-09-26: self-service password recovery and email reset links
+moved into scope, above. Customer accounts live in the customers app.)
+
+* Public staff registration
 * Email invitation links
-* Self-service password recovery
-* Email password-reset links
+* Email recovery for accounts without MFA
 * SMS authentication
 * Social login
 * Google or Microsoft single sign-on

@@ -1,7 +1,7 @@
 # Registry Maintainer Guide — Core Policy Engine
 
 **Owner app:** `core.policy_engine`
-**Version:** 1.1.0
+**Version:** 1.1.1
 **Status:** Active
 **Created:** 2026-07-14
 
@@ -21,6 +21,7 @@
 |---------|------|--------|---------|
 | 1.0.0 | 2026-07-14 | AI (Claude Opus 4.8) | Initial integration guide: machine-readable artifacts, add/remove-endpoint checklists, lifecycle/method-level/failure examples, frontend & external-client integration, CI-required evidence format |
 | 1.1.0 | 2026-07-21 | AI (Claude Opus 4.8) | Retitled and scoped to backend maintainers to disambiguate from the new consumer-facing `INTEGRATION.md` (`CLAUDE.md` §19.3). Corrects the §6 401/403 error codes to the values `core/exceptions.py` actually returns (`AUTHENTICATION_REQUIRED`/`PERMISSION_DENIED`, not `AUTH_*`). Adds the `INTEGRATION.md` update step to the add/remove-endpoint checklists |
+| 1.1.1 | 2026-09-26 | AI (Claude Opus 5.5) | § add-endpoint checklist: declaration order does not matter for dependencies (the sync resolves forward references in a second pass) |
 
 ---
 
@@ -47,7 +48,7 @@ python manage.py export_policy_registry --format openapi  --output backend/core/
 
 The authoritative rules are `CLAUDE.md` §35. Operator distillation:
 
-1. Register the endpoint in the owning app's `registry.py` `POLICY_ENDPOINTS` (see the entry shape in §7 / `registry_schema.json`): `app_key`, `endpoint_key`, `permission_key` (`app.model.action`), `operation_type`, `display_name`, `route_pattern`, `http_method`, `risk_level`, `category_key`, and `dependencies[]` (high/critical-risk endpoints must declare a dependency or set `is_dependency_root=True`).
+1. Register the endpoint in the owning app's `registry.py` `POLICY_ENDPOINTS` (see the entry shape in §7 / `registry_schema.json`): `app_key`, `endpoint_key`, `permission_key` (`app.model.action`), `operation_type`, `display_name`, `route_pattern`, `http_method`, `risk_level`, `category_key`, and `dependencies[]` (high/critical-risk endpoints must declare a dependency or set `is_dependency_root=True`). Declaration order does not matter: a dependency on an endpoint declared later in the same or another app's registry is resolved in the sync's second pass.
 2. Run `python manage.py sync_policy_registry` immediately after editing `registry.py` (`CLAUDE.md` §35 item 14).
 3. Regenerate the artifacts (§1) and stage them.
 4. Run `python manage.py validate_policy_engine --strict` → must pass (0 findings).

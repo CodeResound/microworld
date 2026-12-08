@@ -15,6 +15,7 @@ from django.contrib.postgres.indexes import GinIndex
 from django.db import models
 
 from inventory.constants import (
+    AttributeDisplay,
     AttributeValueType,
     ProductStatus,
     RelatedProductRelation,
@@ -24,6 +25,7 @@ from inventory.validators import (
     validate_attribute_code,
     validate_sku_format,
     validate_slug_format,
+    validate_swatch_hex,
 )
 
 
@@ -67,6 +69,10 @@ class Category(BaseModel):
     name = models.CharField(max_length=100)
     slug = models.SlugField(max_length=120, unique=True, validators=[validate_slug_format])
     description = models.TextField(blank=True)
+    # Landing content for the storefront's filtered listing (ROADMAP.md §18).
+    image = models.ImageField(upload_to="inventory/categories/", blank=True, null=True)
+    meta_title = models.CharField(max_length=70, blank=True)
+    meta_description = models.CharField(max_length=160, blank=True)
     display_order = models.PositiveSmallIntegerField(default=0)
     is_active = models.BooleanField(default=True)
 
@@ -91,6 +97,8 @@ class Brand(BaseModel):
     slug = models.SlugField(max_length=120, unique=True, validators=[validate_slug_format])
     logo = models.ImageField(upload_to="inventory/brands/", blank=True, null=True)
     description = models.TextField(blank=True)
+    meta_title = models.CharField(max_length=70, blank=True)
+    meta_description = models.CharField(max_length=160, blank=True)
     is_active = models.BooleanField(default=True)
 
     class Meta:
@@ -114,6 +122,8 @@ class Attribute(BaseModel):
     unit = models.CharField(max_length=20, blank=True)
     is_filterable = models.BooleanField(default=True)
     is_variant_axis = models.BooleanField(default=False)
+    # ``swatch``: the storefront shows each value as a colour dot (AttributeValue.swatch_hex).
+    display_as = models.CharField(max_length=10, choices=AttributeDisplay.choices, default=AttributeDisplay.TEXT)
     display_order = models.PositiveSmallIntegerField(default=0)
 
     class Meta:
@@ -136,6 +146,8 @@ class AttributeValue(BaseModel):
     value_text = models.CharField(max_length=100)
     # Set by the service from value_text for integer/decimal attributes; null otherwise.
     value_number = models.DecimalField(max_digits=12, decimal_places=3, null=True, blank=True)
+    # "#RRGGBB" for a swatch attribute's value; "" when unset.
+    swatch_hex = models.CharField(max_length=7, blank=True, validators=[validate_swatch_hex])
     display_order = models.PositiveSmallIntegerField(default=0)
 
     class Meta:
@@ -173,6 +185,9 @@ class Product(BaseModel):
     published_at = models.DateTimeField(null=True, blank=True)
     meta_title = models.CharField(max_length=70, blank=True)
     meta_description = models.CharField(max_length=160, blank=True)
+    # An https link to a product video (an unboxing, a review); the storefront
+    # decides how to show it.
+    video_url = models.URLField(max_length=500, blank=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -180,6 +195,11 @@ class Product(BaseModel):
         blank=True,
         related_name="created_products",
     )
+    # A copy of the published-review summary, owned by the customers app and
+    # written only through services.refresh_product_rating (never authored here),
+    # so cards and the listing sort need no per-product review query.
+    rating_average = models.DecimalField(max_digits=3, decimal_places=2, null=True, blank=True)
+    rating_count = models.PositiveIntegerField(default=0)
 
     class Meta:
         ordering = ["-created_at"]
@@ -217,7 +237,9 @@ class ProductVariant(BaseModel):
     weight_grams = models.PositiveIntegerField(null=True, blank=True)
 
     class Meta:
-        ordering = ["-is_default", "name_suffix"]
+        # ``id`` breaks ties, so the card's variant (the default, else the first)
+        # is the same row in Python and in SQL (selectors.card_variant_subquery).
+        ordering = ["-is_default", "name_suffix", "id"]
         constraints = [
             models.UniqueConstraint(
                 fields=["product"],
@@ -306,7 +328,11 @@ class ProductSpecification(BaseModel):
 
 
 def product_image_path(instance: ProductImage, filename: str) -> str:
-    """`inventory/products/<product_id>/<uuid>.<ext>` — never the client's filename (§14)."""
+    """`inventory/products/<product_id>/<uuid>.<ext>` — never the client's filename (§14).
+
+    ``filename`` is already the sanitized upload's (``validators.sanitized_image_upload``),
+    so ``<ext>`` is the detected format's extension, not the client's.
+    """
     extension = filename.rsplit(".", 1)[-1].lower() if "." in filename else "bin"
     return f"inventory/products/{instance.product_id}/{uuid.uuid4().hex}.{extension}"
 
@@ -394,3 +420,42 @@ class RelatedProduct(BaseModel):
 
     def __str__(self) -> str:
         return f"{self.from_product.name} → {self.to_product.name} ({self.relation})"
+
+
+class StockRiskSnapshot(BaseModel):
+    """The day's closing count of variants at or below their low-stock threshold.
+
+    Written once a day (``snapshot_stock_at_risk``, late evening Nepal time) so
+    the trading report can compare today's live count with yesterday's.
+    ``day`` is a Nepal-time calendar date.
+    """
+
+    day = models.DateField(unique=True)
+    count = models.PositiveIntegerField()
+
+    class Meta:
+        ordering = ["-day"]
+
+    def __str__(self) -> str:
+        return f"{self.day}: {self.count} at risk"
+
+
+class ProductViewDaily(BaseModel):
+    """How many times one product's page was opened on one Nepal-time day.
+
+    Counted by the public, identity-free view beacon: no visitor, session or
+    device is recorded, only the product, the day and the total.
+    """
+
+    product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name="daily_views")
+    day = models.DateField()
+    count = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ["-day"]
+        constraints = [models.UniqueConstraint(fields=["product", "day"], name="uniq_product_view_day")]
+        # The trading report sums one day (or a window) across every product.
+        indexes = [models.Index(fields=["day"], name="idx_product_view_day")]
+
+    def __str__(self) -> str:
+        return f"{self.product_id} on {self.day}: {self.count}"

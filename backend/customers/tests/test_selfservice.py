@@ -6,13 +6,15 @@ from authenticate.constants import AuthorityType
 from django.core.management import call_command
 from django.urls import reverse
 from django.utils import timezone
+from inventory.constants import ProductStatus
+from inventory.models import Brand, Product
 from inventory.tests.factories import make_product, make_taxonomy
 from inventory.tests.factories import make_user as make_staff_user
 from rest_framework import status
 from rest_framework.test import APITestCase
 
 from customers.constants import ActivityEventType, ErrorCode, ReviewStatus
-from customers.models import ActivityEvent, Address
+from customers.models import ActivityEvent, Address, Review, WishlistItem
 from customers.services import moderate_review, submit_review
 from customers.tests.factories import customer_client, make_customer
 
@@ -109,6 +111,17 @@ class WishlistTests(SelfServiceBase):
         response = self.client_c.post(reverse("v1:customers:wishlist"), {"product": str(draft.id)})
         self.assertEqual(response.data["error"]["code"], ErrorCode.WISHLIST_PRODUCT_UNAVAILABLE)
 
+    def test_hidden_products_leave_the_wishlist_read_until_republished(self) -> None:
+        self.client_c.post(reverse("v1:customers:wishlist"), {"product": str(self.product.id)})
+        Product.objects.filter(pk=self.product.pk).update(status=ProductStatus.ARCHIVED)
+        self.assertEqual(self.client_c.get(reverse("v1:customers:wishlist")).data["data"], [])
+        self.assertEqual(WishlistItem.objects.filter(customer=self.customer).count(), 1)  # hidden, not deleted
+        Product.objects.filter(pk=self.product.pk).update(status=ProductStatus.PUBLISHED)
+        Brand.objects.filter(pk=self.product.brand_id).update(is_active=False)
+        self.assertEqual(self.client_c.get(reverse("v1:customers:wishlist")).data["data"], [])
+        Brand.objects.filter(pk=self.product.brand_id).update(is_active=True)
+        self.assertEqual(len(self.client_c.get(reverse("v1:customers:wishlist")).data["data"]), 1)
+
 
 class ReviewTests(SelfServiceBase):
     def test_submit_review_pending_then_moderated_public(self) -> None:
@@ -130,12 +143,18 @@ class ReviewTests(SelfServiceBase):
         from inventory.tests.factories import token_for as staff_token
 
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {staff_token(self.staff)}")
-        moderated = self.client.post(reverse("v1:customers:moderate", args=[review_id]), {"approve": True})
+        version = Review.objects.get(pk=review_id).updated_at.isoformat()
+        moderated = self.client.post(
+            reverse("v1:customers:moderate", args=[review_id]), {"approve": True, "expected_updated_at": version}
+        )
         self.assertEqual(moderated.status_code, status.HTTP_200_OK)
         self.client.credentials()
         public = self.client.get(reverse("v1:customers:public-reviews"), {"product": str(self.product.id)})
         self.assertEqual(public.data["meta"]["count"], 1)
-        self.assertEqual(public.data["meta"]["rating"], {"average": 5.0, "count": 1})
+        self.assertEqual(
+            public.data["meta"]["rating"],
+            {"average": 5.0, "count": 1, "breakdown": {"5": 1, "4": 0, "3": 0, "2": 0, "1": 0}},
+        )
         self.assertEqual(public.data["data"][0]["reviewer"], "Sita Sharma")
         self.assertNotIn("moderation_note", public.data["data"][0])
 
@@ -170,7 +189,11 @@ class ReviewTests(SelfServiceBase):
         from inventory.tests.factories import token_for as staff_token
 
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {staff_token(self.staff)}")
-        response = self.client.post(reverse("v1:customers:moderate", args=[review.id]), {"approve": False})
+        review.refresh_from_db()
+        response = self.client.post(
+            reverse("v1:customers:moderate", args=[review.id]),
+            {"approve": False, "expected_updated_at": review.updated_at.isoformat()},
+        )
         self.assertEqual(response.data["error"]["code"], ErrorCode.REVIEW_STATUS_INVALID)
 
 

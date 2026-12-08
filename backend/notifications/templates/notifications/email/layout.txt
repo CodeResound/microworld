@@ -1,0 +1,7 @@
+{% autoescape off %}{{ store_name }}
+
+{% block content %}{% endblock %}
+
+--
+{% block footer %}This message was sent by {{ store_name }}.{% endblock %}
+{% endautoescape %}

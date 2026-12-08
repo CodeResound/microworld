@@ -1,13 +1,13 @@
 """Management command: reset_superadmin_mfa.
 
 Deployment-level recovery for a superadmin who has lost their authenticator.
-Removes the superadmin's TOTP device(s) and revokes their sessions so they can
-log in with password alone and re-enroll MFA. There are no recovery/backup codes
-by design (concept-locked), so this shell command is the only superadmin MFA
-recovery path.
+Removes the superadmin's TOTP device(s) and backup codes and revokes their
+sessions, so they can log in with password alone and re-enroll MFA. Try a backup
+code first (POST /api/v1/auth/login/ with backup_code): this command is for a
+superadmin who has lost the authenticator and every backup code.
 
-Refuses to run against a non-superadmin account (use the Phase 3 admin reset flow
-for Admin/Staff accounts once it ships).
+Refuses to run against a non-superadmin account; an admin's MFA is reset by the
+superadmin (POST /api/v1/auth/users/<id>/reset-mfa/).
 
 Usage:
     python manage.py reset_superadmin_mfa --username superadmin

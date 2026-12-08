@@ -147,9 +147,27 @@ class PublicStorefrontTests(APITestCase):
 
     def test_autocomplete_bounded_and_min_length(self) -> None:
         response = self.client.get(reverse("v1:inventory:public-autocomplete"), {"q": "z"})
-        self.assertEqual(response.data["data"], [])
+        self.assertEqual(response.data["data"], {"products": [], "categories": [], "brands": []})
         response = self.client.get(reverse("v1:inventory:public-autocomplete"), {"q": "zeph"})
-        self.assertEqual(response.data["data"], ["Zephyrus G14"])
+        suggestion = response.data["data"]["products"][0]
+        self.assertEqual(set(suggestion), {"id", "name", "slug", "category_slug", "primary_image", "price"})
+        self.assertEqual(
+            (suggestion["name"], suggestion["slug"], suggestion["price"]),
+            ("Zephyrus G14", "zephyrus-g14", "250000.00"),
+        )
+        self.assertEqual(
+            suggestion["primary_image"]["url"], f"/api/v1/inventory/images/{self.published.images.first().id}/file/"
+        )
+
+    def test_autocomplete_suggests_active_categories_and_brands(self) -> None:
+        response = self.client.get(reverse("v1:inventory:public-autocomplete"), {"q": "as"})
+        self.assertEqual(response.data["data"]["brands"], [{"name": "Asus", "slug": "asus"}])
+        response = self.client.get(reverse("v1:inventory:public-autocomplete"), {"q": "lapt"})
+        self.assertEqual(response.data["data"]["categories"], [{"name": "Laptops", "slug": "laptops"}])
+        self.taxonomy["category"].is_active = False
+        self.taxonomy["category"].save()
+        response = self.client.get(reverse("v1:inventory:public-autocomplete"), {"q": "lapt"})
+        self.assertEqual(response.data["data"]["categories"], [])
 
     def test_image_file_streams_published_only(self) -> None:
         image = self.published.images.first()
@@ -193,6 +211,22 @@ class PublicStorefrontTests(APITestCase):
         self.assertNotIn("zephyrus-g14", slugs)
         response = self.client.get(reverse("v1:inventory:public-product-detail", args=["zephyrus-g14"]))
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_inactive_brand_or_category_hides_its_products(self) -> None:
+        brand, category = self.taxonomy["brand"], self.taxonomy["category"]
+        for record in (brand, category):
+            with self.subTest(hidden=type(record).__name__):
+                type(record).objects.filter(pk=record.pk).update(is_active=False)
+                listing = self.client.get(reverse("v1:inventory:public-product-list"), {"include_facets": "1"})
+                self.assertEqual(listing.data["data"], [])
+                self.assertEqual(listing.data["meta"]["facets"]["brands"], [])
+                detail = self.client.get(reverse("v1:inventory:public-product-detail", args=["zephyrus-g14"]))
+                self.assertEqual(detail.status_code, status.HTTP_404_NOT_FOUND)
+                beacon = self.client.post(reverse("v1:inventory:public-product-view", args=["zephyrus-g14"]))
+                self.assertEqual(beacon.status_code, status.HTTP_404_NOT_FOUND)
+                suggestions = self.client.get(reverse("v1:inventory:public-autocomplete"), {"q": "zeph"})
+                self.assertEqual(suggestions.data["data"]["products"], [])
+                type(record).objects.filter(pk=record.pk).update(is_active=True)
 
 
 class MultiVariantFilterTests(APITestCase):
@@ -259,3 +293,85 @@ class MultiVariantFilterTests(APITestCase):
         """
         self.assertNotIn("straddler", self._slugs(price_max="60000", in_stock="true"))
         self.assertIn("straddler", self._slugs(price_min="450000", in_stock="true"))
+
+
+class NumericRangeFilterTests(APITestCase):
+    """``?attr.<code>_min=`` / ``_max=`` on numeric attributes (ROADMAP.md §17 Phase 7)."""
+
+    def setUp(self) -> None:
+        from inventory.constants import AttributeValueType
+        from inventory.models import Attribute, AttributeValue
+
+        self.admin = make_user("adminr", AuthorityType.ADMIN)
+        self.taxonomy = make_taxonomy()
+        self.small, self.small_variant = make_product(self.taxonomy, self.admin)  # 16 GB
+        self.big, _ = make_product(
+            self.taxonomy, self.admin, name="ProArt", slug="proart", sku="PROART-32", ram_value=self.taxonomy["ram_32"]
+        )
+        weight = Attribute.objects.create(
+            product_type=self.taxonomy["product_type"],
+            name="Weight",
+            code="weight_kg",
+            value_type=AttributeValueType.DECIMAL,
+            unit="kg",
+            is_filterable=True,
+            is_variant_axis=False,
+        )
+        light = AttributeValue.objects.create(attribute=weight, value_text="1.5", value_number=Decimal("1.5"))
+        heavy = AttributeValue.objects.create(attribute=weight, value_text="2.4", value_number=Decimal("2.4"))
+        set_product_attribute_values(actor=self.admin, product=self.small, attribute_values=[light])
+        set_product_attribute_values(actor=self.admin, product=self.big, attribute_values=[heavy])
+
+    def _slugs(self, **params: str) -> list[str]:
+        response = self.client.get(reverse("v1:inventory:public-product-list"), params)
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        return sorted(row["slug"] for row in response.data["data"])
+
+    def _errors(self, **params: str) -> dict:
+        response = self.client.get(reverse("v1:inventory:public-product-list"), params)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.data["error"]["code"], "VALIDATION_ERROR")
+        return response.data["error"]["details"]
+
+    def test_variant_axis_bounds_are_inclusive(self) -> None:
+        self.assertEqual(self._slugs(**{"attr.ram_min": "20"}), ["proart"])
+        self.assertEqual(self._slugs(**{"attr.ram_max": "16"}), ["zephyrus-g14"])
+        self.assertEqual(self._slugs(**{"attr.ram_min": "16", "attr.ram_max": "32"}), ["proart", "zephyrus-g14"])
+
+    def test_product_level_decimal_values_and_ranges_and_together(self) -> None:
+        self.assertEqual(self._slugs(**{"attr.weight_kg_max": "2"}), ["zephyrus-g14"])
+        self.assertEqual(self._slugs(**{"attr.weight_kg_min": "2", "attr.ram_max": "16"}), [])
+        self.assertEqual(self._slugs(**{"attr.weight_kg_min": "2", "attr.ram_min": "32"}), ["proart"])
+
+    def test_an_inactive_variant_does_not_match(self) -> None:
+        extra = create_variant(
+            actor=self.admin,
+            product=self.small,
+            sku="ZEP-G14-32",
+            price=Decimal("300000.00"),
+            attribute_values=[self.taxonomy["ram_32"]],
+        )
+        self.assertEqual(self._slugs(**{"attr.ram_min": "32"}), ["proart", "zephyrus-g14"])
+        extra.is_active = False
+        extra.save(update_fields=["is_active"])
+        self.assertEqual(self._slugs(**{"attr.ram_min": "32"}), ["proart"])
+
+    def test_scoped_to_a_category_and_combined_with_facets(self) -> None:
+        response = self.client.get(
+            reverse("v1:inventory:public-product-list"),
+            {"category": "laptops", "attr.ram_min": "32", "include_facets": "true"},
+        )
+        self.assertEqual([row["slug"] for row in response.data["data"]], ["proart"])
+        self.assertIn("facets", response.data["meta"])
+
+    def test_invalid_ranges_are_validation_errors(self) -> None:
+        self.assertEqual(set(self._errors(**{"attr.ram_min": "lots"})), {"attr.ram_min"})
+        self.assertEqual(set(self._errors(**{"attr.ram_min": "NaN"})), {"attr.ram_min"})
+        self.assertEqual(set(self._errors(**{"attr.ram_min": "32", "attr.ram_max": "16"})), {"attr.ram_min"})
+        self.assertEqual(set(self._errors(**{"attr.panel_min": "1"})), {"attr.panel"})  # text attribute
+        self.assertEqual(set(self._errors(**{"attr.gpu_cores_max": "8"})), {"attr.gpu_cores"})
+        too_many = {f"attr.a{i}_min": "1" for i in range(11)}
+        self.assertEqual(set(self._errors(**too_many)), {"attr"})
+
+    def test_unrelated_params_are_ignored(self) -> None:
+        self.assertEqual(self._slugs(**{"attr.RAM_min": "64", "attrs": "x"}), ["proart", "zephyrus-g14"])

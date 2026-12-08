@@ -7,12 +7,15 @@ dicts into services — always validated data.
 from __future__ import annotations
 
 from core.nepal.text import normalize_unicode
+from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 
 from authenticate.constants import AuthorityType
+from authenticate.managers import UserManager
 from authenticate.models import AuthEvent, AuthSession, User
 from authenticate.selectors import has_confirmed_mfa
 from authenticate.services import is_mfa_mandatory
+from authenticate.validators import validate_username_format
 
 
 class LoginSerializer(serializers.Serializer):
@@ -21,6 +24,12 @@ class LoginSerializer(serializers.Serializer):
     device_id = serializers.CharField(max_length=255)
     device_name = serializers.CharField(max_length=255, required=False, allow_blank=True, default="")
     otp_code = serializers.CharField(max_length=10, required=False, allow_blank=True, default="")
+    # In place of otp_code when the authenticator is unavailable: "xxxxx-xxxxx".
+    backup_code = serializers.CharField(max_length=20, required=False, allow_blank=True, default="")
+
+
+class MfaEnrollSerializer(serializers.Serializer):
+    current_password = serializers.CharField(write_only=True, trim_whitespace=False)
 
 
 class MfaVerifySerializer(serializers.Serializer):
@@ -30,6 +39,25 @@ class MfaVerifySerializer(serializers.Serializer):
 class MfaDisableSerializer(serializers.Serializer):
     current_password = serializers.CharField(write_only=True, trim_whitespace=False)
     code = serializers.CharField(max_length=10)
+
+
+class BackupCodesRegenerateSerializer(serializers.Serializer):
+    current_password = serializers.CharField(write_only=True, trim_whitespace=False)
+    code = serializers.CharField(max_length=10)
+
+
+class PasswordResetRequestSerializer(serializers.Serializer):
+    # A username or a staff email. Never echoed back and never logged in plain text.
+    identifier = serializers.CharField(max_length=254)
+
+
+class TokenSerializer(serializers.Serializer):
+    # The token from the link's URL fragment (#token=...).
+    token = serializers.CharField(max_length=128)
+
+
+class PasswordResetConfirmSerializer(TokenSerializer):
+    new_password = serializers.CharField(write_only=True, trim_whitespace=False)
 
 
 class RefreshSerializer(serializers.Serializer):
@@ -51,6 +79,7 @@ class CurrentUserSerializer(serializers.ModelSerializer):
     must_change_password = serializers.SerializerMethodField()
     mfa_enabled = serializers.SerializerMethodField()
     mfa_enrollment_required = serializers.SerializerMethodField()
+    email_verified = serializers.SerializerMethodField()
 
     class Meta:
         model = User
@@ -61,6 +90,8 @@ class CurrentUserSerializer(serializers.ModelSerializer):
             "display_name",
             "full_name",
             "email",
+            "email_verified",
+            "pending_email",
             "phone",
             "is_active",
             "must_change_password",
@@ -71,14 +102,19 @@ class CurrentUserSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = fields
 
+    def get_email_verified(self, obj: User) -> bool:
+        return obj.has_verified_email
+
     def get_must_change_password(self, obj: User) -> bool:
         state = getattr(obj, "security_state", None)
         return bool(state and state.must_change_password)
 
     def get_mfa_enabled(self, obj: User) -> bool:
-        # The account list annotates has_mfa (selectors.get_manageable_users)
-        # so a page costs one subquery, not two device queries per row; the
-        # single-object /me path has no annotation and falls back.
+        # ``has_mfa`` is annotated by the account list
+        # (selectors.get_manageable_users), so a page costs one subquery, not
+        # two device queries per row, and attached by login and the request
+        # authenticator (services.attach_security_profile), which already hold
+        # it. Anything else falls back to one query.
         has_mfa = getattr(obj, "has_mfa", None)
         if has_mfa is not None:
             return bool(has_mfa)
@@ -105,6 +141,20 @@ class AccountCreateSerializer(serializers.Serializer):
     password = serializers.CharField(
         write_only=True, required=False, allow_null=True, default=None, trim_whitespace=False
     )
+
+    def validate_username(self, value: str) -> str:
+        """Apply the model's format rule here, on the normalized form the model stores.
+
+        Without it a username such as ``"a b"`` passed the serializer and the
+        model's ``full_clean`` raised a Django ``ValidationError`` in the service
+        — an unhandled 500 instead of this 400 (2026-09-27).
+        """
+        normalized = UserManager.normalize_username(value)
+        try:
+            validate_username_format(normalized)
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(exc.messages) from None
+        return normalized
 
     def validate_display_name(self, value: str) -> str:
         return _norm(value) or ""

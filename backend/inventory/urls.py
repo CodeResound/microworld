@@ -52,10 +52,13 @@ urlpatterns = [
     # Public storefront
     path("public/navigation/", views.StorefrontNavView.as_view(), name="public-navigation"),
     path("public/brands/", views.BrandListPublicView.as_view(), name="public-brand-list"),
+    path("public/brands/<slug:slug>/", views.BrandDetailPublicView.as_view(), name="public-brand-detail"),
     path("public/products/", views.ProductListPublicView.as_view(), name="public-product-list"),
     path("public/products/<slug:slug>/", views.ProductDetailPublicView.as_view(), name="public-product-detail"),
+    path("public/products/<slug:slug>/view/", views.ProductViewBeaconView.as_view(), name="public-product-view"),
     path("public/search/autocomplete/", views.SearchAutocompleteView.as_view(), name="public-autocomplete"),
     # Public media streaming (product imagery is public data; the volume is not web-served)
     path("images/<uuid:pk>/file/", views.ProductImageFileView.as_view(), name="image-file"),
     path("brands/<uuid:pk>/logo/", views.BrandLogoFileView.as_view(), name="brand-logo"),
+    path("categories/<uuid:pk>/image/", views.CategoryImageFileView.as_view(), name="category-image"),
 ]

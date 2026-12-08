@@ -6,8 +6,9 @@ sales without a customer, and payment reversals linked to their payment.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
+from unittest import mock
 
 from audit.models import AuditEvent
 from core.nepal.constants import NEPAL_TZ
@@ -328,3 +329,19 @@ class PaymentReversalTests(ConsoleBase):
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertIsNone(response.data["data"]["reverses"])
         self.assertEqual(PaymentRecord.objects.filter(order=self.order).count(), 2)
+
+
+class OrderNumberYearTests(ConsoleBase):
+    """The order-number year is the Gregorian year in Nepal time, not UTC."""
+
+    def test_new_years_day_in_nepal_numbers_the_new_year(self) -> None:
+        # 00:15 NPT on 1 Jan 2027 is still 31 Dec 2026 in UTC.
+        with mock.patch("orders.services.nepal_today", return_value=date(2027, 1, 1)):
+            order = self._place()
+        self.assertTrue(order.order_number.startswith("MW-2027-"), order.order_number)
+
+    def test_each_year_has_its_own_sequence(self) -> None:
+        with mock.patch("orders.services.nepal_today", return_value=date(2027, 1, 1)):
+            first = self._place()
+            second = self._place()
+        self.assertEqual((first.order_number, second.order_number), ("MW-2027-000001", "MW-2027-000002"))

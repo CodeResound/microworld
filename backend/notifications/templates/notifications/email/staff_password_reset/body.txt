@@ -1,0 +1,9 @@
+{% extends "notifications/email/layout.txt" %}{% block content %}Someone asked to reset the password for the admin account "{{ username }}".
+
+Open this link within {{ minutes }} minutes to choose a new password:
+
+{{ link }}
+
+You will still need your authenticator code, or a backup code, to sign in.
+
+If you did not ask for this, ignore this email. Your password has not changed.{% endblock %}

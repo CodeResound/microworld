@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from core.security import hash_opaque_token
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
@@ -58,7 +59,7 @@ class TestIssueSession(TestCase):
         session, raw = services.issue_session(user=user, device_id="dev-a")
         self.assertTrue(session.is_active)
         self.assertNotEqual(session.refresh_token_hash, raw)
-        self.assertEqual(session.refresh_token_hash, services.hash_refresh_token(raw))
+        self.assertEqual(session.refresh_token_hash, hash_opaque_token(raw))
 
     def test_same_device_relogin_replaces_session(self) -> None:
         user = make_user()
@@ -148,3 +149,55 @@ class TestAuthEventImmutability(TestCase):
         state = UserSecurityState.objects.get(user=user)
         self.assertIsNotNone(state.password_changed_at)
         self.assertLessEqual(state.password_changed_at, timezone.now())
+
+
+class TestExpiredSessionsAreNotLive(TestCase):
+    """Regression (2026-09-27): an expired session stayed ``is_active`` forever.
+
+    It counted toward ``AUTH_MAX_ACTIVE_DEVICES`` until every new device was
+    refused, and the revoke on a refused refresh ran inside the rotation's
+    ``atomic()`` and was rolled back by the raise that followed it.
+    """
+
+    @override_settings(AUTH_MAX_ACTIVE_DEVICES=3)
+    def test_expired_sessions_do_not_count_toward_the_device_limit(self) -> None:
+        user = make_user()
+        for dev in ("a", "b", "c"):
+            services.issue_session(user=user, device_id=f"dev-{dev}")
+        past = timezone.now() - timezone.timedelta(minutes=1)
+        AuthSession.objects.filter(user=user, device_id="dev-a").update(expires_at=past)
+        AuthSession.objects.filter(user=user, device_id="dev-b").update(idle_expires_at=past)
+        session, _ = services.issue_session(user=user, device_id="dev-d")
+        self.assertTrue(session.is_active)
+
+    @override_settings(AUTH_MAX_ACTIVE_DEVICES=3)
+    def test_live_sessions_still_hit_the_device_limit(self) -> None:
+        user = make_user()
+        for dev in ("a", "b", "c"):
+            services.issue_session(user=user, device_id=f"dev-{dev}")
+        with self.assertRaises(DeviceLimitError):
+            services.issue_session(user=user, device_id="dev-d")
+
+    def test_refused_expired_refresh_revokes_the_session(self) -> None:
+        user = make_user()
+        session, raw = services.issue_session(user=user, device_id="dev-a")
+        AuthSession.objects.filter(pk=session.pk).update(expires_at=timezone.now() - timezone.timedelta(seconds=1))
+        with self.assertRaises(InvalidRefreshTokenError):
+            services.refresh_session(raw_token=raw)
+        session.refresh_from_db()
+        self.assertFalse(session.is_active)
+        self.assertEqual(session.revoked_reason, SessionRevocationReason.ADMIN_REVOKED)
+
+    def test_refused_refresh_after_password_change_revokes_the_session(self) -> None:
+        from authenticate.models import UserSecurityState
+
+        user = make_user()
+        session, raw = services.issue_session(user=user, device_id="dev-a")
+        UserSecurityState.objects.filter(user=user).update(
+            password_changed_at=timezone.now() + timezone.timedelta(seconds=1)
+        )
+        with self.assertRaises(InvalidRefreshTokenError):
+            services.refresh_session(raw_token=raw)
+        session.refresh_from_db()
+        self.assertFalse(session.is_active)
+        self.assertEqual(session.revoked_reason, SessionRevocationReason.PASSWORD_CHANGE)

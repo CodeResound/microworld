@@ -1,0 +1,15 @@
+# Nightly database and media backup (deploy.md §17 (Backup and restore)). Runs as root: it reads the
+# database as the postgres superuser and writes to a root-only directory.
+[Unit]
+Description=Microworld backup (database and media)
+After=postgresql.service
+
+[Service]
+Type=oneshot
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+# Retention in days; change it with `systemctl edit microworld-backup`, not here.
+Environment=BACKUP_KEEP_DAYS=14
+ExecStart=/srv/microworld/deploy/backup.sh

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 
+from core.security import hash_opaque_token
 from django.db import connection
 from django.test import RequestFactory, TestCase, override_settings
 from django.urls import reverse
@@ -72,7 +73,7 @@ class RefreshRotationLockTests(TestCase):
         user = make_user()
         session, raw = services.issue_session(user=user, device_id="dev-1")
 
-        found = get_active_session_by_refresh_hash_for_update(services.hash_refresh_token(raw))
+        found = get_active_session_by_refresh_hash_for_update(hash_opaque_token(raw))
 
         self.assertIsNotNone(found)
         self.assertEqual(found.pk, session.pk)
@@ -95,7 +96,7 @@ class LastUsedAtTests(TestCase):
     """``last_used_at`` has to track use, or the session screen misinforms."""
 
     def test_stale_last_used_is_refreshed(self):
-        from authenticate.authentication import _touch_last_used
+        from authenticate.services import touch_session_last_used
 
         user = make_user()
         session, _ = services.issue_session(user=user, device_id="dev-1")
@@ -103,7 +104,7 @@ class LastUsedAtTests(TestCase):
         session.refresh_from_db()
         before = session.last_used_at
 
-        _touch_last_used(session, timezone.now())
+        touch_session_last_used(session, timezone.now())
 
         session.refresh_from_db()
         self.assertGreater(session.last_used_at, before)
@@ -128,14 +129,14 @@ class LastUsedAtTests(TestCase):
     @override_settings(AUTH_SESSION_LAST_USED_RESOLUTION=timedelta(minutes=5))
     def test_fresh_last_used_is_not_rewritten(self):
         """Bounded cost: a recent value must not put an UPDATE on every request."""
-        from authenticate.authentication import _touch_last_used
+        from authenticate.services import touch_session_last_used
 
         user = make_user()
         session, _ = services.issue_session(user=user, device_id="dev-1")
         session.refresh_from_db()
         before = session.last_used_at
 
-        _touch_last_used(session, before + timedelta(minutes=1))
+        touch_session_last_used(session, before + timedelta(minutes=1))
 
         session.refresh_from_db()
         self.assertEqual(session.last_used_at, before)
@@ -172,3 +173,48 @@ class MfaDeviceNamingTests(TestCase):
         TOTPDevice.objects.create(user=user, name="half-enrolled", confirmed=False)
 
         self.assertFalse(has_confirmed_mfa(user))
+
+
+class SecurityStateMutexTests(TestCase):
+    """The per-user lock is taken where the 2026-09-27 races were.
+
+    ``UserSecurityState`` is the one row every account has, so locking it is the
+    per-user mutex for both races: the second-factor lock was read before any
+    lock was held (N parallel requests got N guesses past the limit), and
+    ``issue_session`` locked only *existing* session rows (two new devices both
+    counted under the cap; two first logins on one device collided on
+    ``uniq_active_session_per_device``). ``SELECT ... FOR UPDATE`` compiles to
+    nothing on SQLite, so this asserts the lock is requested, inside a
+    transaction of the service's own; ``test_transaction_safety`` runs the races.
+    """
+
+    def _spy(self):
+        from unittest import mock
+
+        calls: list[tuple[bool, int]] = []
+        real = services._get_or_create_security_state
+
+        def spy(user, **kwargs):
+            calls.append((kwargs.get("lock", False), len(connection.atomic_blocks)))
+            return real(user, **kwargs)
+
+        return calls, mock.patch.object(services, "_get_or_create_security_state", spy)
+
+    def test_second_factor_check_reads_the_lock_under_the_row_lock(self):
+        user = make_user()
+        TOTPDevice.objects.create(user=user, name="default", confirmed=True)
+        depth = len(connection.atomic_blocks)
+        calls, patch = self._spy()
+        with patch, self.assertRaises(services.MfaInvalidError):
+            services.check_second_factor(user, otp_code="000000")
+        self.assertTrue(calls)
+        self.assertTrue(all(locked and inner > depth for locked, inner in calls), calls)
+
+    def test_issue_session_takes_the_per_user_lock(self):
+        user = make_user()
+        depth = len(connection.atomic_blocks)
+        calls, patch = self._spy()
+        with patch:
+            services.issue_session(user=user, device_id="dev-1")
+        self.assertTrue(calls)
+        self.assertTrue(all(locked and inner > depth for locked, inner in calls), calls)

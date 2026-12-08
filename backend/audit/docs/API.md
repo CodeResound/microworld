@@ -1,9 +1,9 @@
 # API Documentation — Audit
 
 **App:** `audit`
-**Version:** 1.1.1
+**Version:** 1.2.1
 **Base prefix:** `/api/v1/audit/`
-**Auth:** Bearer access token AND `is_staff` (Admin/Superadmin). Interim access pattern (`CLAUDE.md` §9); Staffs have no access.
+**Auth:** Bearer access token AND `is_staff` (both staff tiers: superadmin and admin). Interim access pattern (`CLAUDE.md` §9).
 **Throttle:** Project defaults (`AnonRateThrottle`/`UserRateThrottle`).
 **Access level:** Staff-only (Admin/Superadmin). Read-only — no write endpoints.
 
@@ -16,6 +16,8 @@
 | 1.0.0 | 2026-07-22 | AI (Claude Opus 4.8) | Initial API docs — read-only central audit log (2 endpoints) |
 | 1.1.0 | 2026-07-24 | AI (Claude Opus 4.8) | Added `?search=`/`?date_from=`/`?date_to=`/`?order=` and `created_at_bs` to §1.1–§1.2; added the filter-values endpoint (§1.3); corrected the emitter inventory |
 | 1.1.1 | 2026-09-26 | AI (Claude Opus 5.5) | `fiscal_year` now covers the whole year in NPT (last Ashadh days and the NPT midnight boundaries were wrong); stated the exclusive end — see `DEBUG_HISTORY.md` |
+| 1.2.1 | 2026-09-27 | AI (Claude Opus 5.5) | §1.1 `fiscal_year` must be `YYYY/YY` with the suffix the following year (`2081/99` → 400); date and fiscal-year parsing now shared with `core.querying`. No shape change |
+| 1.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | `source` defaults to the emitting function's dotted path (`audit.services.record_event`); emitter count and staff-tier wording corrected |
 
 ---
 
@@ -31,7 +33,7 @@
 { "success": false, "error": { "code": "...", "message": "...", "details": {} }, "meta": {} }
 ```
 
-**AI debugging notes (app-wide):** Audit is read-only over HTTP. Events are appended only by other apps through `audit.services.record_event` (never over the API). Twelve apps emit today — see `DATA_CONTRACT.md` `Cross-App Dependencies` for the list. A missing event usually means that particular action was never wired to emit, not that the write was lost; `authenticate`'s emit is additionally best-effort (a failure there is logged, not raised), so its absence proves even less. Non-staff callers get `PERMISSION_DENIED` (403).
+**AI debugging notes (app-wide):** Audit is read-only over HTTP. Events are appended only by other apps through `audit.services.record_event` (never over the API). Six apps emit today (`authenticate`, `company`, `customers`, `inventory`, `notifications` and `orders`) — see `DATA_CONTRACT.md` `Cross-App Dependencies`. Each new event's `source` names the function that emitted it (for example `orders.services.transition_order`), so an unexpected event can be traced to its code path. A missing event usually means that particular action was never wired to emit, not that the write was lost; `authenticate`'s emit is additionally best-effort (a failure there is logged, not raised), so its absence proves even less. Non-staff callers get `PERMISSION_DENIED` (403).
 
 ---
 
@@ -51,11 +53,11 @@
 | `success` | `true`/`1`/`false`/`0` | Outcome marker |
 | `search` | string, min 2 chars | Case-insensitive substring of `summary` only |
 | `date_from`, `date_to` | `YYYY-MM-DD` | Inclusive range; each names a **NPT** calendar day, not a UTC one |
-| `fiscal_year` | `YYYY/YY` | Nepali fiscal year; combinable with `date_from`/`date_to` |
+| `fiscal_year` | `YYYY/YY` | Nepali fiscal year, the suffix being the following year (`2082/83`); combinable with `date_from`/`date_to` (both apply) |
 | `order` | `desc` (default) / `asc` | Sort direction on `created_at` |
 
 **Response:** paginated `data` = list[AuditEvent] (newest first unless `order=asc`) — see `DATA_CONTRACT.md §1`. Each item carries `created_at` (UTC) and `created_at_bs` (the BS projection, §39.4). `meta` carries `count`/`page`/`page_size`/`next`/`previous`.
-**Validation rules:** a bad UUID, non-boolean `success`, unparseable date, `date_from` later than `date_to`, `search` under 2 characters, or an unknown `order` returns `VALIDATION_ERROR` (400) with per-field messages in `error.details` — never a 500.
+**Validation rules:** a bad UUID, non-boolean `success`, a `fiscal_year` that is not `YYYY/YY` with the following year as suffix, unparseable date, `date_from` later than `date_to`, `search` under 2 characters, or an unknown `order` returns `VALIDATION_ERROR` (400) with per-field messages in `error.details` — never a 500.
 **Error codes:** `VALIDATION_ERROR` (400); `AUTHENTICATION_REQUIRED` (401); `PERMISSION_DENIED` (403, non-staff).
 **Business rules:** No side effects. A record's timeline = this endpoint filtered by `entity_type` + `entity_id`, with `order=asc` for chronological reading — clients must not reverse a page instead, since page 1 of a descending list is the newest page. `fiscal_year` maps to a Gregorian range via `core.nepal.calendar.fiscal_year_gregorian_range` (Shrawan 1 inclusive to the next Shrawan 1 exclusive); it and `date_from`/`date_to` all convert to NPT day boundaries in the selector.
 **Query access pattern:** indexed on `(entity_type, entity_id)`, `actor_id`, `app_label`, `action`, `actor_type`, `created_at`; `?search=` is served by the `audit_summary_trgm_idx` GIN trigram index (`DATA_CONTRACT.md §1` `Indexes`). Ordered by `-created_at` (or `created_at`).

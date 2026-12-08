@@ -1,0 +1,5 @@
+{% extends "notifications/email/layout.html" %}{% block content %}{% if name %}<p>Hello {{ name }},</p>
+{% endif %}<p>Good news: <strong>{{ product_name }}</strong> is back in stock at Rs. {{ price }}.</p>
+<p>Stock is limited and is not held for you, so it may sell out again.</p>
+<p><a href="{{ product_url }}">See it in the store</a></p>
+<p>You asked us to tell you. This was a one-time alert.</p>{% endblock %}

@@ -9,42 +9,126 @@ from typing import Any
 from core.nepal.calendar import nepal_today
 from core.nepal.constants import NEPAL_TZ
 from core.querying import narrow_to_window
-from customers.constants import ActivityEventType
 from customers.models import Customer
-from customers.selectors import count_activity_events
-from django.db.models import Count, DecimalField, Exists, F, Max, OuterRef, Q, QuerySet, Subquery, Sum, Value
+from django.db.models import (
+    BooleanField,
+    Count,
+    DecimalField,
+    Exists,
+    ExpressionWrapper,
+    F,
+    Max,
+    OuterRef,
+    Prefetch,
+    Q,
+    QuerySet,
+    Subquery,
+    Sum,
+    Value,
+)
 from django.db.models.functions import Coalesce, TruncDate
-from inventory.selectors import list_low_stock_variants
+from inventory.selectors import (
+    count_product_views,
+    count_stock_at_risk,
+    get_stock_risk_snapshot,
+    publicly_visible_q,
+)
 
 from orders.constants import PRODUCT_STATS_WINDOWS, STOCK_RESTORING_STATUSES, OrderChannel, OrderStatus, PaymentStatus
 from orders.models import Cart, CartItem, Order, OrderItem, PaymentRecord
 
 
+def _product_on_sale() -> ExpressionWrapper:
+    """Whether a line's product is on the storefront, by inventory's own rule
+    (``publicly_visible_q``: published, active brand, category and department).
+
+    Annotated as ``product_on_sale`` on every cart/order line that the
+    orderability rule (``services.unorderable_reason``) reads, so the rule costs
+    no query per line.
+    """
+    return ExpressionWrapper(publicly_visible_q("variant__product__"), output_field=BooleanField())
+
+
 def get_cart_with_items(customer: Customer) -> Cart | None:
-    """The customer's cart with live variant/product data prefetched (no N+1)."""
+    """The customer's cart with live variant/product data prefetched (no N+1).
+
+    Each line carries ``product_on_sale`` (``_product_on_sale``).
+    """
     return (
         Cart.objects.filter(customer=customer)
         .prefetch_related(
+            Prefetch("items", queryset=CartItem.objects.annotate(product_on_sale=_product_on_sale())),
             "items__variant__product",
             "items__variant__product__brand",
+            "items__variant__product__category",
+            "items__variant__product__images",
         )
         .first()
     )
 
 
 def get_cart_item(customer: Customer, item_id: Any) -> CartItem | None:
-    """Ownership-scoped cart item."""
+    """Ownership-scoped cart item, with ``product_on_sale``."""
     return (
-        CartItem.objects.select_related("variant", "variant__product", "cart")
+        CartItem.objects.select_related("variant", "variant__product", "variant__product__category", "cart")
+        .annotate(product_on_sale=_product_on_sale())
         .filter(cart__customer=customer, pk=item_id)
         .first()
     )
 
 
+def get_cart_lines_for_checkout(cart: Cart) -> list[CartItem]:
+    """Every line of the cart with its variant and product, and ``product_on_sale``."""
+    return list(
+        CartItem.objects.filter(cart=cart)
+        .select_related("variant", "variant__product")
+        .annotate(product_on_sale=_product_on_sale())
+    )
+
+
+def get_order_lines_for_reorder(order: Order) -> list[OrderItem]:
+    """The order's lines with their live variant and product, and ``product_on_sale``,
+    in the variant lock order (``services.variant_lock_key``)."""
+    return list(
+        OrderItem.objects.filter(order=order)
+        .select_related("variant__product")
+        .annotate(product_on_sale=_product_on_sale())
+        .order_by("variant_id")
+    )
+
+
+def get_order_lines(order: Order) -> list[OrderItem]:
+    """The order's lines with their variant (uses a prefetch when the order has one)."""
+    if "items" in getattr(order, "_prefetched_objects_cache", {}):
+        return list(order.items.all())
+    return list(order.items.select_related("variant"))
+
+
+def net_amount_paid(order: Order) -> Decimal:
+    """Net of all the order's payment facts, refunds subtracted — the same
+    figure as the ``amount_paid`` annotation (``_with_amount_paid``)."""
+    return _with_amount_paid(Order.objects.filter(pk=order.pk)).values_list("amount_paid", flat=True).get()
+
+
+def has_positive_payment(order: Order) -> bool:
+    """Whether any money was ever received on the order."""
+    return PaymentRecord.objects.filter(order=order, amount__gt=0).exists()
+
+
+def amount_reversed(payment: PaymentRecord) -> Decimal:
+    """How much of a payment its linked reversals have undone, as a positive amount."""
+    total = PaymentRecord.objects.filter(reverses=payment).aggregate(total=Sum("amount"))["total"]
+    return -(total or Decimal("0.00"))
+
+
 def _order_base() -> QuerySet[Order]:
-    # items__variant gives each line its product id without a query per line.
-    return Order.objects.select_related("customer").prefetch_related(
-        "items__variant", "status_logs", "payments__recorded_by"
+    # items__variant__product gives each line its product id, slug and image
+    # without a query per line. amount_paid is the one net-paid figure every
+    # order shape reads (_with_amount_paid).
+    return _with_amount_paid(
+        Order.objects.select_related("customer").prefetch_related(
+            "items__variant__product__images", "status_logs", "payments__recorded_by"
+        )
     )
 
 
@@ -67,14 +151,57 @@ def _with_amount_paid(queryset: QuerySet[Order]) -> QuerySet[Order]:
     ).annotate(balance_due=F("grand_total") - F("amount_paid"))
 
 
-def get_own_orders(customer: Customer) -> QuerySet[Order]:
-    """ "My orders", newest first (idx_order_customer_time)."""
-    return Order.objects.filter(customer=customer).prefetch_related("items").order_by("-created_at")
+_SETTLED_STATUSES = (OrderStatus.DELIVERED, OrderStatus.CANCELLED, OrderStatus.RETURNED)
+
+
+def open_order_numbers_for_customer(customer: Customer) -> list[str]:
+    """Order numbers that keep a customer from deleting their account.
+
+    An order still moving through the status machine; a delivered order with
+    money still owed either way; or a cancelled or returned order that still
+    holds a payment not yet refunded.
+    """
+    rows = _with_amount_paid(Order.objects.filter(customer=customer).order_by())
+    blocking = rows.filter(
+        ~Q(status__in=_SETTLED_STATUSES)
+        | (Q(status=OrderStatus.DELIVERED) & ~Q(balance_due=Decimal("0.00")))
+        | (Q(status__in=(OrderStatus.CANCELLED, OrderStatus.RETURNED)) & ~Q(amount_paid=Decimal("0.00")))
+    )
+    return list(blocking.values_list("order_number", flat=True))
+
+
+def get_own_orders(
+    customer: Customer,
+    *,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    fiscal_year: str | None = None,
+    status: str | None = None,
+) -> QuerySet[Order]:
+    """ "My orders", newest first (idx_order_customer_time), optionally narrowed by
+    placement date — Nepal-time days, ``date_to`` inclusive — or Nepali fiscal
+    year, and by status."""
+    queryset = Order.objects.filter(customer=customer).prefetch_related("items")
+    if status:
+        queryset = queryset.filter(status=status)
+    queryset = narrow_to_window(
+        queryset, field="created_at", date_from=date_from, date_to=date_to, fiscal_year=fiscal_year
+    )
+    return queryset.order_by("-created_at")
 
 
 def get_own_order(customer: Customer, order_id: Any) -> Order | None:
     """Ownership-scoped: another customer's order is indistinguishable from absent."""
     return _order_base().filter(customer=customer, pk=order_id).first()
+
+
+def get_own_order_by_number(customer: Customer, order_number: str) -> Order | None:
+    """The caller's order with this number (exact, case-insensitive, spaces trimmed).
+
+    Ownership-scoped like ``get_own_order``: another customer's number is
+    indistinguishable from one that does not exist.
+    """
+    return _order_base().filter(customer=customer, order_number=order_number.strip().upper()).first()
 
 
 def get_order_admin(order_id: Any) -> Order | None:
@@ -167,20 +294,20 @@ def _day_figures(day: date, *, stock_at_risk: int | None) -> dict[str, Any]:
     figures = _totals(_sales_lines(day, day))
     figures["average_order"] = (figures["revenue"] / figures["orders"]).quantize(_CENT) if figures["orders"] else None
     figures["stock_at_risk"] = stock_at_risk
-    figures["product_views"] = count_activity_events(
-        event_type=ActivityEventType.PRODUCT_VIEWED, date_from=day, date_to=day
-    )
+    figures["product_views"] = count_product_views(date_from=day, date_to=day)
     return figures
 
 
 def trading_report(*, days: int) -> dict[str, Any]:
     """Per-day series, today against yesterday, and orders by channel for the window.
 
-    ``stock_at_risk`` is today's count of low-stock variants (inventory). There
-    is no history for it, so yesterday's value is None. ``product_views``
-    counts signed-in customers' product views (customers).
+    ``stock_at_risk`` is today's live count of low-stock variants; yesterday's
+    is the closing count inventory recorded for that day, or None when no
+    snapshot was taken. ``product_views`` is inventory's anonymous per-day
+    count of product-page opens, signed in or not.
     """
     date_from, date_to = report_window(days)
+    yesterday = date_to - timedelta(days=1)
     lines = _sales_lines(date_from, date_to)
     per_day = {
         row["day"]: row
@@ -219,8 +346,8 @@ def trading_report(*, days: int) -> dict[str, Any]:
         "date_to": date_to,
         "days": days,
         "series": series,
-        "today": _day_figures(date_to, stock_at_risk=list_low_stock_variants().count()),
-        "yesterday": _day_figures(date_to - timedelta(days=1), stock_at_risk=None),
+        "today": _day_figures(date_to, stock_at_risk=count_stock_at_risk()),
+        "yesterday": _day_figures(yesterday, stock_at_risk=get_stock_risk_snapshot(yesterday)),
         "by_channel": by_channel,
     }
 
@@ -252,12 +379,33 @@ def top_sellers_report(*, days: int, limit: int) -> dict[str, Any]:
     }
 
 
+def public_bestseller_product_ids(*, days: int, limit: int) -> list[Any]:
+    """Ids of the storefront-visible products that sold the most units in the
+    last ``days`` Nepal-time days, best first (units, then revenue, then id).
+
+    The §16.1 sales rule (``_sales_lines``: cancelled and returned orders do
+    not count) grouped by product rather than variant, restricted to what the
+    storefront may show. One grouped query; the figures never leave here.
+    """
+    date_from, date_to = report_window(days)
+    rows = (
+        _sales_lines(date_from, date_to)
+        .filter(publicly_visible_q("variant__product__"))
+        .values("variant__product_id")
+        .annotate(units=Sum("quantity"), revenue=Sum("line_total"))
+        .order_by("-units", "-revenue", "variant__product_id")[:limit]
+    )
+    return [row["variant__product_id"] for row in rows]
+
+
 def orders_summary() -> dict[str, Any]:
     """Board tiles in one read: counts per status and per payment status, and money owed.
 
     Money owed is the sum of ``grand_total − net payments`` over orders that
     are unpaid or partial and not cancelled or returned (owner definition,
-    ROADMAP.md §16.1).
+    ROADMAP.md §16.1). It is computed set-based — Σ grand_total over those
+    orders minus Σ amount over their payments — rather than a net-paid
+    subquery per order: the two are equal term by term.
     """
     by_status = dict.fromkeys(OrderStatus.values, 0)
     by_status.update(
@@ -270,16 +418,17 @@ def orders_summary() -> dict[str, Any]:
             for row in Order.objects.order_by().values("payment_status").annotate(n=Count("id"))
         }
     )
-    owed = (
-        _with_amount_paid(Order.objects.order_by())
+    owing = (
+        Order.objects.order_by()
         .exclude(status__in=STOCK_RESTORING_STATUSES)
         .filter(payment_status__in=[PaymentStatus.UNPAID, PaymentStatus.PARTIAL])
-        .aggregate(total=Sum("balance_due"), orders=Count("id"))
     )
+    owed = owing.aggregate(grand=Sum("grand_total"), orders=Count("id"))
+    paid = PaymentRecord.objects.filter(order__in=owing.values("pk")).aggregate(total=Sum("amount"))["total"]
     return {
         "orders_by_status": by_status,
         "orders_by_payment_status": by_payment,
-        "owed_total": owed["total"] or _ZERO,
+        "owed_total": (owed["grand"] or _ZERO) - (paid or _ZERO),
         "owed_orders": owed["orders"],
     }
 
@@ -360,3 +509,16 @@ def customer_stats_report(*, customer: Customer) -> dict[str, Any]:
         "total_spent": spent,
         "last_order_at": last_order_at,
     }
+
+
+def customers_with_delivered_product(product_id: Any, customer_ids: list[Any]) -> set[Any]:
+    """The customers among ``customer_ids`` holding an order in status
+    ``delivered`` that contains the product — the review list's "verified
+    buyer". Registered with customers at start-up (``apps.OrdersConfig``)."""
+    return set(
+        Order.objects.filter(
+            status=OrderStatus.DELIVERED, customer_id__in=customer_ids, items__variant__product_id=product_id
+        )
+        .values_list("customer_id", flat=True)
+        .distinct()
+    )

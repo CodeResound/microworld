@@ -29,6 +29,17 @@ Core entities
   and a storefront hero image, social links, traffic/parking notes.
   Singleton is enforced in code (a get-or-create service; no list/create
   endpoint), fixing the legacy "singleton by convention, N rows possible".
+  REVISION 2026-09-27: and by the database. Two first reads at the same moment
+  could each create a profile; now the database accepts exactly one, and
+  concurrent edits of the profile or the hours no longer overwrite each other
+  or fail.
+  REVISION 2026-09-26 (storefront requests, ROADMAP.md §18): the profile
+  also holds a WhatsApp number, a map place link (the storefront's "Visit
+  store" and contact page link to the place page, not bare coordinates),
+  and whether the store is VAT-registered. The owner decided the PAN is
+  public: it is shown on the storefront footer, as Nepali storefronts
+  commonly do. Before any profile is saved, the public read still returns
+  every field, empty.
 - BusinessHour: one row per weekday with real TimeFields (open, close,
   closed-all-day flag), unique per day — replacing the legacy free-text
   day/opentime strings and duplicate-Monday possibility.

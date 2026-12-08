@@ -10,4 +10,5 @@ urlpatterns: list = [
     path("customers/", include("customers.urls", namespace="customers")),
     path("orders/", include("orders.urls", namespace="orders")),
     path("company/", include("company.urls", namespace="company")),
+    path("notifications/", include("notifications.urls", namespace="notifications")),
 ]

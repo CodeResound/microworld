@@ -15,6 +15,13 @@ class CartError(OrdersError):
     """Cart composition rules broken."""
 
 
+class CartItemGoneError(CartError):
+    """The cart line vanished (checkout in another tab emptied it); views answer 404."""
+
+    def __init__(self) -> None:
+        super().__init__("Cart item not found.", code="NOT_FOUND")
+
+
 class CheckoutError(OrdersError):
     """Placement refused (empty cart, address, stock, price drift)."""
 

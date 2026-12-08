@@ -29,6 +29,7 @@ from authenticate import services as auth_services
 from authenticate.constants import AuthorityType
 from django.core.management import call_command
 from django.test import TestCase
+from django_otp.plugins.otp_totp.models import TOTPDevice
 from rest_framework import status
 from rest_framework.test import APIClient
 
@@ -41,6 +42,7 @@ STRONG_PW = "Str0ng-Passphrase-17"
 #   a related product is routine upkeep and deliberately stays with admin; if
 #   either appears here, the decision changed without this list being revisited.
 # - the eleven account-management endpoints, since an admin manages no one.
+# - the notifications test email (ROADMAP.md §17): proving the mail configuration is the owner's job.
 EXPECTED_SUPERADMIN_ONLY = {
     "authenticate.user.block",
     "authenticate.user.create",
@@ -61,6 +63,7 @@ EXPECTED_SUPERADMIN_ONLY = {
     "inventory.product.delete",
     "inventory.product_type.delete",
     "inventory.variant.delete",
+    "notifications.outbound_email.send_test",
 }
 
 # A syntactically valid UUID that matches nothing. The gate must fire before the
@@ -73,7 +76,7 @@ _PATH_PARAM = re.compile(r"<[^>]+>")
 
 
 def _make(username: str, authority: str) -> Any:
-    return auth_services.create_account(
+    user = auth_services.create_account(
         username=username,
         password=STRONG_PW,
         authority_type=authority,
@@ -81,6 +84,11 @@ def _make(username: str, authority: str) -> Any:
         must_change_password=False,
         display_name="U",
     )
+    if authority == AuthorityType.SUPERADMIN:
+        # An enrolled owner: the API holds a superadmin with no confirmed
+        # authenticator at the MFA enrolment gate (authenticate SECURITY.md §9).
+        TOTPDevice.objects.create(user=user, name="default", confirmed=True)
+    return user
 
 
 def _client_for(user: Any) -> APIClient:

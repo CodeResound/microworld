@@ -8,15 +8,45 @@ N+1-free — the access patterns are documented per endpoint in
 
 from __future__ import annotations
 
-from datetime import date
+import uuid
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
+from core.nepal.calendar import nepal_today
 from core.querying import narrow_to_window
-from django.db.models import Count, Exists, F, IntegerField, Max, Min, OuterRef, Prefetch, Q, QuerySet, Subquery, Value
-from django.db.models.functions import Coalesce
+from django.contrib.postgres.search import TrigramWordSimilarity
+from django.db import connection
+from django.db.models import (
+    BooleanField,
+    Count,
+    Exists,
+    ExpressionWrapper,
+    F,
+    FloatField,
+    IntegerField,
+    Max,
+    Min,
+    OuterRef,
+    Prefetch,
+    Q,
+    QuerySet,
+    Subquery,
+    Sum,
+    Value,
+)
+from django.db.models.functions import Cast, Coalesce, Greatest
 
-from inventory.constants import AUTOCOMPLETE_LIMIT, ProductStatus
+from inventory.constants import (
+    AUTOCOMPLETE_LIMIT,
+    AUTOCOMPLETE_TAXONOMY_LIMIT,
+    CATEGORY_MAX_DEPTH,
+    POPULARITY_WINDOW_DAYS,
+    SEARCH_SIMILARITY_THRESHOLD,
+    AttributeDisplay,
+    AttributeValueType,
+    ProductStatus,
+)
 from inventory.models import (
     Attribute,
     AttributeValue,
@@ -24,11 +54,28 @@ from inventory.models import (
     Category,
     Department,
     Product,
+    ProductAttributeValue,
     ProductType,
     ProductVariant,
+    ProductViewDaily,
     RelatedProduct,
     StockMovement,
+    StockRiskSnapshot,
+    VariantAttributeValue,
 )
+
+
+def _distinct_count(queryset: QuerySet[Any], field: str) -> Coalesce:
+    """``COUNT(DISTINCT field)`` over ``queryset`` (already filtered on an ``OuterRef``), as a
+    correlated scalar subquery that is 0 rather than NULL when nothing matches."""
+    counted = (
+        queryset.order_by()
+        .annotate(_group=Value(1))
+        .values("_group")
+        .annotate(total=Count(field, distinct=True))
+        .values("total")
+    )
+    return Coalesce(Subquery(counted, output_field=IntegerField()), Value(0))
 
 
 def _product_count(condition: Q) -> Coalesce:
@@ -39,15 +86,7 @@ def _product_count(condition: Q) -> Coalesce:
     product that matches ``condition`` through more than one path. Every product
     status counts: the admin figures describe the catalogue, not the storefront.
     """
-    counted = (
-        Product.objects.filter(condition)
-        .order_by()
-        .annotate(_group=Value(1))
-        .values("_group")
-        .annotate(total=Count("pk", distinct=True))
-        .values("total")
-    )
-    return Coalesce(Subquery(counted, output_field=IntegerField()), Value(0))
+    return _distinct_count(Product.objects.filter(condition), "pk")
 
 
 # ---------------------------------------------------------------------------
@@ -94,6 +133,20 @@ def get_category_by_slug_public(slug: str) -> Category | None:
     )
 
 
+def get_category_subtree_height(category: Category) -> int:
+    """Levels below ``category``: 0 for a leaf, 1 with children, 2 with grandchildren.
+
+    One ``EXISTS`` per level, stopping at the first empty one. Counts one level
+    past what the depth rule allows, so a tree that is already too deep still
+    reports a height the tree check refuses.
+    """
+    height, lookup = 0, "parent"
+    while height <= CATEGORY_MAX_DEPTH and Category.objects.filter(**{lookup: category}).exists():
+        height += 1
+        lookup = f"parent__{lookup}"
+    return height
+
+
 def get_category_descendant_ids(category: Category) -> list[Any]:
     """The category and all its descendants (depth ≤ 3, so two child hops)."""
     ids = [category.id]
@@ -119,6 +172,10 @@ def get_brands_public() -> QuerySet[Brand]:
     return Brand.objects.filter(is_active=True)
 
 
+def get_brand_by_slug_public(slug: str) -> Brand | None:
+    return Brand.objects.filter(slug=slug, is_active=True).first()
+
+
 def get_attributes_for_type(product_type_id: Any) -> QuerySet[Attribute]:
     return Attribute.objects.filter(product_type_id=product_type_id).prefetch_related("values")
 
@@ -131,22 +188,56 @@ def get_product_types_admin() -> QuerySet[ProductType]:
     return ProductType.objects.all()
 
 
+def get_attribute_values_by_ids(value_ids: set[uuid.UUID]) -> list[AttributeValue]:
+    """The attribute values among ``value_ids``, attribute joined; unknown ids are
+    left out (the caller compares lengths to tell)."""
+    return list(AttributeValue.objects.select_related("attribute").filter(pk__in=value_ids))
+
+
 def get_attribute_values_admin(*, attribute_id: Any | None = None) -> QuerySet[AttributeValue]:
     """Attribute values with ``usage_count``: how many products use each value.
 
     A product uses a value through a product-level link or through any of its
     variants' coordinates. Each product is counted once however many of its
-    variants carry the value.
+    variants carry the value, and once if it reaches the value both ways.
+
+    Two correlated subqueries, each driven by ``attribute_value_id``: the
+    product links (``idx_pav_value_product``) plus the coordinates of products
+    that have no such link (the FK index on ``attribute_value``, and the same
+    PAV index for the ``NOT EXISTS``). Until 2026-09-27 this was one subquery
+    over ``Product`` with an OR across both join paths, a scan of every product
+    per value row on an unpaginated list (``DEBUG_HISTORY.md``).
     """
-    queryset = AttributeValue.objects.select_related("attribute").annotate(
-        usage_count=_product_count(
-            Q(attribute_links__attribute_value=OuterRef("pk"))
-            | Q(variants__coordinates__attribute_value=OuterRef("pk"))
+    linked = ProductAttributeValue.objects.filter(attribute_value=OuterRef("pk"))
+    coordinated = VariantAttributeValue.objects.filter(attribute_value=OuterRef("pk")).exclude(
+        Exists(
+            ProductAttributeValue.objects.filter(
+                product=OuterRef("variant__product"), attribute_value=OuterRef("attribute_value")
+            )
         )
+    )
+    queryset = AttributeValue.objects.select_related("attribute").annotate(
+        usage_count=_distinct_count(linked, "product") + _distinct_count(coordinated, "variant__product")
     )
     if attribute_id:
         queryset = queryset.filter(attribute_id=attribute_id)
     return queryset
+
+
+def is_attribute_in_use(attribute_id: Any) -> bool:
+    """Whether any product link or variant coordinate uses one of the attribute's values."""
+    return (
+        ProductAttributeValue.objects.filter(attribute_id=attribute_id).exists()
+        or VariantAttributeValue.objects.filter(attribute_id=attribute_id).exists()
+    )
+
+
+def is_attribute_value_in_use(value_id: Any) -> bool:
+    """Whether any product link or variant coordinate uses this value."""
+    return (
+        ProductAttributeValue.objects.filter(attribute_value_id=value_id).exists()
+        or VariantAttributeValue.objects.filter(attribute_value_id=value_id).exists()
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -219,13 +310,82 @@ def get_product_admin(product_id: Any) -> Product | None:
 # ---------------------------------------------------------------------------
 
 
+def image_file_url(image_id: Any) -> str:
+    """Public path of the image-streaming endpoint (inventory.image.file)."""
+    return f"/api/v1/inventory/images/{image_id}/file/"
+
+
+def primary_image_ref(product: Product) -> dict[str, Any] | None:
+    """``{url, alt_text}`` of a product's primary image (else its first by
+    display order), read from prefetched ``images``; None when it has none.
+    Shared by inventory's cards and the orders module's cart and order lines."""
+    images = list(product.images.all())
+    if not images:
+        return None
+    primary = next((image for image in images if image.is_primary), images[0])
+    return {"url": image_file_url(primary.id), "alt_text": primary.alt_text}
+
+
+def publicly_visible_q(prefix: str = "") -> Q:
+    """What the storefront may show: a published product under an active brand,
+    an active category and an active department (DATA_CONTRACT §1: an inactive
+    department takes everything under it off the public surface). ``prefix``
+    reaches it through a relation, e.g. ``"product__"`` from a wishlist row, so
+    other apps apply the same rule."""
+    return Q(
+        **{
+            f"{prefix}status": ProductStatus.PUBLISHED,
+            f"{prefix}brand__is_active": True,
+            f"{prefix}category__is_active": True,
+            f"{prefix}category__department__is_active": True,
+        }
+    )
+
+
+def is_product_publicly_visible(product_id: Any) -> bool:
+    """Whether the storefront may show this product (``publicly_visible_q``):
+    the gate of its public image stream."""
+    return Product.objects.filter(publicly_visible_q(), pk=product_id).exists()
+
+
+def card_variants_prefetch(prefix: str = "") -> Prefetch:
+    """The active variants a product card reads (its price row, availability
+    and swatches), each with its coordinates' values and attributes, so a page
+    of cards costs one query per level, never one per card.
+
+    ``prefix`` reaches the product through a relation (``"product__"`` from a
+    wishlist row, ``"to_product__"`` from a related link). Every place that
+    serializes a ``ProductCardSerializer`` uses this, the customers module
+    included.
+    """
+    return Prefetch(
+        f"{prefix}variants",
+        queryset=ProductVariant.objects.filter(is_active=True).prefetch_related(
+            Prefetch(
+                "coordinates",
+                queryset=VariantAttributeValue.objects.select_related("attribute_value__attribute"),
+            )
+        ),
+    )
+
+
+def card_variant_subquery() -> QuerySet[ProductVariant]:
+    """The variant a product card prices itself from, correlated to the outer
+    product row: its active default variant, else its first active one by the
+    model ordering (``ProductCardSerializer._default_variant``, in SQL). Slice
+    ``[:1]`` after picking the column."""
+    return ProductVariant.objects.filter(product=OuterRef("pk"), is_active=True).order_by(
+        "-is_default", "name_suffix", "id"
+    )
+
+
 def _public_product_base() -> QuerySet[Product]:
     return (
-        Product.objects.filter(status=ProductStatus.PUBLISHED)
+        Product.objects.filter(publicly_visible_q())
         .select_related("brand", "category")
         .prefetch_related(
             "images",  # default ordering (display_order); primary read in serializer
-            Prefetch("variants", queryset=ProductVariant.objects.filter(is_active=True)),
+            card_variants_prefetch(),
         )
         .annotate(
             display_price=Min("variants__price", filter=Q(variants__is_active=True)),
@@ -234,33 +394,56 @@ def _public_product_base() -> QuerySet[Product]:
     )
 
 
-def list_products_public(
+def _filter_public_products(
+    queryset: QuerySet[Product],
     *,
+    fuzzy: bool = False,
     category: Category | None = None,
+    department: Department | None = None,
     brand_slugs: list[str] | None = None,
     price_min: Decimal | None = None,
     price_max: Decimal | None = None,
     in_stock_only: bool = False,
+    on_sale_only: bool = False,
+    release_year: int | None = None,
+    release_year_min: int | None = None,
+    release_years: list[int] | None = None,
     attribute_filters: dict[Any, list[Any]] | None = None,
+    attribute_ranges: list[tuple[list[Any], Decimal | None, Decimal | None]] | None = None,
     query: str = "",
-    ordering: str = "newest",
     featured_only: bool = False,
 ) -> QuerySet[Product]:
-    """The storefront listing engine: category tree + brand + price + availability +
-    typed attribute filters + trigram search, composable in one SQL query.
+    """Every storefront listing filter, AND-combined, on ``queryset``.
 
     ``attribute_filters`` maps an ``Attribute`` id to the list of accepted
     ``AttributeValue`` ids (multi-select facets OR within an attribute, AND
     across attributes). A product matches a value through its product-level
     links OR any active variant's coordinates (DATA_CONTRACT §10).
+
+    ``attribute_ranges`` holds ``(attribute ids, low, high)`` bounds on a
+    numeric attribute's ``value_number`` (either bound may be None). A product
+    matches when one of its product-level values or one active variant's
+    coordinate for those attributes lies within the bounds; several ranges AND.
+
+    ``query`` is a substring match; with ``fuzzy`` it is instead a trigram
+    word-similarity match on product and brand names (``public_search_is_fuzzy``
+    decides which, once per request). Facets call this again with one group's
+    own filter left out, so every group counts disjunctively.
     """
-    queryset = _public_product_base()
     if category is not None:
         queryset = queryset.filter(category_id__in=get_category_descendant_ids(category))
+    if department is not None:
+        queryset = queryset.filter(category__department=department)
     if brand_slugs:
         queryset = queryset.filter(brand__slug__in=brand_slugs, brand__is_active=True)
     if featured_only:
         queryset = queryset.filter(is_featured=True)
+    if release_year is not None:
+        queryset = queryset.filter(release_year=release_year)
+    if release_year_min is not None:
+        queryset = queryset.filter(release_year__gte=release_year_min)
+    if release_years:
+        queryset = queryset.filter(release_year__in=release_years)
     # Price and availability must be satisfied by ONE variant, not by three
     # different ones. Chaining .filter() calls across a multi-valued relation
     # opens a separate JOIN per call, so a product with a 50,000 variant and a
@@ -277,22 +460,117 @@ def list_products_public(
         variant_match &= Q(stock_cached__gt=0)
     if price_min is not None or price_max is not None or in_stock_only:
         queryset = queryset.filter(Exists(ProductVariant.objects.filter(variant_match, product=OuterRef("pk"))))
+    if on_sale_only:
+        # "On sale" is what the card shows: the variant it prices itself from
+        # is discounted and in stock. Not "any variant", which returned cards
+        # with no strike-through (owner, 2026-12-08; ROADMAP.md §19.1).
+        card_on_sale = ExpressionWrapper(
+            Q(compare_at_price__gt=F("price"), stock_cached__gt=0), output_field=BooleanField()
+        )
+        queryset = queryset.annotate(
+            card_on_sale=Subquery(card_variant_subquery().annotate(sale=card_on_sale).values("sale")[:1])
+        ).filter(card_on_sale=True)
+    # One Exists() pair per attribute group, like the ranges below. A chained
+    # .filter() on the multi-valued attribute_links / variants__coordinates
+    # relations opened a fresh set of LEFT JOINs per group, multiplying rows
+    # with every attribute ticked (docs/DEBUG_HISTORY.md, 2026-09-27).
     for value_ids in (attribute_filters or {}).values():
         queryset = queryset.filter(
-            Q(attribute_links__attribute_value_id__in=value_ids)
-            | Q(
-                variants__is_active=True,
-                variants__coordinates__attribute_value_id__in=value_ids,
+            Exists(ProductAttributeValue.objects.filter(product=OuterRef("pk"), attribute_value_id__in=value_ids))
+            | Exists(
+                VariantAttributeValue.objects.filter(
+                    variant__product=OuterRef("pk"), variant__is_active=True, attribute_value_id__in=value_ids
+                )
             )
         )
-    if query:
+    for attribute_ids, low, high in attribute_ranges or []:
+        in_range = Q(attribute_id__in=attribute_ids)
+        if low is not None:
+            in_range &= Q(attribute_value__value_number__gte=low)
+        if high is not None:
+            in_range &= Q(attribute_value__value_number__lte=high)
         queryset = queryset.filter(
-            Q(name__icontains=query)
-            | Q(brand__name__icontains=query)
-            | Q(category__name__icontains=query)
-            | Q(tags__icontains=query)
+            Exists(ProductAttributeValue.objects.filter(in_range, product=OuterRef("pk")))
+            | Exists(
+                VariantAttributeValue.objects.filter(
+                    in_range, variant__product=OuterRef("pk"), variant__is_active=True
+                )
+            )
         )
-    queryset = queryset.distinct()
+    if query and fuzzy:
+        queryset = queryset.annotate(
+            search_similarity=Greatest(
+                TrigramWordSimilarity(query, "name"), TrigramWordSimilarity(query, "brand__name")
+            )
+        ).filter(search_similarity__gte=SEARCH_SIMILARITY_THRESHOLD)
+    elif query:
+        matches = Q(name__icontains=query) | Q(brand__name__icontains=query) | Q(category__name__icontains=query)
+        if _searchable_as_tag_text(query):
+            matches |= Q(tags__icontains=query)
+        queryset = queryset.filter(matches)
+    return queryset
+
+
+def _searchable_as_tag_text(query: str) -> bool:
+    """Whether ``query`` can be matched against the tags' JSON text without
+    matching the JSON itself.
+
+    ``tags__icontains`` compiles to a ``LIKE`` over the column's JSON text
+    (``["apple", "ultrabook"]``), so ``[`` or ``"`` matched every product, an
+    empty tag list included. Every piece of JSON syntax that sits next to tag
+    text is a quote (``["``, ``", "``, ``"]``), and escapes start with a
+    backslash, so a query with neither can only match inside one tag's text.
+    It also needs a letter or digit: punctuation alone (``[``, ``, ``) is not a
+    tag search (DEBUG_HISTORY.md 2026-09-27).
+    """
+    return '"' not in query and "\\" not in query and any(char.isalnum() for char in query)
+
+
+def public_search_is_fuzzy(**filters: Any) -> bool:
+    """Whether a listing's ``query`` needs the typo-tolerant fallback: it does
+    when its substring match, under every other filter, finds nothing. Always
+    False without a query, and on a database without pg_trgm (SQLite)."""
+    if not filters.get("query") or connection.vendor != "postgresql":
+        return False
+    return not _filter_public_products(Product.objects.filter(publicly_visible_q()), **filters).exists()
+
+
+def list_products_public(*, ordering: str | None = None, fuzzy: bool = False, **filters: Any) -> QuerySet[Product]:
+    """The storefront listing engine: ``_filter_public_products`` over the
+    card-ready public base, sorted.
+
+    ``ordering`` absent means newest, except that a fuzzy search ranks by
+    similarity. ``rating`` puts rated products first by average, then by review
+    count; ``popular`` sorts by page views over the last 30 Nepal-time days;
+    ``discount`` by the card's percentage off, products without one last.
+    """
+    queryset = _filter_public_products(_public_product_base(), fuzzy=fuzzy, **filters).distinct()
+    if fuzzy and ordering is None:
+        return queryset.order_by("-search_similarity", "-created_at")
+    if ordering == "rating":
+        return queryset.order_by(F("rating_average").desc(nulls_last=True), "-rating_count", "-created_at")
+    if ordering == "discount":
+        # Float, not decimal: SQLite may store a whole-number price as an
+        # integer and divide integers. The figure only sorts; it is never shown.
+        percent_off = ExpressionWrapper(
+            Cast(F("compare_at_price") - F("price"), FloatField()) / Cast(F("compare_at_price"), FloatField()),
+            output_field=FloatField(),
+        )
+        card_discount = Subquery(card_variant_subquery().annotate(off=percent_off).values("off")[:1])
+        return queryset.annotate(card_discount=card_discount).order_by(
+            F("card_discount").desc(nulls_last=True), "-created_at"
+        )
+    if ordering == "popular":
+        since = nepal_today() - timedelta(days=POPULARITY_WINDOW_DAYS - 1)
+        views = (
+            ProductViewDaily.objects.filter(product=OuterRef("pk"), day__gte=since)
+            .values("product")
+            .annotate(total=Sum("count"))
+            .values("total")
+        )
+        return queryset.annotate(popularity=Coalesce(Subquery(views, output_field=IntegerField()), 0)).order_by(
+            "-popularity", "-created_at"
+        )
     order_map = {
         "newest": "-published_at",
         "price_asc": "display_price",
@@ -300,38 +578,97 @@ def list_products_public(
         "featured": "-is_featured",
         "name": "name",
     }
-    return queryset.order_by(order_map.get(ordering, "-published_at"), "-created_at")
+    return queryset.order_by(order_map.get(ordering or "newest", "-published_at"), "-created_at")
+
+
+def get_numeric_filter_attribute_ids(code: str, *, product_type_id: Any = None) -> list[uuid.UUID]:
+    """Ids of the filterable integer/decimal attributes with this ``code``.
+
+    Codes are unique per product type only, so an unscoped listing ranges over
+    every type's attribute of that code; a type-bound category narrows it.
+    """
+    attributes = Attribute.objects.filter(
+        code=code, is_filterable=True, value_type__in=(AttributeValueType.INTEGER, AttributeValueType.DECIMAL)
+    )
+    if product_type_id is not None:
+        attributes = attributes.filter(product_type_id=product_type_id)
+    return list(attributes.values_list("id", flat=True))
+
+
+def group_attribute_value_ids(value_ids: list[str]) -> dict[Any, list[Any]]:
+    """Attribute value ids grouped by their attribute (the listing's facet multiselect)."""
+    grouped: dict[Any, list[Any]] = {}
+    for attribute_id, value_id in AttributeValue.objects.filter(pk__in=value_ids).values_list("attribute_id", "id"):
+        grouped.setdefault(attribute_id, []).append(value_id)
+    return grouped
+
+
+def get_published_products_by_ids(product_ids: list[Any]) -> list[Product]:
+    """The published products among ``product_ids``, card-ready (the public base's
+    prefetches), in the order given. Unknown or unpublished ids are left out; the
+    caller compares lengths to tell. Used by the notifications announcement."""
+    found = {str(product.pk): product for product in _public_product_base().filter(pk__in=product_ids)}
+    return [found[str(pk)] for pk in product_ids if str(pk) in found]
+
+
+def get_published_product_id_by_slug(slug: str) -> uuid.UUID | None:
+    """The id of a published product, or None: a bare lookup for the view beacon."""
+    return Product.objects.filter(publicly_visible_q(), slug=slug).values_list("id", flat=True).first()
 
 
 def get_published_product_by_slug(slug: str) -> Product | None:
     """Product detail: everything the page needs in one prefetched read."""
     return (
-        Product.objects.filter(slug=slug, status=ProductStatus.PUBLISHED)
+        Product.objects.filter(publicly_visible_q(), slug=slug)
         .select_related("brand", "category", "product_type")
         .prefetch_related(
-            Prefetch("variants", queryset=ProductVariant.objects.filter(is_active=True)),
-            "variants__coordinates__attribute_value__attribute",
+            card_variants_prefetch(),
             "attribute_links__attribute_value__attribute",
             "specifications",
             "images",
+            # Related products render as full cards: brand, category, images
+            # and active variants come with them (no per-card query).
             Prefetch(
                 "related_links",
-                queryset=RelatedProduct.objects.select_related("to_product", "to_product__brand").filter(
-                    to_product__status=ProductStatus.PUBLISHED
-                ),
+                queryset=RelatedProduct.objects.select_related(
+                    "to_product", "to_product__brand", "to_product__category"
+                )
+                .filter(publicly_visible_q("to_product__"))
+                .prefetch_related("to_product__images", card_variants_prefetch("to_product__")),
             ),
         )
         .first()
     )
 
 
-def search_autocomplete(query: str) -> list[str]:
-    """Bounded name suggestions for the search box (never the legacy full dump)."""
-    return list(
-        Product.objects.filter(status=ProductStatus.PUBLISHED, name__icontains=query)
+def search_autocomplete(query: str) -> dict[str, list[Any]]:
+    """Bounded, linkable suggestions for the search box (never the legacy full dump).
+
+    ``products``: up to ``AUTOCOMPLETE_LIMIT`` visible products, card-ready
+    (the public base's prefetches) — substring matches by name first; with
+    none, the closest names by trigram similarity. ``categories`` and
+    ``brands``: up to ``AUTOCOMPLETE_TAXONOMY_LIMIT`` active ones whose name
+    contains the term.
+    """
+    visible = _public_product_base()
+    products = list(visible.filter(name__icontains=query).order_by("name")[:AUTOCOMPLETE_LIMIT])
+    if not products and connection.vendor == "postgresql":
+        products = list(
+            visible.annotate(search_similarity=TrigramWordSimilarity(query, "name"))
+            .filter(search_similarity__gte=SEARCH_SIMILARITY_THRESHOLD)
+            .order_by("-search_similarity", "name")[:AUTOCOMPLETE_LIMIT]
+        )
+    categories = list(
+        Category.objects.filter(is_active=True, department__is_active=True, name__icontains=query)
         .order_by("name")
-        .values_list("name", flat=True)[:AUTOCOMPLETE_LIMIT]
+        .values("name", "slug")[:AUTOCOMPLETE_TAXONOMY_LIMIT]
     )
+    brands = list(
+        Brand.objects.filter(is_active=True, name__icontains=query)
+        .order_by("name")
+        .values("name", "slug")[:AUTOCOMPLETE_TAXONOMY_LIMIT]
+    )
+    return {"products": products, "categories": categories, "brands": brands}
 
 
 # ---------------------------------------------------------------------------
@@ -339,28 +676,80 @@ def search_autocomplete(query: str) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
-def get_listing_facets(products: QuerySet[Product], *, category: Category | None) -> dict[str, Any]:
-    """Facet payload for a listing: brand counts, price bounds, and (when the
-    listing is scoped to one leaf category) the filterable attribute values
-    with counts. Computed live on the already-filtered queryset (one query per
-    facet family; revisit caching only if measured slow — one-level rule).
+def get_department_by_slug_public(slug: str) -> Department | None:
+    return Department.objects.filter(slug=slug, is_active=True).first()
+
+
+def get_listing_facets(filters: dict[str, Any], *, fuzzy: bool = False) -> dict[str, Any]:
+    """Facet payload for a listing, counted **disjunctively**: each group is
+    computed over the listing's filters minus that group's own, so ticking one
+    brand keeps its siblings countable and the price bounds do not collapse
+    to the chosen range.
+
+    - ``brands``: counts without the ``brands`` filter.
+    - ``price``: min/max over active variants without the price bounds.
+    - ``release_years``: ``{year, product_count}`` per release year present,
+      newest first, without any release-year filter.
+    - ``attributes``: the filterable attributes of the listing's product type
+      (the category's, else the one type every result shares), each counted
+      without its own values and ranges; numeric ones add ``min``/``max`` over
+      the values present.
+
+    One query per group (brands, price, release years, each attribute) plus,
+    without a category, one to find the shared product type. Live and uncached
+    (one-level rule; revisit only if measured slow — ROADMAP.md §3.6).
     """
-    product_ids = products.values_list("id", flat=True)
+    visible = Product.objects.filter(publicly_visible_q())
+
+    def ids_without(**overrides: Any) -> QuerySet[Any]:
+        scoped = {**filters, **overrides}
+        return _filter_public_products(visible, fuzzy=fuzzy, **scoped).values("id")
+
     brand_rows = (
-        Brand.objects.filter(products__id__in=product_ids)
+        Brand.objects.filter(products__id__in=ids_without(brand_slugs=None))
         .annotate(product_count=Count("products", distinct=True))
         .values("id", "name", "slug", "product_count")
         .order_by("name")
     )
-    price_bounds = ProductVariant.objects.filter(product_id__in=product_ids, is_active=True).aggregate(
-        min=Min("price"), max=Max("price")
+    price_bounds = ProductVariant.objects.filter(
+        product_id__in=ids_without(price_min=None, price_max=None), is_active=True
+    ).aggregate(min=Min("price"), max=Max("price"))
+    year_rows = (
+        Product.objects.filter(
+            pk__in=ids_without(release_year=None, release_year_min=None, release_years=None),
+            release_year__isnull=False,
+        )
+        .values("release_year")
+        .annotate(product_count=Count("id"))
+        .order_by("-release_year")
     )
+
+    category = filters.get("category")
+    product_type_id = getattr(category, "product_type_id", None)
+    if product_type_id is None:
+        type_ids = list(
+            _filter_public_products(visible, fuzzy=fuzzy, **filters)
+            .values_list("product_type_id", flat=True)
+            .distinct()[:2]
+        )
+        product_type_id = type_ids[0] if len(type_ids) == 1 else None
+
     attribute_facets: list[dict[str, Any]] = []
-    if category is not None and category.product_type_id is not None:
-        filterable = Attribute.objects.filter(product_type_id=category.product_type_id, is_filterable=True).order_by(
+    if product_type_id is not None:
+        filterable = Attribute.objects.filter(product_type_id=product_type_id, is_filterable=True).order_by(
             "display_order"
         )
         for attribute in filterable:
+            product_ids = ids_without(
+                attribute_filters={
+                    key: value
+                    for key, value in (filters.get("attribute_filters") or {}).items()
+                    if key != attribute.id
+                },
+                attribute_ranges=[
+                    entry for entry in (filters.get("attribute_ranges") or []) if attribute.id not in entry[0]
+                ],
+            )
             value_rows = (
                 AttributeValue.objects.filter(attribute=attribute)
                 .annotate(
@@ -379,24 +768,33 @@ def get_listing_facets(products: QuerySet[Product], *, category: Category | None
                     )
                 )
                 .filter(product_count__gt=0)
-                .values("id", "value_text", "value_number", "product_count")
+                .values("id", "value_text", "value_number", "swatch_hex", "product_count")
                 .order_by("display_order", "value_text")
             )
             rows = list(value_rows)
-            if rows:
-                attribute_facets.append(
-                    {
-                        "attribute_id": attribute.id,
-                        "name": attribute.name,
-                        "code": attribute.code,
-                        "value_type": attribute.value_type,
-                        "unit": attribute.unit,
-                        "values": rows,
-                    }
-                )
+            if attribute.display_as != AttributeDisplay.SWATCH:
+                for row in rows:
+                    row["swatch_hex"] = ""
+            if not rows:
+                continue
+            facet: dict[str, Any] = {
+                "attribute_id": attribute.id,
+                "name": attribute.name,
+                "code": attribute.code,
+                "value_type": attribute.value_type,
+                "unit": attribute.unit,
+                "display_as": attribute.display_as,
+                "values": rows,
+            }
+            if attribute.value_type in (AttributeValueType.INTEGER, AttributeValueType.DECIMAL):
+                numbers = [row["value_number"] for row in rows if row["value_number"] is not None]
+                facet["min"] = min(numbers) if numbers else None
+                facet["max"] = max(numbers) if numbers else None
+            attribute_facets.append(facet)
     return {
         "brands": list(brand_rows),
         "price": price_bounds,
+        "release_years": [{"year": row["release_year"], "product_count": row["product_count"]} for row in year_rows],
         "attributes": attribute_facets,
     }
 
@@ -416,6 +814,22 @@ def get_variant_by_sku(sku: str) -> ProductVariant | None:
     """Variant by its unique SKU (stored uppercase) with its product joined, any
     status — for cross-app callers such as the orders demo seed."""
     return ProductVariant.objects.select_related("product").filter(sku=sku.upper()).first()
+
+
+def variant_coordinates_taken(product_id: Any, coordinates_key: str, *, exclude_pk: Any = None) -> bool:
+    """Whether another variant of the product already has this coordinate combination."""
+    queryset = ProductVariant.objects.filter(product_id=product_id, coordinates_key=coordinates_key)
+    if exclude_pk is not None:
+        queryset = queryset.exclude(pk=exclude_pk)
+    return queryset.exists()
+
+
+def sku_taken(sku: str, *, exclude_pk: Any = None) -> bool:
+    """Whether a variant other than ``exclude_pk`` already holds this SKU (stored uppercase)."""
+    queryset = ProductVariant.objects.filter(sku=sku.upper())
+    if exclude_pk is not None:
+        queryset = queryset.exclude(pk=exclude_pk)
+    return queryset.exists()
 
 
 def _variant_admin_base() -> QuerySet[ProductVariant]:
@@ -469,15 +883,37 @@ def list_stock_movements(
     return queryset.order_by("-created_at")
 
 
+def _at_risk() -> Q:
+    """Active, published variants at or below their low-stock threshold."""
+    return Q(is_active=True, product__status=ProductStatus.PUBLISHED, stock_cached__lte=F("low_stock_threshold"))
+
+
 def list_low_stock_variants() -> QuerySet[ProductVariant]:
     """Active variants at/below their low-stock threshold (admin dashboard)."""
     return (
-        ProductVariant.objects.filter(
-            is_active=True,
-            product__status=ProductStatus.PUBLISHED,
-            stock_cached__lte=F("low_stock_threshold"),
-        )
+        ProductVariant.objects.filter(_at_risk())
         .select_related("product")
         .prefetch_related("coordinates__attribute_value__attribute")
         .order_by("stock_cached")
     )
+
+
+def count_stock_at_risk() -> int:
+    """How many variants ``list_low_stock_variants`` would list, without loading them."""
+    return ProductVariant.objects.filter(_at_risk()).count()
+
+
+def get_stock_risk_snapshot(day: date) -> int | None:
+    """The closing stock-at-risk count recorded for a Nepal-time ``day``, or None if none was taken."""
+    return StockRiskSnapshot.objects.filter(day=day).values_list("count", flat=True).first()
+
+
+def count_product_views(*, date_from: date, date_to: date) -> int:
+    """Product-page opens across every product between two Nepal-time days, inclusive.
+
+    One indexed sum over ``ProductViewDaily`` (``idx_product_view_day``).
+    """
+    total = ProductViewDaily.objects.filter(day__gte=date_from, day__lte=date_to).aggregate(total=Sum("count"))[
+        "total"
+    ]
+    return total or 0

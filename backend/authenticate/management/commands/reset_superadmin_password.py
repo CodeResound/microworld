@@ -1,11 +1,15 @@
 """Management command: reset_superadmin_password.
 
-Deployment-level recovery for a superadmin who has lost their password. There is
-no self-service forgot-password flow and no actor with authority over a superadmin,
-so this shell command is the only superadmin password-recovery path.
+Deployment-level recovery for a superadmin who has lost their password. A
+superadmin with a verified email and a confirmed authenticator can reset by
+email instead (POST /api/v1/auth/password/reset/). This command is the path for
+one who cannot: no verified email, no authenticator yet, or a blocked account.
 
 Sets a temporary password, forces a change at next login, and revokes the
-superadmin's sessions. Refuses to run against a non-superadmin account.
+superadmin's sessions. A blocked superadmin is also restored: nobody else can
+review the account (for example after its previous email address used "this
+wasn't me"), so the operator running this command is that review. Refuses to
+run against a non-superadmin account.
 
 Usage:
     python manage.py reset_superadmin_password --username superadmin
@@ -23,7 +27,7 @@ from django.core.management.base import BaseCommand, CommandError
 from authenticate.constants import AuthorityType
 from authenticate.managers import UserManager
 from authenticate.models import User
-from authenticate.services import admin_reset_password
+from authenticate.services import admin_reset_password, restore_account
 
 _DEFAULT_USERNAME = "superadmin"
 
@@ -60,6 +64,9 @@ class Command(BaseCommand):
         except ValidationError as exc:
             raise CommandError("Password is too weak: " + "; ".join(exc.messages)) from exc
 
+        if not user.is_active:
+            restore_account(actor=None, target=user)
+            self.stdout.write(self.style.WARNING(f"Superadmin {username!r} was blocked and has been restored."))
         self.stdout.write(
             self.style.SUCCESS(f"Reset password for superadmin {username!r} and revoked their sessions.")
         )

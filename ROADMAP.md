@@ -1,7 +1,7 @@
 # Roadmap — Microworld V2
 
 **Owner app:** `core`
-**Version:** 1.7.0
+**Version:** 1.12.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -11,6 +11,25 @@
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
+| 1.12.0 | 2026-12-08 | AI (Claude Opus 5.5) | §19.3: Phase 2 done (PR #48); Phase 3 is release v0.2.0, the first release, which also upgraded Django, DRF and Pillow for known vulnerabilities. §19.4: read `main` at `v0.2.0` |
+| 1.11.2 | 2026-12-08 | AI (Claude Opus 5.5) | §19.3: Phase 1 done (PR #47), Phase 2 in progress. §19.4: the shipped forms of INV-3, INV-5, INV-7, INV-9, INV-13 and ORD-5 |
+| 1.11.1 | 2026-12-08 | AI (Claude Opus 5.5) | §19.3: Phase 0 done (PR #46), Phase 1 in progress |
+| 1.11.0 | 2026-12-08 | AI (Claude Opus 5.5) | §19 added: the storefront's second request list (2026-12-01), triaged against `dev`, with the owner's decisions, the phase plan, the hand-back and the breaking changes the storefront has not seen |
+| 1.10.0 | 2026-09-27 | AI (Claude Opus 5.5) | §18 complete: Phase 7 done (PRs #39, #40); §18.5 hand-back to the storefront |
+| 1.9.7 | 2026-09-27 | AI (Claude Opus 5.5) | §18.4: Phase 6 done (PR #38), Phase 7 in progress |
+| 1.9.6 | 2026-09-27 | AI (Claude Opus 5.5) | §18.4: Phase 5 done (PR #36, with the CI fix PR #37), Phase 6 in progress |
+| 1.9.5 | 2026-09-27 | AI (Claude Opus 5.5) | §18.4: Phase 4 done (PR #35), Phase 5 in progress |
+| 1.9.4 | 2026-09-27 | AI (Claude Opus 5.5) | §18.4: Phase 3 done (PR #34), Phase 4 in progress. §18.1: `available_quantity` on a cart line only when stock is short (owner, 2026-09-27) |
+| 1.9.3 | 2026-09-26 | AI (Claude Opus 5.5) | §18.4: Phase 2 done (PR #33), Phase 3 in progress |
+| 1.9.2 | 2026-09-26 | AI (Claude Opus 5.5) | §18.4: Phase 1 done (PR #32), Phase 2 in progress |
+| 1.9.1 | 2026-09-26 | AI (Claude Opus 5.5) | §18.4: Phase 0 done (PR #31), Phase 1 in progress |
+| 1.9.0 | 2026-09-26 | AI (Claude Opus 5.5) | §18 added: the storefront's request list of 2026-09-19, triaged item by item, with the owner's decisions and the phase plan. §3.13 items 1 and 2 moved to §18. Concepts revised: inventory, customers, company |
+| 1.8.5 | 2026-09-26 | AI (Claude Opus 5.5) | §17.2: Phase 4 done (PR #26), Phase 5 in progress |
+| 1.8.4 | 2026-09-26 | AI (Claude Opus 5.5) | §17.2: Phase 3 done (PR #25), Phase 4 in progress |
+| 1.8.3 | 2026-09-26 | AI (Claude Opus 5.5) | §17.2: Phase 2 done (PR #24), Phase 3 in progress |
+| 1.8.2 | 2026-09-26 | AI (Claude Opus 5.5) | §17.2: Phase 1 done (PR #23), Phase 2 in progress; §16.3 items 1.1 and 1.5 closed |
+| 1.8.1 | 2026-09-26 | AI (Claude Opus 5.5) | §17.2: Phase 0 done (PR #22), Phase 1 in progress |
+| 1.8.0 | 2026-09-26 | AI (Claude Opus 5.5) | §17 added: the email channel, account recovery and backup-codes track, with the owner's decisions and the phase plan. §5 points to it. Concepts revised: authenticate, customers, notifications, orders, project overview |
 | 1.7.0 | 2026-09-26 | AI (Claude Opus 5.5) | §16 complete: all nine phases shipped (PRs #6–#16); only the §16.3 deferrals remain |
 | 1.6.7 | 2026-09-26 | AI (Claude Opus 5.5) | §16.2: Phase 7 done (PR #15); Phase 8 in progress |
 | 1.6.6 | 2026-09-26 | AI (Claude Opus 5.5) | §16.2: Phase 6 done (PR #14), Phase 7 in progress |
@@ -233,9 +252,10 @@ multi-table service functions that currently write without one in `atomic()` —
 
 1. `?ordering=price_asc` sorts by `Min(variants__price)` (`inventory/selectors.py:149`) but the card
    renders the **default** variant's price (`inventory/serializers.py:534`) — a multi-variant list is
-   visibly not in price order.
+   visibly not in price order. **DONE 2026-09-26** (§18 Phase 2, storefront 2.2): cards gain
+   `price_min` / `price_max`, the same figures the sort uses.
 2. An empty cart returns `"total": "0"` where every non-empty cart returns a 2-decimal string
-   (`orders/views.py:82`).
+   (`orders/views.py:82`). **DONE 2026-09-26** (§18 Phase 1, PR #32: `"0.00"`).
 3. `set_delivery_fee` writes an `OrderStatusLog` row with `from_status == to_status`
    (`orders/services.py:369`). A fee change is not a transition and should not appear in the
    customer-facing timeline.
@@ -291,6 +311,10 @@ fail.
 ---
 
 ## 5. Track 2 — Notifications
+
+> **2026-09-26: decided and scheduled as §17.** The owner chose a database outbox plus a worker
+> command instead of Celery (no Redis, no new package), which answers this track's §28 item 15 question
+> without adding infrastructure. The text below is retained as the original framing.
 
 There is no `EMAIL_BACKEND`, no `send_mail`, no SMS channel and no queue anywhere in the project.
 That single absence cascades into six documented gaps: no order confirmation, no shipment notice, no
@@ -411,10 +435,9 @@ No new app required; high storefront visibility.
 
 - **Product compare.** Mudita carries it in the main navigation. Microworld has a wishlist but no
   compare. `ProductSpecification` already has the group/label/value shape an aligned comparison needs.
-- **Numeric attribute range filters.** `AttributeValue.value_number` exists and is indexed, but the
-  public listing accepts only id-multiselect — there is no `?attr.ram_min=16`. This is exactly the
-  "all 16GB laptops under 150k, in stock, any brand" question that `concepts/inventory.txt` names as
-  the legacy system's core defect.
+- ~~**Numeric attribute range filters.**~~ **DONE 2026-09-26** in §17 Phase 7: the public listing
+  accepts `?attr.<code>_min=` / `?attr.<code>_max=` on integer and decimal attributes, so "16 GB or
+  more, under 150k, in stock" is one request.
 - **Delivery methods.** Mudita offers free 2-day delivery *and* store pickup, with a tracking number
   on dispatch. Microworld has a flat staff-entered `delivery_fee`, no method, no zones, no tracking
   field.
@@ -581,7 +604,7 @@ ended up with six copies of the same helper.
 | Capability | Microworld today | Track |
 |---|---|---|
 | Catalogue, brands, categories, specs, gallery | **Built** — stronger: typed attributes, SKU variants, stock ledger | — |
-| Search, autocomplete, facets | **Built** — pg_trgm | §10 (range filters) |
+| Search, autocomplete, facets | **Built** — pg_trgm, numeric range filters | — |
 | Accounts, wishlist, cart, orders | **Built** | — |
 | Reviews and ratings | **Built** — moderated | — |
 | Store profile, hours, location | **Built** | — |
@@ -647,13 +670,266 @@ item was checked against the code on 2026-09-26. Item numbers below are theirs.
 
 ### 16.3 Deferred
 
-- **1.1 Self-service password reset.** `concepts/authenticate.txt` rules this out for V1, and it
-  would need an email integration that does not exist (§28 items 1, 9, 10). The concept file must
-  be revised first.
-- **1.5 MFA backup codes.** `concepts/authenticate.txt` also rules this out. When it is revisited,
-  django-otp's bundled `otp_static` plugin provides it without a new package.
-- **2.1 Yesterday's "stock at risk".** The trading report can give today's low-stock count only.
-  A day-over-day comparison needs a daily snapshot or a replay of the stock ledger.
-- **Product views from anonymous visitors.** Only logged-in customers' `product_viewed` events are
-  recorded, so the trading report's view count covers those customers only.
+- ~~**1.1 Self-service password reset.**~~ **DONE 2026-09-26** for staff, in §17 Phase 2 (the
+  concept was revised in Phase 0 and the email channel built in Phase 1).
+- ~~**1.5 MFA backup codes.**~~ **DONE 2026-09-26** in §17 Phase 2, in the app's own model rather
+  than `otp_static`, which stores codes in plain text and would open the OTP-gated Django admin.
+- ~~**2.1 Yesterday's "stock at risk".**~~ **DONE 2026-09-26** in §17 Phase 6: a daily snapshot
+  (`snapshot_stock_at_risk`) that the trading report reads for yesterday.
+- ~~**Product views from anonymous visitors.**~~ **DONE 2026-09-26** in §17 Phase 6: an
+  identity-free per-product daily counter fed by a public view beacon.
+
+---
+
+## 17. Track 11 — Email channel, account recovery, backup codes, and remaining gaps (2026-09-26)
+
+Owner request of 2026-09-26: integrate email (SMTP credentials to come), allow
+recovery on both portals, add MFA backup codes, make both portals'
+authentication production-ready, and fix the remaining documented gaps. The
+concept files were revised first: `concepts/authenticate.txt`, `customers.txt`,
+`notifications.txt` (now decided), `orders.txt` and `project_overview.txt`.
+
+### 17.1 Owner decisions (2026-09-26)
+
+| Decision | Rulebook gate |
+|---|---|
+| Email via a **database outbox plus a worker command**, Django's SMTP backend; no Celery, no Redis, no new package | §28 items 10, 15 |
+| Staff email reset for admins and the superadmin, **only for accounts with a confirmed authenticator**; the second factor is always required afterwards; staff MFA stays optional for admins | §28 items 4, 5 |
+| Staff MFA gains **ten single-use backup codes**, keyed-hashed under a dedicated key; they never open `/admin/` | §28 item 4 |
+| Customers: **emailed code on a new device**, or on every login with "always ask"; trusted devices use a secret cookie, not the device id | §28 item 4 |
+| Customers must **verify their email before checkout**; registration becomes **non-revealing** (always "check your email") | §28 items 4, 8 |
+| Customer account deletion **anonymizes and keeps orders**; it is refused while an order is open | §20 |
+| Order emails cover the **customer lifecycle only**; announcements are **staff-triggered** to verified, opted-in customers with one-click unsubscribe | — |
+| Anonymous product views are **counted only**, with no visitor identity; yesterday's stock-at-risk comes from a daily snapshot | — |
+| **Declined:** auto-cancel of unpaid orders, invoice, contact form, holiday closures | — |
+| **Prerequisite:** rotate the leaked legacy SMTP password before live credentials | §10 |
+
+### 17.2 Delivery — one pull request per phase
+
+| Phase | Scope | Status |
+|---|---|---|
+| 0 — concepts | Concept revisions, this section | done (PR #22) |
+| 1 — notifications outbox | New app, settings, worker, delivery log | done (PR #23) |
+| 2 — staff recovery | Verified unique staff email, email reset, backup codes, second-factor limit | done (PR #24) |
+| 3 — customer email security | Verification and checkout gate, reset, email change, login codes, trusted devices, deletion, refresh cookie, account gaps | done (PR #25) |
+| 4 — order emails | Lifecycle emails, my-orders date filters, billing address | done (PR #26) |
+| 5 — announcements | Announce and unsubscribe | done (PR #27) |
+| 6 — report history | Stock-at-risk snapshot, anonymous view counter | done (PR #28) |
+| 7 — gap batch | Company image clearing, storefront cache headers, dead error codes, numeric range filters, audit source, stale notes | done (PR #29) |
+| 8 — deploy contract | `deploy.md`, `deploy/` units and timers, env example, mail DNS | done (PR #30) |
+
+**Track status: complete (2026-09-26).** Every phase has shipped. Before live email: rotate the leaked legacy SMTP password and publish SPF, DKIM and DMARC for the sending domain (`deploy.md` §4 (External prerequisites)). The next step is the first release (`/release 0.1.0` or later), which refreshes `deploy.md` rather than creating it.
+
+
+---
+
+## 18. Track 12 — Storefront requests (2026-09-19)
+
+The storefront (`apps/mwi-web`) sent 60 requests as `shop_front.md`. The frontend team owns that file,
+and it is not committed here. Every item was checked against `dev` @ `4de117f` on 2026-09-26. Track 11
+had landed after the list was written, so several items were already done. Item numbers below are
+theirs.
+
+### 18.1 Owner decisions (2026-09-26)
+
+| Decision | Rulebook gate |
+|---|---|
+| **Delivery fee stays staff-set** (4.1). No zones and no quote endpoint; the gap stays documented. A fee change now emails the customer (5.3) | §32 |
+| **Search becomes typo-tolerant** (0.7): substring first, then a trigram-similarity fallback on the existing GIN indexes | — |
+| **The PAN is public** (7.3) and joins a new `vat_registered` flag on the public profile. This reverses "never public" in `company/docs/API.md` | §28 item 8 |
+| **New-app items are deferred** until their concepts are reviewed (§18.3) | §36 |
+| Public reads **ignore** a customer token instead of refusing it (0.1). The image and logo streamers keep an optional staff check for draft previews | §28 item 4 |
+| A cart line shows the stock count (`available_quantity`) **only** when it asks for more than is in stock (2026-09-27); stock stays hidden everywhere else | concepts/inventory.txt |
+| Nothing is released yet, so the autocomplete shape (2.10), the masked staff `actor_label` (5.8) and `locked_until` on the lockout error (1.6) change in place under CHANGELOG `### Changed` | §28 item 8, §22 |
+
+Design choices recorded with the decisions:
+- The rating shown on cards is a copy on `Product` that `customers` maintains.
+- "Popular" means page views over the last 30 NPT days.
+- "Verified buyer" is computed live through a check `orders` registers with `customers`.
+- Back-in-stock alerts are sent by a timer-driven command that polls stock, so inventory never calls customers.
+- Image derivatives are fixed-width WebP siblings written at upload, with no schema change.
+
+### 18.2 Status by item
+
+| Status | Items |
+|---|---|
+| **Already shipped** before this track | 0.3 · 1.1 (at `customers/password/reset/` and `…/confirm/`) · 1.3 · 1.4 · 1.5 · 1.7 · 4.9 · 2.6 filter (spelled `attr.<code>_min` / `_max`) · 5.5 date filters (spelled `date_from` / `date_to`, plus `fiscal_year`) · 5.3 except delivery-fee changes |
+| **Declined, or conflicts with a decision** | 1.8: registration is non-revealing (§17.1), so it cannot return tokens · 5.2 invoice, 7.6 contact form, 7.7 holiday hours: declined in §17.1 · 4.10: it served only the declined invoice |
+| **Deferred** | 4.1 (§18.1) · 4.11 locations: its purpose was zone pricing · 5.1 tracking: belongs with §10's delivery methods |
+| **Gated on a concept review** | 3.1 collections, 3.2 banners, 7.2 policy pages, 7.5 newsletter (`content`) · 3.3, 3.4 (`promotions`) · 4.2 (`payments`, plus §24 per gateway) · 4.8 guest cart (the `orders` concept defers it; changes cart ownership and auth) · 5.6 partial returns (`service`) |
+| **Built in this track** | Every other item, by phase in §18.4 |
+
+### 18.3 What unblocks the gated items
+
+- **`content` and `promotions`:** the owner reviews `concepts/content.txt` and `concepts/promotions.txt`, then the `new-app` compatibility review runs.
+- **`payments`:** additionally needs the §24 ratification of each gateway library.
+- **Guest cart:** needs an `orders` concept revision, because an anonymous cart keyed by a client token is an ownership and auth change (§28 item 4).
+- **Partial returns:** wait for `service`.
+- **4.1 and 5.1:** return with §10's delivery-methods work.
+
+### 18.4 Delivery — one pull request per phase
+
+| Phase | Items | Status |
+|---|---|---|
+| 0 — concepts | Concept revisions (inventory, customers, company) and this section | done (PR #31) |
+| 1 — contract fixes | 0.1, 0.2, 0.4, 0.5, 0.6, 0.7, 5.8 | done (PR #32) |
+| 2 — product cards and detail | 2.1, 2.2, 2.3, 2.10, 2.11, 2.12 (read side, brand detail) | done (PR #33) |
+| 3 — listing filters, sorts, facets | 2.4, 2.5, 2.6 (facet bounds), 2.7, 2.8, 2.9, 2.15 | done (PR #34) |
+| 4 — cart and my orders | 4.3–4.7, 5.3 (fee change), 5.4, 5.5 (`status`), 5.7 | done (PR #35) |
+| 5 — account, reviews, wishlist | 1.2, 1.6, 6.1–6.6 | done (PR #36; CI regression fixed in PR #37) |
+| 6 — back-in-stock alerts | 6.7 | done (PR #38) |
+| 7 — media and store profile | 2.12 (fields, category image), 2.13, 2.14, 7.1, 7.3, 7.4 | done (PRs #39, #40) |
+
+**Track status: complete (2026-09-27).** Every build item shipped, in PRs #31–#40. Along the way, PR #37 fixed a CI slowdown that Phase 5 exposed: the policy engine's dependency walk had no planner statistics in test transactions. Operators upgrading past this track run `build_image_derivatives` once, and get the new `microworld-send-stock-alerts` timer with the email worker (`deploy.md` §11 step 11, §13).
+
+### 18.5 Hand-back to the storefront
+
+What the storefront team should do with `shop_front.md`: delete each shipped row, remove its workaround, and update `docs/COVERAGE.md`. The contracts to read are each app's `INTEGRATION.md`. Where the API differs from the proposal in `shop_front.md`, the shipped form is:
+
+| Item | Shipped as |
+|---|---|
+| 0.1 | Public reads ignore any token. Drop the `PUBLIC` header stripping in `lib/api.ts` |
+| 1.1 | `POST customers/password/reset/` and `…/password/reset/confirm/` (Track 11) |
+| 1.2 | `GET customers/me/sessions/` returns `{ id, device_name, signed_in_at, last_used_at, is_current }`; `DELETE …/me/sessions/<id>/`; `POST …/me/sessions/revoke-others/` returns `{ revoked }`. Ids change on refresh, so re-read the list |
+| 1.6 | `error.details.locked_until` on `CUSTOMERS_ACCOUNT_LOCKED`; no `Retry-After` (it is a lock, not a rate limit) |
+| 1.8 | Declined: registration stays non-revealing |
+| 2.1 / 2.2 / 2.3 | Cards carry `default_variant`, `price_min`, `price_max`, `rating_average` (one decimal), `rating_count`; variants carry `is_default` |
+| 2.4 | `ordering=rating`, `ordering=popular` (page views, 30 days) |
+| 2.6 | Range params are `attr.<code>_min` / `attr.<code>_max` (a dot); numeric facets carry `min` / `max` |
+| 2.8 | Facets are disjunctive: remove the second sibling-list request |
+| 2.10 | Autocomplete `data` is `{ products, categories, brands }` |
+| 2.11 | Each `related` entry is a full ProductCard plus `product_id` and `relation` |
+| 2.12 | Categories and brands carry `description`, `meta_title`, `meta_description`; categories carry `image_url`; `GET inventory/public/brands/<slug>/` |
+| 2.14 | `?w=320|640|1024` on `inventory/images/<id>/file/` |
+| 4.4 | `unavailable_reason` on every line; `available_quantity` only on an `insufficient_stock` line (owner decision) |
+| 4.7 | `mode: "increment"` on `POST orders/cart/items/`. Drop `quantityToSend` |
+| 5.4 | `product_slug` and `primary_image` on order lines, read live |
+| 5.5 | `date_from` / `date_to` / `fiscal_year` / `status`, not `placed_from` / `placed_to` |
+| 6.3 | `is_verified_purchase`: the reviewer holds a **delivered** order with the product |
+| 6.5 | `GET customers/me/wishlist/?product=<id>`; there is no `is_wishlisted` on the product |
+| 6.6 | `variant` on the wishlist entry (optional on `POST`) |
+| 6.7 | `customers/me/stock-alerts/`: a verified email and an out-of-stock variant are required; one email within about 30 minutes of a restock |
+| 7.1 / 7.3 / 7.4 | `whatsapp_number` (international form: `wa.me` link, digits without the `+`), `pan_number`, `vat_registered`, `map_url` on the public profile |
+| Declined, deferred, gated | As listed in §18.2 and §18.3; those rows stay in `shop_front.md` |
+
+---
+
+## 19. Track 13 — Storefront requests, round 2 (2026-12-01)
+
+The storefront (`apps/mwi-web`) sent 38 items and 12 questions as `changes_for_backend.md` (IDs
+`INV-n`, `ORD-n`, `CUS-n`, `COM-n`, `PRO-n`, `CON-n`, `NOT-n`). The frontend team owns that file, and
+it is not committed here. **It was written against `main` @ `fe5cba3`**, where the contracts are core
+1.7.0, inventory 1.5.0, customers 1.1.0, orders 1.3.0 and company 1.1.0. Tracks 11 and 12 had landed
+on `dev` but nothing had been released, so the list re-requests much that already exists. It also
+predates several breaking changes (§19.5). Every item was checked against `dev` @ `da0b3e4` on
+2026-12-08, in both the docs and the code.
+
+### 19.1 Owner decisions (2026-12-08)
+
+| Decision | Rulebook gate |
+|---|---|
+| **`on_sale` matches the card:** a product is on sale when the variant its card shows is active, in stock and has `compare_at_price > price`. Adds `ordering=discount`. Changed in place, because nothing is released | §28 item 8, §22 |
+| **Colour swatches are built** (INV-3): a swatch display mode on an attribute, a hex colour on its values, and swatches on cards and variant coordinates | §20 |
+| **A public bestsellers endpoint is built in `orders`** (INV-7): units sold under the §16.1 rule, published products only, cards without figures. "Popular" stays page views (§18.1) | §4, §16.1 |
+| **Global attribute facets are deferred** (INV-6) until §3.6's facet amplification is fixed | §32 |
+| **Department image and icon are not planned** (INV-4): the tiles and megamenu render categories, which carry `image_url` | §32 |
+| **New-app items wait for concept review**, with `promotions` and `content` reviewed next. **Guest cart stays deferred:** it conflicts with §17.1's verify-before-checkout rule | §36 |
+| **The first release follows this track**, so `main` carries the contract the storefront reads | §41.3 |
+
+### 19.2 Status by item
+
+| Status | Items |
+|---|---|
+| **Already shipped** | INV-1, INV-2, INV-8, INV-10, INV-11, INV-12, ORD-1, ORD-6, COM-1, CUS-1 to CUS-6, NOT-1 |
+| **Built in this track** | INV-3, INV-5 (the remainder), INV-9 (the remainder), INV-13, ORD-5, INV-7 (the bestsellers endpoint; the `popular` sort shipped in §18) |
+| **Partly shipped, the rest not planned** | INV-4 (category `image_url` shipped; department image and icon not planned) · INV-6 (facets appear on unscoped and search listings when every result shares one product type; the global flag is deferred behind §3.6) |
+| **Declined** (§17.1, §18.1) | ORD-7 invoice · COM-2 holiday calendar · CUS-7 guest activity tracking · CON-4 contact form · ORD-2 delivery methods (the fee stays staff-set; returns with §10's delivery-methods work) |
+| **Gated on a concept review** (§18.3) | PRO-1, PRO-2 (`promotions`) · CON-1, CON-2, CON-3 (`content`) · ORD-4 (`payments`, plus §24 per gateway) · ORD-8 (`service`; whole-order returns now have a 7-day window) · ORD-3 (guest cart) |
+
+### 19.3 Delivery — one pull request per phase
+
+| Phase | Scope | Status |
+|---|---|---|
+| 0 — triage and doc fixes | This section; stale lines in orders, customers and core `INTEGRATION.md` and `deploy.md`; `concepts/content.txt` revision | done (PR #46) |
+| 1 — inventory | INV-13, INV-9, INV-5, INV-3 (migration) | done (PR #47) |
+| 2 — orders | ORD-5, INV-7 | done (PR #48) |
+| 3 — first release | `/release`, which also refreshes `deploy.md` | done: v0.2.0 (release audit: Django 6.1.4, DRF 3.18.3, Pillow 13.0.0 for known vulnerabilities) |
+
+### 19.4 Hand-back to the storefront
+
+**Read `main` at the `v0.2.0` tag** (the first release, 2026-12-08). Every contract named below is in it.
+Re-run the contract intake from that tag, and check §19.5 before anything else. Where the API
+differs from the proposal in `changes_for_backend.md`, the shipped form is:
+
+| Item | Shipped as |
+|---|---|
+| INV-1 | Each `related` entry is a full ProductCard plus `product_id` (equal to `id`) and `relation` (`accessory` \| `similar`). Use it directly, and drop the same-category stand-in |
+| INV-2 | `video_url` on ProductDetailPublic is `""` when unset (not null), otherwise any `https://` URL of up to 500 characters, **not only YouTube**. Show the button when it is non-empty; open a non-YouTube URL in a new tab, or hide the button for it |
+| INV-3 | `Attribute.display_as` (`text` \| `swatch`) and `AttributeValue.swatch_hex` (`#RRGGBB` uppercase, `""` when unset). Cards carry `swatches: [ { id, code, value, swatch_hex } ]` (at most 6, variant axes only); each `variants[].coordinates` item carries `display_as` and `swatch_hex`; facet attributes carry `display_as` and their values `swatch_hex`. Draw a neutral dot or the name when `swatch_hex` is `""` |
+| INV-4 | Categories carry `image_url` (null when unset) on `/public/navigation/`, which feeds the category tiles. Department image and icon: not planned; keep the slug → emoji map |
+| INV-5 | `?on_sale=true` matches the card: its own variant is discounted and in stock. `ordering=discount` sorts by percent off on that variant. No percentage field: compute `1 − price ÷ compare_at_price` |
+| INV-6 | Without `category`, attribute facets appear when every result shares one product type, so a search for one model gets its specs. Mixed-type results get brand and price facets only. Keep the "pick a category" stand-in |
+| INV-7 | `ordering=popular` exists now: product-page views over the last 30 Nepal-time days. Use it for "Most Popular". The units-sold home strip is `GET /api/v1/orders/public/bestsellers/?days=30&limit=12` (public; `days` 1–90, `limit` 1–24): ProductCards best first, no figures, `[]` with no sales |
+| INV-8 | Flat `rating_average` (number, 1 decimal, null with no reviews) and `rating_count` on ProductCard and ProductDetailPublic, and `ordering=rating`. Show "Top Rated" |
+| INV-9 | `?release_years=2024,2023` (any of them, at most 10) beside `?release_year=` / `?release_year_min=`; `meta.facets.release_years: [ { year, product_count } ]`, newest first, counted without any year filter |
+| INV-10 | Autocomplete `data` is `{ products, categories, brands }`. Products (up to 10) are `{ id, name, slug, category_slug, primary_image?, price? }`; categories and brands (up to 5 each) are `{ name, slug }`. Changed in place, with no `?shape=` param |
+| INV-11 | `?w=320`, `640` or `1024` on `/api/v1/inventory/images/<id>/file/` returns a WebP copy, or the original when it is not wider. Any other `w` is a 400. Brand logos and category images take no `w` |
+| INV-12 | `?attr.<code>_min=` / `?attr.<code>_max=` (inclusive); numeric facets carry `min` and `max` |
+| INV-13 | `unit` on each coordinate (`"GB"` or `""`); render `value` and `unit` with your own spacing |
+| ORD-1 | `primary_image: { url, alt_text } \| null` on CartItem and OrderItem, read live, next to `product_slug` |
+| ORD-2 | Declined for now (§18.1): the fee stays staff-set, and the customer is emailed when it changes. **Q8, the wording at checkout, is the store owner's call**; until they give it, use the sentence already in your Meanwhile |
+| ORD-5 | `GET /api/v1/orders/mine/by-number/<order_number>/` → OrderDetail; case-insensitive; another customer's number is `NOT_FOUND` (404) |
+| ORD-6 | `?status=`, `?date_from=` / `?date_to=` (`YYYY-MM-DD`, Nepal-time days) and `?fiscal_year=` (`2082/83`) on `GET orders/mine/` |
+| ORD-8 | Not built. A whole-order return is accepted only within **7 days of delivery** (`ORDERS_RETURN_WINDOW_CLOSED`, 400); state that on the form |
+| CUS-1 | `POST customers/password/reset/` `{ email }` (always 202) and `…/password/reset/confirm/` `{ token, new_password }`; `POST customers/verify-email/` `{ token }`; `POST customers/me/verify-email/resend/`. Emailed links open `/verify-email#token=…`, `/reset-password#token=…` and `/revert-email#token=…` on the storefront. The token is in the fragment, so these must be real routes. Build the screens |
+| CUS-2 | Shipped, and **it replaces the localStorage design** in staging and production: see §19.5 |
+| CUS-3 | `is_verified_purchase` on ReviewPublic (the reviewer has a **delivered** order with the product); `?ordering=newest\|highest\|lowest`; `?rating=1…5`; `meta.rating.breakdown` `{ "5": n, … "1": n }` (named `breakdown`, not `distribution`) |
+| CUS-4 | Recently viewed leaves out any product the storefront would not show: unpublished, or under an inactive brand, category or department |
+| CUS-5 | `POST customers/me/email/` `{ new_email, current_password }` → 202 Profile with `pending_email`. The new address confirms through `verify-email/`; the old address gets a revert link |
+| CUS-6 | `POST customers/me/delete/` `{ password }` → 202 code challenge, then `…/me/delete/confirm/` `{ challenge_id, code }`. The account is anonymised and its orders are kept. An open order or money owed returns 409 `CUSTOMERS_DELETION_BLOCKED` with `details.order_numbers` |
+| CUS-7 | Declined. `POST inventory/public/products/<slug>/view/` counts a page view with no identity (it feeds `ordering=popular`); call it on every product view, signed in or not |
+| COM-1 | `whatsapp_number` on the public profile, in international form (`+9779801234567`), or `""` when unset (hide the button then). Link: `https://wa.me/` plus the digits without `+`. Also new: `map_url`, `pan_number`, `vat_registered` |
+| NOT-1 | Shipped. Customers get an email when an order is placed, confirmed, shipped, delivered or cancelled; when a return is requested, accepted or declined; when a payment or refund is recorded; and when the delivery fee changes. Only verified customers are emailed. Account email covers verification, codes, password reset and email change |
+| Declined, deferred, gated | As in §19.2; those rows stay in `changes_for_backend.md` |
+
+**Answers to the questions (their §11):**
+
+| Q | Answer |
+|---|---|
+| 1 | No. The deployed build is the first release, `v0.2.0`, cut from `dev` after this track (§19.1); deploy that tag. |
+| 2 | The storefront origin goes in `CORS_ALLOWED_ORIGINS`, exactly (scheme, host, port). It is also the `Origin` allow-list for customer login, login/verify, refresh and logout. The origin itself is the operator's input (`deploy.md` §7). |
+| 3 | It must be same-site. The API host shares the storefront's registrable domain (for example `api.<domain>` and `<domain>`); a storefront on an unrelated domain cannot keep a shopper signed in (`deploy.md` §4). |
+| 4 | 15 minutes. `CUSTOMERS_ACCOUNT_LOCKED` carries `error.details.locked_until` (ISO 8601 UTC); there is no `Retry-After`, because it is a lock, not a rate limit. |
+| 5 | Yes, 10/hour per IP is intended. Registration is now non-revealing and sends mail, so the cap also limits mail abuse. |
+| 6 | Still 120/minute per IP, but successful public reads carry `Cache-Control: public, max-age=60`, and the media streams have their own 600/minute `storefront_media` budget. Facets now come with the listing (`include_facets=true`), so a listing load is navigation + brands + one listing call. |
+| 7 | Publish time (`-published_at`, then `-created_at`). Not `release_year`. |
+| 8 | The store owner's wording; to follow. |
+| 9 | Unpaid orders never expire (owner, §17.1: payment is settled out of band). Stock is consumed when the order is placed, so there is no "held for N hours" to show. |
+| 10 | Confirmed: on `ORDERS_CART_EMPTY` after a submit, re-fetch `GET orders/mine/` and route to the new order. Checkout also requires `expected_total`; a mismatch is 409 `ORDERS_CHECKOUT_PRICE_CHANGED` with `details.current_total`. |
+| 11 | No longer undifferentiated. Every `AUTHENTICATION_FAILED` carries `error.details.reason`. Refresh only on `token_not_valid`; any other reason means sign in again. Never route the login endpoints through the refresh interceptor (`CUSTOMERS_OTP_REQUIRED` is also a 401). |
+| 12 | Fixed: the order-number year is the Gregorian year in Nepal time. |
+
+### 19.5 Breaking changes the storefront has not seen
+
+These landed in Tracks 11 and 12 and the 2026-09-27 audit. They change flows the storefront has
+already built against `main`, so they come before any new item. The authority is `CHANGELOG.md`
+`### Changed` and each app's `INTEGRATION.md`.
+
+1. **Register returns no tokens.** `POST customers/register/` always answers **202** with empty `data`,
+   whether or not the address already has an account. Show "check your email". Do not sign in
+   automatically after registering.
+2. **Sign-in can need an emailed code.** `POST customers/login/` from an untrusted device answers 401
+   `CUSTOMERS_OTP_REQUIRED` with a challenge in `error.details`. Finish at `customers/login/verify/`
+   `{ challenge_id, code, device_id, trust_device }`; resend at `customers/login/resend/`. Login takes JSON
+   only (415 otherwise).
+3. **Checkout needs a verified email** (403 `ORDERS_CHECKOUT_EMAIL_UNVERIFIED`) **and `expected_total`**
+   (a 409 when it is stale). Existing accounts start unverified.
+4. **Refresh tokens move to cookies in staging and production.** The refresh token and the
+   trusted-device secret travel only in HttpOnly cookies on `/api/v1/customers/`, never in a response
+   body. Send `credentials: "include"` on login, login/verify, refresh and logout. Development still
+   returns them in the body. The localStorage design works only in development.
+5. **Auth failures carry a reason** (Q11 above).
+6. **Autocomplete returns an object** (INV-10 above).
+7. **Public reads ignore any token.** Drop any header stripping for public routes.
+8. **Facets are disjunctive**: one listing request with `include_facets=true` gives the sibling counts.
 

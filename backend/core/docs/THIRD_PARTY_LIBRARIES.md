@@ -6,13 +6,14 @@
 |-------|-------|
 | **Name** | Django |
 | **Purpose** | Web framework |
-| **Package** | `Django==6.1` |
+| **Package** | `Django==6.1.4` (6.1 → 6.1.4 on 2026-12-08, release 0.2.0: `pip-audit` reported PYSEC-2026-3717, fixed in 6.1.1) |
 | **Docs** | https://docs.djangoproject.com/en/6.1/ |
 | **Files used** | All |
 | **Alternatives considered** | FastAPI (rejected: less mature ORM + admin ecosystem for this use case) |
 | **Redundancy check** | None — foundational dependency |
 | **Security concerns** | Keep up-to-date; subscribe to Django security advisories |
 | **Maintenance status** | Active. **Note the support-window trade-off made on 2026-08-18:** the project moved 5.2 LTS → 6.1 (current feature release). 6.1 gets fixes for roughly eight months, whereas 5.2 LTS is patched until April 2028. 6.1 was chosen because the whole test suite (537 tests) and `check --deploy` pass on it with **zero deprecation warnings**, so the codebase is already 6.x-clean. Reverting to LTS is a one-line pin change (`Django==5.2.*`) if a longer window is preferred; the next LTS is 6.2. |
+| **Email transport (2026-09-26)** | The `notifications` app sends mail with Django's built-in SMTP backend (`MAILERS`, new in 6.1) over the standard-library `smtplib`, and queues it in a PostgreSQL outbox drained by a management command. **No new package:** Celery, Redis, django-anymail and provider SDKs were considered and not needed (ROADMAP.md §17, owner decision). |
 | **Final decision** | Approved — explicitly in architecture spec |
 
 ---
@@ -23,7 +24,7 @@
 |-------|-------|
 | **Name** | Django REST Framework |
 | **Purpose** | API layer — serializers, views, authentication, throttling |
-| **Package** | `djangorestframework==3.18.0` |
+| **Package** | `djangorestframework==3.18.3` (3.18.0 → 3.18.3 on 2026-12-08, release 0.2.0: `pip-audit` reported CVE-2026-114136/114137/114138, fixed in 3.18.2) |
 | **Docs** | https://www.django-rest-framework.org/ |
 | **Files used** | `core/exceptions.py`, `core/pagination.py`, `core/responses.py`, `core/views.py`, all app views/serializers |
 | **Alternatives considered** | None — standard Django API library |
@@ -119,6 +120,23 @@
 
 ---
 
+## pip-audit
+
+| Field | Value |
+|-------|-------|
+| **Name** | pip-audit |
+| **Purpose** | Checks the pinned requirements against known-vulnerability databases (PyPI / OSV advisories); the CVE pass of the release readiness audit (`/release` Step 1, item 7) (dev-only) |
+| **Package** | `pip-audit==2.10.1` (dev dependency) |
+| **Docs** | https://pypi.org/project/pip-audit/ |
+| **Files used** | None at runtime. Run by hand or before a release: `pip-audit -r requirements/base.txt -r requirements/production.txt` (see `requirements/README.md`) |
+| **Alternatives considered** | `safety` (its vulnerability database needs an account and API key for current data); GitHub Dependabot alerts (hosted, off by default under CLAUDE.md §37, and does not run locally before a release) |
+| **Redundancy check** | None — no other dependency scans for vulnerabilities |
+| **Security concerns** | Sends the names and versions of the audited packages to the PyPI/OSV vulnerability APIs; no source code or secrets. Maintained by the Python Packaging Authority (pypa). Dev-only: never installed on servers |
+| **Maintenance status** | Active (pypa) |
+| **Final decision** | Approved by the owner 2026-09-27 |
+
+---
+
 ## gunicorn
 
 | Field | Value |
@@ -192,7 +210,7 @@
 | Field | Value |
 |-------|-------|
 | **Name** | django-otp |
-| **Purpose** | TOTP-based multi-factor authentication (`otp_totp.TOTPDevice`) for the `authenticate` app's MFA endpoints. Recovery/backup codes are intentionally NOT used (the concept file locks "recovery codes are not planned"; MFA loss is resolved via the reset hierarchy), so `otp_static` is not installed |
+| **Purpose** | TOTP-based multi-factor authentication (`otp_totp.TOTPDevice`) for the `authenticate` app's MFA endpoints. `otp_static` is **not** installed. Backup codes (revision 2026-09-26) live in the app's own `MfaBackupCode` model as HMAC-SHA256 under a dedicated `MFA_BACKUP_CODE_KEY`, because `otp_static` stores codes in plain text and its device would satisfy the OTP-gated Django admin (`authenticate/docs/SECURITY.md` §9). No new package |
 | **Package** | `django-otp==1.7.0` |
 | **Docs** | https://django-otp-official.readthedocs.io/ |
 | **Files used** | `core/settings/base.py` (`INSTALLED_APPS`); `authenticate/services.py` and `authenticate/selectors.py` (`TOTPDevice` calls) |
@@ -227,7 +245,7 @@
 |-------|-------|
 | **Name** | Pillow |
 | **Purpose** | Image handling for the catalogue: Django `ImageField` hard-requires it, and `inventory.validators.validate_image_upload` decodes uploads with it to validate content (never filename extension — the legacy system's extension-only check accepted PDFs on ImageFields, LEGACY_ANALYSIS.md §1.7). |
-| **Package** | `Pillow==12.3.0` |
+| **Package** | `Pillow==13.0.0` (12.3.0 → 13.0.0 on 2026-12-08, release 0.2.0: `pip-audit` reported 42 decoder advisories — out-of-bounds reads/writes, use-after-free, decompression-bomb bypasses — all fixed in 13.0.0. A major version; the full suite, including upload validation, re-encoding and WebP derivatives, passed on it unchanged) |
 | **Docs** | https://pillow.readthedocs.io/ |
 | **Files used** | `inventory/validators.py`, `inventory/models.py` (ImageFields) |
 | **Alternatives considered** | None viable — Django ImageField requires Pillow specifically; `python-magic` (MIME sniffing only, no decode verification, adds a libmagic system dependency) |

@@ -1,0 +1,7 @@
+{% extends "notifications/email/layout.txt" %}{% block content %}Someone asked to reset the password for your {{ store_name }} account.
+
+Open this link within {{ minutes }} minutes to choose a new password:
+
+{{ link }}
+
+If you did not ask for this, ignore this email. Your password has not changed.{% endblock %}

@@ -134,8 +134,9 @@ class ResolveRequiredPermissionsTests(TestCase):
             make_endpoint(f"app.leaf{index}.read")
             requires("app.root.read", f"app.leaf{index}.read")
 
-        # One query for the root's frontier, one for the ten leaves' (empty) one.
-        with self.assertNumQueries(2):
+        # The endpoint key map once, then one query for the root's frontier and
+        # one for the ten leaves' (empty) one: 1 + depth, whatever the width.
+        with self.assertNumQueries(3):
             resolved = resolve_required_permissions("app.root.read")
 
         self.assertEqual(len(resolved), 10)

@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 from django.db import connection
+from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
+from django.utils import timezone
 from django_otp.plugins.otp_totp.models import TOTPDevice
 from rest_framework import status
 from rest_framework.test import APITestCase
 
 from authenticate import services
-from authenticate.constants import AuthorityType, ErrorCode
+from authenticate.constants import AuthEventType, AuthorityType, ErrorCode
 from authenticate.models import AuthEvent, AuthSession, User
 from authenticate.selectors import has_confirmed_mfa
 
@@ -18,7 +22,7 @@ STRONG_PW = "Str0ng-Passphrase-17"
 
 
 def make(username: str, authority: str) -> User:
-    return services.create_account(
+    user = services.create_account(
         username=username,
         password=STRONG_PW,
         authority_type=authority,
@@ -26,6 +30,11 @@ def make(username: str, authority: str) -> User:
         must_change_password=False,
         display_name="U",
     )
+    if authority == AuthorityType.SUPERADMIN:
+        # An enrolled owner: a superadmin without an authenticator is held at the
+        # MFA enrolment gate (test_credential_gates.py covers that state).
+        TOTPDevice.objects.create(user=user, name="default", confirmed=True)
+    return user
 
 
 def token_for(user: User) -> str:
@@ -76,12 +85,52 @@ class TestAccountCreate(APITestCase):
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("authority_type", resp.data["error"]["details"])
 
+    def test_username_breaking_the_format_rule_is_a_validation_error(self) -> None:
+        """Regression (2026-09-27): "a b" passed the serializer and the model's
+        ``full_clean`` raised a Django ``ValidationError`` — an unhandled 500."""
+        self._as(self.superadmin)
+        for bad in ("a b", "-dash", "नाम"):
+            resp = self.client.post(self.url, {"username": bad, "authority_type": "admin"}, format="json")
+            self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST, bad)
+            self.assertFalse(resp.data["success"])
+            self.assertEqual(resp.data["error"]["code"], "VALIDATION_ERROR")
+            self.assertIn("username", resp.data["error"]["details"])
+        self.assertFalse(User.objects.filter(authority_type=AuthorityType.ADMIN).exclude(username="adminx").exists())
+
+    def test_username_is_normalized_before_the_format_rule(self) -> None:
+        self._as(self.superadmin)
+        resp = self.client.post(self.url, {"username": "  NewAdmin ", "authority_type": "admin"}, format="json")
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        self.assertTrue(User.objects.filter(username="newadmin").exists())
+
     def test_username_taken(self) -> None:
         self._as(self.superadmin)
         make("dupe", AuthorityType.ADMIN)
         resp = self.client.post(self.url, {"username": "dupe", "authority_type": "admin"}, format="json")
         self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
         self.assertEqual(resp.data["error"]["code"], ErrorCode.USERNAME_TAKEN)
+
+    def test_a_weak_supplied_password_is_refused(self) -> None:
+        """Regression (2026-09-27): ``create_managed_account`` never ran the
+        strength validators on a superadmin-supplied password (the admin reset
+        endpoint did), so ``"password"`` became a live admin credential."""
+        self._as(self.superadmin)
+        resp = self.client.post(
+            self.url, {"username": "weakling", "authority_type": "admin", "password": "password"}, format="json"
+        )
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(resp.data["error"]["code"], ErrorCode.PASSWORD_WEAK)
+        self.assertIn("password", resp.data["error"]["details"])
+        self.assertFalse(User.objects.filter(username="weakling").exists())
+
+    def test_a_strong_supplied_password_is_accepted_and_not_echoed(self) -> None:
+        self._as(self.superadmin)
+        resp = self.client.post(
+            self.url, {"username": "strongone", "authority_type": "admin", "password": STRONG_PW}, format="json"
+        )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        self.assertNotIn("temporary_password", resp.data["data"])
+        self.assertTrue(User.objects.get(username="strongone").check_password(STRONG_PW))
 
     def test_admin_is_refused_the_account_list(self) -> None:
         """An authority that manages nobody is denied, not handed an empty page.
@@ -305,9 +354,13 @@ class TestEditOwnProfile(APITestCase):
         self.assertEqual(resp.data["error"]["code"], ErrorCode.PASSWORD_INCORRECT)
 
     def test_email_change_with_correct_password_succeeds(self) -> None:
-        resp = self.client.patch(self.url, {"email": "new@example.com", "current_password": STRONG_PW}, format="json")
+        # Since ROADMAP.md §17 Phase 2 a new address waits as pending until its
+        # owner opens the verification link; the current one is not replaced.
+        resp = self.client.patch(self.url, {"email": "New@Example.com", "current_password": STRONG_PW}, format="json")
         self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
-        self.assertEqual(resp.data["data"]["email"], "new@example.com")
+        self.assertEqual(resp.data["data"]["email"], "old@example.com")
+        self.assertEqual(resp.data["data"]["pending_email"], "new@example.com")
+        self.assertFalse(resp.data["data"]["email_verified"])
 
     def test_resending_the_same_email_needs_no_password(self) -> None:
         resp = self.client.patch(self.url, {"email": "old@example.com", "display_name": "Same"}, format="json")
@@ -364,6 +417,64 @@ class TestAccountListQueryCount(APITestCase):
         self.assertEqual(len(large.captured_queries), len(small.captured_queries))
 
 
+def _standalone_queries(captured: CaptureQueriesContext, table: str) -> list[str]:
+    """Queries that read ``table`` on their own, not as a subquery of another read.
+
+    The authenticator's session query carries the MFA flag as an ``EXISTS``
+    subquery on the device table; that one is free. A query *starting* on the
+    table is a separate round trip.
+    """
+    prefixes = (f'SELECT "{table}".', f'SELECT 1 AS "a" FROM "{table}"')
+    return [q["sql"] for q in captured.captured_queries if q["sql"].startswith(prefixes)]
+
+
+class TestCurrentUserShapeQueryCount(APITestCase):
+    """Regression (2026-09-27): the `User` read shape re-queried what was already loaded.
+
+    `CurrentUserSerializer` asked `has_confirmed_mfa` twice (once for
+    `mfa_enabled`, again through `mfa_enrollment_required`) and lazily loaded
+    `security_state`: three extra queries on `me/` and on `login/`, although the
+    authenticator (and the login service) already held both answers.
+    """
+
+    def setUp(self) -> None:
+        self.root = make("root-me", AuthorityType.SUPERADMIN)  # enrolled: has a confirmed device
+
+    def test_me_reads_no_device_or_security_state_row_of_its_own(self) -> None:
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token_for(self.root)}")
+        with CaptureQueriesContext(connection) as captured:
+            resp = self.client.get(reverse("v1:auth:me"))
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            (resp.data["data"]["mfa_enabled"], resp.data["data"]["mfa_enrollment_required"]), (True, False)
+        )
+        self.assertEqual(resp.data["data"]["must_change_password"], False)
+        self.assertEqual(_standalone_queries(captured, "otp_totp_totpdevice"), [])
+        self.assertEqual(_standalone_queries(captured, "authenticate_usersecuritystate"), [])
+
+    def test_login_asks_about_the_authenticator_once(self) -> None:
+        unenrolled = services.create_account(
+            username="root-new",
+            password=STRONG_PW,
+            authority_type=AuthorityType.SUPERADMIN,
+            provisioned_via="admin_created",
+            must_change_password=False,
+            display_name="R",
+        )
+        with CaptureQueriesContext(connection) as captured:
+            resp = self.client.post(
+                reverse("v1:auth:login"),
+                {"username": unenrolled.username, "password": STRONG_PW, "device_id": "d1"},
+                format="json",
+            )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
+        self.assertTrue(resp.data["data"]["mfa_enrollment_required"])
+        self.assertEqual(resp.data["data"]["user"]["mfa_enabled"], False)
+        self.assertEqual(resp.data["data"]["user"]["mfa_enrollment_required"], True)
+        self.assertEqual(len(_standalone_queries(captured, "otp_totp_totpdevice")), 1)
+        self.assertEqual(len(_standalone_queries(captured, "authenticate_usersecuritystate")), 1)
+
+
 class TestOwnSessions(APITestCase):
     def setUp(self) -> None:
         self.user = make("storeadmin", AuthorityType.ADMIN)
@@ -377,12 +488,76 @@ class TestOwnSessions(APITestCase):
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(len(resp.data["data"]), 2)
 
+    def test_list_leaves_out_expired_sessions(self) -> None:
+        """Regression (2026-09-27): an expired session is still ``is_active``
+        until something revokes it, and the list showed it as signed in."""
+        past = timezone.now() - timedelta(minutes=1)
+        idle, _ = services.issue_session(user=self.user, device_id="idle")
+        absolute, _ = services.issue_session(user=self.user, device_id="absolute")
+        AuthSession.objects.filter(pk=idle.pk).update(idle_expires_at=past)
+        AuthSession.objects.filter(pk=absolute.pk).update(expires_at=past)
+        resp = self.client.get(reverse("v1:auth:session-list"))
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual([row["id"] for row in resp.data["data"]], [str(self.session.id)])
+
+    def test_superadmin_session_list_leaves_out_expired_sessions(self) -> None:
+        root = make("root", AuthorityType.SUPERADMIN)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token_for(root)}")
+        stale, _ = services.issue_session(user=self.user, device_id="stale")
+        AuthSession.objects.filter(pk=stale.pk).update(expires_at=timezone.now() - timedelta(minutes=1))
+        resp = self.client.get(reverse("v1:auth:user-session-list", args=[self.user.id]))
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual([row["id"] for row in resp.data["data"]], [str(self.session.id)])
+
     def test_revoke_others_keeps_current(self) -> None:
         services.issue_session(user=self.user, device_id="other")
         resp = self.client.post(reverse("v1:auth:session-revoke"), {"others_only": True}, format="json")
         self.assertEqual(resp.data["data"]["revoked"], 1)
         self.session.refresh_from_db()
         self.assertTrue(self.session.is_active)  # current survived
+
+    def _revoke(self, body: dict):
+        with override_settings(AUTH_REFRESH_COOKIE_ENABLED=True):
+            return self.client.post(reverse("v1:auth:session-revoke"), body, format="json")
+
+    def _cookie_cleared(self, resp) -> bool:
+        cookie = resp.cookies.get("microworld_refresh")
+        return cookie is not None and str(cookie["max-age"]) == "0"
+
+    def test_revoking_other_sessions_keeps_the_refresh_cookie(self) -> None:
+        """Regression (2026-09-27): the view cleared the refresh cookie on every
+        revoke, so ``others_only`` left the surviving device unable to refresh."""
+        services.issue_session(user=self.user, device_id="other")
+        resp = self._revoke({"others_only": True})
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertFalse(self._cookie_cleared(resp))
+
+    def test_revoking_one_other_session_keeps_the_refresh_cookie(self) -> None:
+        other, _ = services.issue_session(user=self.user, device_id="other")
+        resp = self._revoke({"session_id": str(other.id)})
+        self.assertEqual(resp.data["data"]["revoked"], 1)
+        self.assertFalse(self._cookie_cleared(resp))
+
+    def test_revoking_the_current_session_clears_the_refresh_cookie(self) -> None:
+        resp = self._revoke({"session_id": str(self.session.id)})
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertTrue(self._cookie_cleared(resp))
+
+    def test_revoking_all_sessions_clears_the_refresh_cookie(self) -> None:
+        services.issue_session(user=self.user, device_id="other")
+        resp = self._revoke({})
+        self.assertEqual(resp.data["data"]["revoked"], 2)
+        self.assertTrue(self._cookie_cleared(resp))
+
+    def test_self_revocation_is_audited(self) -> None:
+        """Regression (2026-09-27): the admin variant wrote ``session_revoked``;
+        the self-service one wrote nothing."""
+        services.issue_session(user=self.user, device_id="other")
+        self._revoke({"others_only": True})
+        event = AuthEvent.objects.get(event_type=AuthEventType.SESSION_REVOKED)
+        self.assertEqual((event.actor, event.subject, event.success), (self.user, self.user, True))
+        self.assertEqual(event.reason, "self_revoked")
+        self.assertEqual(event.metadata, {"count": 1, "scope": "others"})
 
     def test_revoke_foreign_session_404(self) -> None:
         other_user = make("someone", AuthorityType.ADMIN)

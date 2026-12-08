@@ -1,5 +1,34 @@
 # Debug History — Core Policy Engine
 
+## 2026-09-27 — A registry sync inside a test took minutes: the dependency query had no statistics to plan with
+
+**Endpoint/module:** `core.policy_engine.dependency_resolver._targets_of` (used by `detect_circular_dependencies` on every `add_dependency`, and by `resolve_required_permissions`), reached through `sync_policy_registry`
+**Problem:** After storefront Phase 5 (PR #36) the PostgreSQL CI job went from about 5 to 27 minutes. One test, `test_sync_idempotency::test_second_sync_of_an_unchanged_registry_writes_nothing`, took 332 s in the full suite and 17 s alone.
+**Root cause:** `_targets_of` fetched a frontier's edges in one query that joined `PolicyDependency` to `PolicyEndpoint` twice. The model's default ordering added the same two joins. Inside a test the policy tables are filled in an uncommitted transaction, so PostgreSQL has no statistics for them (`n_live_tup` 0, never analyzed) and estimates one row everywhere. It chose nested loops whose inner side rescanned the endpoint table once per edge; the sync rewrites that table within the same transaction, so each scan waded through fresh row versions. `EXPLAIN (ANALYZE, BUFFERS)` showed 0.2–0.4 s and about 900,000 buffer hits for a one-key frontier, and a sync makes about 2,000 of these calls. Phase 5's three extra edges only tipped the estimates; the query shape was fragile from the start. With real statistics (production, the dev database) the planner never picks this plan.
+**Changed files:** `core/policy_engine/dependency_resolver.py`, `core/policy_engine/tests/test_dependency_resolver.py`
+**Fix summary:** A traversal loads the endpoint id↔key map once (`_endpoint_keys`, one small query). Each level is then a single join-free query on `PolicyDependency` by `source_endpoint_id` (its foreign-key index), with `order_by()` clearing the default ordering and its joins. Targets are sorted by key in Python, which keeps the previous `(source, target)` order. The cost is 1 + depth queries, whatever the width.
+**Contract impact:** None: same results, same order.
+**Tests added/updated:** `test_dependency_resolver.py::test_query_count_tracks_depth_not_node_count` now expects 3 queries for depth 2 (the key map, then one per level); it still fails if the count grows with the number of siblings. The suite that took 206 s now takes 87 s, and the test takes 17 s in the suite as it does alone.
+**Notes for future AI:** A query that is fast on a real database can be pathological in a test transaction, where the planner has no statistics. When a query only needs ids and keys, prefer flat index lookups over joins, and clear a model's default ordering (`order_by()`), which silently adds joins. To diagnose, capture `EXPLAIN (ANALYZE, BUFFERS)` from inside the slow run; the same query in a fresh shell will look fine.
+
+---
+
+## 2026-09-26 — A dependency on a later-declared endpoint appeared only on the second sync
+
+**Endpoint/module:** `python manage.py sync_policy_registry` (`core.policy_engine.lifecycle.run_endpoint_lifecycle`)
+**Problem:** When an endpoint was declared before the endpoint it depends on, the first sync logged a warning and dropped the dependency. The second sync then added it, writing changelog rows for a registry that had not changed. `test_sync_idempotency.py` caught this when inventory's taxonomy `read` entries were first listed ahead of their `list` targets. The entries were reordered to ship, which left the underlying fault in place.
+**Root cause:** The command registered each config in turn, and each config's dependencies were added as it was registered. A forward reference to a not-yet-registered endpoint raised `PolicyEngineError`. The lifecycle recorded that as a warning, and nothing retried it.
+**Changed files:** `lifecycle.py` (`dependency_errors` in the summary), `management/commands/sync_policy_registry.py` (second pass), `tests/test_management_commands.py`
+**Fix summary:** The first pass registers every endpoint, holding back the warnings for dependency failures. A second pass re-registers only the configs whose dependencies failed. The rest of their lifecycle reconciles to a no-op, and the dependency now resolves. Only a target that still does not exist is reported, once.
+**Contract impact:** None to HTTP. The lifecycle summary gains a `dependency_errors` list, and the command's output drops the transient warnings.
+**Tests added/updated:**
+- `test_dependency_declared_before_its_target_is_added_in_one_sync`: fails against the old command.
+- `test_a_dependency_on_an_unknown_endpoint_is_still_reported`: the warning appears exactly once.
+- `test_sync_idempotency.py` still passes.
+**Notes for future AI:** A sync over a graph must not depend on the order of its input. Create the nodes first, then the edges.
+
+---
+
 ## 2026-08-18 — `register_category()` re-pointed shared categories on every sync (non-idempotent)
 
 **Endpoint/module:** `core.policy_engine.services.register_category` (reached from `lifecycle.run_endpoint_lifecycle`, i.e. every `sync_policy_registry`)

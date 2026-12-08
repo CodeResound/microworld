@@ -61,5 +61,12 @@ class AuditEvent(models.Model):
         outcome = "ok" if self.success else "fail"
         return f"{self.app_label}.{self.action}:{self.actor_label or '-'}:{outcome}"
 
+    def save(self, *args: object, **kwargs: object) -> None:
+        # Inserts only. ``Model.save()`` updates an existing row through the
+        # plain ``_base_manager``, so the QuerySet guard alone would not stop it.
+        if not self._state.adding:
+            raise ImmutabilityError("AuditEvent is append-only; an existing event cannot be updated.")
+        super().save(*args, **kwargs)
+
     def delete(self, *args: object, **kwargs: object) -> None:
         raise ImmutabilityError("AuditEvent is append-only; delete is not allowed.")

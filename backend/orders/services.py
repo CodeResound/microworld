@@ -10,37 +10,95 @@ staff-side actions additionally emit to the central audit.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+from datetime import timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from audit.services import record_event
+from core.nepal.calendar import nepal_today
 from customers.constants import ActivityEventType
 from customers.models import Address, Customer
+from customers.selectors import lock_customer_for_update
 from customers.services import log_activity
 from django.db import transaction
-from django.db.models import Sum
 from django.utils import timezone
-from inventory.constants import ProductStatus
 from inventory.exceptions import StockError
 from inventory.models import ProductVariant
-from inventory.services import consume_stock_for_sale, restore_stock
+from inventory.selectors import is_product_publicly_visible
+from inventory.services import consume_stock_for_sale, published_product_cards, restore_stock
 
+from orders import mail as order_mail
+from orders import selectors
 from orders.constants import (
     CART_ITEM_MAX_QUANTITY,
+    CLOSED_STATUSES,
     ORDER_NUMBER_PREFIX,
+    RETURN_WINDOW_DAYS,
     STATUS_MACHINE,
     STOCK_RESTORING_STATUSES,
     VAT_RATE,
+    CartAddMode,
+    CartLineUnavailableReason,
     ErrorCode,
     LogActorType,
     OrderChannel,
     OrderStatus,
     PaymentStatus,
 )
-from orders.exceptions import CartError, CheckoutError, TransitionError
+from orders.exceptions import CartError, CartItemGoneError, CheckoutError, TransitionError
 from orders.models import Cart, CartItem, Order, OrderCounter, OrderItem, OrderStatusLog, PaymentRecord
 
 _TWO_PLACES = Decimal("0.01")
+
+
+def variant_lock_key(variant_id: Any) -> str:
+    """The one order every multi-variant stock path locks variant rows in.
+
+    Each inventory stock hook takes the variant's row lock, so a transaction
+    that touches several variants acquires them in the order it calls the hook.
+    Placement, cancel/return restock, and any future path must all sort by this
+    key; two paths that disagree deadlock against each other on PostgreSQL
+    (``docs/DEBUG_HISTORY.md``, 2026-09-27).
+    """
+    return str(variant_id)
+
+
+def line_total(price: Decimal, quantity: int) -> Decimal:
+    """One line's money: ``price × quantity`` to two places. The one place line
+    and cart arithmetic is defined (cart lines, cart totals, the price-drift
+    guard, placement subtotals and order lines)."""
+    return (price * quantity).quantize(_TWO_PLACES)
+
+
+def lines_total(lines: Iterable[tuple[Decimal, int]]) -> Decimal:
+    """Sum of ``line_total`` over ``(price, quantity)`` pairs; ``0.00`` when empty."""
+    return sum((line_total(price, quantity) for price, quantity in lines), Decimal("0.00"))
+
+
+def unorderable_reason(variant: ProductVariant, *, product_on_sale: bool) -> str | None:
+    """Why a variant cannot be ordered now, or None — the one orderability rule.
+
+    Used by add-to-cart, the cart line's ``unavailable_reason``, reorder,
+    checkout and staff placement. ``product_on_sale`` is inventory's storefront
+    rule (``inventory.selectors.publicly_visible_q``: published under an active
+    brand, category and department), read from a selector annotation or
+    ``is_product_publicly_visible``. Stock is a separate, later check.
+    """
+    if not variant.is_active:
+        return CartLineUnavailableReason.INACTIVE
+    if not product_on_sale:
+        return CartLineUnavailableReason.UNPUBLISHED
+    return None
+
+
+def _require_orderable(variant: ProductVariant, *, product_on_sale: bool) -> None:
+    if unorderable_reason(variant, product_on_sale=product_on_sale) is not None:
+        raise CartError(
+            f"{variant.sku} is not available to order.",
+            code=ErrorCode.CART_ITEM_UNAVAILABLE,
+            details={"sku": [variant.sku]},
+        )
 
 
 def _staff_audit(actor: Any, action: str, order: Order, summary: str, **extra: Any) -> None:
@@ -57,8 +115,10 @@ def _staff_audit(actor: Any, action: str, order: Order, summary: str, **extra: A
     )
 
 
-def _log(order: Order, *, from_status: str, to_status: str, actor_type: str, actor_label: str, note: str = "") -> None:
-    OrderStatusLog.objects.create(
+def _log(
+    order: Order, *, from_status: str, to_status: str, actor_type: str, actor_label: str, note: str = ""
+) -> OrderStatusLog:
+    return OrderStatusLog.objects.create(
         order=order,
         from_status=from_status,
         to_status=to_status,
@@ -78,9 +138,15 @@ def get_or_create_cart(customer: Customer) -> Cart:
     return cart
 
 
-def _require_orderable(variant: ProductVariant) -> None:
-    if not variant.is_active or variant.product.status != ProductStatus.PUBLISHED:
-        raise CartError("This item is not available to order.", code=ErrorCode.CART_ITEM_UNAVAILABLE)
+def _lock_cart(customer: Customer) -> Cart:
+    """The customer's cart, row-locked for the rest of the transaction.
+
+    Every cart write and checkout takes this lock, so they serialize: a line
+    added in another tab while checkout runs waits for it, and lands in the
+    emptied cart afterwards instead of being deleted unordered.
+    """
+    cart = get_or_create_cart(customer)
+    return Cart.objects.select_for_update().get(pk=cart.pk)
 
 
 def _validate_quantity(quantity: int) -> None:
@@ -92,27 +158,88 @@ def _validate_quantity(quantity: int) -> None:
 
 
 @transaction.atomic
-def add_cart_item(*, customer: Customer, variant: ProductVariant, quantity: int) -> CartItem:
-    """Add a variant (or raise the existing row's quantity to the given value)."""
+def add_cart_item(
+    *, customer: Customer, variant: ProductVariant, quantity: int, mode: str = CartAddMode.SET
+) -> CartItem:
+    """Add a variant. An already-carted variant's quantity is replaced
+    (``set``, the default) or raised by ``quantity`` (``increment``).
+
+    The cart row is locked first (``_lock_cart``), so two tabs incrementing at
+    once both count and an add never races a checkout. The resulting quantity
+    must stay within 1–20.
+    """
     _validate_quantity(quantity)
-    _require_orderable(variant)
-    cart = get_or_create_cart(customer)
+    _require_orderable(variant, product_on_sale=is_product_publicly_visible(variant.product_id))
+    cart = _lock_cart(customer)
     item, created = CartItem.objects.get_or_create(cart=cart, variant=variant, defaults={"quantity": quantity})
     if not created:
-        item.quantity = quantity
+        item = CartItem.objects.select_for_update().get(pk=item.pk)
+        new_quantity = item.quantity + quantity if mode == CartAddMode.INCREMENT else quantity
+        _validate_quantity(new_quantity)
+        item.quantity = new_quantity
         item.save(update_fields=["quantity", "updated_at"])
     return item
 
 
+@transaction.atomic
 def update_cart_item(*, item: CartItem, quantity: int) -> CartItem:
+    """Set a line's quantity under the cart lock.
+
+    The line may have gone since the caller read it — a checkout in another tab
+    ordered and removed it. That is ``CartItemGoneError`` (the view's 404), not a
+    failed save.
+    """
     _validate_quantity(quantity)
-    item.quantity = quantity
-    item.save(update_fields=["quantity", "updated_at"])
-    return item
+    if Cart.objects.select_for_update().filter(pk=item.cart_id).first() is None:
+        raise CartItemGoneError
+    # Locked too: a remove from another tab that is still in flight is waited
+    # for, and then reads as gone.
+    current = CartItem.objects.select_for_update().filter(pk=item.pk).first()
+    if current is None:
+        raise CartItemGoneError
+    current.quantity = quantity
+    current.save(update_fields=["quantity", "updated_at"])
+    return current
 
 
 def remove_cart_item(*, item: CartItem) -> None:
     item.delete()
+
+
+def clear_cart(*, customer: Customer) -> int:
+    """Remove every line of the customer's cart; returns how many there were."""
+    deleted, _ = CartItem.objects.filter(cart__customer=customer).delete()
+    return deleted
+
+
+@transaction.atomic
+def reorder(*, customer: Customer, order: Order) -> list[dict[str, Any]]:
+    """Put an earlier order's lines back in the customer's cart.
+
+    Each line whose variant can still be ordered (``unorderable_reason``) is
+    added to the cart with the ordered quantity on top of any quantity already
+    carted, capped at ``CART_ITEM_MAX_QUANTITY``. The cart row is locked first,
+    like every cart write. Stock is not
+    reserved or checked here: an out-of-stock line is carted and shows
+    ``insufficient_stock``, as checkout would. Returns the lines that were
+    left out, each ``{variant, product_name, reason}``.
+    """
+    cart = _lock_cart(customer)
+    skipped: list[dict[str, Any]] = []
+    for line in selectors.get_order_lines_for_reorder(order):
+        variant = line.variant
+        reason = unorderable_reason(variant, product_on_sale=line.product_on_sale)
+        if reason is not None:
+            skipped.append({"variant": str(variant.id), "product_name": line.product_name, "reason": reason})
+            continue
+        item, created = CartItem.objects.get_or_create(
+            cart=cart, variant=variant, defaults={"quantity": min(line.quantity, CART_ITEM_MAX_QUANTITY)}
+        )
+        if not created:
+            item = CartItem.objects.select_for_update().get(pk=item.pk)
+            item.quantity = min(item.quantity + line.quantity, CART_ITEM_MAX_QUANTITY)
+            item.save(update_fields=["quantity", "updated_at"])
+    return skipped
 
 
 # ---------------------------------------------------------------------------
@@ -121,8 +248,13 @@ def remove_cart_item(*, item: CartItem) -> None:
 
 
 def _allocate_order_number() -> str:
-    """Next sequential number for the current year, under a row lock."""
-    year = timezone.now().year
+    """Next sequential number for the current year, under a row lock.
+
+    The year is the Gregorian year **in Nepal time** (§39.5). With the UTC
+    clock, an order placed between 00:00 and 05:45 NPT on 1 January carried
+    the previous year's number.
+    """
+    year = nepal_today().year
     counter, _created = OrderCounter.objects.get_or_create(year=year)
     counter = OrderCounter.objects.select_for_update().get(pk=counter.pk)
     counter.last_value += 1
@@ -155,11 +287,9 @@ def _build_order(
     actor_label: str,
 ) -> Order:
     """Shared placement core (checkout + staff-placed orders). Caller-validated
-    lines; runs inside one transaction; variants locked in stable id order by
-    the per-line stock consumption (inventory's row lock)."""
-    subtotal = Decimal("0.00")
-    for variant, quantity in lines:
-        subtotal += (variant.price * quantity).quantize(_TWO_PLACES)
+    lines; runs inside one transaction; variants locked in ``variant_lock_key``
+    order by the per-line stock consumption (inventory's row lock)."""
+    subtotal = lines_total((variant.price, quantity) for variant, quantity in lines)
     vat_amount = (subtotal * VAT_RATE / (1 + VAT_RATE)).quantize(_TWO_PLACES, rounding=ROUND_HALF_UP)
     order = Order.objects.create(
         order_number=_allocate_order_number(),
@@ -173,8 +303,8 @@ def _build_order(
         customer_note=customer_note,
         placed_by=placed_by,
     )
-    # Stable lock order prevents deadlock between concurrent placements.
-    for variant, quantity in sorted(lines, key=lambda pair: str(pair[0].id)):
+    # Stable lock order prevents deadlock with concurrent placements and restocks.
+    for variant, quantity in sorted(lines, key=lambda pair: variant_lock_key(pair[0].id)):
         try:
             consume_stock_for_sale(variant=variant, quantity=quantity, order_reference=order.order_number)
         except StockError as exc:
@@ -193,7 +323,7 @@ def _build_order(
                 sku=variant.sku,
                 unit_price=variant.price,
                 quantity=quantity,
-                line_total=(variant.price * quantity).quantize(_TWO_PLACES),
+                line_total=line_total(variant.price, quantity),
             )
             for variant, quantity in lines
         ]
@@ -208,6 +338,7 @@ def _build_order(
                 "grand_total": str(order.grand_total),
             },
         )
+        order_mail.order_placed(order)
     return order
 
 
@@ -216,14 +347,20 @@ def checkout(
     *,
     customer: Customer,
     address: Address,
+    expected_total: Decimal,
     customer_note: str = "",
-    expected_total: Decimal | None = None,
+    billing_address: Address | None = None,
 ) -> Order:
     """Turn the customer's cart into an order.
 
-    ``expected_total`` is the cart total the client last showed the shopper;
-    if live prices have drifted, placement is refused with the current total
-    in ``details`` so the client re-confirms (concepts/orders.txt flow 1).
+    ``billing_address`` is an optional second address from the same book; it is
+    snapshotted like the shipping address. None, or the shipping address itself,
+    is stored as null ("same as shipping").
+
+    ``expected_total`` (required, owner decision 2026-09-27) is the cart total
+    the client last showed the shopper; if live prices have drifted, placement
+    is refused with the current total in ``details`` so the client re-confirms
+    (concepts/orders.txt flow 1).
 
     The cart row is locked for the whole placement. Without the lock two
     concurrent calls — a double-clicked button, a client retry after a slow
@@ -232,47 +369,61 @@ def checkout(
     emptied cart and is refused with ``CART_EMPTY`` instead. See
     ``docs/DEBUG_HISTORY.md`` (2026-08-18).
     """
-    cart = get_or_create_cart(customer)
-    cart = Cart.objects.select_for_update().get(pk=cart.pk)
-    items = list(cart.items.select_related("variant", "variant__product"))
+    # The customer row first, before the cart or any stock row: account deletion
+    # takes the same lock (customers INTEGRATION.md §2). A deletion that committed
+    # after this request authenticated is seen here and refused; one that starts
+    # now waits, then finds this order among the account's open obligations.
+    locked = lock_customer_for_update(customer.pk)
+    if locked is None or locked.deleted_at is not None or not locked.is_active:
+        raise CheckoutError("This account can no longer place orders.", code=ErrorCode.PLACE_CUSTOMER_INACTIVE)
+    customer = locked
+    if customer.email_verified_at is None:
+        # Order and payment mail must reach the customer, and an address nobody
+        # has proven might not be theirs (concepts/orders.txt, revision 2026-09-26).
+        raise CheckoutError(
+            "Confirm your email address before placing an order.", code=ErrorCode.CHECKOUT_EMAIL_UNVERIFIED
+        )
+    cart = _lock_cart(customer)
+    items = selectors.get_cart_lines_for_checkout(cart)
     if not items:
         raise CheckoutError("The cart is empty.", code=ErrorCode.CART_EMPTY)
     if address.customer_id != customer.id:
         raise CheckoutError("Address does not belong to this customer.", code=ErrorCode.CHECKOUT_ADDRESS_INVALID)
+    if billing_address is not None and billing_address.customer_id != customer.id:
+        raise CheckoutError(
+            "Billing address does not belong to this customer.",
+            code=ErrorCode.CHECKOUT_ADDRESS_INVALID,
+            details={"billing_address": ["Choose an address from your address book."]},
+        )
+    billing_snapshot = (
+        snapshot_address(billing_address) if billing_address is not None and billing_address.pk != address.pk else None
+    )
     lines: list[tuple[ProductVariant, int]] = []
     for item in items:
-        _require_orderable_checkout(item.variant)
+        _require_orderable(item.variant, product_on_sale=item.product_on_sale)
         lines.append((item.variant, item.quantity))
-    if expected_total is not None:
-        live_total = sum((variant.price * quantity for variant, quantity in lines), Decimal("0.00"))
-        if live_total.quantize(_TWO_PLACES) != expected_total.quantize(_TWO_PLACES):
-            raise CheckoutError(
-                "Prices changed since the cart was shown.",
-                code=ErrorCode.CHECKOUT_PRICE_CHANGED,
-                details={"current_total": [str(live_total.quantize(_TWO_PLACES))]},
-            )
+    live_total = lines_total((variant.price, quantity) for variant, quantity in lines)
+    if live_total != expected_total.quantize(_TWO_PLACES):
+        raise CheckoutError(
+            "Prices changed since the cart was shown.",
+            code=ErrorCode.CHECKOUT_PRICE_CHANGED,
+            details={"current_total": [str(live_total)]},
+        )
     order = _build_order(
         customer=customer,
         lines=lines,
         shipping_address=snapshot_address(address),
-        billing_address=None,
+        billing_address=billing_snapshot,
         channel=OrderChannel.ONLINE,
         customer_note=customer_note,
         placed_by=None,
         actor_type=LogActorType.CUSTOMER,
         actor_label=customer.email,
     )
-    cart.items.all().delete()
+    # Only the lines this order was built from: anything else in the cart was
+    # not ordered and stays.
+    CartItem.objects.filter(pk__in=[item.pk for item in items]).delete()
     return order
-
-
-def _require_orderable_checkout(variant: ProductVariant) -> None:
-    if not variant.is_active or variant.product.status != ProductStatus.PUBLISHED:
-        raise CheckoutError(
-            f"{variant.sku} is no longer available.",
-            code=ErrorCode.CART_ITEM_UNAVAILABLE,
-            details={"sku": [variant.sku]},
-        )
 
 
 @transaction.atomic
@@ -290,7 +441,8 @@ def place_order_for_customer(
     ``customer`` may be None only for a walk-in counter sale. The order then has
     no customer, appears in no one's "my orders", and writes no customer
     activity. The database enforces the same rule
-    (``chk_order_customer_or_walk_in``).
+    (``chk_order_customer_or_walk_in``). A blocked or deleted customer cannot
+    be ordered for (``PLACE_CUSTOMER_INACTIVE``).
     """
     if customer is None and channel != OrderChannel.WALK_IN:
         raise CheckoutError(
@@ -298,11 +450,17 @@ def place_order_for_customer(
             code=ErrorCode.PLACE_CUSTOMER_REQUIRED,
             details={"customer": ["Required unless the channel is walk_in."]},
         )
+    if customer is not None and (not customer.is_active or customer.is_deleted):
+        raise CheckoutError(
+            "This customer account is blocked or deleted.",
+            code=ErrorCode.PLACE_CUSTOMER_INACTIVE,
+            details={"customer": ["The account is blocked or deleted; no order can be placed for it."]},
+        )
     if not items:
         raise CheckoutError("At least one item is required.", code=ErrorCode.PLACE_ITEMS_INVALID)
     for variant, quantity in items:
         _validate_quantity(quantity)
-        _require_orderable_checkout(variant)
+        _require_orderable(variant, product_on_sale=is_product_publicly_visible(variant.product_id))
     order = _build_order(
         customer=customer,
         lines=items,
@@ -334,7 +492,11 @@ def transition_order(
     actor: Any | None = None,
     note: str = "",
 ) -> Order:
-    """Drive the status machine (whitelist-enforced; actor-gated; logged)."""
+    """Drive the status machine (whitelist-enforced; actor-gated; logged).
+
+    A customer may request a return only within ``RETURN_WINDOW_DAYS`` of
+    ``delivered_at`` (owner decision 2026-09-27); staff are not limited.
+    """
     order = Order.objects.select_for_update().get(pk=order.pk)
     allowed = STATUS_MACHINE.get(order.status, {})
     if to_status not in allowed:
@@ -344,6 +506,11 @@ def transition_order(
         )
     if allowed[to_status] == "staff" and actor_type != LogActorType.STAFF:
         raise TransitionError("This transition is staff-only.", code=ErrorCode.ORDER_TRANSITION_FORBIDDEN)
+    if to_status == OrderStatus.RETURN_REQUESTED and actor_type != LogActorType.STAFF and not _in_return_window(order):
+        raise TransitionError(
+            f"Returns can be requested within {RETURN_WINDOW_DAYS} days of delivery.",
+            code=ErrorCode.RETURN_WINDOW_CLOSED,
+        )
     from_status = order.status
     order.status = to_status
     update_fields = ["status", "updated_at"]
@@ -356,10 +523,13 @@ def transition_order(
         update_fields.append("closed_at")
     order.save(update_fields=update_fields)
     if to_status in STOCK_RESTORING_STATUSES:
-        for item in order.items.select_related("variant"):
+        # Same lock order as placement, not cart order: a restock walking items
+        # B-then-A against a checkout locking A-then-B deadlocks.
+        items = sorted(selectors.get_order_lines(order), key=lambda item: variant_lock_key(item.variant_id))
+        for item in items:
             restore_stock(variant=item.variant, quantity=item.quantity, order_reference=order.order_number)
         _derive_payment_status(order)
-    _log(
+    log = _log(
         order,
         from_status=from_status,
         to_status=to_status,
@@ -367,6 +537,8 @@ def transition_order(
         actor_label=actor_label,
         note=note,
     )
+    # Queued in this transaction: no email for a change that rolls back.
+    order_mail.order_transitioned(order, from_status=from_status, to_status=to_status, log_id=log.id, note=note)
     if actor_type == LogActorType.STAFF and actor is not None:
         _staff_audit(
             actor,
@@ -378,17 +550,28 @@ def transition_order(
     return order
 
 
+def _in_return_window(order: Order) -> bool:
+    """Whether now is within ``RETURN_WINDOW_DAYS`` after the order was marked
+    delivered. ``delivered_at`` is stamped on the first ``delivered`` transition
+    and kept when a rejected return re-enters ``delivered``, so the window never
+    restarts. A delivered order always has it; without it the window is closed."""
+    if order.delivered_at is None:
+        return False
+    return timezone.now() <= order.delivered_at + timedelta(days=RETURN_WINDOW_DAYS)
+
+
 @transaction.atomic
 def set_delivery_fee(*, actor: Any, order: Order, delivery_fee: Decimal, note: str = "") -> Order:
     """Staff sets the delivery fee while the order is still pending/confirmed."""
     order = Order.objects.select_for_update().get(pk=order.pk)
     if order.status not in (OrderStatus.PENDING, OrderStatus.CONFIRMED):
         raise TransitionError("The delivery fee is locked once processing starts.", code=ErrorCode.ORDER_FEE_LOCKED)
+    previous_fee = order.delivery_fee
     order.delivery_fee = delivery_fee.quantize(_TWO_PLACES)
     order.grand_total = (order.subtotal + order.delivery_fee).quantize(_TWO_PLACES)
     order.save(update_fields=["delivery_fee", "grand_total", "updated_at"])
     _derive_payment_status(order)
-    _log(
+    log = _log(
         order,
         from_status=order.status,
         to_status=order.status,
@@ -397,6 +580,8 @@ def set_delivery_fee(*, actor: Any, order: Order, delivery_fee: Decimal, note: s
         note=note or f"Delivery fee set to {order.delivery_fee}.",
     )
     _staff_audit(actor, "order_fee_set", order, f"{order.order_number}: delivery fee {order.delivery_fee}.")
+    if order.delivery_fee != previous_fee:
+        order_mail.delivery_fee_set(order, log_id=log.id, note=log.note)
     return order
 
 
@@ -430,12 +615,11 @@ def set_staff_note(*, actor: Any, order: Order, staff_note: str) -> Order:
 
 
 def _derive_payment_status(order: Order) -> None:
-    net = order.payments.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
-    had_payments = order.payments.filter(amount__gt=0).exists()
+    net = selectors.net_amount_paid(order)
     if net <= 0:
         derived = (
             PaymentStatus.REFUNDED
-            if had_payments and order.status in (OrderStatus.CANCELLED, OrderStatus.RETURNED)
+            if order.status in CLOSED_STATUSES and selectors.has_positive_payment(order)
             else PaymentStatus.UNPAID
         )
     elif net < order.grand_total:
@@ -461,8 +645,7 @@ def _check_reversal(*, order: Order, amount: Decimal, method: str, reverses: Pay
         refuse("A reversal must be a negative amount.")
     if method != reverses.method:
         refuse(f"A reversal must use the original payment's method ({reverses.method}).")
-    already = reverses.reversals.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
-    remaining = reverses.amount + already  # `already` is negative
+    remaining = reverses.amount - selectors.amount_reversed(reverses)
     if -amount > remaining:
         refuse(f"Only {remaining} of that payment is left to reverse.")
 
@@ -489,14 +672,30 @@ def record_payment(
     - all reversals of one payment together may not exceed it.
 
     The order lock serializes concurrent reversals of the same payment. An
-    unlinked negative amount is still accepted as a general refund or correction.
+    unlinked negative amount is accepted as a general refund or correction, up
+    to the net amount paid so far. A cancelled or returned order takes refunds
+    only (owner decision 2026-09-27).
     """
     if amount == 0:
         raise TransitionError("Amount must not be zero.", code=ErrorCode.PAYMENT_AMOUNT_INVALID)
     order = Order.objects.select_for_update().get(pk=order.pk)
     amount = amount.quantize(_TWO_PLACES)
+    if amount > 0 and order.status in CLOSED_STATUSES:
+        raise TransitionError(
+            f"A {order.status} order takes no further payments; record refunds only.",
+            code=ErrorCode.PAYMENT_AMOUNT_INVALID,
+            details={"amount": ["Must be negative (a refund) on a cancelled or returned order."]},
+        )
     if reverses is not None:
         _check_reversal(order=order, amount=amount, method=method, reverses=reverses)
+    elif amount < 0:
+        net = selectors.net_amount_paid(order)
+        if -amount > net:
+            raise TransitionError(
+                f"A refund cannot exceed the net amount paid ({max(net, Decimal('0.00'))}).",
+                code=ErrorCode.PAYMENT_AMOUNT_INVALID,
+                details={"amount": [f"At most {max(net, Decimal('0.00'))} can be refunded."]},
+            )
     payment = PaymentRecord.objects.create(
         order=order,
         amount=amount,
@@ -507,6 +706,7 @@ def record_payment(
         recorded_by=actor,
     )
     _derive_payment_status(order)
+    order_mail.payment_recorded(order, payment)
     _staff_audit(
         actor,
         "payment_recorded",
@@ -515,3 +715,14 @@ def record_payment(
         metadata={"reference": reference, "reverses": str(reverses.id) if reverses else None},
     )
     return payment
+
+
+def public_bestseller_cards(*, days: int, limit: int) -> list[dict[str, Any]]:
+    """The storefront's bestseller strip: inventory ProductCards, best first.
+
+    Ranks with ``selectors.public_bestseller_product_ids`` and renders through
+    inventory's ``published_product_cards`` (§4: never its serializers), which
+    also drops anything that left the storefront in between. No unit or
+    revenue figure is returned: sales data stays staff-only (§16.1).
+    """
+    return published_product_cards(selectors.public_bestseller_product_ids(days=days, limit=limit))

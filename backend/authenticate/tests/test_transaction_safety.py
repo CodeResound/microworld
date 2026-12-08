@@ -26,6 +26,7 @@ from unittest import mock, skipUnless
 
 from django.db import DatabaseError, connection, connections, transaction
 from django.test import TestCase, TransactionTestCase
+from django.utils import timezone
 
 from authenticate import services
 from authenticate.constants import AuthorityType
@@ -256,3 +257,241 @@ class ConcurrentRefreshRotationTests(TransactionTestCase):
         # inserted a second one, which is what tripped the unique constraint.
         self.assertEqual(AuthSession.objects.filter(user=user).count(), 2)
         self.assertEqual(AuthSession.objects.filter(user=user, is_active=True).count(), 0)
+
+
+@requires_postgres
+class ConcurrentOneTimeCredentialTests(TransactionTestCase):
+    """An emailed link or a backup code presented twice at once works exactly once.
+
+    Both are consumed by ``UPDATE ... WHERE used_at IS NULL``; the reset link is
+    also read under ``SELECT ... FOR UPDATE``. On SQLite neither is observable.
+    """
+
+    def _race(self, action) -> list[str]:
+        outcomes: list[str] = []
+        barrier = threading.Barrier(2)
+
+        def run() -> None:
+            try:
+                barrier.wait(timeout=10)
+                action()
+                outcomes.append("ok")
+            except Exception as exc:  # noqa: BLE001 — the losing side's error is the point
+                outcomes.append(type(exc).__name__)
+            finally:
+                connections.close_all()
+
+        threads = [threading.Thread(target=run) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=20)
+        return sorted(outcomes)
+
+    def test_a_reset_link_confirmed_twice_at_once_succeeds_once(self) -> None:
+        from django.utils import timezone
+        from django_otp.plugins.otp_totp.models import TOTPDevice
+
+        from authenticate.constants import PASSWORD_RESET_TTL, TokenPurpose
+
+        user = make("racer", AuthorityType.ADMIN)
+        User.objects.filter(pk=user.pk).update(email="racer@example.com", email_verified_at=timezone.now())
+        user.refresh_from_db()
+        TOTPDevice.objects.create(user=user, name="default", confirmed=True)
+        raw = services.mint_email_token(
+            user=user, purpose=TokenPurpose.PASSWORD_RESET, target_email=user.email, ttl=PASSWORD_RESET_TTL
+        )
+        outcomes = self._race(
+            lambda: services.confirm_password_reset(raw_token=raw, new_password="Race-Winner-Phrase-58")
+        )
+        self.assertEqual(outcomes, ["TokenInvalidError", "ok"])
+
+    def test_a_backup_code_spent_twice_at_once_succeeds_once(self) -> None:
+        user = make("spender", AuthorityType.ADMIN)
+        code = services.issue_backup_codes(user)[0]
+        results: list[bool] = []
+        outcomes = self._race(lambda: results.append(services.use_backup_code(user, code)))
+        self.assertEqual(outcomes, ["ok", "ok"])
+        self.assertEqual(sorted(results), [False, True])
+
+
+class _HeldLockRace:
+    """Run ``holder`` until it reaches a pause point, then ``contender``, then release.
+
+    ``pause_in(module, name)`` wraps one function so the holder thread stops
+    inside it (while whatever lock it has taken is still held); every other
+    thread calls straight through. ``run`` asserts the contender actually
+    parks on a lock (polling ``pg_stat_activity``, never a sleep) before the
+    holder is released, so a pass cannot come from a lucky interleaving.
+    """
+
+    def __init__(self, test: TransactionTestCase, module: object, name: str) -> None:
+        self.test = test
+        self.module = module
+        self.name = name
+        self.holder_paused = threading.Event()
+        self.release = threading.Event()
+        self.results: dict[str, object] = {}
+
+    def _blocked_backend_count(self) -> int:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
+            )
+            return cursor.fetchone()[0]
+
+    def run(self, holder, contender) -> dict[str, object]:
+        real = getattr(self.module, self.name)
+
+        def paused(*args, **kwargs):
+            if threading.current_thread().name == "holder":
+                self.holder_paused.set()
+                self.release.wait(timeout=10)
+            return real(*args, **kwargs)
+
+        def call(key: str, action) -> None:
+            try:
+                self.results[key] = action()
+            except Exception as exc:  # noqa: BLE001 — recorded, asserted on by the caller
+                self.results[key] = exc
+            finally:
+                connections.close_all()
+
+        with mock.patch.object(self.module, self.name, paused):
+            first = threading.Thread(target=call, args=("holder", holder), name="holder")
+            first.start()
+            self.test.assertTrue(self.holder_paused.wait(timeout=10), "holder never reached the pause point")
+            second = threading.Thread(target=call, args=("contender", contender), name="contender")
+            second.start()
+            for _ in range(100):
+                if self._blocked_backend_count() > 0:
+                    break
+                second.join(timeout=0.1)
+            else:
+                self.release.set()
+                first.join(timeout=10)
+                second.join(timeout=10)
+                self.test.fail(f"contender never blocked on the lock: {self.results!r}")
+            self.release.set()
+            first.join(timeout=10)
+            second.join(timeout=10)
+        return self.results
+
+
+@requires_postgres
+class ConcurrentSecondFactorLockTests(TransactionTestCase):
+    """The second-factor limit holds against parallel requests (2026-09-27).
+
+    ``mfa_locked_until`` was read before any lock was taken, and only the
+    failure counter was locked. Requests arriving together all read "unlocked"
+    and all got a guess — so the limit of five was really five per wave of
+    parallel requests, and backup codes have no other limit.
+    """
+
+    def test_a_request_queued_behind_the_locking_failure_is_refused_even_with_a_right_code(self) -> None:
+        from authenticate.exceptions import MfaLockedError
+        from authenticate.models import UserSecurityState
+
+        user = make("guesser", AuthorityType.ADMIN)
+        codes = services.issue_backup_codes(user)
+        # One wrong code away from the lock.
+        UserSecurityState.objects.filter(user=user).update(mfa_failures=4, mfa_failures_since=timezone.now())
+
+        race = _HeldLockRace(self, services, "use_backup_code")
+        results = race.run(
+            holder=lambda: services.check_second_factor(user, backup_code="aaaaa-aaaaa", allow_backup=True),
+            contender=lambda: services.check_second_factor(user, backup_code=codes[0], allow_backup=True),
+        )
+
+        self.assertIsInstance(results["holder"], services.MfaInvalidError, results)
+        self.assertIsInstance(results["contender"], MfaLockedError, results)
+        self.assertEqual(services.backup_codes_remaining(user), 10)  # the right code was never tried
+
+
+@requires_postgres
+class ConcurrentLoginSessionTests(TransactionTestCase):
+    """``issue_session`` serializes per user on the security-state row (2026-09-27).
+
+    It locked only the user's *existing* session rows, which is nothing to lock
+    on a first login, so two logins at once both passed the device count and
+    both inserted — past ``AUTH_MAX_ACTIVE_DEVICES``, or, from one device, into
+    ``uniq_active_session_per_device`` as an ``IntegrityError`` (a 500).
+    """
+
+    def test_two_new_devices_at_once_cannot_exceed_the_device_limit(self) -> None:
+        from django.test import override_settings
+
+        from authenticate.exceptions import DeviceLimitError
+
+        user = make("twodevices", AuthorityType.ADMIN)
+        with override_settings(AUTH_MAX_ACTIVE_DEVICES=1):
+            race = _HeldLockRace(self, services, "generate_refresh_token")
+            results = race.run(
+                holder=lambda: services.issue_session(user=user, device_id="dev-a"),
+                contender=lambda: services.issue_session(user=user, device_id="dev-b"),
+            )
+        self.assertIsInstance(results["holder"], tuple, results)
+        self.assertIsInstance(results["contender"], DeviceLimitError, results)
+        self.assertEqual(AuthSession.objects.filter(user=user, is_active=True).count(), 1)
+
+    def test_two_first_logins_from_one_device_do_not_collide(self) -> None:
+        user = make("onedevice", AuthorityType.ADMIN)
+        race = _HeldLockRace(self, services, "generate_refresh_token")
+        results = race.run(
+            holder=lambda: services.issue_session(user=user, device_id="dev-a"),
+            contender=lambda: services.issue_session(user=user, device_id="dev-a"),
+        )
+        self.assertIsInstance(results["holder"], tuple, results)
+        self.assertIsInstance(results["contender"], tuple, results)  # was IntegrityError
+        self.assertEqual(AuthSession.objects.filter(user=user, is_active=True).count(), 1)
+        survivor = AuthSession.objects.get(user=user, is_active=True)
+        self.assertEqual(survivor.pk, results["contender"][0].pk)
+
+
+@requires_postgres
+class EmailLookupIndexTests(TestCase):
+    """The staff email lookups can be served by ``uniq_user_email_ci`` (2026-09-27).
+
+    The index is on ``LOWER(email) WHERE NOT (email = '')``; a lookup on
+    ``email = %s`` cannot use it. Sequential scans are switched off for the
+    ``EXPLAIN`` so the planner shows whether the index is usable at all, which
+    a small test table would otherwise hide.
+    """
+
+    def _plan_for(self, action) -> str:
+        from django.test.utils import CaptureQueriesContext
+
+        with CaptureQueriesContext(connection) as captured:
+            action()
+        # The first query is the email lookup (the reset identifier lookup
+        # falls back to a username query when no email matches).
+        query = captured.captured_queries[0]
+        with transaction.atomic(), connection.cursor() as cursor:
+            cursor.execute("SET LOCAL enable_seqscan = off")
+            cursor.execute("EXPLAIN " + query["sql"])
+            return "\n".join(row[0] for row in cursor.fetchall())
+
+    def test_email_in_use_uses_the_index(self) -> None:
+        from authenticate.selectors import email_in_use
+
+        make("holder", AuthorityType.ADMIN)
+        self.assertIn("uniq_user_email_ci", self._plan_for(lambda: email_in_use("someone@example.com")))
+
+    def test_the_reset_identifier_lookup_repeats_the_index_expression(self) -> None:
+        # Not an EXPLAIN: with the join to the security state and no table
+        # statistics, the planner's pick between this index and the primary key
+        # is a tie that differed between runs. What decides whether the index is
+        # usable is the query repeating its expression and predicate, which
+        # test_email_in_use_uses_the_index proves on the same helper.
+        from django.test.utils import CaptureQueriesContext
+
+        from authenticate.selectors import get_user_by_login_identifier
+
+        make("holder", AuthorityType.ADMIN)
+        with CaptureQueriesContext(connection) as captured:
+            get_user_by_login_identifier("someone@example.com")
+        sql = captured.captured_queries[0]["sql"]
+        self.assertIn('LOWER("authenticate_user"."email")', sql)
+        self.assertIn('NOT ("authenticate_user"."email" = \'\')', sql)
+        self.assertNotIn(" OR ", sql)
+        self.assertNotIn("ORDER BY", sql)

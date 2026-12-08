@@ -82,7 +82,10 @@ def _run_lifecycle_in_transaction(
     created_by_type: str,
     created_by_identifier: str,
 ) -> dict:
-    summary: dict[str, Any] = {"created": [], "updated": [], "errors": []}
+    # ``dependency_errors`` lists the target keys whose dependency could not be
+    # added (also described in ``errors``). The sync command retries exactly
+    # these once every endpoint in the registry exists.
+    summary: dict[str, Any] = {"created": [], "updated": [], "errors": [], "dependency_errors": []}
 
     app_key: str = config["app_key"]
     endpoint_key: str = config["endpoint_key"]
@@ -198,6 +201,7 @@ def _run_lifecycle_in_transaction(
             deps_registered.append(target_key)
         except PolicyEngineError as exc:
             summary["errors"].append(f"Failed to add dependency {permission_key}→{target_key}: {exc}")
+            summary["dependency_errors"].append(target_key)
 
     if deps_registered:
         summary["dependencies"] = deps_registered

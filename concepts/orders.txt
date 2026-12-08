@@ -45,6 +45,9 @@ Core entities
   return_requested -> returned. Transitions are whitelisted; anything else
   is rejected with a stable code. Stock: consumed at placement
   (oversell-guarded), restored on cancellation/return.
+  REVISION 2026-09-27 (owner): a shopper may request a return only within 7
+  days of delivery. The window never restarts, even after a rejected return.
+  Staff can still record a return request at any time.
 - OrderStatusLog: append-only (order, from, to, actor — staff, customer, or
   system —, reason, timestamp). The customer sees this as their tracking
   timeline; it is also mirrored to the central audit.
@@ -52,6 +55,9 @@ Core entities
   bank_transfer / cod / other), reference note, recorded_by, at. The order's
   payment_status derives from the sum of records vs total. No gateway, no
   webhooks, no idempotency dance — a human types what happened.
+  REVISION 2026-09-27 (owner): a refund not tied to a specific payment can
+  never exceed what has been paid so far, and a cancelled or returned order
+  takes no new payments, only refunds.
 
 
 Key user flows
@@ -62,7 +68,27 @@ Key user flows
    screen with order number.
    - Failure branches: variant went out of stock (item flagged, order
      blocked); price changed since carting (surfaced diff, re-confirm);
-     blocked account refused.
+     blocked account refused; email not yet verified (REVISION 2026-09-26:
+     online checkout requires a verified email; the screen offers to resend
+     the verification link. Staff phone and walk-in placement is not gated).
+   - REVISION 2026-09-26 (storefront requests, ROADMAP.md §18): each cart
+     line says why it cannot be ordered (variant withdrawn, product off the
+     storefront, not enough stock) and, only when stock is short, how many
+     are left; the cart shows what checkout would charge for the orderable
+     lines. "Add to cart" can add to a carted quantity instead of replacing
+     it, and the whole cart can be emptied at once.
+   - REVISION 2026-09-27 (owner): online checkout requires the total the
+     shopper saw. If live prices drifted since, checkout is refused with the
+     current total and the shopper re-confirms; a different bill is never
+     charged silently.
+   - REVISION 2026-09-27: "off the storefront" is inventory's own rule, so a
+     product under an inactive brand, category or department cannot be
+     carted as available or ordered, online or by staff. Checkout removes
+     only the lines it ordered: one added from another tab meanwhile stays
+     in the cart.
+1a. Place on a customer's behalf (staff, phone or walk-in). REVISION
+   2026-09-27: refused for a customer the store has blocked or who has deleted
+   the account.
 2. Fulfil (staff): order queue filtered by status -> open order -> confirm
    -> processing -> shipped (with optional courier note) -> delivered.
    Each step: one click, optional note, logged.
@@ -76,6 +102,24 @@ Key user flows
    (the legacy Advance/Partial concept, kept as derived math).
 6. Track (customer): my orders -> order detail -> status timeline (the
    status log), items, totals, payment state.
+   - REVISION 2026-09-26: orders filter by status; each line links to its
+     product page with a picture; a change of delivery fee emails the
+     customer the new total.
+7. Buy again (customer, REVISION 2026-09-26): order detail -> "buy again"
+   -> every line still on sale goes back in the cart at today's price, the
+   rest listed as unavailable -> cart.
+   - REVISION 2026-12-08 (ROADMAP.md §19, storefront ORD-5): a customer can
+     also open an order by its number (MW-2026-000042), the handle in every
+     email and on the confirmation page. Only their own orders; another
+     customer's number reads as not found.
+8. Bestsellers (anonymous, REVISION 2026-12-08, ROADMAP.md §19, storefront
+   INV-7): the storefront home page shows the products that sold the most
+   units recently, ranked by the same sales rule as the staff reports
+   (cancelled and returned orders do not count) and limited to what the
+   storefront shows. The strip shows product cards only: no unit, revenue
+   or order figure leaves the staff surface. It sits beside inventory's
+   "popular" sort, which stays page views (owner, 2026-09-26) — the two
+   answer different questions.
 
 
 UI screens & wireframe notes
@@ -85,8 +129,11 @@ UI screens & wireframe notes
 - Store / Checkout: address picker (from customers app book), order summary,
   place-order. Serves flow 1.
 - Store / My orders + Order detail: list with status chips; detail with
-  timeline, items, totals, payments summary, cancel button while allowed.
-  Serves flows 3, 6.
+  timeline, items, totals, payments summary, cancel button while allowed,
+  "buy again". Serves flows 3, 6, 7.
+- Store / Homepage — Bestsellers strip: up to 12 product cards, the same
+  card as the catalogue listing; hidden when there are no sales yet.
+  Serves flow 8.
 - Admin / Order queue: status-tab board (or filterable table) with age,
   customer, total, payment badge; bulk nothing (each order handled
   individually in V1). Serves flow 2.
@@ -125,8 +172,17 @@ are named here so they are not discovered during implementation:
 - service: return_requested and returned stay as the order-level summary, but
   the per-item detail (which items, why, what inspection found) moves to the
   service app. The order reports the summary; it stops being the whole story.
-- notifications: every transition that matters to a customer emits a message.
-  Today none do, because there is no channel.
+- notifications (REVISION 2026-09-26: decided and being built): the customer
+  gets one email per lifecycle event. The events are:
+  - placed, confirmed, shipped, delivered, cancelled;
+  - return requested, return approved (returned), return rejected (back to
+    delivered);
+  - a receipt for each payment or refund recorded.
+
+  Each email is written to the outbox inside the same transaction as the
+  change, with an idempotency key per order and event, so a message exists
+  exactly when the change committed. Walk-in sales with no customer send
+  nothing. Customer-facing dates show BS alongside Gregorian.
 
 
 Open questions
@@ -137,8 +193,9 @@ Open questions
   that shipped. V2 reopens it: parity requires a delivery *method* (free
   delivery vs store pickup) with a tracking number, which the current flat
   fee cannot express. Zones remain out of scope.
-- Auto-cancel window for unpaid pending orders (drafted: none in V1 —
-  staff-managed). A gateway makes this live: an abandoned payment leaves a
-  pending order holding stock, and something has to release it.
-- Order lookup by order_number — the customer is given MW-2026-000042 and
-  cannot search by it. An oversight rather than a decision.
+- Auto-cancel window for unpaid pending orders. DECIDED 2026-09-26: no
+  auto-cancel for now; staff manage it. Revisit when a gateway lands, since
+  an abandoned payment leaves a pending order holding stock.
+- Order lookup by order_number: staff can now open an order by its number
+  (2026-09-26). The customer "my orders" list gains date filters; a customer
+  lookup by number is still open.

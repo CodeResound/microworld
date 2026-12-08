@@ -24,6 +24,7 @@ from typing import Any
 
 from authenticate.selectors import get_first_active_staff_account, get_user_by_username
 from core.demo_seed import DEMO_EMAIL_DOMAIN, LEGACY_DEMO_EMAIL, days_ago, is_demo_email, require_development
+from django.contrib.auth.hashers import make_password
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.db.models import ProtectedError, Q
@@ -327,9 +328,12 @@ class Command(BaseCommand):
         if get_customer_by_email(spec["email"]) is not None:
             return False
         joined = days_ago(spec["joined"], hour=19)
-        customer = services.register_customer(
+        # Created directly rather than through public registration, which would
+        # queue a verification email per shopper; demo shoppers are verified so
+        # the order seed can check out for them.
+        customer = services.create_customer_account(
             email=spec["email"],
-            password=password,
+            password_hash=make_password(password),
             name=spec["name"],
             phone=spec["phone"],
             gender=spec.get("gender", Gender.UNSPECIFIED),
@@ -338,7 +342,9 @@ class Command(BaseCommand):
             marketing_opt_in=spec.get("marketing", False),
             preferred_channel=spec.get("channel", PreferredChannel.EMAIL),
         )
-        Customer.objects.filter(pk=customer.pk).update(created_at=joined, last_login_at=days_ago(1, hour=20))
+        Customer.objects.filter(pk=customer.pk).update(
+            created_at=joined, last_login_at=days_ago(1, hour=20), email_verified_at=joined
+        )
         ActivityEvent.objects.filter(customer=customer).update(created_at=joined)
 
         for label, street, city, district, landmark in spec["addresses"]:
@@ -417,7 +423,10 @@ class Command(BaseCommand):
                 continue
             try:
                 with transaction.atomic():
+                    reviewed = set(customer.reviews.values_list("product_id", flat=True))
                     customer.delete()  # cascades addresses, sessions, wishlist, reviews, activity, cart
+                    for product_id in reviewed:
+                        services.refresh_rating_copy(product_id)
             except ProtectedError:
                 kept.append(customer.email)
                 continue

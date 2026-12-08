@@ -8,11 +8,10 @@ and staff fulfilment (interim §9 `is_staff` gate). Business logic lives in
 
 from __future__ import annotations
 
-import uuid
+from typing import Any
 
 from core.pagination import StandardPagination
-from core.querying import parse_date_window
-from core.responses import error_response, success_response
+from core.responses import PublicCacheMixin, error_response, success_response
 from customers.authentication import CustomerJWTAuthentication
 from customers.models import Customer
 from customers.selectors import get_address, get_customer_by_id
@@ -26,21 +25,12 @@ from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
 from orders import selectors, services
-from orders.constants import (
-    REPORT_DAYS_DEFAULT,
-    REPORT_DAYS_MAX,
-    REPORT_PRODUCT_IDS_MAX,
-    THROTTLE_SCOPE_CHECKOUT,
-    TOP_SELLERS_LIMIT_DEFAULT,
-    TOP_SELLERS_LIMIT_MAX,
-    ErrorCode,
-    LogActorType,
-    OrderStatus,
-    PaymentStatus,
-)
-from orders.exceptions import CheckoutError, OrdersError
+from orders.constants import THROTTLE_SCOPE_CHECKOUT, ErrorCode, LogActorType, OrderStatus
+from orders.exceptions import CartItemGoneError, OrdersError
 from orders.serializers import (
+    AdminOrderQuerySerializer,
     AdminPlaceSerializer,
+    BestsellersQuerySerializer,
     BrandSalesReportSerializer,
     CartAddSerializer,
     CartItemSerializer,
@@ -48,6 +38,7 @@ from orders.serializers import (
     CheckoutSerializer,
     CustomerStatsReportSerializer,
     DeliveryFeeSerializer,
+    MyOrdersQuerySerializer,
     OrderAdminDetailSerializer,
     OrderAdminRowSerializer,
     OrderDetailSerializer,
@@ -55,13 +46,17 @@ from orders.serializers import (
     OrdersSummarySerializer,
     PaymentCreateSerializer,
     PaymentRecordSerializer,
+    ProductSalesQuerySerializer,
     ProductSalesReportSerializer,
     ProductStatsReportSerializer,
     ReasonSerializer,
+    ReportDaysQuerySerializer,
     StaffNoteSerializer,
+    TopSellersQuerySerializer,
     TopSellersReportSerializer,
     TradingReportSerializer,
     TransitionSerializer,
+    cart_payload,
 )
 
 
@@ -85,6 +80,8 @@ def _domain_error(exc: OrdersError) -> Response:
         http = status.HTTP_409_CONFLICT
     if exc.code == ErrorCode.CHECKOUT_PRICE_CHANGED:
         http = status.HTTP_409_CONFLICT
+    if exc.code == ErrorCode.CHECKOUT_EMAIL_UNVERIFIED:
+        http = status.HTTP_403_FORBIDDEN
     return error_response(exc.code, exc.message, details=exc.details or None, http_status=http)
 
 
@@ -93,17 +90,18 @@ def _domain_error(exc: OrdersError) -> Response:
 # ---------------------------------------------------------------------------
 
 
+def _cart_data(customer: Any) -> dict[str, Any]:
+    cart = selectors.get_cart_with_items(customer)
+    return cart_payload(list(cart.items.all()) if cart else [])
+
+
 class CartView(APIView):
     authentication_classes = [CustomerJWTAuthentication]
     permission_classes = [AllowAny]
 
     def get(self, request: Request) -> Response:
         customer = _require_customer(request)
-        cart = selectors.get_cart_with_items(customer)
-        items = list(cart.items.all()) if cart else []
-        data = CartItemSerializer(items, many=True).data
-        total = sum(item.variant.price * item.quantity for item in items)
-        return success_response({"items": data, "total": str(total)})
+        return success_response(_cart_data(customer))
 
 
 class CartItemsView(APIView):
@@ -119,11 +117,22 @@ class CartItemsView(APIView):
             raise NotFound
         try:
             item = services.add_cart_item(
-                customer=customer, variant=variant, quantity=serializer.validated_data["quantity"]
+                customer=customer,
+                variant=variant,
+                quantity=serializer.validated_data["quantity"],
+                mode=serializer.validated_data["mode"],
             )
         except OrdersError as exc:
             return _domain_error(exc)
+        # Re-read through the selector: the line's availability needs its annotation.
+        item = selectors.get_cart_item(customer, item.id)
         return success_response(CartItemSerializer(item).data, http_status=status.HTTP_201_CREATED)
+
+    def delete(self, request: Request) -> Response:
+        """Empty the cart; returns the (now empty) cart."""
+        customer = _require_customer(request)
+        services.clear_cart(customer=customer)
+        return success_response(_cart_data(customer), message="Cart cleared.")
 
 
 class CartItemDetailView(APIView):
@@ -139,9 +148,12 @@ class CartItemDetailView(APIView):
         serializer.is_valid(raise_exception=True)
         try:
             item = services.update_cart_item(item=item, quantity=serializer.validated_data["quantity"])
+        except CartItemGoneError as exc:
+            # Checkout in another tab ordered and removed the line meanwhile.
+            raise NotFound from exc
         except OrdersError as exc:
             return _domain_error(exc)
-        return success_response(CartItemSerializer(item).data)
+        return success_response(CartItemSerializer(selectors.get_cart_item(customer, item.id)).data)
 
     def delete(self, request: Request, pk: str) -> Response:
         customer = _require_customer(request)
@@ -165,14 +177,24 @@ class CheckoutView(APIView):
         address = get_address(customer, serializer.validated_data["address"])
         if address is None:
             return error_response(ErrorCode.CHECKOUT_ADDRESS_INVALID, "Choose a valid address from your address book.")
+        billing = None
+        if serializer.validated_data.get("billing_address"):
+            billing = get_address(customer, serializer.validated_data["billing_address"])
+            if billing is None:
+                return error_response(
+                    ErrorCode.CHECKOUT_ADDRESS_INVALID,
+                    "Choose a valid billing address from your address book.",
+                    details={"billing_address": ["Not in your address book."]},
+                )
         try:
             order = services.checkout(
                 customer=customer,
                 address=address,
+                billing_address=billing,
                 customer_note=serializer.validated_data.get("customer_note", ""),
-                expected_total=serializer.validated_data.get("expected_total"),
+                expected_total=serializer.validated_data["expected_total"],
             )
-        except CheckoutError as exc:
+        except OrdersError as exc:
             return _domain_error(exc)
         return success_response(
             OrderDetailSerializer(selectors.get_own_order(customer, order.id)).data,
@@ -192,8 +214,10 @@ class MyOrdersView(APIView):
 
     def get(self, request: Request) -> Response:
         customer = _require_customer(request)
+        query = MyOrdersQuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
         paginator = StandardPagination()
-        page = paginator.paginate_queryset(selectors.get_own_orders(customer), request)
+        page = paginator.paginate_queryset(selectors.get_own_orders(customer, **query.validated_data), request)
         return paginator.get_paginated_response(OrderRowSerializer(page, many=True).data)
 
 
@@ -207,6 +231,51 @@ class MyOrderDetailView(APIView):
         if order is None:
             raise NotFound
         return success_response(OrderDetailSerializer(order).data)
+
+
+class MyOrderByNumberView(APIView):
+    """GET /api/v1/orders/mine/by-number/<order_number>/ — one own order, addressed by its number."""
+
+    authentication_classes = [CustomerJWTAuthentication]
+    permission_classes = [AllowAny]
+
+    def get(self, request: Request, order_number: str) -> Response:
+        customer = _require_customer(request)
+        order = selectors.get_own_order_by_number(customer, order_number)
+        if order is None:
+            raise NotFound
+        return success_response(OrderDetailSerializer(order).data)
+
+
+class BestsellersPublicView(PublicCacheMixin, APIView):
+    """GET /api/v1/orders/public/bestsellers/?days=&limit= — the storefront's bestseller cards."""
+
+    authentication_classes: list = []  # public: a sent token is ignored, never refused
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "storefront_read"
+
+    def get(self, request: Request) -> Response:
+        query = BestsellersQuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
+        return success_response(services.public_bestseller_cards(**query.validated_data))
+
+
+class MyOrderReorderView(APIView):
+    """Put an earlier order's still-orderable lines back in the cart."""
+
+    authentication_classes = [CustomerJWTAuthentication]
+    permission_classes = [AllowAny]
+
+    def post(self, request: Request, pk: str) -> Response:
+        customer = _require_customer(request)
+        order = selectors.get_own_order(customer, pk)
+        if order is None:
+            raise NotFound
+        skipped = services.reorder(customer=customer, order=order)
+        data = _cart_data(customer)
+        data["skipped"] = skipped
+        return success_response(data, message="Added to your cart.")
 
 
 class MyOrderCancelView(APIView):
@@ -269,33 +338,14 @@ class OrderAdminListView(APIView):
 
     def get(self, request: Request) -> Response:
         _require_staff(request)
-        status_param = request.query_params.get("status", "")
-        payment_param = request.query_params.get("payment_status", "")
-        errors: dict[str, list[str]] = {}
-        if status_param and status_param not in OrderStatus.values:
-            errors["status"] = [f"Must be one of: {', '.join(OrderStatus.values)}."]
-        if payment_param and payment_param not in PaymentStatus.values:
-            errors["payment_status"] = [f"Must be one of: {', '.join(PaymentStatus.values)}."]
-        line_filters: dict[str, uuid.UUID | None] = {}
-        for key in ("variant", "product"):
-            raw = request.query_params.get(key)
-            line_filters[key] = None
-            if raw:
-                try:
-                    line_filters[key] = uuid.UUID(raw)
-                except ValueError:
-                    errors[key] = ["Must be a UUID."]
-        window, window_errors = parse_date_window(request.query_params)
-        errors.update(window_errors)
-        if errors:
-            return error_response("VALIDATION_ERROR", "Invalid input.", details=errors)
+        query = AdminOrderQuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
+        params = dict(query.validated_data)
         rows = selectors.list_orders_admin(
-            status=status_param or None,
-            payment_status=payment_param or None,
-            query=request.query_params.get("q", "").strip(),
-            variant_id=line_filters["variant"],
-            product_id=line_filters["product"],
-            **window,
+            query=params.pop("q"),
+            variant_id=params.pop("variant"),
+            product_id=params.pop("product"),
+            **params,
         )
         paginator = StandardPagination()
         page = paginator.paginate_queryset(rows, request)
@@ -456,30 +506,6 @@ class OrderPaymentsView(APIView):
 # ---------------------------------------------------------------------------
 
 
-def _bounded_int(raw: str | None, *, default: int, maximum: int, errors: dict[str, list[str]], key: str) -> int:
-    """A positive integer query param in ``1..maximum``; problems go into ``errors``."""
-    if raw in (None, ""):
-        return default
-    try:
-        value = int(raw)
-    except ValueError:
-        value = 0
-    if not 1 <= value <= maximum:
-        errors[key] = [f"Must be a whole number from 1 to {maximum}."]
-        return default
-    return value
-
-
-def _report_days(request: Request, errors: dict[str, list[str]]) -> int:
-    return _bounded_int(
-        request.query_params.get("days"),
-        default=REPORT_DAYS_DEFAULT,
-        maximum=REPORT_DAYS_MAX,
-        errors=errors,
-        key="days",
-    )
-
-
 class TradingReportView(APIView):
     """GET /api/v1/orders/admin/reports/trading/?days= — daily series, today vs yesterday, by channel."""
 
@@ -487,11 +513,9 @@ class TradingReportView(APIView):
 
     def get(self, request: Request) -> Response:
         _require_staff(request)
-        errors: dict[str, list[str]] = {}
-        days = _report_days(request, errors)
-        if errors:
-            return error_response("VALIDATION_ERROR", "Invalid input.", details=errors)
-        return success_response(TradingReportSerializer(selectors.trading_report(days=days)).data)
+        query = ReportDaysQuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
+        return success_response(TradingReportSerializer(selectors.trading_report(**query.validated_data)).data)
 
 
 class TopSellersReportView(APIView):
@@ -501,18 +525,9 @@ class TopSellersReportView(APIView):
 
     def get(self, request: Request) -> Response:
         _require_staff(request)
-        errors: dict[str, list[str]] = {}
-        days = _report_days(request, errors)
-        limit = _bounded_int(
-            request.query_params.get("limit"),
-            default=TOP_SELLERS_LIMIT_DEFAULT,
-            maximum=TOP_SELLERS_LIMIT_MAX,
-            errors=errors,
-            key="limit",
-        )
-        if errors:
-            return error_response("VALIDATION_ERROR", "Invalid input.", details=errors)
-        return success_response(TopSellersReportSerializer(selectors.top_sellers_report(days=days, limit=limit)).data)
+        query = TopSellersQuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
+        return success_response(TopSellersReportSerializer(selectors.top_sellers_report(**query.validated_data)).data)
 
 
 class OrdersSummaryReportView(APIView):
@@ -532,22 +547,9 @@ class ProductSalesReportView(APIView):
 
     def get(self, request: Request) -> Response:
         _require_staff(request)
-        errors: dict[str, list[str]] = {}
-        days = _report_days(request, errors)
-        raw_ids = [chunk.strip() for value in request.query_params.getlist("product") for chunk in value.split(",")]
-        product_ids: list[uuid.UUID] = []
-        for raw in filter(None, raw_ids):
-            try:
-                if uuid.UUID(raw) not in product_ids:
-                    product_ids.append(uuid.UUID(raw))
-            except ValueError:
-                errors["product"] = ["Must be product ids (UUIDs), repeated or comma-separated."]
-                break
-        if "product" not in errors and not 1 <= len(product_ids) <= REPORT_PRODUCT_IDS_MAX:
-            errors["product"] = [f"Send between 1 and {REPORT_PRODUCT_IDS_MAX} product ids."]
-        if errors:
-            return error_response("VALIDATION_ERROR", "Invalid input.", details=errors)
-        report = selectors.product_sales_report(days=days, product_ids=product_ids)
+        query = ProductSalesQuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
+        report = selectors.product_sales_report(**query.validated_data)
         return success_response(ProductSalesReportSerializer(report).data)
 
 
@@ -573,11 +575,9 @@ class BrandSalesReportView(APIView):
 
     def get(self, request: Request) -> Response:
         _require_staff(request)
-        errors: dict[str, list[str]] = {}
-        days = _report_days(request, errors)
-        if errors:
-            return error_response("VALIDATION_ERROR", "Invalid input.", details=errors)
-        return success_response(BrandSalesReportSerializer(selectors.brand_sales_report(days=days)).data)
+        query = ReportDaysQuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
+        return success_response(BrandSalesReportSerializer(selectors.brand_sales_report(**query.validated_data)).data)
 
 
 class CustomerStatsReportView(APIView):

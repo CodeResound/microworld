@@ -112,6 +112,19 @@ class AdminPrivilegeEscalationTests(TestCase):
         self.victim.refresh_from_db()
         self.assertEqual(self.victim.username, "adm_victim")
 
+    def test_email_cannot_be_set_or_verified_through_the_admin(self):
+        """An address set here would own the account's reset path with no link, notice or audit."""
+        self._post_user_change(
+            email="attacker@example.com",
+            email_verified_at_0="2026-09-26",
+            email_verified_at_1="10:00:00",
+            pending_email="attacker@example.com",
+        )
+
+        self.victim.refresh_from_db()
+        self.assertEqual((self.victim.email, self.victim.pending_email), ("", ""))
+        self.assertIsNone(self.victim.email_verified_at)
+
     def test_accounts_cannot_be_created_through_the_admin(self):
         """Creation must go through the endpoint that also makes the security state."""
         resp = self.client_.get("/admin/authenticate/user/add/")

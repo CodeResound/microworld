@@ -1,0 +1,30 @@
+# The outbound email worker (deploy.md §10 (Process model)). The only process that holds the
+# SMTP password: it comes from /etc/microworld/worker.env, which the web
+# service never reads. It runs as its own user, microworld-mail, so the web
+# process (user microworld) cannot read the password from /proc either; the
+# shared group microworld still lets it read the production env file.
+[Unit]
+Description=Microworld outbound email worker
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=microworld-mail
+Group=microworld
+WorkingDirectory=/srv/microworld/backend
+Environment=ENVIRONMENT=production
+EnvironmentFile=/etc/microworld/worker.env
+ExecStart=/srv/microworld/.venv/bin/python manage.py run_email_worker
+Restart=always
+RestartSec=10
+# The worker finishes the message in hand on SIGTERM, then exits.
+KillSignal=SIGTERM
+TimeoutStopSec=60
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

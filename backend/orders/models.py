@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from core.models import BaseModel
 from django.conf import settings
+from django.contrib.postgres.indexes import GinIndex
 from django.db import models
 
 from orders.constants import (
@@ -92,6 +93,15 @@ class Order(BaseModel):
             models.Index(fields=["status", "created_at"], name="idx_order_status_time"),
             # "My orders", newest first.
             models.Index(fields=["customer", "created_at"], name="idx_order_customer_time"),
+            # Placement-date windows across every status: the sales reports and
+            # the queue's date_from/date_to/fiscal_year. idx_order_status_time
+            # cannot serve a range that spans all statuses.
+            models.Index(fields=["created_at"], name="idx_order_created"),
+            # The queue's payment badge filter (?payment_status=), newest first,
+            # and the summary's money-owed set (unpaid/partial).
+            models.Index(fields=["payment_status", "created_at"], name="idx_order_payment_time"),
+            # The queue's ?q= substring search on the order number (§39.6).
+            GinIndex(fields=["order_number"], name="idx_order_number_trgm", opclasses=["gin_trgm_ops"]),
         ]
 
     def __str__(self) -> str:
