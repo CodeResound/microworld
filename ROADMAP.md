@@ -1,7 +1,7 @@
 # Roadmap — Microworld V2
 
 **Owner app:** `core`
-**Version:** 1.13.3
+**Version:** 1.13.4
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -11,6 +11,7 @@
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
+| 1.13.4 | 2026-12-08 | AI (Claude Opus 5.5) | §20.2: Phase 3 done (PR #55), Phase 4 in progress |
 | 1.13.3 | 2026-12-08 | AI (Claude Opus 5.5) | §20.2: Phase 2 done (PR #54), Phase 3 in progress. §20.1: `promotions` keeps an order's id and number, not a foreign key to `orders.Order` (as built in Phase 2) |
 | 1.13.2 | 2026-12-08 | AI (Claude Opus 5.5) | §20.2: Phase 1 done (PR #53), Phase 2 in progress |
 | 1.13.1 | 2026-12-08 | AI (Claude Opus 5.5) | §20.2: Phase 0 done (PR #52), Phase 1 in progress |
@@ -980,8 +981,8 @@ Design choices recorded with the decisions (`concepts/promotions.txt` "Pricing r
 | 0 — concepts and plan | `concepts/promotions.txt` and `concepts/content.txt` rewritten; revision notes in the orders, inventory, company and overview concepts; this section | done (PR #52) |
 | 1 — deals (PRO-1) | New `promotions` app: campaigns and their variants, staff CRUD, public live campaigns and their products. `deal` on ProductCard and VariantPublic. Cart, checkout and staff-placed orders charge the deal price; order lines snapshot the regular price and the campaign | done (PR #53) |
 | 2 — coupons (PRO-2) | Coupons and redemptions, staff CRUD; apply and remove on the cart; discount on cart, checkout and order; reversal on cancellation; revenue net of coupons | done (PR #54) |
-| 3 — policy pages (CON-2) | New `content` app: pages, staff CRUD, public list and read | in progress |
-| 4 — collections (CON-1) | Collections with images and ordered products, staff CRUD, public list, detail and filtered product listing | pending |
+| 3 — policy pages (CON-2) | New `content` app: pages, staff CRUD, public list and read | done (PR #55) |
+| 4 — collections (CON-1) | Collections with images and ordered products, staff CRUD, public list, detail and filtered product listing | in progress |
 
 After Phase 4, the next release is the owner's call (§41.3); the diff since `v0.2.0` is additive, so it
 would be `0.3.0`.

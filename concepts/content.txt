@@ -15,6 +15,17 @@ as raw HTML). "The time it was last changed" is a page's last-updated date,
 moved only by a title or body edit, so publishing or an SEO tweak does not
 restate a policy's date. The public page list is ordered by title.
 
+REVISION 2026-12-08 (collections built, ROADMAP.md §20 Phase 4): a
+collection's product grid is the catalogue's own listing scoped to the
+collection (inventory's ?collection=<slug>), so filters, sorts and facets
+need no copy here; content supplies the products through a provider
+inventory calls, keeping "inventory does not know collections exist". Its
+default order is the admin's ("curated"). A collection holds at most 200
+products, and a draft product may be staged in one, hidden until published.
+Each upload request carries one image, so the header and card images are
+sent separately. The home cards list only live collections that have at
+least one product the storefront shows.
+
 
 Purpose
 -------

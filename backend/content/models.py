@@ -2,21 +2,29 @@
 
 See ``content/docs/DATA_CONTRACT.md``. A Page is a standing storefront page
 (return policy, warranty, terms) whose body is Markdown without HTML
-(``concepts/content.txt``).
+(``concepts/content.txt``). A Collection is a hand-picked, ordered set of
+products with the texts, colours and images of its storefront page and card.
 """
 
 from __future__ import annotations
 
 from core.models import BaseModel
 from django.db import models
+from django.db.models import F, Q
 
 from content.constants import (
+    COLLECTION_CARD_TITLE_MAX_LENGTH,
+    COLLECTION_DESCRIPTION_MAX_LENGTH,
+    COLLECTION_LABEL_MAX_LENGTH,
+    COLLECTION_PAGE_TITLE_MAX_LENGTH,
+    COLLECTION_SLUG_MAX_LENGTH,
+    COLLECTION_TAGLINE_MAX_LENGTH,
     PAGE_SEO_DESCRIPTION_MAX_LENGTH,
     PAGE_SEO_TITLE_MAX_LENGTH,
     PAGE_SLUG_MAX_LENGTH,
     PAGE_TITLE_MAX_LENGTH,
 )
-from content.validators import validate_page_slug
+from content.validators import validate_collection_slug, validate_hex_color, validate_page_slug
 
 
 class Page(BaseModel):
@@ -41,3 +49,64 @@ class Page(BaseModel):
 
     def __str__(self) -> str:
         return f"{self.title} ({self.slug})"
+
+
+class Collection(BaseModel):
+    """An editorial collection: the storefront's /featured/<slug> page and its
+    home card. Its products are hand-picked and ordered (``CollectionItem``).
+
+    Live while published and, where set, from ``shows_from`` up to (not
+    including) ``shows_until``.
+    """
+
+    slug = models.SlugField(max_length=COLLECTION_SLUG_MAX_LENGTH, unique=True, validators=[validate_collection_slug])
+    label = models.CharField(max_length=COLLECTION_LABEL_MAX_LENGTH)
+    card_title = models.CharField(max_length=COLLECTION_CARD_TITLE_MAX_LENGTH)
+    page_title = models.CharField(max_length=COLLECTION_PAGE_TITLE_MAX_LENGTH)
+    tagline = models.CharField(max_length=COLLECTION_TAGLINE_MAX_LENGTH, blank=True)
+    description = models.TextField(max_length=COLLECTION_DESCRIPTION_MAX_LENGTH, blank=True)
+    header_image = models.ImageField(upload_to="content/collections/", null=True, blank=True)
+    card_image = models.ImageField(upload_to="content/collections/", null=True, blank=True)
+    text_color = models.CharField(max_length=7, blank=True, validators=[validate_hex_color])
+    action_color = models.CharField(max_length=7, blank=True, validators=[validate_hex_color])
+    is_published = models.BooleanField(default=False)
+    shows_from = models.DateTimeField(null=True, blank=True)
+    shows_until = models.DateTimeField(null=True, blank=True)
+    position = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ["position", "card_title", "slug"]
+        indexes = [
+            # The storefront's list of live collections, in display order.
+            models.Index(fields=["is_published", "position"], name="idx_collection_published_pos"),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(shows_from__isnull=True)
+                | Q(shows_until__isnull=True)
+                | Q(shows_until__gt=F("shows_from")),
+                name="chk_collection_window_order",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.card_title} ({self.slug})"
+
+
+class CollectionItem(BaseModel):
+    """One hand-picked product in a collection, at a position (0 first)."""
+
+    collection = models.ForeignKey(Collection, on_delete=models.CASCADE, related_name="items")
+    # Inventory never references content (concepts/content.txt): deleting a
+    # product removes it from every collection.
+    product = models.ForeignKey("inventory.Product", on_delete=models.CASCADE, related_name="+")
+    position = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ["position", "created_at"]
+        constraints = [
+            models.UniqueConstraint(fields=["collection", "product"], name="uniq_collection_item_product"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.collection_id} #{self.position}: {self.product_id}"

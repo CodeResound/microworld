@@ -91,3 +91,17 @@ def test_an_unhandled_exception_logs_its_type_and_frames_but_never_its_message(c
     assert "sita@example.com" not in rendered
     assert "IntegrityError" in record.getMessage()
     assert "test_an_unhandled_exception_logs_its_type" in rendered  # the frames are still there
+
+
+# --- Django's upload guards, raised while DRF parses the body inside a view ---
+
+
+def test_too_many_files_is_a_400_bad_request_not_a_500():
+    """DATA_UPLOAD_MAX_NUMBER_FILES is 1; a second file raised TooManyFilesSent
+    from request.data, which fell through to a 500 (DEBUG_HISTORY 2026-12-08)."""
+    from django.http.multipartparser import TooManyFilesSent
+
+    response = _handle(TooManyFilesSent("Too many files"))
+
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+    assert response.data["error"] == {"code": ErrorCode.BAD_REQUEST, "message": "Bad request.", "details": {}}

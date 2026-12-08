@@ -48,6 +48,16 @@ tag (§41.2).
   page by slug (`public/pages/<slug>/`), 7 endpoints in all. Bodies are
   Markdown; HTML tags and link schemes other than http, https, mailto and tel
   are refused. Migration `content.0001`.
+- **Content: curated collections** (ROADMAP.md §20 Phase 4, storefront
+  CON-1). Staff CRUD under `/api/v1/content/admin/collections/` with header
+  and card images, colours, an optional window and hand-picked, ordered
+  products (`…/items/`, `…/items/order/`), 9 endpoints; public reads of the
+  live collections (`public/collections/`) and one collection's header
+  (`public/collections/<slug>/`); a public image stream
+  (`collections/<id>/images/<kind>/`). Migration `content.0002`.
+- Inventory's public listing takes `?collection=<slug>` (a live collection's
+  products, with every filter, sort and facet) and `ordering=curated` (the
+  collection's own order, the default with `collection`).
 
 ### Changed
 
@@ -68,6 +78,12 @@ tag (§41.2).
   customer stats, the public bestsellers' tie-break) count revenue **net of
   coupon discounts**: `line_total − discount_amount`. Without coupons the
   figures are unchanged.
+
+### Fixed
+
+- A request carrying more than one uploaded file (or over Django's body or
+  field limits) is refused with `BAD_REQUEST` (400); inside an API view it
+  answered 500 before.
 
 ### Deferred
 

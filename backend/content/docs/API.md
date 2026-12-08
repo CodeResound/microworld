@@ -1,12 +1,12 @@
 # API Documentation — Content
 
 **Owner app:** `content`
-**Version:** 1.0.0
+**Version:** 1.1.0
 **Status:** Active
 **Created:** 2026-12-08
 **Base prefix:** `/api/v1/content/`
-**Auth:** Two surfaces. (1) **Public storefront** (`public/…`): no auth — no authentication class runs, so a sent Bearer token is ignored, never refused; explicitly public (§9). (2) **Staff** (`admin/…`): Bearer staff access token AND `is_staff` — the interim pattern (`CLAUDE.md` §9.3).
-**Throttle:** Public endpoints use the scoped per-IP `storefront_read` throttle (120/minute, shared with the other storefront reads; replaces the anonymous default). Staff endpoints use the project default (`UserRateThrottle` 1000/hour).
+**Auth:** Three surfaces. (1) **Public storefront** (`public/…`): no auth — no authentication class runs, so a sent Bearer token is ignored, never refused; explicitly public (§9). (2) **Staff** (`admin/…`): Bearer staff access token AND `is_staff` — the interim pattern (`CLAUDE.md` §9.3). (3) **Collection image stream** (`collections/<pk>/images/<kind>/`): public; `OptionalStaffJWTAuthentication` lets a staff token preview a not-live collection's image, any other token is ignored.
+**Throttle:** Public reads use the scoped per-IP `storefront_read` throttle (120/minute, shared with the other storefront reads; replaces the anonymous default). The collection image stream uses `storefront_media` (600/minute, shared with inventory's image streams). Staff endpoints use the project default (`UserRateThrottle` 1000/hour).
 **Access level:** Mixed — public read surface, staff-only management.
 
 ---
@@ -15,6 +15,7 @@
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
+| 1.1.0 | 2026-12-08 | AI (Claude Opus 5.5) | Collections (ROADMAP.md §20 Phase 4, CON-1): staff collections and items (§3), public cards and header (§4.1, §4.2), the image stream (§4.3); the grid is inventory's listing with `?collection=` |
 | 1.0.0 | 2026-12-08 | AI (Claude Opus 5.5) | Initial API (ROADMAP.md §20 Phase 3, CON-2): staff pages and the public page list and read |
 
 ---
@@ -88,7 +89,87 @@ The staff page list (§1.1) uses `core.pagination.StandardPagination`: `data` is
 
 ---
 
-## 3. Error codes
+## 3. Collections (staff)
+
+### 3.1 List and create — `GET` / `POST /api/v1/content/admin/collections/`
+
+**Policy key(s):** `content.collection.list` (low), `content.collection.create` (medium)
+**Access:** staff.
+**Request (GET):** `?q=` (case-insensitive substring of card title, label or slug, ≤ 100 characters), `?page=`, `?page_size=`.
+**Request (POST):** JSON, or `multipart/form-data` when it carries one image (`DATA_UPLOAD_MAX_NUMBER_FILES = 1`):
+```json
+{ "slug": "gaming-rigs", "label": "Gaming", "card_title": "Gaming Rigs", "page_title": "Gaming rigs for every budget", "tagline": "Frames, not excuses.", "description": "", "text_color": "#ffffff", "action_color": "#FF5500", "is_published": false, "shows_from": "2026-12-10T09:00:00", "shows_until": null, "position": 1 }
+```
+**Response:** CollectionAdmin (`INTEGRATION.md` §4): the `DATA_CONTRACT.md` §2 fields minus the image file names, plus `header_image_url`, `card_image_url`, `shows_from_bs`, `shows_until_bs`, `is_live`, `item_count`, `visible_item_count`. POST answers 201.
+**Validation Rules:** `DATA_CONTRACT.md` §2. A naive datetime is Nepal time (`default_timezone=Asia/Kathmandu`). Images go through `inventory.validators.validate_image_upload` (`IMAGE_MAX_BYTES`, 5 MB; JPEG/PNG/WEBP decoded by Pillow; 40 MP cap) and are stored as `sanitized_image_upload` re-encodes them: no EXIF/metadata, orientation applied, a UUID file name (§14 file-upload rules: the original file name is not kept).
+**Error codes:** `VALIDATION_ERROR` (400), `BAD_REQUEST` (400, more than one file), `CONTENT_COLLECTION_WINDOW_INVALID` (400), `CONTENT_COLLECTION_SLUG_TAKEN` (409).
+**Business rules:** audited (`collection_created`). A collection may be created published; it is live once its window allows.
+**Query access pattern:** `selectors.list_collections_admin` — one query: two `COUNT(DISTINCT)` annotations over `items` (all, and those whose product passes `inventory.selectors.publicly_visible_q("items__product__")`, joining product, brand, category, department).
+
+### 3.2 Read, update, delete — `GET` / `PATCH` / `DELETE /api/v1/content/admin/collections/<pk>/`
+
+**Policy key(s):** `content.collection.read` (low), `content.collection.update` (medium), `content.collection.delete` (medium)
+**Access:** staff.
+**Request (PATCH):** any subset of the §3.1 POST fields, or one image; `null` (JSON) or `""` (multipart) clears an image, `shows_from` or `shows_until`.
+**Response:** CollectionAdmin; DELETE answers `data: {}`, `message: "Deleted."`.
+**Error codes:** as §3.1, plus `NOT_FOUND` (404 — unknown or malformed id).
+**Business rules:** the update runs on the locked row and saves only changed fields; the window is checked on the merged values. A replaced or cleared image file is deleted after commit (`transaction.on_commit`), so a rolled-back write never loses a file. Delete cascades to the items and purges both image files after commit. Audited (`collection_updated`, `collection_deleted`).
+
+### 3.3 Items — `GET` / `POST /api/v1/content/admin/collections/<pk>/items/`, `DELETE …/items/<item_id>/`
+
+**Policy key(s):** `content.collection.list_items` (low), `content.collection.add_item` (medium), `content.collection.remove_item` (medium)
+**Access:** staff.
+**Request (POST):** `{ "product": "<inventory product uuid>" }`.
+**Response:** list[CollectionItem] unpaginated; POST answers 201 with one CollectionItem; DELETE answers `data: {}`, `message: "Removed."`.
+**Error codes:** `VALIDATION_ERROR` (400), `CONTENT_COLLECTION_ITEM_PRODUCT_INVALID` (400), `CONTENT_COLLECTION_ITEMS_FULL` (400), `CONTENT_COLLECTION_ITEM_DUPLICATE` (409), `NOT_FOUND` (404).
+**Business rules:** add locks the collection row, then checks the product (`inventory.selectors.get_product_by_id`, any status), the duplicate and the cap (`COLLECTION_ITEMS_MAX` = 200), and appends at max position + 1. The unique constraint `uniq_collection_item_product` backs the duplicate check. Audited (`collection_item_added`, `collection_item_removed`).
+**Query access pattern:** `selectors.list_collection_items` — one query, `select_related("product")` plus an `is_visible` boolean built from `publicly_visible_q("product__")`.
+
+### 3.4 Reorder — `PUT /api/v1/content/admin/collections/<pk>/items/order/`
+
+**Policy key(s):** `content.collection.order_items` (medium)
+**Access:** staff.
+**Request:** `{ "items": ["<item uuid>", …] }` — every item of the collection exactly once.
+**Response:** list[CollectionItem] in the new order.
+**Error codes:** `VALIDATION_ERROR` (400), `CONTENT_COLLECTION_ORDER_INVALID` (400), `NOT_FOUND` (404).
+**Business rules:** under the collection lock; positions become 0…n−1; only changed rows are written (`bulk_update`). Audited (`collection_items_reordered`) only when something moved.
+
+---
+
+## 4. Public collections
+
+### 4.1 Live collections — `GET /api/v1/content/public/collections/`
+
+**Policy key(s):** `content.storefront.collections` (low)
+**Access:** public, `Cache-Control: public, max-age=60`.
+**Response:** a bare array of CollectionCard, by position, unpaginated.
+**Business rules:** live = `is_published` and `shows_from` ≤ now < `shows_until` (each bound only where set; `selectors.live_collection_q`). A live collection with no visible product is left out.
+**Error codes:** `RATE_LIMIT_EXCEEDED` (429) only.
+**Query access pattern:** `selectors.list_live_collections` — one query on `idx_collection_published_pos` with the visible-product `COUNT(DISTINCT)` and `HAVING > 0`.
+
+### 4.2 Live collection — `GET /api/v1/content/public/collections/<slug>/`
+
+**Policy key(s):** `content.storefront.collection` (low)
+**Access:** public, cacheable for 60 seconds.
+**Response:** CollectionPublic.
+**Error codes:** `NOT_FOUND` (404 — unknown slug or not live), `RATE_LIMIT_EXCEEDED` (429).
+**Business rules:** the slug is matched lower-cased; a live collection whose products are all hidden still answers, with `product_count: 0`.
+
+### 4.3 Collection image — `GET /api/v1/content/collections/<pk>/images/<kind>/`
+
+**Policy key(s):** `content.storefront.collection_image` (low)
+**Access:** public while the collection is live (`Cache-Control: public, max-age=86400`); a staff token previews a not-live one (`private, no-store`).
+**Response:** the raw file (`FileResponse`), content type from the file name.
+**Error codes:** `NOT_FOUND` (404), `RATE_LIMIT_EXCEEDED` (429, `storefront_media`).
+**Business rules:** `kind` is `header` or `card`. URLs are built by `serializers.collection_image_url` with `core.media.versioned_media_url(path, updated_at)`.
+
+### 4.4 The collection grid (inventory)
+
+Not an endpoint of this app. `ContentConfig.ready()` registers `selectors.live_collection_product_ids` with `inventory.selectors.register_collection_provider`; inventory's `GET /api/v1/inventory/public/products/?collection=<slug>` calls it (`inventory/docs/API.md`). The provider returns the live collection's product ids in position order, or None for an unknown or not-live slug. Inventory applies its own public filter, so hidden products drop out there.
+
+---
+
+## 5. Error codes
 
 All `CONTENT_*` codes are defined in `content/constants.py` (`ErrorCode`).
 
@@ -96,3 +177,9 @@ All `CONTENT_*` codes are defined in `content/constants.py` (`ErrorCode`).
 |------|------|---------|
 | `CONTENT_PAGE_SLUG_TAKEN` | 409 | Another page has this slug; `details.slug` |
 | `CONTENT_PAGE_BODY_UNSAFE` | 400 | The body has an HTML tag or comment, or a link target with a scheme other than http, https, mailto or tel; `details.body` lists the reasons |
+| `CONTENT_COLLECTION_SLUG_TAKEN` | 409 | Another collection has this slug; `details.slug` |
+| `CONTENT_COLLECTION_WINDOW_INVALID` | 400 | `shows_until` is not later than `shows_from`; `details.shows_until` |
+| `CONTENT_COLLECTION_ITEM_DUPLICATE` | 409 | The product is already in this collection; `details.product` |
+| `CONTENT_COLLECTION_ITEM_PRODUCT_INVALID` | 400 | No product with this id; `details.product` |
+| `CONTENT_COLLECTION_ITEMS_FULL` | 400 | The collection already holds 200 products; `details.product` |
+| `CONTENT_COLLECTION_ORDER_INVALID` | 400 | The reorder list is not exactly the collection's items; `details.items` |

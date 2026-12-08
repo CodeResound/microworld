@@ -1,10 +1,10 @@
 # Data Contract — Content
 
 **Owner app:** `content`
-**Version:** 1.0.0
+**Version:** 1.1.0
 **Status:** Active
 **Created:** 2026-12-08
-**Purpose:** Owns the storefront's editorial data (`concepts/content.txt`). This version holds standing policy and help pages (return policy, warranty, terms) as Markdown without HTML. Curated collections are the next phase (ROADMAP.md §20 Phase 4). It does not own products, which collections will only reference.
+**Purpose:** Owns the storefront's editorial data (`concepts/content.txt`). It holds standing policy and help pages (return policy, warranty, terms) as Markdown without HTML, and curated collections of hand-picked products. It does not own products, which collections only reference.
 
 ---
 
@@ -12,6 +12,7 @@
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
+| 1.1.0 | 2026-12-08 | AI (Claude Opus 5.5) | `Collection` and `CollectionItem` (ROADMAP.md §20 Phase 4, storefront CON-1), migration `0002_collections`; the collection provider inventory's listing calls |
 | 1.0.0 | 2026-12-08 | AI (Claude Opus 5.5) | Initial contract (ROADMAP.md §20 Phase 3, storefront CON-2): `Page`, migration `0001_initial` |
 
 ---
@@ -77,3 +78,119 @@ N/A — a page is deleted outright by staff (audited). Nothing references a page
 
 - `audit` (service call): every staff write records one event (`page_created`, `page_updated`, `page_deleted`).
 - No model references another app, and no other app references `Page`.
+
+---
+
+## 2. Collection
+
+**Purpose:** An editorial collection: the storefront's `/featured/<slug>` page and its home card, with hand-picked, ordered products (`CollectionItem`).
+**Table:** `content_collection`
+
+| Field | Type | Required | Nullable | Generated | Description |
+|-------|------|----------|----------|-----------|--------------|
+| id | UUID | — | No | Yes | Primary key |
+| slug | SlugField(80), unique | Yes | No | No | Same rule as `Page.slug` (§39.7), its own namespace. The storefront URL segment |
+| label | CharField(40) | Yes | No | No | Menu label; not blank; normalized (§39.2) |
+| card_title | CharField(80) | Yes | No | No | The home card's title; not blank; normalized |
+| page_title | CharField(150) | Yes | No | No | The collection page's heading; not blank; normalized |
+| tagline | CharField(200), blank | No | No | No | Normalized; plain text |
+| description | TextField(2000), blank | No | No | No | Normalized; plain text (rendered as text, never HTML) |
+| header_image | ImageField, `content/collections/` | No | Yes | No | Page header. JPEG/PNG/WEBP, ≤ 5 MB, ≤ 40 MP (`inventory.validators.validate_image_upload`), stored re-encoded without metadata under a UUID name (`inventory.validators.sanitized_image_upload`); not resized. Streamed, never URL-served |
+| card_image | ImageField, `content/collections/` | No | Yes | No | Home card image; same checks |
+| text_color | CharField(7), blank | No | No | No | `#RRGGBB`, stored upper-case, or `""` |
+| action_color | CharField(7), blank | No | No | No | `#RRGGBB`, stored upper-case, or `""` |
+| is_published | BooleanField | No | No | No | Default `false` |
+| shows_from | DateTimeField | No | Yes | No | Live from (inclusive). Entered in Nepal time, stored UTC (§39.5) |
+| shows_until | DateTimeField | No | Yes | No | Live until (exclusive) |
+| position | PositiveIntegerField | No | No | No | Default 0; display order among collections |
+| created_at | DateTimeField | — | No | Yes | `auto_now_add` |
+| updated_at | DateTimeField | — | No | Yes | `auto_now`; versions the image URLs (`core.media`) |
+
+**Live:** `is_published` and (`shows_from` null or ≤ now) and (`shows_until` null or > now).
+
+### Validation Rules
+
+- `slug` unique across collections; taken → `CONTENT_COLLECTION_SLUG_TAKEN` (409), also when a concurrent create wins the unique index.
+- `shows_until` > `shows_from` when both are set → else `CONTENT_COLLECTION_WINDOW_INVALID` (400); also the check constraint `chk_collection_window_order`.
+- Normalization runs in the serializer and again in the service.
+- One uploaded file per request (`DATA_UPLOAD_MAX_NUMBER_FILES = 1`).
+
+### Indexes
+
+- `idx_collection_published_pos` (`is_published`, `position`): the storefront's live-collection list in display order.
+- The unique index on `slug` serves the public read and the listing provider by slug.
+
+### Soft Delete
+
+N/A — a collection is deleted outright by staff (audited), with its items and image files. Products are untouched; the audit event keeps who deleted it and when.
+
+### Example payload
+
+```json
+{
+  "id": "0c7e7a52-3f0e-4f8e-9a52-1d1b2b6f7a10",
+  "slug": "gaming-rigs",
+  "label": "Gaming",
+  "card_title": "Gaming Rigs",
+  "page_title": "Gaming rigs for every budget",
+  "tagline": "Frames, not excuses.",
+  "description": "Laptops and desktops that hold 144 fps.",
+  "header_image": "content/collections/header.png",
+  "card_image": null,
+  "text_color": "#FFFFFF",
+  "action_color": "#FF5500",
+  "is_published": true,
+  "shows_from": "2026-12-10T03:15:00Z",
+  "shows_until": null,
+  "position": 1,
+  "created_at": "2026-12-08T10:15:00Z",
+  "updated_at": "2026-12-08T10:20:00Z"
+}
+```
+
+### Cross-App Dependencies
+
+- `audit` (service call): `collection_created`, `collection_updated`, `collection_deleted`.
+- `inventory` (service call): `inventory.validators.validate_image_upload` and `inventory.constants.IMAGE_MAX_BYTES` check the images and `inventory.validators.sanitized_image_upload` re-encodes them; `inventory.selectors.publicly_visible_q` decides the visible counts.
+- `inventory` (inbound, provider): `content.selectors.live_collection_product_ids` is registered with `inventory.selectors.register_collection_provider` in `ContentConfig.ready()`. Inventory's listing calls it for `?collection=<slug>`; inventory never imports content.
+
+---
+
+## 3. CollectionItem
+
+**Purpose:** One hand-picked product in a collection, at a position.
+**Table:** `content_collectionitem`
+
+| Field | Type | Required | Nullable | Generated | Description |
+|-------|------|----------|----------|-----------|--------------|
+| id | UUID | — | No | Yes | Primary key |
+| collection | FK → `Collection`, CASCADE | Yes | No | No | `related_name="items"` |
+| product | FK → `inventory.Product`, CASCADE | Yes | No | No | Any status; hidden from the public until the storefront shows it. No reverse accessor on Product (`related_name="+"`) |
+| position | PositiveIntegerField | — | No | Yes | 0 first; set on add (max + 1) and by the reorder |
+| created_at | DateTimeField | — | No | Yes | `auto_now_add`; breaks position ties |
+| updated_at | DateTimeField | — | No | Yes | `auto_now` |
+
+### Validation Rules
+
+- `uniq_collection_item_product` (`collection`, `product`): a product once per collection → `CONTENT_COLLECTION_ITEM_DUPLICATE` (409).
+- At most `COLLECTION_ITEMS_MAX` (200) items per collection → `CONTENT_COLLECTION_ITEMS_FULL` (400). Checked under the collection row lock, so concurrent adds cannot pass it.
+- An unknown product → `CONTENT_COLLECTION_ITEM_PRODUCT_INVALID` (400).
+
+### Indexes
+
+- The unique constraint's index (`collection`, `product`) serves the duplicate check and the per-collection item reads.
+
+### Soft Delete
+
+N/A — an item is removed outright (audited on the collection). Deleting its product or its collection deletes it (CASCADE).
+
+### Example payload
+
+```json
+{ "id": "5d2a8c1e-7b3f-4e21-9c0d-2f6a1b8e4c33", "collection": "0c7e7a52-3f0e-4f8e-9a52-1d1b2b6f7a10", "product": "a3c1e2f4-5b6d-4e7f-8a9b-0c1d2e3f4a5b", "position": 0, "created_at": "2026-12-08T10:16:00Z", "updated_at": "2026-12-08T10:16:00Z" }
+```
+
+### Cross-App Dependencies
+
+- `inventory` (FK): `product` → `inventory.Product`, CASCADE — recorded in `inventory/docs/DATA_CONTRACT.md` as an inbound reference. Deleting a product removes it from every collection.
+- `audit` (service call): `collection_item_added`, `collection_item_removed`, `collection_items_reordered`.
