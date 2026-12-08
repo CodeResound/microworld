@@ -76,6 +76,8 @@ Constraints / Out of scope
   newsletter and the contact inbox. This app's boundary is unchanged and
   deliberately narrow: it remains the store's own identity — profile,
   contacts, logos, location, hours. Editorial content is not identity.
+  REVISION 2026-12-08 (ROADMAP.md §20): content's first cut is policy pages
+  and curated collections; the contact inbox was declined (§17.1).
 
 
 Open questions

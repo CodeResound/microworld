@@ -127,10 +127,14 @@ and owner review of its concept file before any code):
 - payments — customer-facing payment: gateway clients behind an integration
   boundary (eSewa / Khalti / Fonepay / ConnectIPS / card), payment intents,
   webhooks, COD prepayment rules, and EMI plans. (concepts/payments.txt)
-- promotions — scheduled campaigns, coupon codes, and bundles; the discount
-  step checkout does not have. (concepts/promotions.txt)
-- content — the storefront's editorial surface: policy pages, blog, banners,
-  FAQ, newsletter, contact inbox, sitemap. (concepts/content.txt)
+- promotions — scheduled campaigns with hand-picked deal prices, and coupon
+  codes; the discount step checkout did not have. Bundles are not in the
+  first cut. (concepts/promotions.txt; being built, ROADMAP.md §20)
+- content — the storefront's editorial surface: policy pages and curated
+  collections first; banners and menus wait for the storefront's field
+  lists; blog, FAQ, newsletter list and sitemap are not in the first cut;
+  the contact inbox was declined. (concepts/content.txt; being built,
+  ROADMAP.md §20)
 - service — returns beyond the order-level flag: per-item RMA with a DOA
   window, warranty claims against the product's warranty term, and repair
   job tracking for the store's service counter. (concepts/service.txt)

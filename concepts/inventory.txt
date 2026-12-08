@@ -240,6 +240,15 @@ V2 couplings (added 2026-08-18)
 - promotions reads this app's taxonomy to scope campaign rules, and its
   computed price is what the storefront displays. The discount badge slot the
   compare-at price already uses is reused rather than duplicated.
+  REVISION 2026-12-08 (owner, ROADMAP.md §20): campaigns hold hand-picked
+  variants with a deal price; there are no taxonomy-scoped rules. Cards and
+  variants gain a `deal` (the live deal on that variant, or null), which this
+  app reads through a provider promotions registers, so inventory never
+  imports promotions. Listing price filters and price ordering keep the
+  regular price.
+- content (REVISION 2026-12-08, ROADMAP.md §20): curated collections hold
+  hand-picked products and serve them as this app's ProductCard, through the
+  same public listing filters. Inventory does not know collections exist.
 - payments surfaces EMI eligibility on the product card and detail page ("from
   NPR X/month"). That placement is the parity-critical one — it belongs on the
   product, not only in checkout — but the plans and their arithmetic are owned

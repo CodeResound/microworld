@@ -169,6 +169,15 @@ are named here so they are not discovered during implementation:
   discount_amount and a snapshot of what applied — recomputing against a live
   campaign after placement is exactly the mistake the price snapshots exist
   to prevent.
+  REVISION 2026-12-08 (owner, ROADMAP.md §20): decided and being built. Cart
+  lines, checkout, staff-placed orders and reorders charge a variant's live
+  deal price; each order line snapshots the price paid, the regular price and
+  the campaign. A cart carries at most one coupon code, evaluated live; it
+  discounts only regular-price lines, and its discount is spread over them and
+  recorded per line. Revenue reports count line totals net of that share.
+  Checkout's expected_total is the amount payable after the coupon.
+  Cancelling an order gives the coupon use back; a return does not.
+  Staff-placed orders take no coupon. concepts/promotions.txt has the rules.
 - service: return_requested and returned stay as the order-level summary, but
   the per-item detail (which items, why, what inspection found) moves to the
   service app. The order reports the summary; it stops being the whole story.
