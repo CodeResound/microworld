@@ -12,9 +12,9 @@ from django.utils import timezone
 from rest_framework import status
 
 from content import selectors
-from content.constants import COLLECTION_IMAGE_FIELDS, COLLECTION_ITEMS_MAX, ErrorCode
+from content.constants import COLLECTION_IMAGE_FIELDS, COLLECTION_ITEMS_MAX, FAQ_ITEMS_MAX, ErrorCode
 from content.exceptions import ContentError
-from content.models import Collection, CollectionItem, Page
+from content.models import BlogPost, Collection, CollectionItem, FaqItem, Page
 from content.validators import body_safety_problems
 
 _PAGE_FIELDS = ("slug", "title", "body", "seo_title", "seo_description", "is_published")
@@ -23,11 +23,19 @@ _TEXT_FIELDS = ("title", "body", "seo_title", "seo_description")
 _CONTENT_FIELDS = ("title", "body")
 
 
-def _audit(actor: Any, action: str, record: Page | Collection, summary: str) -> None:
+_ENTITY_TYPES: dict[type, str] = {
+    Page: "page",
+    Collection: "collection",
+    FaqItem: "faq_item",
+    BlogPost: "blog_post",
+}
+
+
+def _audit(actor: Any, action: str, record: Page | Collection | FaqItem | BlogPost, summary: str) -> None:
     record_event(
         app_label="content",
         action=action,
-        entity_type="page" if isinstance(record, Page) else "collection",
+        entity_type=_ENTITY_TYPES[type(record)],
         entity_id=str(record.id),
         actor_type="admin",
         actor_id=getattr(actor, "id", None),
@@ -340,3 +348,201 @@ def reorder_collection_items(*, actor: Any, collection: Collection, item_ids: li
         return
     CollectionItem.objects.bulk_update(to_update, ["position"])
     _audit(actor, "collection_items_reordered", locked, f"Reordered collection {locked.slug}.")
+
+
+# ---------------------------------------------------------------------------
+# FAQ
+# ---------------------------------------------------------------------------
+
+_FAQ_FIELDS = ("question", "answer", "topic", "position", "is_published")
+_FAQ_TEXT_FIELDS = ("question", "answer", "topic")
+
+
+def _clean_faq(field: str, value: Any) -> Any:
+    if field in _FAQ_TEXT_FIELDS and isinstance(value, str):
+        value = normalize_unicode(value).strip()
+    return value
+
+
+def _check_answer(answer: str) -> None:
+    problems = body_safety_problems(answer)
+    if problems:
+        raise ContentError(
+            "The answer contains HTML or an unsafe link.",
+            code=ErrorCode.FAQ_ANSWER_UNSAFE,
+            details={"answer": problems},
+        )
+
+
+@transaction.atomic
+def create_faq_item(*, actor: Any, **data: Any) -> FaqItem:
+    """Add an FAQ item; without a ``position`` it goes last. Refused past
+    ``FAQ_ITEMS_MAX`` items (the storefront reads them all in one call)."""
+    values = {field: _clean_faq(field, data[field]) for field in _FAQ_FIELDS if field in data}
+    _check_answer(values.get("answer", ""))
+    if selectors.faq_item_count() >= FAQ_ITEMS_MAX:
+        raise ContentError(
+            f"The FAQ holds at most {FAQ_ITEMS_MAX} items.",
+            code=ErrorCode.FAQ_FULL,
+            details={"question": [f"At most {FAQ_ITEMS_MAX} items."]},
+        )
+    if values.get("position") is None:
+        values["position"] = selectors.next_faq_position()
+    item = FaqItem.objects.create(**values)
+    _audit(actor, "faq_item_created", item, f"Created FAQ item {item.id}.")
+    return item
+
+
+@transaction.atomic
+def update_faq_item(*, actor: Any, item: FaqItem, **data: Any) -> FaqItem:
+    locked = selectors.lock_faq_item(item.pk)
+    if locked is None:
+        raise _not_found("FAQ item")
+    item = locked
+    changed: list[str] = []
+    for field in _FAQ_FIELDS:
+        if field not in data:
+            continue
+        value = _clean_faq(field, data[field])
+        if field == "answer":
+            _check_answer(value)
+        if getattr(item, field) != value:
+            setattr(item, field, value)
+            changed.append(field)
+    if not changed:
+        return item
+    item.save(update_fields=[*changed, "updated_at"])
+    _audit(actor, "faq_item_updated", item, f"Updated FAQ item {item.id}: {', '.join(sorted(changed))}.")
+    return item
+
+
+@transaction.atomic
+def delete_faq_item(*, actor: Any, item: FaqItem) -> None:
+    locked = selectors.lock_faq_item(item.pk)
+    if locked is None:
+        return
+    _audit(actor, "faq_item_deleted", locked, f"Deleted FAQ item {locked.id}.")
+    locked.delete()
+
+
+# ---------------------------------------------------------------------------
+# Blog
+# ---------------------------------------------------------------------------
+
+_BLOG_FIELDS = (
+    "slug",
+    "title",
+    "excerpt",
+    "body",
+    "cover_image",
+    "author_name",
+    "seo_title",
+    "seo_description",
+    "is_published",
+)
+_BLOG_TEXT_FIELDS = ("title", "excerpt", "body", "author_name", "seo_title", "seo_description")
+
+
+def _blog_slug_taken() -> ContentError:
+    return ContentError(
+        "Another post already uses this slug.",
+        code=ErrorCode.BLOG_SLUG_TAKEN,
+        details={"slug": ["Already in use."]},
+        http_status=status.HTTP_409_CONFLICT,
+    )
+
+
+def _clean_blog(field: str, value: Any) -> Any:
+    if field in _BLOG_TEXT_FIELDS and isinstance(value, str):
+        value = normalize_unicode(value).strip()
+    if field == "slug" and isinstance(value, str):
+        value = value.strip().lower()
+    return value
+
+
+def _check_blog_body(body: str) -> None:
+    problems = body_safety_problems(body)
+    if problems:
+        raise ContentError(
+            "The post body contains HTML or an unsafe link.",
+            code=ErrorCode.BLOG_BODY_UNSAFE,
+            details={"body": problems},
+        )
+
+
+def _save_blog_post(post: BlogPost, fields: list[str] | None) -> BlogPost:
+    try:
+        with transaction.atomic():
+            post.save(update_fields=fields)
+    except IntegrityError as exc:
+        raise _blog_slug_taken() from exc
+    return post
+
+
+@transaction.atomic
+def create_blog_post(*, actor: Any, **data: Any) -> BlogPost:
+    values = {field: _clean_blog(field, data[field]) for field in _BLOG_FIELDS if field in data}
+    _check_blog_body(values.get("body", ""))
+    if selectors.blog_slug_taken(values["slug"]):
+        raise _blog_slug_taken()
+    post = BlogPost(**values)
+    if post.is_published:
+        post.published_at = timezone.now()
+    _save_blog_post(post, None)
+    _audit(actor, "blog_post_created", post, f"Created blog post {post.slug}.")
+    return post
+
+
+@transaction.atomic
+def update_blog_post(*, actor: Any, post: BlogPost, **data: Any) -> BlogPost:
+    """Partial update on the locked row. The first publish sets
+    ``published_at``; later unpublishing and republishing keep it. A cover
+    sent as ``null`` is cleared; a replaced or cleared file is purged after
+    commit."""
+    locked = selectors.lock_blog_post(post.pk)
+    if locked is None:
+        raise _not_found("Post")
+    post = locked
+    changed: list[str] = []
+    purge: list[Any] = []
+    for field in _BLOG_FIELDS:
+        if field not in data:
+            continue
+        value = _clean_blog(field, data[field])
+        if field == "cover_image":
+            current = post.cover_image
+            if value is None and not current:
+                continue
+            if current:
+                purge.append((current.name, current.storage))
+            post.cover_image = value
+            changed.append(field)
+            continue
+        if field == "body":
+            _check_blog_body(value)
+        if field == "slug" and value != post.slug and selectors.blog_slug_taken(value, exclude=post.pk):
+            raise _blog_slug_taken()
+        if getattr(post, field) != value:
+            setattr(post, field, value)
+            changed.append(field)
+    if post.is_published and post.published_at is None:
+        post.published_at = timezone.now()
+        changed.append("published_at")
+    if not changed:
+        return post
+    _save_blog_post(post, [*changed, "updated_at"])
+    for name, storage in purge:
+        transaction.on_commit(lambda name=name, storage=storage: storage.delete(name))
+    _audit(actor, "blog_post_updated", post, f"Updated blog post {post.slug}: {', '.join(sorted(changed))}.")
+    return post
+
+
+@transaction.atomic
+def delete_blog_post(*, actor: Any, post: BlogPost) -> None:
+    """Delete a post and its cover image file (after commit)."""
+    locked = selectors.lock_blog_post(post.pk)
+    if locked is None:
+        return
+    _purge_after_commit(locked.cover_image)
+    _audit(actor, "blog_post_deleted", locked, f"Deleted blog post {locked.slug}.")
+    locked.delete()

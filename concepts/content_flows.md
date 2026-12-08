@@ -1,7 +1,7 @@
 # FLOWS — Content
 
 **Owner app:** `content`
-**Updated:** 2026-12-08
+**Updated:** 2026-12-09
 **Purpose:** The user-flow binding layer for the content app — connects the product intent in
 `concepts/content.txt` to the callable endpoints in `backend/content/docs/INTEGRATION.md`.
 Authored and updated by the backend author in the same commit as any endpoint change (CLAUDE.md §36).
@@ -9,6 +9,9 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 > **Pages and collections (ROADMAP.md §20 Phases 3–4).** Policy pages and curated collections
 > (`concepts/content.txt` flows 1–4) are live. A collection page's product grid is the inventory
 > listing with `?collection=<slug>`, bound here as a cross-app step.
+>
+> **FAQ and blog (ROADMAP.md §21 Phase 5).** The FAQ and the blog (`concepts/content.txt`,
+> revision 2026-12-09) are live: two staff flows and one visitor flow below.
 
 ---
 
@@ -131,6 +134,93 @@ Authored and updated by the backend author in the same commit as any endpoint ch
    - **Side effects:** none. Default order is the admin's (`ordering=curated`); keep `collection` on every filter or sort change.
    - *Failure — `VALIDATION_ERROR` on `collection`:* the collection ended — show the not-found page.
 
+## Flow: Maintain the FAQ
+
+- **Actor:** Admin
+- **Goal:** Answer the questions shoppers ask on WhatsApp once, on the storefront, grouped by topic.
+- **Entry point:** Admin / FAQ
+
+**Steps:**
+
+1. **Admin / FAQ** — load the list in display order →
+   `GET /api/v1/content/admin/faq/?q=<term>` (`content.faq_item.list`)
+   - **Requires state:** an administrator token.
+   - **Side effects:** none. Each row shows `topic`, `position` and `is_published`.
+   - *Failure — `VALIDATION_ERROR`:* a search over 100 characters.
+2. **Admin / FAQ (form)** — add a question with its Markdown answer and topic →
+   `POST /api/v1/content/admin/faq/` (`content.faq_item.create`)
+   - **Requires state:** fewer than 200 items exist.
+   - **Side effects:** the item exists (last in order unless a `position` was sent); public at once if sent with `is_published: true`. One audit event **(cross-app: audit)**.
+   - *Failure — `CONTENT_FAQ_ANSWER_UNSAFE`:* show `error.details.answer` under the editor.
+   - *Failure — `CONTENT_FAQ_FULL`:* delete an old item first.
+   - *Failure — `VALIDATION_ERROR`:* per-field errors (a blank question or answer, a negative position).
+3. **Admin / FAQ** — publish, edit or move an item →
+   `GET /api/v1/content/admin/faq/<id>/` (`content.faq_item.read`), then
+   `PATCH /api/v1/content/admin/faq/<id>/` (`content.faq_item.update`) with `{ is_published: true }` or `{ position: <n> }`
+   - **Requires state:** the item exists.
+   - **Side effects:** the storefront FAQ shows the change at once (cached copies within a minute). A drag is one PATCH per moved item. One audit event per write **(cross-app: audit)**.
+   - *Failure — `NOT_FOUND`:* deleted meanwhile; reload the list.
+4. **Admin / FAQ** — remove an item →
+   `DELETE /api/v1/content/admin/faq/<id>/` (`content.faq_item.delete`)
+   - **Requires state:** the item exists.
+   - **Side effects:** it leaves the storefront at once. One audit event **(cross-app: audit)**.
+
+## Flow: Write and publish a blog post
+
+- **Actor:** Admin
+- **Goal:** Publish a buying guide or store news with a cover image.
+- **Entry point:** Admin / Blog
+
+**Steps:**
+
+1. **Admin / Blog** — load the list: drafts first, then newest published →
+   `GET /api/v1/content/admin/blog/?q=<term>` (`content.blog_post.list`)
+   - **Requires state:** an administrator token.
+   - **Side effects:** none.
+2. **Admin / Blog (editor)** — create the post unpublished: slug, title, excerpt, Markdown body, byline →
+   `POST /api/v1/content/admin/blog/` (`content.blog_post.create`)
+   - **Requires state:** an administrator token.
+   - **Side effects:** the post exists, not public, `published_at: null`. One audit event **(cross-app: audit)**.
+   - *Failure — `CONTENT_BLOG_BODY_UNSAFE`:* show `error.details.body` under the editor.
+   - *Failure — `CONTENT_BLOG_SLUG_TAKEN` (409):* inline on the slug.
+   - *Failure — `VALIDATION_ERROR`:* per-field errors.
+3. **Admin / Blog (editor)** — upload the cover, preview, then publish →
+   `PATCH /api/v1/content/admin/blog/<id>/` (`content.blog_post.update`) multipart `cover_image=<file>`;
+   `GET /api/v1/content/admin/blog/<id>/` (`content.blog_post.read`) and the cover preview
+   `GET /api/v1/content/blog/<id>/cover/` (`content.storefront.blog_cover`, with the staff token, shown through an object URL);
+   then `PATCH /api/v1/content/admin/blog/<id>/` with `{ is_published: true }`
+   - **Requires state:** the post exists.
+   - **Side effects:** the first publish sets `published_at` for good; the post leads the public list. A replaced cover's old file is deleted. One audit event per write **(cross-app: audit)**.
+   - *Failure — `VALIDATION_ERROR` on `cover_image`:* JPEG, PNG or WEBP up to 5 MB; `BAD_REQUEST`: one file per request.
+4. **Admin / Blog** — take a post down →
+   `PATCH /api/v1/content/admin/blog/<id>/` with `{ is_published: false }` (keeps its date for a later republish), or `DELETE /api/v1/content/admin/blog/<id>/` (`content.blog_post.delete`)
+   - **Requires state:** the post exists.
+   - **Side effects:** it leaves the storefront at once; delete also removes its cover file. One audit event **(cross-app: audit)**.
+
+## Flow: Read the FAQ and the blog
+
+- **Actor:** Anonymous visitor / Customer
+- **Goal:** Find an answer or a buying guide before messaging the store on WhatsApp.
+- **Entry point:** Store / Footer or Home
+
+**Steps:**
+
+1. **Store / FAQ** — render every published item, grouped by topic in first-appearance order →
+   `GET /api/v1/content/public/faq/` (`content.storefront.faq`)
+   - **Requires state:** none (public; a sent token is ignored).
+   - **Side effects:** none. `[]` → hide the FAQ link.
+   - *Failure — `RATE_LIMIT_EXCEEDED` (429):* keep the last list; retry after `Retry-After`.
+2. **Store / Blog index** — newest posts first, paged →
+   `GET /api/v1/content/public/blog/?page=<n>` (`content.storefront.blog_posts`); covers from each `cover_image_url` (`content.storefront.blog_cover`)
+   - **Requires state:** none.
+   - **Side effects:** none. Follow `meta.next`; a "latest posts" strip uses `?page_size=3`.
+   - *Failure — `NOT_FOUND`:* a page past the end; stop paging.
+3. **Store / Blog post** — open a post →
+   `GET /api/v1/content/public/blog/<slug>/` (`content.storefront.blog_post`)
+   - **Requires state:** the post is published.
+   - **Side effects:** none. Show the cover, title, byline, `published_at_bs.display`, and the Markdown body with raw HTML off.
+   - *Failure — `NOT_FOUND`:* unpublished or renamed — show the not-found page.
+
 ---
 
 ## Endpoint coverage
@@ -156,6 +246,20 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 | `content.storefront.collections` | `GET /api/v1/content/public/collections/` | Browse a collection | PUBLIC; live with a visible product |
 | `content.storefront.collection` | `GET /api/v1/content/public/collections/<slug>/` | Browse a collection | PUBLIC; 404 unless live |
 | `content.storefront.collection_image` | `GET /api/v1/content/collections/<id>/images/<kind>/` | Build a collection; Browse a collection | PUBLIC while live; staff preview |
+| `content.faq_item.list` | `GET /api/v1/content/admin/faq/` | Maintain the FAQ | Staff; `?q=`; paginated |
+| `content.faq_item.create` | `POST /api/v1/content/admin/faq/` | Maintain the FAQ | At most 200 items; answer is safe Markdown |
+| `content.faq_item.read` | `GET /api/v1/content/admin/faq/<id>/` | Maintain the FAQ | Published or not |
+| `content.faq_item.update` | `PATCH /api/v1/content/admin/faq/<id>/` | Maintain the FAQ | Publishing; one PATCH per moved item |
+| `content.faq_item.delete` | `DELETE /api/v1/content/admin/faq/<id>/` | Maintain the FAQ | Immediate |
+| `content.storefront.faq` | `GET /api/v1/content/public/faq/` | Read the FAQ and the blog | PUBLIC; unpaginated, display order |
+| `content.blog_post.list` | `GET /api/v1/content/admin/blog/` | Write and publish a blog post | Staff; drafts first |
+| `content.blog_post.create` | `POST /api/v1/content/admin/blog/` | Write and publish a blog post | JSON or multipart with the cover |
+| `content.blog_post.read` | `GET /api/v1/content/admin/blog/<id>/` | Write and publish a blog post | The editor and preview |
+| `content.blog_post.update` | `PATCH /api/v1/content/admin/blog/<id>/` | Write and publish a blog post | First publish sets `published_at` for good |
+| `content.blog_post.delete` | `DELETE /api/v1/content/admin/blog/<id>/` | Write and publish a blog post | The cover file goes too |
+| `content.storefront.blog_posts` | `GET /api/v1/content/public/blog/` | Read the FAQ and the blog | PUBLIC; paginated, newest first |
+| `content.storefront.blog_post` | `GET /api/v1/content/public/blog/<slug>/` | Read the FAQ and the blog | PUBLIC; 404 unless published |
+| `content.storefront.blog_cover` | `GET /api/v1/content/blog/<id>/cover/` | Write and publish a blog post; Read the FAQ and the blog | PUBLIC while published; staff preview |
 
 ## Cross-app dependencies
 

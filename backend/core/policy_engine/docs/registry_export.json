@@ -121,7 +121,7 @@
       "display_name": "Public Storefront"
     }
   ],
-  "endpoint_count": 231,
+  "endpoint_count": 245,
   "endpoints": [
     {
       "permission_key": "audit.event.facets",
@@ -985,6 +985,123 @@
       ]
     },
     {
+      "permission_key": "content.blog_post.create",
+      "app_key": "content",
+      "model_key": "blog_post",
+      "endpoint_key": "admin-blog-create",
+      "display_name": "Create Blog Post",
+      "description": "Create a post: slug, title, excerpt, Markdown body (HTML tags and unsafe link schemes refused), optional cover image (multipart), byline, SEO fields, published flag. Publishing sets published_at once (staff).",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/content/admin/blog/",
+      "operation_type": "create",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "content",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "content.blog_post.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use content.blog_post.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "content.blog_post.delete",
+      "app_key": "content",
+      "model_key": "blog_post",
+      "endpoint_key": "admin-blog-delete",
+      "display_name": "Delete Blog Post",
+      "description": "Delete a post and its cover; a published one leaves the storefront at once (staff).",
+      "http_method": "DELETE",
+      "route_pattern": "/api/v1/content/admin/blog/<pk>/",
+      "operation_type": "delete",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "content",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "content.blog_post.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use content.blog_post.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "content.blog_post.list",
+      "app_key": "content",
+      "model_key": "blog_post",
+      "endpoint_key": "admin-blog-list",
+      "display_name": "List Blog Posts",
+      "description": "Every post, published or not, without its body: drafts never published first, then newest published; ?q= matches title or slug (staff).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/content/admin/blog/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "content",
+      "is_dependency_root": true,
+      "requires_superadmin": false,
+      "dependencies": []
+    },
+    {
+      "permission_key": "content.blog_post.read",
+      "app_key": "content",
+      "model_key": "blog_post",
+      "endpoint_key": "admin-blog-read",
+      "display_name": "Read Blog Post",
+      "description": "One post with its body, published or not: the editor and its preview (staff).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/content/admin/blog/<pk>/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "content",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "content.blog_post.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use content.blog_post.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "content.blog_post.update",
+      "app_key": "content",
+      "model_key": "blog_post",
+      "endpoint_key": "admin-blog-update",
+      "display_name": "Update Blog Post",
+      "description": "Partial update, including publishing, unpublishing and the cover (null clears it). The first publish sets published_at; it never moves after (staff).",
+      "http_method": "PATCH",
+      "route_pattern": "/api/v1/content/admin/blog/<pk>/",
+      "operation_type": "update",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "content",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "content.blog_post.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use content.blog_post.read."
+        }
+      ]
+    },
+    {
       "permission_key": "content.collection.add_item",
       "app_key": "content",
       "model_key": "collection",
@@ -1202,6 +1319,123 @@
       ]
     },
     {
+      "permission_key": "content.faq_item.create",
+      "app_key": "content",
+      "model_key": "faq_item",
+      "endpoint_key": "admin-faq-create",
+      "display_name": "Create FAQ Item",
+      "description": "Add a question with a Markdown answer (HTML tags and unsafe link schemes refused), an optional topic, a position (last when omitted) and a published flag. At most 200 items (staff).",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/content/admin/faq/",
+      "operation_type": "create",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "content",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "content.faq_item.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use content.faq_item.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "content.faq_item.delete",
+      "app_key": "content",
+      "model_key": "faq_item",
+      "endpoint_key": "admin-faq-delete",
+      "display_name": "Delete FAQ Item",
+      "description": "Delete an FAQ item; a published one leaves the storefront FAQ at once (staff).",
+      "http_method": "DELETE",
+      "route_pattern": "/api/v1/content/admin/faq/<pk>/",
+      "operation_type": "delete",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "content",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "content.faq_item.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use content.faq_item.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "content.faq_item.list",
+      "app_key": "content",
+      "model_key": "faq_item",
+      "endpoint_key": "admin-faq-list",
+      "display_name": "List FAQ Items",
+      "description": "Every FAQ item, published or not, in display order; ?q= matches question or topic (staff).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/content/admin/faq/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "content",
+      "is_dependency_root": true,
+      "requires_superadmin": false,
+      "dependencies": []
+    },
+    {
+      "permission_key": "content.faq_item.read",
+      "app_key": "content",
+      "model_key": "faq_item",
+      "endpoint_key": "admin-faq-read",
+      "display_name": "Read FAQ Item",
+      "description": "One FAQ item, published or not (staff).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/content/admin/faq/<pk>/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "content",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "content.faq_item.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use content.faq_item.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "content.faq_item.update",
+      "app_key": "content",
+      "model_key": "faq_item",
+      "endpoint_key": "admin-faq-update",
+      "display_name": "Update FAQ Item",
+      "description": "Partial update, including position, publishing and unpublishing (staff).",
+      "http_method": "PATCH",
+      "route_pattern": "/api/v1/content/admin/faq/<pk>/",
+      "operation_type": "update",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "content",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "content.faq_item.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use content.faq_item.read."
+        }
+      ]
+    },
+    {
       "permission_key": "content.page.create",
       "app_key": "content",
       "model_key": "page",
@@ -1319,6 +1553,57 @@
       ]
     },
     {
+      "permission_key": "content.storefront.blog_cover",
+      "app_key": "content",
+      "model_key": "storefront",
+      "endpoint_key": "blog-cover-file",
+      "display_name": "Blog Cover Image",
+      "description": "PUBLIC. Streams a post's cover image while the post is published; a staff session may preview otherwise.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/content/blog/<pk>/cover/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "storefront",
+      "is_dependency_root": true,
+      "requires_superadmin": false,
+      "dependencies": []
+    },
+    {
+      "permission_key": "content.storefront.blog_post",
+      "app_key": "content",
+      "model_key": "storefront",
+      "endpoint_key": "public-blog-read",
+      "display_name": "Published Blog Post",
+      "description": "PUBLIC. One published post by slug, with its Markdown body and SEO fields. 404 unless published.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/content/public/blog/<slug>/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "storefront",
+      "is_dependency_root": true,
+      "requires_superadmin": false,
+      "dependencies": []
+    },
+    {
+      "permission_key": "content.storefront.blog_posts",
+      "app_key": "content",
+      "model_key": "storefront",
+      "endpoint_key": "public-blog-list",
+      "display_name": "Published Blog Posts",
+      "description": "PUBLIC. Published posts, newest first, paginated, without bodies: the blog index.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/content/public/blog/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "storefront",
+      "is_dependency_root": true,
+      "requires_superadmin": false,
+      "dependencies": []
+    },
+    {
       "permission_key": "content.storefront.collection",
       "app_key": "content",
       "model_key": "storefront",
@@ -1361,6 +1646,23 @@
       "description": "PUBLIC. The live collections with at least one product the storefront shows, by position, unpaginated: the home featured cards.",
       "http_method": "GET",
       "route_pattern": "/api/v1/content/public/collections/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "storefront",
+      "is_dependency_root": true,
+      "requires_superadmin": false,
+      "dependencies": []
+    },
+    {
+      "permission_key": "content.storefront.faq",
+      "app_key": "content",
+      "model_key": "storefront",
+      "endpoint_key": "public-faq",
+      "display_name": "Storefront FAQ",
+      "description": "PUBLIC. Every published FAQ item in display order, unpaginated (at most 200).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/content/public/faq/",
       "operation_type": "list",
       "risk_level": "low",
       "version": "1.0.0",

@@ -27,6 +27,26 @@ sent separately. The home cards list only live collections that have at
 least one product the storefront shows.
 
 
+REVISION 2026-12-09 (FAQ and blog, ROADMAP.md §21 Phase 5): the owner
+decided on 2026-12-08 to build a blog and an FAQ here (the storefront sells
+through WhatsApp, so answers and buying guides carry the selling). Shapes,
+decided by the delegated concept author with the pages rules reused:
+- FAQ item: a question, a Markdown answer (the same no-HTML and safe-link
+  rules as a page body), an optional topic label ("Orders", "Warranty"), a
+  position and a published flag. The storefront reads every published item
+  in one call, ordered by position, and groups them by topic in the order the
+  topics first appear. At most 200 items, so that one call stays small.
+- Blog post: an ASCII slug, a title, a short excerpt, a Markdown body (the
+  page rules again), an optional cover image (the collections' image rules:
+  one upload per request, stored re-encoded without metadata, streamed, never
+  URL-served), an optional author byline as plain text, SEO title and
+  description, and a published flag. "Published at" is set the first time a
+  post is published and never moves after, so unpublishing to fix a typo does
+  not re-date the post. The public list is paginated, newest first, without
+  bodies; a post reads at its slug. No categories, tags, comments or
+  scheduled publishing in this cut.
+
+
 Purpose
 -------
 A storefront needs pages that are not product listings. Two kinds are asked
@@ -47,10 +67,11 @@ it, the same way it renders products.
 
 Actors / Users
 --------------
-- Anonymous visitor: reads policy pages and browses collections, without an
-  account.
-- Admin (any staff account): writes, publishes and unpublishes pages and
-  collections, and chooses and orders a collection's products.
+- Anonymous visitor: reads policy pages, the FAQ and the blog, and browses
+  collections, without an account.
+- Admin (any staff account): writes, publishes and unpublishes pages, FAQ
+  items, blog posts and collections, and chooses and orders a collection's
+  products.
 
 
 Core entities
@@ -130,7 +151,8 @@ Constraints / Out of scope
   the field lists. Collections already cover the curated megamenu entries
   that are product groups.
 - Declined or not in this cut: the contact form and inbox (declined by the
-  owner, ROADMAP.md §17.1), the blog and its categories, the FAQ, a newsletter
+  owner, ROADMAP.md §17.1), blog categories, tags and comments (the blog and
+  the FAQ themselves are built: revision 2026-12-09), a newsletter
   list (newsletter consent already lives in customers and sending in
   notifications), sitemap.xml and RSS, page edit history, and scheduled
   publishing of pages.

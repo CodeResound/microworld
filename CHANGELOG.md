@@ -15,6 +15,15 @@ tag (§41.2).
 
 ## [Unreleased]
 
+### Added
+
+- **FAQ and blog** in `content` (owner decision 2026-12-08, ROADMAP.md §21
+  Phase 5). Staff write FAQ items (a question, a Markdown answer, an optional
+  topic, a position) and blog posts (a Markdown body, an excerpt, an optional
+  cover image, a byline); the storefront reads the published FAQ in one call
+  and the blog as a paginated list plus one post by slug, with the cover
+  streamed like collection images. Migration `content.0003` adds two tables.
+
 ### Changed
 
 - **Returns: 3 days.** A shopper may request a return only within 3 days of

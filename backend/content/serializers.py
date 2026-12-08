@@ -18,14 +18,18 @@ from django.utils import timezone
 from rest_framework import serializers
 
 from content.constants import (
+    BLOG_BODY_MAX_LENGTH,
+    BLOG_SEARCH_MAX_LENGTH,
     COLLECTION_DESCRIPTION_MAX_LENGTH,
     COLLECTION_IMAGE_FIELDS,
     COLLECTION_SEARCH_MAX_LENGTH,
+    FAQ_ANSWER_MAX_LENGTH,
+    FAQ_SEARCH_MAX_LENGTH,
     PAGE_BODY_MAX_LENGTH,
     PAGE_SEARCH_MAX_LENGTH,
 )
-from content.models import Collection, CollectionItem, Page
-from content.validators import validate_collection_slug, validate_page_slug
+from content.models import BlogPost, Collection, CollectionItem, FaqItem, Page
+from content.validators import validate_blog_slug, validate_collection_slug, validate_page_slug
 
 # Schedules are entered in Nepal time (§39.5): a datetime sent without an
 # offset is read as Asia/Kathmandu.
@@ -366,5 +370,190 @@ class CollectionPublicSerializer(_CollectionMediaMixin, serializers.ModelSeriali
             "text_color",
             "action_color",
             "product_count",
+        ]
+        read_only_fields = fields
+
+
+# ---------------------------------------------------------------------------
+# FAQ
+# ---------------------------------------------------------------------------
+
+
+class FaqWriteSerializer(serializers.ModelSerializer):
+    answer = serializers.CharField(max_length=FAQ_ANSWER_MAX_LENGTH, trim_whitespace=False)
+    position = serializers.IntegerField(min_value=0, max_value=1_000_000, required=False)
+
+    class Meta:
+        model = FaqItem
+        fields = ["question", "answer", "topic", "position", "is_published"]
+
+    def validate_question(self, value: str) -> str:
+        return _required_text(value)
+
+    def validate_answer(self, value: str) -> str:
+        return _required_text(value)
+
+    def validate_topic(self, value: str) -> str:
+        return _text(value) if value else ""
+
+
+class FaqAdminSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = FaqItem
+        fields = ["id", "question", "answer", "topic", "position", "is_published", "created_at", "updated_at"]
+        read_only_fields = fields
+
+
+class FaqListQuerySerializer(serializers.Serializer):
+    q = serializers.CharField(required=False, allow_blank=True, max_length=FAQ_SEARCH_MAX_LENGTH)
+
+    def validate_q(self, value: str) -> str:
+        return _text(value)
+
+
+class FaqPublicSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = FaqItem
+        fields = ["id", "question", "answer", "topic"]
+        read_only_fields = fields
+
+
+# ---------------------------------------------------------------------------
+# Blog
+# ---------------------------------------------------------------------------
+
+
+def blog_cover_url(post: BlogPost) -> str | None:
+    """The streaming path of a post's cover, versioned so a replaced image gets
+    a new URL (``core.media``); None when there is no cover."""
+    if not post.cover_image:
+        return None
+    return versioned_media_url(f"/api/v1/content/blog/{post.id}/cover/", post.updated_at)
+
+
+class BlogWriteSerializer(serializers.ModelSerializer):
+    body = serializers.CharField(max_length=BLOG_BODY_MAX_LENGTH, trim_whitespace=False)
+    cover_image = serializers.ImageField(required=False, allow_null=True)
+
+    class Meta:
+        model = BlogPost
+        fields = [
+            "slug",
+            "title",
+            "excerpt",
+            "body",
+            "cover_image",
+            "author_name",
+            "seo_title",
+            "seo_description",
+            "is_published",
+        ]
+        extra_kwargs = {"slug": {"validators": []}}  # uniqueness is the service's (a 409, not a 400)
+
+    def validate_slug(self, value: str) -> str:
+        value = value.strip().lower()
+        validate_blog_slug(value)
+        return value
+
+    def validate_title(self, value: str) -> str:
+        return _required_text(value)
+
+    def validate_body(self, value: str) -> str:
+        return _required_text(value)
+
+    def validate_excerpt(self, value: str) -> str:
+        return _text(value) if value else ""
+
+    def validate_author_name(self, value: str) -> str:
+        return _text(value) if value else ""
+
+    def validate_seo_title(self, value: str) -> str:
+        return _text(value) if value else ""
+
+    def validate_seo_description(self, value: str) -> str:
+        return _text(value) if value else ""
+
+    def validate_cover_image(self, value: Any) -> Any:
+        if value is None:
+            return None
+        try:
+            image_format = validate_image_upload(value, max_bytes=IMAGE_MAX_BYTES)
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(exc.messages) from exc
+        # Stored re-encoded without metadata under a server-generated name (§14).
+        return sanitized_image_upload(value, image_format)
+
+
+class _BlogPublishedMixin(serializers.Serializer):
+    cover_image_url = serializers.SerializerMethodField()
+    published_at_bs = serializers.SerializerMethodField()
+
+    def get_cover_image_url(self, obj: BlogPost) -> str | None:
+        return blog_cover_url(obj)
+
+    def get_published_at_bs(self, obj: BlogPost) -> dict[str, Any] | None:
+        return _bs(obj.published_at)
+
+
+class BlogAdminSerializer(_BlogPublishedMixin, serializers.ModelSerializer):
+    class Meta:
+        model = BlogPost
+        fields = [
+            "id",
+            "slug",
+            "title",
+            "excerpt",
+            "body",
+            "cover_image_url",
+            "author_name",
+            "seo_title",
+            "seo_description",
+            "is_published",
+            "published_at",
+            "published_at_bs",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = fields
+
+
+class BlogAdminRowSerializer(BlogAdminSerializer):
+    """A staff list row: BlogAdmin without the body."""
+
+    class Meta(BlogAdminSerializer.Meta):
+        fields = [field for field in BlogAdminSerializer.Meta.fields if field != "body"]
+        read_only_fields = fields
+
+
+class BlogListQuerySerializer(serializers.Serializer):
+    q = serializers.CharField(required=False, allow_blank=True, max_length=BLOG_SEARCH_MAX_LENGTH)
+
+    def validate_q(self, value: str) -> str:
+        return _text(value)
+
+
+class BlogCardPublicSerializer(_BlogPublishedMixin, serializers.ModelSerializer):
+    """One entry of the public blog list."""
+
+    class Meta:
+        model = BlogPost
+        fields = ["slug", "title", "excerpt", "cover_image_url", "author_name", "published_at", "published_at_bs"]
+        read_only_fields = fields
+
+
+class BlogPostPublicSerializer(_BlogPublishedMixin, serializers.ModelSerializer):
+    class Meta:
+        model = BlogPost
+        fields = [
+            "slug",
+            "title",
+            "excerpt",
+            "body",
+            "cover_image_url",
+            "author_name",
+            "seo_title",
+            "seo_description",
+            "published_at",
+            "published_at_bs",
         ]
         read_only_fields = fields
