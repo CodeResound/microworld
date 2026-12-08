@@ -11,7 +11,8 @@
 <table role="presentation" width="100%" cellpadding="4" cellspacing="0" style="border-collapse:collapse;margin:12px 0;">
 {% for line in lines %}<tr style="border-bottom:1px solid #eeeeee;"><td>{{ line.name }} &times; {{ line.quantity }}</td><td align="right">Rs. {{ line.total }}</td></tr>
 {% endfor %}<tr><td>Subtotal</td><td align="right">Rs. {{ subtotal }}</td></tr>
-<tr><td>Delivery</td><td align="right">Rs. {{ delivery_fee }}</td></tr>
+{% if discount_amount %}<tr><td>Coupon {{ coupon_code }}</td><td align="right">-Rs. {{ discount_amount }}</td></tr>
+{% endif %}<tr><td>Delivery</td><td align="right">Rs. {{ delivery_fee }}</td></tr>
 <tr><td><strong>Total</strong></td><td align="right"><strong>Rs. {{ grand_total }}</strong></td></tr>
 </table>
 <p><a href="{{ order_url }}" style="display:inline-block;padding:10px 16px;background:#1a1a1a;color:#ffffff;text-decoration:none;border-radius:6px;">See your order</a></p>{% endblock %}

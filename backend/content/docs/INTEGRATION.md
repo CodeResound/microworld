@@ -1,0 +1,475 @@
+# Integration — Content
+
+**Owner app:** `content`
+**Version:** 1.1.1
+**Status:** Active
+**Created:** 2026-12-08
+
+---
+
+## Change History
+
+| Version | Date | Author | Summary |
+|---------|------|--------|---------|
+| 1.1.1 | 2026-12-08 | AI (Claude Opus 5.5) | §19.5 consumer review of the collections: token handling on the image stream, multipart encoding, which fields `null` clears, colour roles, error keys and fixed strings, the grid's pointers into the inventory contract and its cache skew, the admin preview through an object URL, image cache and URL versioning, metadata stripped from uploaded images (code changed in the same commit), worked failure and CollectionPublic examples, new gaps |
+| 1.1.0 | 2026-12-08 | AI (Claude Opus 5.5) | Collections (ROADMAP.md §20 Phase 4, storefront CON-1): staff collections and their ordered items (9 endpoints), the public collection cards and page header, the collection image stream, and the collection grid through the inventory listing's `?collection=` |
+| 1.0.0 | 2026-12-08 | AI (Claude Opus 5.5) | Initial consumer contract (ROADMAP.md §20 Phase 3, storefront CON-2): staff pages (5 endpoints) and two public reads, the footer's page list and one page by slug. A §19.5 consumer review then fixed: the staff list omits `body` (PageAdminRow); the body rules name the Markdown dialect, what counts as a tag, the decoding before the scheme check and the two fixed refusal strings; write semantics, the 403 case, slug and `q` error details, and path edge cases are stated |
+
+---
+
+## 1. Module
+
+- **Name:** Content — the storefront's editorial pages. Two kinds: standing **policy pages** (return policy, warranty, terms: a title, a Markdown body without HTML, SEO fields and a "last updated" date) and curated **collections** (the storefront's `/featured/<slug>` pages and home featured cards: texts, colours, two images, an optional schedule, and hand-picked products in the admin's order). Staff write them; the storefront reads the published and live ones. A collection's product grid is not served here: it is the inventory module's product listing with `?collection=<slug>`, so it has the catalogue's filters, sorts and facets.
+- **Base path:** `/api/v1/content/`
+- **Auth:** the `public/…` endpoints need no auth, and a Bearer token sent to them is ignored, never refused. The collection image stream (`collections/<id>/images/<kind>/`) is public too; it also reads a staff token: a valid staff session may fetch the image of a collection that is not live. Every other token — a shopper's, an expired or revoked one, garbage, or a staff session still held at a credential gate (`AUTH_PASSWORD_CHANGE_REQUIRED`, `AUTH_MFA_ENROLLMENT_REQUIRED`) — is treated as anonymous, never refused. The `admin/…` endpoints need a Bearer **staff** access token with administrator authority (`is_staff`), issued by the authenticate module; a shopper's token is refused there.
+- **Status:** active
+
+## 2. Requires
+
+| Depends on | Kind | Why | What breaks without it |
+|------------|------|-----|------------------------|
+| `core` | framework | Response envelope, exception handler, pagination, the `storefront_read` throttle scope, the public cache header, Unicode normalization, BS dates | Responses lose the envelope and error codes; the last-updated date loses its BS twin |
+| `authenticate` | framework | The staff request user behind the `admin/…` access check | Every admin endpoint answers 401/403 |
+| `audit` | service call | Every staff write records one central audit event (`page_created`, `page_updated`, `page_deleted`, `collection_created`, `collection_updated`, `collection_deleted`, `collection_item_added`, `collection_item_removed`, `collection_items_reordered`) | Staff writes fail (the record is written inside the same transaction) |
+| `inventory` | FK + service call | A collection item references an inventory product; the storefront-visibility rule (published, under an active brand, category and department) decides `is_visible` and the public counts; the product picker validates an id through inventory | Collections cannot hold products; counts and visibility cannot be computed |
+
+**Consumed by (inbound):** `inventory` — its public listing's `?collection=<slug>` asks this module for a live collection's products in order (a provider this module registers at start-up; inventory never imports content). Without this module that parameter answers `VALIDATION_ERROR` for every slug.
+
+## 3. Conventions
+
+- **Response:** project envelope `{ success: true, message, data, meta }`. A delete answers `data: {}` with a `message`.
+
+```json
+{ "success": true, "message": "", "data": [ { "slug": "return-policy", "title": "Return policy" }, { "slug": "warranty", "title": "Warranty" } ], "meta": {} }
+```
+
+- **Error:** `{ success: false, error: { code, message, details }, meta }`. On this module's own codes `details` maps a field name to a **list of strings**: per-field messages on a `VALIDATION_ERROR` (e.g. `details.q`, `details.slug`), `{ "slug": ["Already in use."] }` on `CONTENT_PAGE_SLUG_TAKEN` and `CONTENT_COLLECTION_SLUG_TAKEN`, the reasons on `CONTENT_PAGE_BODY_UNSAFE`, `details.shows_until` on `CONTENT_COLLECTION_WINDOW_INVALID`, `details.product` on the item codes and `details.items` on `CONTENT_COLLECTION_ORDER_INVALID`. Auth failures follow the core contract §3 (`details.reason`).
+
+```json
+{ "success": false, "error": { "code": "CONTENT_PAGE_BODY_UNSAFE", "message": "The page body contains HTML or an unsafe link.", "details": { "body": ["HTML tags are not allowed; use Markdown."] } }, "meta": {} }
+```
+
+- **Auth failures** (admin endpoints only): `AUTHENTICATION_REQUIRED` (401) with no token; `AUTHENTICATION_FAILED` (401) for a bad, expired or revoked token or a shopper's token (`error.details.reason` says which; the core contract §3 lists the values); `PERMISSION_DENIED` (403) for a signed-in staff account whose `is_staff` flag has been turned off (normally every staff account has it). Both staff tiers, superadmin and admin, may manage pages and collections.
+- **Pagination:** only the staff page list and the staff collection list paginate: `?page=` / `?page_size=` (default 20, max 100). Paginated `data` is a **bare array**, with `meta` carrying `count`, `page`, `page_size`, `next`, `previous` (absolute URLs or null). `public/pages/`, `public/collections/` and a collection's staff item list return bare, unpaginated arrays.
+- **Throttling:** the public reads use the per-IP `storefront_read` scope (120/minute, one budget shared with the other storefront reads); the collection image stream uses the per-IP `storefront_media` scope (600/minute, shared with the catalogue's image streams). Staff endpoints use the project default (1000/hour). A trip returns `RATE_LIMIT_EXCEEDED` (429) with `Retry-After`.
+- **Caching:** a successful public read carries `Cache-Control: public, max-age=60`, so a page or collection can appear, change or disappear up to a minute late on a cached copy. Errors carry no public cache header. A collection image served publicly carries `Cache-Control: public, max-age=86400`; its URL changes whenever the collection is edited (`?v=`), so a replaced image is never stale. A staff preview of a not-live collection's image carries `private, no-store`.
+- **Write statuses:** creates (a page, a collection, an item) answer 201; updates, the reorder and deletes 200.
+- **Uploads:** collection images are sent as `multipart/form-data` on create or PATCH, **one file per request**: a request carrying two files is refused with `BAD_REQUEST` (400) before anything is saved, so send the second image in its own PATCH. JPEG, PNG or WEBP (checked by decoding, not by file name), at most 5 MB and 40 megapixels; anything else is a `VALIDATION_ERROR` on that field. Send the field as JSON `null` (or an empty multipart value) to clear an image. A replaced or cleared file is deleted from storage. The image is stored re-encoded without its metadata (EXIF position, camera details) under a server-generated name; it is not resized or cropped, so upload it at the size the storefront shows it. In a multipart request the other fields travel beside the file as form values: booleans as `true`/`false` (or `1`/`0`), `position` as digits, a datetime as text, and an empty value for `shows_from` / `shows_until` clears it.
+- **IDs:** pages, collections and collection items are UUID strings on the staff surface; a malformed id is `NOT_FOUND` (404), like an unknown one. The public surface addresses a page by its `slug`: lowercase ASCII letters and digits in hyphen-separated groups (`return-policy`), at most 80 characters, unique. A slug may be sent in any case; it is stored and matched lower-case. On the public read any slug that matches no published page — including one that breaks the pattern — is `NOT_FOUND`, never a 400. A deleted page's slug can be used again. Collections follow the same slug rules (their own namespace: a page and a collection may share a slug).
+- **Times:** ISO 8601, UTC (`…Z`). `last_updated_at_bs`, `shows_from_bs` and `shows_until_bs` are the Bikram Sambat date in Nepal time: `{ year, month, day, month_name, display }`, or `null` with their time. A collection's `shows_from` / `shows_until` may be sent with an offset (`2026-12-10T09:00:00+05:45`, `…Z`) or without one, which is read as **Nepal time**.
+- **Colours:** `text_color` and `action_color` are `#RRGGBB` (either case on input, stored upper-case) or `""` for none; the storefront keeps its own default then. They are the two colours the storefront's featured collections already carry: `text_color` for the collection's text drawn over its header and card images, `action_color` for its call to action (the card's link and the page's buttons). The server only stores them.
+- **Text:** `body` is **CommonMark** Markdown (GFM tables and strikethrough are fine to use). Render it with a CommonMark/GFM renderer with raw HTML switched off, and do not turn bare `www.` text into links beyond what GFM does. The server refuses a body that contains:
+  - an HTML tag — `<` immediately followed by a letter-led name and then whitespace, `/` or `>` (`<b>`, `</div>`, `<img src=x>`); a comment `<!--`; a declaration `<!DOCTYPE` or `<![CDATA[`; or a processing instruction `<?`. `a < b` (a space after `<`) and an autolink `<https://example.com>` are not tags; `a<b and c>d` is read as a tag, so put a space after `<` in prose. The check reads the raw text, **including inside code spans and fences**: write `&lt;b&gt;` there.
+  - a link or image target (`[x](target)`, `[x](<target>)`, a reference definition `[id]: target`, or an autolink `<scheme:…>`) whose scheme is not `http`, `https`, `mailto` or `tel`. Before the check, HTML entities are decoded (`javascript&#58;`), whitespace and control characters are removed, and the scheme is compared ignoring case. A target with no scheme — `/pages/terms`, `#warranty`, `//cdn.example.com/x.png` — is allowed. Relative targets resolve against the storefront's own origin; this module stores no images.
+  - The two refusal reasons in `details.body` are fixed strings: `"HTML tags are not allowed; use Markdown."` and `"Links may use http, https, mailto or tel, or a relative path; not <scheme>:."` (with the refused scheme).
+  - `title`, `seo_title` and `seo_description` are plain text, not checked for HTML: escape them when rendering. So are every collection text field (`label`, `card_title`, `page_title`, `tagline`, `description`): render them as text, never as HTML or Markdown. All text is NFC-normalized and trimmed on write; length limits count the text as sent.
+- **List/search/filter/order params:** staff page list — `?q=` (case-insensitive substring of title or slug, at most 100 characters; longer is a `VALIDATION_ERROR` with `details.q`); both page lists are ordered by title, then slug. Staff collection list — `?q=` (case-insensitive substring of card title, label or slug, at most 100 characters; longer is a `VALIDATION_ERROR` with `details.q`), ordered by `position`, then card title, then slug; `public/collections/` uses the same order. A collection's items are in their own order (`position`). Nothing else filters or sorts.
+
+## 4. Models
+
+**PageAdmin** — `{ id, slug, title, body, seo_title, seo_description, is_published, last_updated_at, last_updated_at_bs:json, created_at, updated_at }`
+- `title` at most 200 characters, not blank. `body` at most 100,000 characters, not blank. `seo_title` at most 70 and `seo_description` at most 160, both may be `""`.
+- `last_updated_at` is the date shoppers see: set at creation and moved only when `title` or `body` changes. Publishing, unpublishing, a slug change or an SEO edit leave it; `updated_at` moves on every save.
+
+**PageAdminRow** — PageAdmin without `body`: the staff list's rows. Read one page for its body.
+
+**PageLink** — `{ slug, title }`
+- One footer link: a published page.
+
+**PagePublic** — `{ slug, title, body, seo_title, seo_description, last_updated_at, last_updated_at_bs:json }`
+- A published page as the storefront renders it. `seo_title` / `seo_description` are `""` when unset — fall back to `title` and nothing.
+
+**CollectionAdmin** — `{ id, slug, label, card_title, page_title, tagline, description, header_image_url?, card_image_url?, text_color, action_color, is_published, shows_from?, shows_from_bs?:json, shows_until?, shows_until_bs?:json, is_live, position, item_count, visible_item_count, created_at, updated_at }`
+- `label` (menus, at most 40), `card_title` (the home card, at most 80) and `page_title` (the collection page heading, at most 150) are required, not blank. `tagline` (at most 200) and `description` (at most 2,000, plain text) may be `""`.
+- `header_image_url` / `card_image_url` are paths on this API (`/api/v1/content/collections/<id>/images/header/?v=…`), or `null` when the image is not set. Prefix them with the API origin.
+- **Live** means `is_published` is true and, where set, `shows_from` ≤ now < `shows_until`. `is_live` is that, computed at read time. `shows_until` must be later than `shows_from` when both are set.
+- `position` (a whole number ≥ 0, default 0) orders collections; ties go by card title, then slug.
+- `item_count` counts every item; `visible_item_count` only those whose product the storefront shows (published, under an active brand, category and department).
+
+**CollectionItem** — `{ id, product: { id, name, slug, status[enum] }, position, is_visible, created_at }`
+- One hand-picked product. `status` is the inventory product status. `is_visible` is whether the storefront shows the product now; a hidden item stays in the collection and returns when its product is shown again.
+- `position` is 0 for the first item; the list is always in position order.
+
+**CollectionCard** — `{ slug, label, card_title, tagline, card_image_url?, text_color, action_color, product_count }`
+- One home featured card. `product_count` counts the products the storefront shows (at least 1 here).
+
+**CollectionPublic** — `{ slug, label, card_title, page_title, tagline, description, header_image_url?, card_image_url?, text_color, action_color, product_count }`
+- A collection page's header. `product_count` as in CollectionCard, but may be 0 on a live collection whose products are all hidden: show the header and an empty grid. The products themselves come from the inventory listing (§7, Collection grid).
+
+### Worked examples
+
+`GET /api/v1/content/public/pages/return-policy/` → 200, **PagePublic** (as `data`):
+
+```json
+{
+  "slug": "return-policy",
+  "title": "Return policy",
+  "body": "# Returns\n\nReturn an item within **7 days** of delivery. See [our terms](/pages/terms) or [write to us](mailto:help@example.com).",
+  "seo_title": "Returns and refunds",
+  "seo_description": "How to return an item to Microworld within 7 days.",
+  "last_updated_at": "2026-12-08T10:15:00Z",
+  "last_updated_at_bs": { "year": 2083, "month": 8, "day": 22, "month_name": "Mangsir", "display": "2083 Mangsir 22" }
+}
+```
+
+`GET /api/v1/content/admin/pages/<id>/` → 200, **PageAdmin** (as `data`):
+
+```json
+{
+  "id": "6b1f2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+  "slug": "return-policy",
+  "title": "Return policy",
+  "body": "# Returns\n\nReturn an item within **7 days** of delivery.",
+  "seo_title": "Returns and refunds",
+  "seo_description": "How to return an item to Microworld within 7 days.",
+  "is_published": true,
+  "last_updated_at": "2026-12-08T10:15:00Z",
+  "last_updated_at_bs": { "year": 2083, "month": 8, "day": 22, "month_name": "Mangsir", "display": "2083 Mangsir 22" },
+  "created_at": "2026-12-08T10:15:00Z",
+  "updated_at": "2026-12-08T10:20:00Z"
+}
+```
+
+`GET /api/v1/content/public/collections/` → 200, list[**CollectionCard**] (as `data`):
+
+```json
+[
+  {
+    "slug": "gaming-rigs",
+    "label": "Gaming",
+    "card_title": "Gaming Rigs",
+    "tagline": "Frames, not excuses.",
+    "card_image_url": "/api/v1/content/collections/0c7e7a52-3f0e-4f8e-9a52-1d1b2b6f7a10/images/card/?v=1765190400000000",
+    "text_color": "#FFFFFF",
+    "action_color": "#FF5500",
+    "product_count": 12
+  }
+]
+```
+
+`GET /api/v1/content/admin/collections/<id>/` → 200, **CollectionAdmin** (as `data`):
+
+```json
+{
+  "id": "0c7e7a52-3f0e-4f8e-9a52-1d1b2b6f7a10",
+  "slug": "gaming-rigs",
+  "label": "Gaming",
+  "card_title": "Gaming Rigs",
+  "page_title": "Gaming rigs for every budget",
+  "tagline": "Frames, not excuses.",
+  "description": "Laptops and desktops that hold 144 fps in the games people play.",
+  "header_image_url": "/api/v1/content/collections/0c7e7a52-3f0e-4f8e-9a52-1d1b2b6f7a10/images/header/?v=1765190400000000",
+  "card_image_url": null,
+  "text_color": "#FFFFFF",
+  "action_color": "#FF5500",
+  "is_published": true,
+  "shows_from": "2026-12-10T03:15:00Z",
+  "shows_from_bs": { "year": 2083, "month": 8, "day": 24, "month_name": "Mangsir", "display": "2083 Mangsir 24" },
+  "shows_until": null,
+  "shows_until_bs": null,
+  "is_live": false,
+  "position": 1,
+  "item_count": 14,
+  "visible_item_count": 12,
+  "created_at": "2026-12-08T10:15:00Z",
+  "updated_at": "2026-12-08T10:20:00Z"
+}
+```
+
+`GET /api/v1/content/admin/collections/<id>/items/` → 200, list[**CollectionItem**] (as `data`):
+
+```json
+[
+  { "id": "5d2a8c1e-7b3f-4e21-9c0d-2f6a1b8e4c33", "product": { "id": "a3c1e2f4-5b6d-4e7f-8a9b-0c1d2e3f4a5b", "name": "ROG Zephyrus G14", "slug": "rog-zephyrus-g14", "status": "published" }, "position": 0, "is_visible": true, "created_at": "2026-12-08T10:16:00Z" },
+  { "id": "9e4b7a2c-1d3f-4b5e-8c6a-7f0e2d1c3b4a", "product": { "id": "b4d2f3a5-6c7e-4f8a-9b0c-1d2e3f4a5b6c", "name": "Legion 7", "slug": "legion-7", "status": "draft" }, "position": 1, "is_visible": false, "created_at": "2026-12-08T10:17:00Z" }
+]
+```
+
+`GET /api/v1/content/public/collections/gaming-rigs/` → 200, **CollectionPublic** (as `data`):
+
+```json
+{
+  "slug": "gaming-rigs",
+  "label": "Gaming",
+  "card_title": "Gaming Rigs",
+  "page_title": "Gaming rigs for every budget",
+  "tagline": "Frames, not excuses.",
+  "description": "Laptops and desktops that hold 144 fps in the games people play.",
+  "header_image_url": "/api/v1/content/collections/0c7e7a52-3f0e-4f8e-9a52-1d1b2b6f7a10/images/header/?v=1765190400000000",
+  "card_image_url": "/api/v1/content/collections/0c7e7a52-3f0e-4f8e-9a52-1d1b2b6f7a10/images/card/?v=1765190400000000",
+  "text_color": "#FFFFFF",
+  "action_color": "#FF5500",
+  "product_count": 12
+}
+```
+
+`POST /api/v1/content/admin/collections/<id>/items/` with a product already in it → 409:
+
+```json
+{ "success": false, "error": { "code": "CONTENT_COLLECTION_ITEM_DUPLICATE", "message": "This product is already in the collection.", "details": { "product": ["Already in this collection."] } }, "meta": {} }
+```
+
+`GET /api/v1/inventory/public/products/?collection=summer-sale` after the collection ended → 400:
+
+```json
+{ "success": false, "error": { "code": "VALIDATION_ERROR", "message": "Invalid input.", "details": { "collection": ["Unknown collection."] } }, "meta": {} }
+```
+
+The reorder (`PUT …/items/order/` with `{ "items": ["9e4b7a2c-…", "5d2a8c1e-…"] }`) answers 200 with the list[CollectionItem] above in the new order, positions renumbered from 0; an add answers 201 with one CollectionItem.
+
+## 5. Enums
+
+- `CollectionItem.product.status`: `draft | published | archived` — the inventory module's product status, shown so staff can see why an item is hidden.
+- Collection image `kind` (path segment): `header | card`.
+
+## 6. Dependency order
+
+- A page needs nothing else: create it with a staff token.
+- A public page read needs a **published** page.
+- A collection needs nothing else. A collection item needs a collection and an inventory product `(external module: inventory)`.
+- A public collection read and the collection grid need a **live** collection; a home card also needs at least one visible product in it.
+
+**Start here:** staff, `POST /api/v1/content/admin/pages/` or `POST /api/v1/content/admin/collections/`; storefront, `GET /api/v1/content/public/pages/` and `GET /api/v1/content/public/collections/`.
+
+## 7. Endpoints
+
+### Pages — `/api/v1/content/admin/pages/`
+
+**Use it when:** the admin pages screen — the list with published state and last change, and the editor with its Markdown preview and publish toggle.
+**Methods:**
+- `GET /api/v1/content/admin/pages/` — paginated list, by title, without bodies (permission: `content.page.list`, risk: low)
+- `POST /api/v1/content/admin/pages/` — create (permission: `content.page.create`, risk: medium)
+- `GET /api/v1/content/admin/pages/<id>/` — one page, published or not: the editor and its preview (permission: `content.page.read`, risk: low)
+- `PATCH /api/v1/content/admin/pages/<id>/` — partial update, including `is_published` (permission: `content.page.update`, risk: medium)
+- `DELETE /api/v1/content/admin/pages/<id>/` — delete (permission: `content.page.delete`, risk: medium)
+**Send (create/update):**
+- create: `slug` (required), `title` (required), `body` (required), `seo_title`, `seo_description`, `is_published` (default `false`)
+- update: any subset of the same fields
+**Returns:** PageAdmin (list: list[PageAdminRow]; delete: `data: {}`).
+**Requires state:** an administrator token. Read, update and delete need the page to exist.
+**Side effects:**
+- Every write records one audit event `(audit module)`.
+- A published page is public at once at `public/pages/<slug>/` and in the footer list; unpublishing or deleting takes it off at once (cached copies may show it for up to a minute). A slug change moves its public address: the old one answers `NOT_FOUND`.
+**Notes:**
+- Preview an unpublished page from this module's read; the public read answers `NOT_FOUND` until it is published.
+- There is no edit history: the audit log records who changed a page and when, not the old text.
+- A PATCH that changes nothing (`{}`, or the same values) saves nothing and records no audit event; resending the same `title` or `body` leaves `last_updated_at`. Fields this module does not accept (`id`, `last_updated_at`, …) are ignored. `null` is refused for every field (`VALIDATION_ERROR`); send `""` to clear an SEO field.
+- Field validation runs first: a request with a blank title and an unsafe body gets `VALIDATION_ERROR`, and the body is checked once the fields are valid.
+- Delete is permanent.
+**Errors:**
+- `VALIDATION_ERROR` (400) — a missing or blank `title` or `body`, a `slug` not matching the pattern, a field over its length, `null`, an `is_published` that is not a boolean (`true`/`false`, or the strings `"true"`/`"false"`), or `?q=` over 100 characters; per field in `error.details`.
+- `CONTENT_PAGE_BODY_UNSAFE` (400) — the body has an HTML tag or comment, or an unsafe link target; `error.details.body` says which. Nothing is saved.
+- `CONTENT_PAGE_SLUG_TAKEN` (409) — another page has this slug.
+- `NOT_FOUND` (404) — no page with this id, or a malformed id.
+
+### Published pages — `/api/v1/content/public/pages/` — **PUBLIC**
+
+**Use it when:** the storefront footer and help menu: one link per published page.
+**Methods:**
+- `GET /api/v1/content/public/pages/` — every published page's slug and title, by title (permission: `content.storefront.pages`, risk: low)
+**Send (create/update):** none.
+**Returns:** list[PageLink] — unpaginated; `[]` when nothing is published.
+**Requires state:** none.
+**Side effects:** none.
+**Notes:**
+- Link each entry to the storefront's own page route for its `slug`; fetch the body only when the page opens.
+**Errors:**
+- `RATE_LIMIT_EXCEEDED` (429) — wait for `Retry-After`; keep the last list.
+
+### Published page — `/api/v1/content/public/pages/<slug>/` — **PUBLIC**
+
+**Use it when:** the storefront policy page: title, Markdown body, and "Last updated" with the BS date.
+**Methods:**
+- `GET /api/v1/content/public/pages/<slug>/` — one published page (permission: `content.storefront.page`, risk: low)
+**Send (create/update):** none.
+**Returns:** PagePublic.
+**Requires state:** the page exists and is published.
+**Side effects:** none.
+**Notes:**
+- Render `body` as Markdown with raw HTML off; use `seo_title` and `seo_description` for the document head when set.
+**Errors:**
+- `NOT_FOUND` (404) — unknown slug, or the page is unpublished: show the storefront's not-found page.
+- `RATE_LIMIT_EXCEEDED` (429) — retry after `Retry-After`.
+
+### Collections — `/api/v1/content/admin/collections/`
+
+**Use it when:** the admin collections screen — the list with state and order, and the form for texts, colours, images and schedule.
+**Methods:**
+- `GET /api/v1/content/admin/collections/` — paginated list, by position (permission: `content.collection.list`, risk: low)
+- `POST /api/v1/content/admin/collections/` — create (permission: `content.collection.create`, risk: medium)
+- `GET /api/v1/content/admin/collections/<id>/` — one collection, live or not (permission: `content.collection.read`, risk: low)
+- `PATCH /api/v1/content/admin/collections/<id>/` — partial update, including publishing, the window and the images (permission: `content.collection.update`, risk: medium)
+- `DELETE /api/v1/content/admin/collections/<id>/` — delete (permission: `content.collection.delete`, risk: medium)
+**Send (create/update):**
+- create: `slug`, `label`, `card_title`, `page_title` (required); `tagline`, `description`, `text_color`, `action_color` (default `""`); `is_published` (default `false`); `shows_from`, `shows_until` (default `null`); `position` (default 0); `header_image` or `card_image` (a file, multipart, one per request)
+- update: any subset of the same fields; `null` clears `shows_from`, `shows_until` or an image
+**Returns:** CollectionAdmin (list: list[CollectionAdmin]; delete: `data: {}`).
+**Requires state:** an administrator token. Read, update and delete need the collection to exist.
+**Side effects:**
+- Every write records one audit event `(audit module)`.
+- A live collection with a visible product appears at once in `public/collections/`, at `public/collections/<slug>/` and as the inventory listing's `?collection=<slug>` `(cross-module: inventory)`; unpublishing, an ended window or deleting takes it off at once (cached copies for up to a minute). A slug change moves all three.
+- A replaced or cleared image file is deleted from storage; deleting a collection deletes its items and image files. Products are never touched.
+- Any saved change to the collection's own fields (including `position` and publishing) changes both image URLs (`?v=`); adding, removing or reordering items does not.
+- A public image is cached for a day (`max-age=86400`), so a copy may stay in a browser or CDN that long after the collection stops being live; the URL itself answers `NOT_FOUND` at once.
+**Notes:**
+- A PATCH that changes nothing saves nothing and records no audit event. Fields this module does not accept (`id`, `is_live`, the counts, the `_url` fields) are ignored. `null` clears only `shows_from`, `shows_until`, `header_image` and `card_image`; on any other field (the texts, the colours, `is_published`, `position`) it is a `VALIDATION_ERROR` — send `""` to clear `tagline`, `description` or a colour.
+- Delete is permanent.
+- Order among collections is set per collection through `position`; there is no bulk reorder of collections.
+- Field validation runs first; the window check (`CONTENT_COLLECTION_WINDOW_INVALID`) compares the stored and sent values together, so moving `shows_until` before an existing `shows_from` is refused.
+**Errors:**
+- `VALIDATION_ERROR` (400) — a missing or blank required text, a `slug` not matching the pattern, a field over its length, a colour not `#RRGGBB`, a malformed datetime, a negative `position`, `null` on a field that cannot be cleared, or an image of the wrong type, too large or not an image; per field in `error.details`, keyed by the field sent (`header_image`, `card_image`, never the `_url` names).
+- `BAD_REQUEST` (400) — more than one file in one request; nothing is saved.
+- `CONTENT_COLLECTION_WINDOW_INVALID` (400) — `shows_until` is not later than `shows_from`.
+- `CONTENT_COLLECTION_SLUG_TAKEN` (409) — another collection has this slug.
+- `NOT_FOUND` (404) — no collection with this id, or a malformed id.
+
+### Collection items — `/api/v1/content/admin/collections/<id>/items/`
+
+**Use it when:** the collection form's products tab: the product picker and the drag-to-reorder list.
+**Methods:**
+- `GET /api/v1/content/admin/collections/<id>/items/` — the items in order, unpaginated (permission: `content.collection.list_items`, risk: low)
+- `POST /api/v1/content/admin/collections/<id>/items/` — append a product (permission: `content.collection.add_item`, risk: medium)
+- `DELETE /api/v1/content/admin/collections/<id>/items/<item_id>/` — take one item out (permission: `content.collection.remove_item`, risk: medium)
+**Send (create/update):**
+- add: `product` (required) — an inventory product id, any status
+**Returns:** list[CollectionItem]; add: CollectionItem (201); remove: `data: {}`.
+**Requires state:** an administrator token and the collection. Add needs the product to exist (find it with the inventory module's staff product list); remove needs the item to belong to this collection.
+**Side effects:**
+- One audit event per add or remove `(audit module)`.
+- On a live collection the public card, header count and the inventory listing's `?collection=` change at once `(cross-module: inventory)`.
+**Notes:**
+- An added item goes to the end. A draft or archived product may be added: it stays hidden (`is_visible: false`) until the storefront shows it.
+- A collection holds at most 200 products.
+- Removing an item leaves a gap in `position`; order is unaffected. Deleting the product in the inventory module removes it from every collection.
+**Errors:**
+- `VALIDATION_ERROR` (400) — `product` missing or not a UUID.
+- `CONTENT_COLLECTION_ITEM_PRODUCT_INVALID` (400) — no product with this id.
+- `CONTENT_COLLECTION_ITEMS_FULL` (400) — the collection already holds 200 products; `error.details.product`.
+- `CONTENT_COLLECTION_ITEM_DUPLICATE` (409) — the product is already in this collection.
+- `NOT_FOUND` (404) — no such collection, or (remove) no such item in it; malformed ids too.
+
+### Reorder collection items — `/api/v1/content/admin/collections/<id>/items/order/`
+
+**Use it when:** the admin drops a dragged product: save the whole new order.
+**Methods:**
+- `PUT /api/v1/content/admin/collections/<id>/items/order/` — set the order (permission: `content.collection.order_items`, risk: medium)
+**Send (create/update):**
+- `items` (required) — every item `id` of this collection, each exactly once, in the new order (`[]` for an empty collection)
+**Returns:** list[CollectionItem], in the new order, positions 0, 1, 2, ….
+**Requires state:** an administrator token and the collection; `items` must match its current items exactly — re-read the list if another admin added or removed one.
+**Side effects:**
+- One audit event when the order changed `(audit module)`; none when it did not.
+- On a live collection the inventory listing's curated order changes at once `(cross-module: inventory)`.
+**Errors:**
+- `VALIDATION_ERROR` (400) — `items` missing, not a list, or holding a non-UUID.
+- `CONTENT_COLLECTION_ORDER_INVALID` (400) — an item missing, repeated or not in this collection; `error.details.items` is the one fixed string `"Must list every item of this collection exactly once."` and does not say which case — re-read the items and resend.
+- `NOT_FOUND` (404) — no such collection.
+
+### Live collections — `/api/v1/content/public/collections/` — **PUBLIC**
+
+**Use it when:** the storefront home's featured cards, and any menu that lists collections.
+**Methods:**
+- `GET /api/v1/content/public/collections/` — the live collections that have at least one visible product, by position (permission: `content.storefront.collections`, risk: low)
+**Send (create/update):** none.
+**Returns:** list[CollectionCard] — unpaginated; `[]` when none is live.
+**Requires state:** none.
+**Side effects:** none.
+**Notes:**
+- Link each card to the storefront's `/featured/<slug>` route. Use `text_color` / `action_color` when set, else the storefront's defaults.
+**Errors:**
+- `RATE_LIMIT_EXCEEDED` (429) — wait for `Retry-After`; keep the last list.
+
+### Live collection — `/api/v1/content/public/collections/<slug>/` — **PUBLIC**
+
+**Use it when:** the storefront collection page's header: header image, page title, tagline and description in the collection's colours.
+**Methods:**
+- `GET /api/v1/content/public/collections/<slug>/` — one live collection (permission: `content.storefront.collection`, risk: low)
+**Send (create/update):** none.
+**Returns:** CollectionPublic.
+**Requires state:** the collection exists and is live.
+**Side effects:** none.
+**Notes:**
+- Load the grid in parallel from the inventory listing with `?collection=<slug>` (next block).
+**Errors:**
+- `NOT_FOUND` (404) — unknown slug, or the collection is not live: show the not-found page.
+- `RATE_LIMIT_EXCEEDED` (429) — retry after `Retry-After`.
+
+### Collection grid — `/api/v1/inventory/public/products/?collection=<slug>` — **PUBLIC** `(external module: inventory)`
+
+**Use it when:** the products on a collection page, with the catalogue's filter sidebar and sort menu.
+**Methods:**
+- `GET /api/v1/inventory/public/products/?collection=<slug>` — the inventory listing scoped to the collection (permission: `inventory.storefront.browse`, risk: low)
+**Send (create/update):** none.
+**Returns:** the inventory listing's paginated list of ProductCard, with Facets under `meta.facets` when `include_facets=true`. These shapes, every filter parameter, the full `ordering` set, page size (default 20, max 100) and the parameter errors are the inventory module's: `inventory/docs/INTEGRATION.md` §3 (List/search/filter/order params), §4 (ProductCard, Facets, worked examples) and §7 (Storefront product listing). Read them before building the grid.
+**Requires state:** the collection is live.
+**Side effects:** none.
+**Notes:**
+- Only the collection's products the storefront shows; every other listing filter and `?q=` narrows within them, and facets count within them. Without other filters `meta.count` equals the collection's `product_count`, give or take a minute of caching on either side.
+- Default order is the admin's (`ordering=curated`, "Featured order"); any other `ordering` value (`newest`, `price_asc`, `price_desc`, `featured`, `name`, `rating`, `popular`, `discount`) sorts the collection's products that way. `curated` without `collection` is a `VALIDATION_ERROR` on `ordering`.
+- `collection` is matched ignoring case. Throttled like any listing: `storefront_read`, plus `storefront_search` when `q` is sent.
+- The header (`public/collections/<slug>/`) and the grid are cached separately for up to a minute each, so around the moment a collection ends one can still answer while the other already refuses. Treat either refusal as "the collection has ended".
+**Errors:**
+- `VALIDATION_ERROR` (400) — `error.details.collection` is `["Unknown collection."]` for an unknown, malformed or not-live slug (they are not told apart); other keys are the other listing parameters' errors.
+- `RATE_LIMIT_EXCEEDED` (429) — retry after `Retry-After`.
+
+### Collection image — `/api/v1/content/collections/<id>/images/<kind>/` — **PUBLIC**
+
+**Use it when:** the `<img src>` of a card or header; always use the `_url` field from a response, which carries `?v=`.
+**Methods:**
+- `GET /api/v1/content/collections/<id>/images/<kind>/` — the image bytes, `kind` `header` or `card` (permission: `content.storefront.collection_image`, risk: low)
+**Send (create/update):** none.
+**Returns:** the raw image (`image/jpeg`, `image/png` or `image/webp`), not an envelope.
+**Requires state:** the collection is live and has that image. A staff Bearer token may fetch it from a collection that is not live (the admin preview). An `<img>` tag cannot send that header, so the admin fetches the bytes with its token and shows them through an object URL (`URL.createObjectURL`); a plain `<img src>` works only while the collection is live.
+**Side effects:** none.
+**Notes:**
+- The answer carries `Cache-Control: public, max-age=86400` whenever the collection is live, for staff too; a staff preview of a not-live collection carries `private, no-store`.
+**Errors:**
+- `NOT_FOUND` (404, JSON envelope) — unknown or malformed id, an unknown `kind`, no such image, or the collection is not live and the caller is not staff.
+- `RATE_LIMIT_EXCEEDED` (429) — the `storefront_media` budget.
+
+## 8. Flows
+
+**Publish a policy page (staff)**
+1. `POST /api/v1/content/admin/pages/` `{ slug: "return-policy", title: "Return policy", body: "# Returns…" }` → 201 PageAdmin, `is_published: false`; keep `id`.
+   - `CONTENT_PAGE_BODY_UNSAFE` → remove the HTML or the link named in `error.details.body`.
+   - `CONTENT_PAGE_SLUG_TAKEN` → edit the existing page instead, or choose another slug.
+2. Preview: `GET /api/v1/content/admin/pages/<id>/` → render `body` as the storefront would.
+3. `PATCH /api/v1/content/admin/pages/<id>/` `{ is_published: true }` → 200; the page is live at `public/pages/return-policy/` and in the footer list.
+
+**Build a collection (staff)**
+1. `POST /api/v1/content/admin/collections/` `{ slug: "gaming-rigs", label: "Gaming", card_title: "Gaming Rigs", page_title: "Gaming rigs for every budget", text_color: "#FFFFFF", action_color: "#FF5500" }` → 201 CollectionAdmin; keep `id`.
+   - `CONTENT_COLLECTION_SLUG_TAKEN` → edit the existing collection or choose another slug.
+   - `VALIDATION_ERROR` on a colour → use `#RRGGBB`.
+2. `PATCH /api/v1/content/admin/collections/<id>/` multipart `header_image=<file>`, then again with `card_image=<file>` → 200 each.
+   - `VALIDATION_ERROR` on the image → JPEG, PNG or WEBP up to 5 MB. `BAD_REQUEST` → one file per request.
+3. For each product: `POST /api/v1/content/admin/collections/<id>/items/` `{ product: <product id> }` → 201 CollectionItem.
+   - `CONTENT_COLLECTION_ITEM_DUPLICATE` → already in; skip.
+4. After a drag: `PUT /api/v1/content/admin/collections/<id>/items/order/` `{ items: [<item ids in the new order>] }` → 200.
+   - `CONTENT_COLLECTION_ORDER_INVALID` → re-read the items and retry.
+5. `PATCH /api/v1/content/admin/collections/<id>/` `{ is_published: true, shows_from: "2026-12-10T09:00:00", shows_until: "2026-12-31T23:59:59" }` → 200; live from 09:00 Nepal time.
+   - `CONTENT_COLLECTION_WINDOW_INVALID` → the end must follow the start.
+
+**Browse a collection (visitor)**
+1. Home: `GET /api/v1/content/public/collections/` → one card per live collection; link by `slug`.
+2. `/featured/gaming-rigs`: `GET /api/v1/content/public/collections/gaming-rigs/` → CollectionPublic for the header, and in parallel `GET /api/v1/inventory/public/products/?collection=gaming-rigs&include_facets=true` → the grid in the admin's order with facets.
+   - `NOT_FOUND` on the header or `VALIDATION_ERROR` on `collection` → the collection ended or was unpublished; show the not-found page.
+3. Filters and sorts: add the listing's own params (`brands=`, `price_max=`, `ordering=price_asc`, …) with `collection=gaming-rigs` kept.
+
+**Read a policy before buying (visitor)**
+1. Footer: `GET /api/v1/content/public/pages/` → links by `slug`.
+2. `GET /api/v1/content/public/pages/return-policy/` → PagePublic; show `title`, the rendered `body` and "Last updated `last_updated_at_bs.display`".
+   - `NOT_FOUND` → the page was unpublished or renamed; show the not-found page and reload the footer list.
+
+## 9. Gaps
+
+- **No saved-filter collections.** A collection is hand-picked (owner decision, 2026-12-08); "every laptop under 100,000" must be picked product by product, or linked as a plain listing URL.
+- **No bulk add.** Products are added one request at a time.
+- **No bulk reorder of collections.** Each collection's `position` is set by its own PATCH.
+- **No SEO fields or end date on the public collection.** CollectionPublic has no `seo_title` / `seo_description` (use `page_title` and `tagline` in the document head) and no `shows_until`, so a "featured until" label is not possible.
+- **Thin item rows.** CollectionItem's product is `{ id, name, slug, status }`; images, prices and SKUs come from the inventory staff product list.
+- **No image size guidance.** The server neither crops nor resizes; the storefront's own layout decides the header and card proportions.
+- **No storefront merchandising.** The editable home hero, "difference" tiles and megamenu columns (storefront CON-3) wait for the storefront's field lists.
+- **No page order.** Both lists are by title; the footer cannot choose its own order.
+- **No edit history or scheduled publishing.** The audit log records who changed a page and when, not the old text; publishing is immediate (`concepts/content.txt` Out of scope).
+- **No redirect after a slug change.** The old slug answers `NOT_FOUND`.
+- **Not-found is the generic `NOT_FOUND`.** This module declares no per-resource not-found code.

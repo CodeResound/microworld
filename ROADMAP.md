@@ -1,7 +1,7 @@
 # Roadmap — Microworld V2
 
 **Owner app:** `core`
-**Version:** 1.12.0
+**Version:** 1.14.1
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -11,6 +11,13 @@
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
+| 1.14.1 | 2026-12-08 | AI (Claude Opus 5.5) | §21.2: Phase 0 done (PR #57); release `0.3.0` cut |
+| 1.14.0 | 2026-12-08 | AI (Claude Opus 5.5) | Housekeeping and the owner's WhatsApp-MVP decisions. §20.2: Phase 4 done (PR #56), track complete. New §21 (Track 15): sales over WhatsApp, so no payments, no cart or shopper accounts in the MVP storefront, no SMTP; 3-day returns; home hero, blog, FAQ and database backups to build; all listed tech debt to fix. §3.8–3.11 marked done (fixed in the 2026-09-27 audit, verified against the code); §3.12 partly; §1.1, §6, §9, §10, §11, §12, §14 statuses brought up to date |
+| 1.13.4 | 2026-12-08 | AI (Claude Opus 5.5) | §20.2: Phase 3 done (PR #55), Phase 4 in progress |
+| 1.13.3 | 2026-12-08 | AI (Claude Opus 5.5) | §20.2: Phase 2 done (PR #54), Phase 3 in progress. §20.1: `promotions` keeps an order's id and number, not a foreign key to `orders.Order` (as built in Phase 2) |
+| 1.13.2 | 2026-12-08 | AI (Claude Opus 5.5) | §20.2: Phase 1 done (PR #53), Phase 2 in progress |
+| 1.13.1 | 2026-12-08 | AI (Claude Opus 5.5) | §20.2: Phase 0 done (PR #52), Phase 1 in progress |
+| 1.13.0 | 2026-12-08 | AI (Claude Opus 5.5) | §20 added: promotions and content, built from the storefront's PRO-1, PRO-2, CON-1 and CON-2 with the owner's decisions; the concepts rewritten and approved. §7 and §8 point to it; CON-3 deferred until the storefront sends its field lists |
 | 1.12.0 | 2026-12-08 | AI (Claude Opus 5.5) | §19.3: Phase 2 done (PR #48); Phase 3 is release v0.2.0, the first release, which also upgraded Django, DRF and Pillow for known vulnerabilities. §19.4: read `main` at `v0.2.0` |
 | 1.11.2 | 2026-12-08 | AI (Claude Opus 5.5) | §19.3: Phase 1 done (PR #47), Phase 2 in progress. §19.4: the shipped forms of INV-3, INV-5, INV-7, INV-9, INV-13 and ORD-5 |
 | 1.11.1 | 2026-12-08 | AI (Claude Opus 5.5) | §19.3: Phase 0 done (PR #46), Phase 1 in progress |
@@ -76,10 +83,10 @@ its concept file (§36).
 
 | Decision | Rulebook gate |
 |---|---|
-| Payment-gateway integration approved **in direction**; specific gateways and libraries still require ratification before install | §28 item 10, then §24 |
+| ~~Payment-gateway integration approved **in direction**; specific gateways and libraries still require ratification before install~~ — superseded 2026-12-08: no online payments in the MVP (§21.1) | §28 item 10, then §24 |
 | The `staff`-tier lockout (§3.4) is a live defect, to be fixed properly rather than documented away | §28 item 5 |
 | All four parity areas — payments/EMI, promotions, content, service/RMA — rank high | §36 |
-| Gateways to integrate: **eSewa**, **Khalti**, and **Fonepay / ConnectIPS** | §24 per library, before install |
+| ~~Gateways to integrate: **eSewa**, **Khalti**, and **Fonepay / ConnectIPS**~~ — superseded 2026-12-08 (§21.1) | §24 per library, before install |
 | **The `staff` authority tier is removed.** `AuthorityType` becomes `superadmin` \| `admin`; each person keeps their own login and the user-management endpoints stay | §28 items 4, 5, 8 |
 | Account provisioning collapses onto superadmin — with `staff` gone the one-tier-deep ladder leaves `admin → None`, so admins run the store but manage no accounts | §28 item 5 |
 | `audit.ActorType.STAFF` is **retained**, marked historical-only — nothing writes it, but the append-only log stays able to decode it | §20 |
@@ -162,7 +169,7 @@ and the helper it fails against reports "Staff access required."
 Two meanings of `is_staff` have collided: Django's ("may open the admin site") and this project's
 interim §9 access gate. Both are load-bearing, so this is not a one-line fix — see §4.
 
-### 3.5 P1 — Every checkout in the system serializes on one row
+### 3.5 P1 — Every checkout in the system serializes on one row — **scheduled, §21 Phase 2**
 
 `orders/services.py:164-165` calls `_allocate_order_number()` as the first argument to
 `Order.objects.create()`. That takes `select_for_update()` on the `OrderCounter` row
@@ -171,7 +178,7 @@ consumption, item creation, the status log and the activity row.
 
 **Fix:** allocate the number last, or move to a PostgreSQL sequence.
 
-### 3.6 P1 — Public facet computation is a request-amplification surface
+### 3.6 P1 — Public facet computation is a request-amplification surface — **scheduled, §21 Phase 2**
 
 `inventory/selectors.py:271-293` issues one aggregate per filterable attribute inside a loop, and
 re-executes the full filtered listing subquery for the brand facet, the price bounds, and each
@@ -193,7 +200,9 @@ concurrent `record_stock_movement` landing between them is silently overwritten 
 **Fix:** a single `annotate(Subquery(...)).update(...)`, or take the same row lock
 `record_stock_movement` takes at `inventory/services.py:566`.
 
-### 3.8 P1 — The company "singleton" is not a singleton
+### 3.8 P1 — The company "singleton" is not a singleton — **DONE 2026-09-27**
+
+> Fixed in the 2026-09-27 code audit: a `singleton_key` unique constraint and `get_or_create` (`company/services.py`). Verified against the code 2026-12-08. Original description retained below.
 
 `company/models.py:13` has no unique constraint and no `Meta.ordering`; `company/services.py:36` is
 `Company.objects.first()` on an unordered queryset. Two concurrent first-time `PATCH`es both take
@@ -202,7 +211,9 @@ the `None` branch and create two rows, after which the public profile served at
 
 **Fix:** a check constraint pinning a fixed pk, or `get_or_create(pk=<fixed>)`, plus `Meta.ordering`.
 
-### 3.9 P1 — `delete_draft_product` deletes image files before the database delete
+### 3.9 P1 — `delete_draft_product` deletes image files before the database delete — **DONE 2026-09-27**
+
+> Fixed in the 2026-09-27 code audit: every image-file purge now waits for the commit (`_purge_image_files_on_commit`). Verified 2026-12-08. Original description retained below.
 
 `inventory/services.py:297-313` removes files from disk at lines 310-311, then calls
 `product.delete()` at line 312 with no enclosing transaction. A `ProtectedError` leaves the files
@@ -210,7 +221,9 @@ irrecoverably gone and the product still present.
 
 **Fix:** `atomic()`, and delete files on commit rather than before.
 
-### 3.10 P1 — Audit records the proxy IP for every shopper
+### 3.10 P1 — Audit records the proxy IP for every shopper — **DONE 2026-09-27**
+
+> `customers/views.py` uses `core.network.client_ip`. Verified 2026-12-08. Original description retained below.
 
 `customers/views.py:86-90` reads `request.META["REMOTE_ADDR"]` directly. `core/network.py:16` exists
 specifically because that records the proxy rather than the client on audit surfaces — its docstring
@@ -220,7 +233,9 @@ the right one.
 
 **Fix:** one line; call `core.network.client_ip`.
 
-### 3.11 P1 — Check-then-create races surface as 500s
+### 3.11 P1 — Check-then-create races surface as 500s — **DONE 2026-09-27**
+
+> Fixed in the 2026-09-27 code audit: each listed path catches `IntegrityError` into its domain error, and addresses are created under the customer's row lock. Verified 2026-12-08. Original description retained below.
 
 Concurrent duplicates reach a database unique constraint that nothing catches, so the loser gets an
 unhandled `IntegrityError` instead of the app's domain error:
@@ -240,7 +255,9 @@ multi-table service functions that currently write without one in `atomic()` —
 `link_related`/`unlink_related`), `orders/services.py:107-115`, `customers/services.py:369,429`,
 `company/services.py:34-39`.
 
-### 3.12 P1 — Missing indexes on fields filtered at scale
+### 3.12 P1 — Missing indexes on fields filtered at scale — **partly done; the rest scheduled, §21 Phase 2**
+
+> `Order.payment_status` is indexed (`idx_order_payment_time`). `Product.published_at` and the `icontains` search on `Customer.email` / `phone` are still unindexed (checked 2026-12-08).
 
 | Field | Query site | Status |
 |---|---|---|
@@ -296,7 +313,7 @@ Items 1–3 are retained below as the design to revisit only if per-endpoint aut
    each target key's strict `requires` dependencies at grant time.~~ (deferred — see above)
 2. ~~Add a `RequiresPermission` DRF permission class; each view declares its `permission_key`.~~ (deferred)
 3. ~~Redefine access: `is_staff` reverts to meaning *Django-admin access only*.~~ (achieved by §3.4's removal instead)
-4. **Still required.** Replace the six byte-identical `_require_staff` copies (`inventory/views.py:67`,
+4. **Still required — scheduled, §21 Phase 3 (owner go-ahead 2026-12-08).** Replace the six byte-identical `_require_staff` copies (`inventory/views.py:67`,
    `customers/views.py:67`, `orders/views.py:51`, `company/views.py:27`, `audit/views.py:30`,
    `core/policy_engine/views.py:30`) and the two `_require_customer` copies (`customers/views.py:61`,
    `orders/views.py:45`) with `IsStaff` / `IsCustomer` classes.
@@ -339,6 +356,8 @@ unrotated in GitHub history. Rotate before this track introduces live SMTP crede
 ---
 
 ## 6. Track 3 — Payments & EMI
+
+> **2026-12-08: dropped for the MVP (§21.1).** The owner sells over WhatsApp; there is no online payment integration. The text below is retained as the original framing.
 
 `mudita.com.np`'s headline is 0% EMI on selected ASUS and Dell laptops, with a dedicated landing page
 and a category filter. Microworld has no customer payment path at all: `PaymentRecord` is a
@@ -388,6 +407,9 @@ would lose the distinction between a permanent price position and a scheduled of
 `concepts/inventory.txt` anticipated this: "no scheduled campaign/coupon engine in V1 … a promotions
 module would be its own app later."
 
+**2026-12-08: being built, narrower than above.** See §20: hand-picked deal prices rather than rules,
+coupons that skip deal items, no bundles.
+
 ---
 
 ## 8. Track 5 — Content & CMS
@@ -406,9 +428,15 @@ Grouped into this track because it is the same consumer surface: **`sitemap.xml`
 SEO metadata on `Category` and `Brand`. Only `Product` carries `meta_title` and `meta_description`
 today (`inventory/models.py:174-175`).
 
+**2026-12-08: being built, narrower than above.** See §20: policy pages and curated collections. The
+contact inbox was declined (§17.1); the blog, FAQ, newsletter list, banners and sitemap are not in the
+first cut.
+
 ---
 
 ## 9. Track 6 — Service, RMA & warranty
+
+> **2026-12-08: replaced for the MVP by a 3-day return rule (§21.1).** No `service` app. The text below is retained as the original framing.
 
 Mudita runs a repair counter and publishes a 5-day DOA window. Microworld's return path is
 order-level only — `return_requested → returned`, all items at once, with no window rule, no per-item
@@ -430,6 +458,8 @@ boundary in both apps' `DATA_CONTRACT.md` and in `service`'s `INTEGRATION.md` §
 ---
 
 ## 10. Track 7 — Parity gaps inside the existing apps
+
+> **Status 2026-12-08.** Done: order lookup by number (§19, ORD-5), date and fiscal-year filters (§16, §19), `billing_address` (§17 Phase 4), `staff_note` writes (§16), image derivatives (§18 Phase 7), sales analytics (§16), account deletion (§17 Phase 3), numeric ranges (below). Declined: invoices (§17.1), delivery methods (§21.1). Product compare is built in the storefront, with no backend work (§21.1).
 
 No new app required; high storefront visibility.
 
@@ -454,6 +484,8 @@ No new app required; high storefront visibility.
 ---
 
 ## 11. Track 8 — Engineering hygiene
+
+> **2026-12-08:** the 2026-09-27 audit (Batch D) removed part of this list, but it has not been re-checked item by item. §21 Phase 4 re-checks every item below and fixes what remains; §4 item 4 is §21 Phase 3.
 
 ### 11.1 Duplication to consolidate into `core/`
 
@@ -558,6 +590,8 @@ hours unset.
 
 ## 12. Track 9 — Operations
 
+> **Status 2026-12-08.** `deploy.md` and `deploy/` (systemd units and timers, nginx sample, env template) exist since §17 Phase 8, and v0.2.0 shipped with them; the email outbox worker and the scheduled jobs run as systemd timers, not Celery. The leaked AWS keys and SMTP password exist only in the **legacy** code's git history (`microcentral/`); the new code uses neither. Rotating them is an owner action at AWS and the mail host, not a code change. A first deployment to a real host has not been run.
+
 - **No Dockerfile, no compose file, no deploy script.** `gunicorn` is the entire production runtime
   dependency. A compose stack (app + PostgreSQL 16 + Redis) would also resolve the fact that
   `core/settings/production.py:40` *requires* a shared cache backend that nothing in `requirements/`
@@ -608,16 +642,16 @@ ended up with six copies of the same helper.
 | Accounts, wishlist, cart, orders | **Built** | — |
 | Reviews and ratings | **Built** — moderated | — |
 | Store profile, hours, location | **Built** | — |
-| Compare products | Absent | §10 |
-| 0% EMI / installments | Absent | §6 |
-| eSewa / Khalti / Fonepay / ConnectIPS / card | Absent | §6 |
-| COD with NPR 2,000 prepayment | Partial — COD is a method label only | §6 |
-| Weekly deals, coupons, bundles | Absent | §7 |
-| Free 2-day delivery, store pickup, tracking number | Partial — flat fee, no method | §10 |
-| 5-day DOA, RMA, warranty claims, repair jobs | Partial — order-level return only | §9 |
-| Blog, policy pages, FAQ, banners, newsletter | Absent | §8 |
-| `sitemap.xml`, RSS, category and brand SEO meta | Absent — product meta only | §8 |
-| Order confirmation email, password reset | Absent | §5 |
+| Compare products | Storefront-only (no backend needed, §21.1) | §10 |
+| 0% EMI / installments | Not in the MVP — sales over WhatsApp (§21.1) | §6 |
+| eSewa / Khalti / Fonepay / ConnectIPS / card | Not in the MVP — payment is arranged on WhatsApp (§21.1) | §6 |
+| COD with NPR 2,000 prepayment | Not in the MVP — arranged on WhatsApp (§21.1) | §6 |
+| Weekly deals, coupons, bundles | **Built** — campaigns with deal prices and coupons (§20); no bundles. Coupons stay dormant while there is no cart | §7, §20 |
+| Free 2-day delivery, store pickup, tracking number | Declined for now — flat staff-set fee (§21.1) | §10 |
+| 5-day DOA, RMA, warranty claims, repair jobs | A 3-day whole-order return rule (§21.1); no RMA or repair jobs | §9 |
+| Blog, policy pages, FAQ, banners, newsletter | Policy pages built (§20); blog and FAQ planned (§21); banners are the storefront's; newsletter audience and unsubscribe built (§17), sending needs SMTP | §8, §21 |
+| `sitemap.xml`, RSS, category and brand SEO meta | Category and brand SEO meta built (§18, PR #39); sitemap is the storefront's (§21.1) | §8 |
+| Order confirmation email, password reset | **Built** (§17), but nothing sends without SMTP, which the MVP does not configure (§21.1) | §5, §17 |
 
 The comparison was assembled from search results and the site's URL structure; `mudita.com.np`
 returns HTTP 403 to automated fetches, so the inventory above is not a page-by-page audit. Confirm
@@ -844,7 +878,7 @@ predates several breaking changes (§19.5). Every item was checked against `dev`
 | **Built in this track** | INV-3, INV-5 (the remainder), INV-9 (the remainder), INV-13, ORD-5, INV-7 (the bestsellers endpoint; the `popular` sort shipped in §18) |
 | **Partly shipped, the rest not planned** | INV-4 (category `image_url` shipped; department image and icon not planned) · INV-6 (facets appear on unscoped and search listings when every result shares one product type; the global flag is deferred behind §3.6) |
 | **Declined** (§17.1, §18.1) | ORD-7 invoice · COM-2 holiday calendar · CUS-7 guest activity tracking · CON-4 contact form · ORD-2 delivery methods (the fee stays staff-set; returns with §10's delivery-methods work) |
-| **Gated on a concept review** (§18.3) | PRO-1, PRO-2 (`promotions`) · CON-1, CON-2, CON-3 (`content`) · ORD-4 (`payments`, plus §24 per gateway) · ORD-8 (`service`; whole-order returns now have a 7-day window) · ORD-3 (guest cart) |
+| **Gated on a concept review** (§18.3) | PRO-1, PRO-2, CON-1, CON-2: reviewed and being built in §20 · CON-3 (deferred in §20.1) · ORD-4 (`payments`, plus §24 per gateway) · ORD-8 (`service`; whole-order returns now have a 7-day window) · ORD-3 (guest cart) |
 
 ### 19.3 Delivery — one pull request per phase
 
@@ -932,4 +966,80 @@ already built against `main`, so they come before any new item. The authority is
 6. **Autocomplete returns an object** (INV-10 above).
 7. **Public reads ignore any token.** Drop any header stripping for public routes.
 8. **Facets are disjunctive**: one listing request with `include_facets=true` gives the sibling counts.
+
+---
+
+## 20. Track 14 — Promotions and content (2026-12-08)
+
+The storefront's remaining top-priority items need two new apps: PRO-1 (deals with a countdown) and
+PRO-2 (coupon codes) in `promotions`, and CON-1 (curated collections) and CON-2 (policy pages) in
+`content` (`changes_for_backend.md` §8–§9, §19.2 above). The owner delegated the concept files and asked
+for them to be drafted from those requests and built. `concepts/promotions.txt` and
+`concepts/content.txt` were rewritten on 2026-12-08 and approved with the decisions below.
+
+### 20.1 Owner decisions (2026-12-08)
+
+| Decision | Rulebook gate |
+|---|---|
+| **Deals are hand-picked:** a campaign lists variants, each with its own deal price, live between a start and an end in Nepal time. The deal price is what the cart, checkout, staff-placed orders and reorders charge while it runs. No percentage or category-wide rules, no bundles | §36 |
+| **A coupon skips deal-priced items:** it discounts only regular-price lines, and its minimum spend is measured over them | §36 |
+| **Revenue is net of coupons:** the discount is spread over the eligible lines and recorded per line; revenue, top sellers and bestsellers count line totals minus that share, and summaries show the discount given. This amends the §16.1 revenue rule | §36, §16.1 |
+| **Collections are hand-picked and ordered**, not saved filters. Their product page accepts the catalogue's listing filters | §36 |
+
+Design choices recorded with the decisions (`concepts/promotions.txt` "Pricing rules"):
+- A variant can be in only one published campaign at a time over overlapping windows; an overlap is refused, not resolved by priority.
+- The shopper always pays the lower of the deal price and the regular price.
+- A coupon on the cart is evaluated live and kept when it stops applying, shown with its reason; checkout charges what the cart showed, and the existing `expected_total` check catches drift.
+- Coupon limits count redemptions minus reversals. Cancelling an order gives the use back; a return does not.
+- Coupons are online-checkout only.
+- Inventory reads deals through a provider that `promotions` registers, so inventory never imports `promotions` (the `register_purchase_checker` pattern). `orders` calls `promotions` services; `promotions` stores an order's id and number as plain values, with no foreign key, so the two apps do not depend on each other at the model level (changed while building Phase 2).
+- Page bodies are Markdown, and HTML tags are refused on write.
+- **CON-3 is deferred:** the storefront has not said which fields the hero, tiles and menu columns need. It returns when they send them.
+
+### 20.2 Delivery — one pull request per phase
+
+| Phase | Scope | Status |
+|---|---|---|
+| 0 — concepts and plan | `concepts/promotions.txt` and `concepts/content.txt` rewritten; revision notes in the orders, inventory, company and overview concepts; this section | done (PR #52) |
+| 1 — deals (PRO-1) | New `promotions` app: campaigns and their variants, staff CRUD, public live campaigns and their products. `deal` on ProductCard and VariantPublic. Cart, checkout and staff-placed orders charge the deal price; order lines snapshot the regular price and the campaign | done (PR #53) |
+| 2 — coupons (PRO-2) | Coupons and redemptions, staff CRUD; apply and remove on the cart; discount on cart, checkout and order; reversal on cancellation; revenue net of coupons | done (PR #54) |
+| 3 — policy pages (CON-2) | New `content` app: pages, staff CRUD, public list and read | done (PR #55) |
+| 4 — collections (CON-1) | Collections with images and ordered products, staff CRUD, public list, detail and filtered product listing | done (PR #56) |
+
+**Track complete 2026-12-08.** The owner decided to release it as `0.3.0` (§41.3); the diff since
+`v0.2.0` is additive.
+
+## 21. Track 15 — The WhatsApp MVP (2026-12-08)
+
+The owner will sell personally over WhatsApp: the storefront is a catalogue that hands the shopper to a
+WhatsApp conversation. That settles most of the open questions left by §6–§10 and §20.
+
+### 21.1 Owner decisions (2026-12-08)
+
+| Decision | Rulebook gate |
+|---|---|
+| **No online payment integration in the MVP.** Track 3 (§6) is dropped for now | §36 |
+| **No cart in the MVP storefront.** The built cart, checkout and coupon endpoints stay in place, **dormant**: not deprecated or removed, so online ordering can be switched on later without new work. Staff-placed orders still record WhatsApp sales | §28 item 7 (not triggered: nothing is removed) |
+| **No shopper accounts in the MVP storefront** and **no SMTP.** Emails stay queued in the outbox; staff password reset is done by a superadmin. Shopper sign-up would need SMTP first | §28 item 9 (not triggered) |
+| No delivery-fee wording at checkout (no checkout); **delivery methods declined** for now | §36 |
+| **Returns: a 3-day rule**, as a constant (was 7 days, §17.1/2026-09-27), replacing the service/RMA app (§9) | §36 |
+| **Home hero (CON-3, part):** several rotating slides, each a product, a YouTube video URL, a quote and an optional **display-only** alternate price (shown, never charged; it may read as a discount), with an optional Nepal-time window. Tiles and menu columns are not requested | §36 |
+| **Blog and FAQ** in `content`. Sitemap and banners are built in the storefront | §36 |
+| **Product compare** is storefront-only; no backend | — |
+| **Database backup button** (superadmin): queued, run on the server with `pg_dump` by a scheduled job, never downloadable over HTTP; **keep the last 14** | §28 items 9, 15 (a scheduled job and two environment variables), §1.1 |
+| **Fix the listed technical debt**, including consolidating the access checks (§4 item 4) | §28 item 5 (given) |
+
+### 21.2 Delivery — one pull request per phase
+
+| Phase | Scope | Status |
+|---|---|---|
+| 0 — housekeeping | This section; stale statuses in §3, §6–§14 | done (PR #57) |
+| Release `0.3.0` | Promotions and content (§20) on `main` | done (`v0.3.0`) |
+| 1 — returns | `RETURN_WINDOW_DAYS` = 3, docs and tests | pending |
+| 2 — performance | §3.5 order number allocated last; §3.6 grouped facet aggregate; §3.12 the two missing indexes | pending |
+| 3 — access checks and small debts | §4 item 4 (`IsStaff` / `IsCustomer`); company uploads stripped of metadata; the unknown-host log noise (CHANGELOG `### Deferred`) | pending |
+| 4 — hygiene re-check | §11, item by item | pending |
+| 5 — FAQ and blog | `content`: FAQ items and blog posts, staff CRUD, public reads | pending |
+| 6 — home hero | `content`: hero slides, staff CRUD, public list | pending |
+| 7 — database backups | A superadmin-only backup trigger and history, a scheduled runner, retention of 14 | pending |
 

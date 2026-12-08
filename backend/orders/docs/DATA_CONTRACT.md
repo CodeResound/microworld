@@ -1,7 +1,7 @@
 # Data Contract — Orders
 
 **Owner app:** `orders`
-**Version:** 1.5.0
+**Version:** 1.7.0
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** Owns the order lifecycle: the pre-order cart (`Cart`, `CartItem`), the order of record (`Order`, `OrderItem` — snapshots of price and address at placement), the enforced status machine with its append-only customer-visible log (`OrderStatusLog`), staff-entered payment facts (`PaymentRecord` — **no gateway, no accounting**), and the per-year order-number counter (`OrderCounter`, internal). It does NOT own products or stock (`inventory` — stock moves only through inventory's `consume_stock_for_sale`/`restore_stock` services), customer identity or addresses (`customers` — orders snapshot addresses, never reference them), or payment processing (out of scope by design; project overview Non-goals).
@@ -14,6 +14,8 @@
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial contract for the orders rebuild (concepts/orders.txt) |
 | 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | Migration `0002_walk_in_and_payment_reversal`: `Order.customer` nullable only for `walk_in` (`chk_order_customer_or_walk_in`); `PaymentRecord.reverses` + `note`; `staff_note` gains an API write path. Rollback notes added |
+| 1.7.0 | 2026-12-08 | AI (Claude Opus 5.5) | Migration `0006_coupon_discount` (ROADMAP.md §20 Phase 2, coupons): `Cart.coupon_code`; `Order.coupon_code`, `Order.discount_amount`; `OrderItem.discount_amount`. `grand_total = subtotal − discount_amount + delivery_fee`; `vat_amount` is taken after the discount; sales revenue is `line_total − discount_amount` (owner decision 2026-12-08: net of coupons) |
+| 1.6.0 | 2026-12-08 | AI (Claude Opus 5.5) | Migration `0005_order_item_deal_snapshot` (ROADMAP.md §20 Phase 1, deals): `OrderItem.regular_unit_price` (backfilled from `unit_price`), `campaign_name`, `campaign_code`. `unit_price` is now the price charged — the live deal price when the variant was in a live campaign at placement (read through inventory's `live_deals`/`effective_price`), otherwise the regular price |
 | 1.5.0 | 2026-09-27 | AI (Claude Opus 5.5) | Migration `0004`: `idx_order_payment_time` (`payment_status, created_at`) and `idx_order_number_trgm` (GIN trigram on `order_number`). Rules: a customer return request only within 7 days of `delivered_at`; an unlinked refund ≤ the net paid; a cancelled/returned order takes refunds only; staff placement refuses a blocked or deleted customer; orderability is inventory's storefront rule (`publicly_visible_q`) |
 | 1.4.0 | 2026-09-26 | AI (Claude Opus 5.5) | No schema change: `billing_address` is now written by checkout when a different address-book entry is chosen; order and payment events queue customer email through notifications (ROADMAP.md §17 Phase 4) |
 | 1.3.0 | 2026-09-26 | AI (Claude Opus 5.5) | No schema change: checkout reads `customers.Customer.email_verified_at`; the deletion guard reads open orders per customer (ROADMAP.md §17 Phase 3) |
@@ -42,18 +44,19 @@ Deviations from the legacy `orders` models (`LEGACY_ANALYSIS.md` §6), all delib
 |-------|------|----------|----------|-----------|--------------|
 | id | UUID | — | No | Yes | Primary key |
 | customer | OneToOne → customers.Customer, CASCADE | Yes | No | No | One cart per customer, created on first use |
+| coupon_code | CharField(40), blank | No | No | No | The coupon the shopper applied (upper-cased); `""` without one. Re-evaluated by the promotions app on every cart read and at checkout; cleared when checkout uses it |
 | created_at / updated_at | DateTimeField | — | No | Yes | |
 
-**Validation Rules:** none beyond the one-to-one.
+**Validation Rules:** `coupon_code` is set only through `services.apply_coupon`, which refuses a code that does not apply to the cart's orderable lines now (the promotions app's `PROMOTIONS_COUPON_*` codes). A code that later stops applying stays on the cart, shown as not applicable.
 
 **Soft Delete:** N/A — the cart persists; checkout empties its items.
 
 **Example:**
 ```json
-{ "id": "…", "customer": "…" }
+{ "id": "…", "customer": "…", "coupon_code": "DASHAIN10" }
 ```
 
-**Cross-App Dependencies:** `customers.Customer` (OneToOne, CASCADE).
+**Cross-App Dependencies:** `customers.Customer` (OneToOne, CASCADE); the coupon is evaluated by `promotions.services.evaluate_coupon` (a service call, no key).
 
 ---
 
@@ -102,9 +105,11 @@ Deviations from the legacy `orders` models (`LEGACY_ANALYSIS.md` §6), all delib
 | shipping_address | JSONField | Yes | No | Auto | Snapshot of the chosen address (label, recipient_name, phone, street, city, district, landmark) |
 | billing_address | JSONField | No | Yes | Auto | Snapshot (same shape as `shipping_address`) of a billing address chosen at checkout; null = same as shipping (always null for staff placements) |
 | subtotal | DecimalField(12,2) | — | No | Auto | Sum of line totals at placement (VAT-inclusive prices) |
-| vat_amount | DecimalField(12,2) | — | No | Auto | The 13/113 share of `subtotal`, presented as an invoice line |
+| coupon_code | CharField(40), blank | — | No | Auto | The coupon checkout charged; `""` without one (always for staff placements) |
+| discount_amount | DecimalField(12,2), default 0 | — | No | Auto | What the coupon took off; the sum of the lines' `discount_amount` |
+| vat_amount | DecimalField(12,2) | — | No | Auto | The 13/113 share of `subtotal − discount_amount` (prices include VAT, so VAT follows the amount actually charged), presented as an invoice line |
 | delivery_fee | DecimalField(12,2), default 0 | — | No | No | Staff-entered while `pending`/`confirmed` |
-| grand_total | DecimalField(12,2) | — | No | Auto | `subtotal + delivery_fee` |
+| grand_total | DecimalField(12,2) | — | No | Auto | `subtotal − discount_amount + delivery_fee` |
 | customer_note | CharField(500), blank | No | No | No | |
 | staff_note | CharField(500), blank | No | No | No | Internal; never serialized to customers |
 | placed_by | FK → authenticate.User, SET_NULL | No | Yes | Auto | Staff actor for `phone`/`walk_in`; null for online |
@@ -119,6 +124,8 @@ Deviations from the legacy `orders` models (`LEGACY_ANALYSIS.md` §6), all delib
 - `shipped` → `delivered` (staff; sets `delivered_at`)
 - `delivered` → `return_requested` (customer within `RETURN_WINDOW_DAYS` = 7 days of `delivered_at`; staff at any time)
 - `return_requested` → `returned` (staff) | `delivered` (staff — the return request is rejected; `delivered_at` unchanged)
+
+**Coupons:** checkout evaluates the cart's code with the coupon row locked (`promotions.services.evaluate_coupon(lock=True)`), charges its discount, and records one redemption in the promotions ledger inside the same transaction; `transition_order` to `cancelled` records a reversal (`promotions.services.reverse_redemption`), `returned` does not.
 
 **Stock:** consumed at placement through `inventory.services.consume_stock_for_sale` (one ledger row per line, order number as reference; oversell aborts the whole placement); restored through `restore_stock` on `cancelled` and `returned`.
 
@@ -143,16 +150,18 @@ Deviations from the legacy `orders` models (`LEGACY_ANALYSIS.md` §6), all delib
 - `(payment_status, created_at)` (`idx_order_payment_time`, migration `0004`): the queue's `?payment_status=` filter, newest first, and the summary report's owing set (`payment_status IN (unpaid, partial)`).
 - `order_number` GIN `gin_trgm_ops` (`idx_order_number_trgm`, migration `0004`): the queue's `?q=` substring search (`order_number ILIKE '%…%'`), which the unique B-tree index cannot serve (§39.6).
 
+**Migration & rollback (0006):** adds `Cart.coupon_code` (blank default), `Order.coupon_code`, `Order.discount_amount` and `OrderItem.discount_amount` (defaults `""` and 0, so every existing order reads as "no coupon" and its totals are unchanged). Reversing drops the four columns; an order placed with a coupon then shows a `grand_total` below its `subtotal + delivery_fee` with nothing to explain it, so take a copy of `coupon_code`/`discount_amount` first. The promotions ledger (`promotions_couponredemption`) is unaffected.
+
 **Migration & rollback (0004):** index-only (plus the idempotent `pg_trgm` extension). No data change; reversing drops both indexes and leaves the extension.
 
 **Soft Delete:** N/A — orders are never deleted; terminal states are `delivered` (with `returned` beyond it) and `cancelled`.
 
 **Example:**
 ```json
-{ "id": "…", "order_number": "MW-2026-000042", "status": "confirmed", "payment_status": "partial", "channel": "online", "subtotal": "250000.00", "vat_amount": "28761.06", "delivery_fee": "300.00", "grand_total": "250300.00" }
+{ "id": "…", "order_number": "MW-2026-000042", "status": "confirmed", "payment_status": "partial", "channel": "online", "subtotal": "250000.00", "coupon_code": "", "discount_amount": "0.00", "vat_amount": "28761.06", "delivery_fee": "300.00", "grand_total": "250300.00" }
 ```
 
-**Cross-App Dependencies:** `customers.Customer` (FK, PROTECT, nullable for walk-in; staff placement reads `is_active` and `deleted_at`), `authenticate.User` (`placed_by`, SET_NULL), `inventory` (service calls — stock; selector reads — `publicly_visible_q` / `is_product_publicly_visible` decide orderability; recorded in both `INTEGRATION.md` §2s). Placement logs an `order_placed` `ActivityEvent` through `customers.services.log_activity`. Checkout refuses a customer whose `email_verified_at` is null. `selectors.open_order_numbers_for_customer` is registered with `customers.services.register_deletion_guard`, so a customer with an open order or money owed either way cannot delete their account; a deleted customer's orders keep their shipping snapshot (recipient, phone, address) for the store's books.
+**Cross-App Dependencies:** `customers.Customer` (FK, PROTECT, nullable for walk-in; staff placement reads `is_active` and `deleted_at`), `authenticate.User` (`placed_by`, SET_NULL), `inventory` (service calls — stock; selector reads — `publicly_visible_q` / `is_product_publicly_visible` decide orderability; recorded in both `INTEGRATION.md` §2s). Placement logs an `order_placed` `ActivityEvent` through `customers.services.log_activity`. `promotions` (service calls — `evaluate_coupon`, `record_redemption`, `reverse_redemption`; recorded in both `INTEGRATION.md` §2s). Checkout refuses a customer whose `email_verified_at` is null. `selectors.open_order_numbers_for_customer` is registered with `customers.services.register_deletion_guard`, so a customer with an open order or money owed either way cannot delete their account; a deleted customer's orders keep their shipping snapshot (recipient, phone, address) for the store's books.
 
 ---
 
@@ -169,21 +178,27 @@ Deviations from the legacy `orders` models (`LEGACY_ANALYSIS.md` §6), all delib
 | product_name | CharField(255) | — | No | Auto | Snapshot |
 | variant_suffix | CharField(150), blank | — | No | Auto | Snapshot |
 | sku | CharField(50) | — | No | Auto | Snapshot |
-| unit_price | DecimalField(12,2) | — | No | Auto | Snapshot at placement |
+| unit_price | DecimalField(12,2) | — | No | Auto | The price charged, snapshot at placement: the live deal price when the variant was in a live campaign and the deal was below its regular price, otherwise the regular price |
+| regular_unit_price | DecimalField(12,2) | — | No | Auto | The variant's regular price at placement. Equals `unit_price` when no deal applied |
+| campaign_name | CharField(150), blank | — | No | Auto | The campaign whose deal priced the line; `""` when none |
+| campaign_code | CharField(40), blank | — | No | Auto | That campaign's ASCII code (the storefront's "offer code"); `""` when none |
+| discount_amount | DecimalField(12,2), default 0 | — | No | Auto | This line's share of the order's coupon discount (pricing rule 5: in proportion to the eligible lines' totals, exact to the paisa); 0 on a deal-priced line and without a coupon. The line's revenue is `line_total − discount_amount` |
 | quantity | PositiveSmallIntegerField | Yes | No | No | |
 | line_total | DecimalField(12,2) | — | No | Auto | `unit_price × quantity` |
 | created_at / updated_at | DateTimeField | — | No | Yes | |
 
-**Validation Rules:** immutable after placement — no update path exists.
+**Validation Rules:** immutable after placement — no update path exists. A later change to the campaign, its deal price or the variant never alters a placed line.
+
+**Migration & rollback (0005):** `regular_unit_price` is added nullable, backfilled with each line's `unit_price` (every line placed before deals existed was charged its regular price), then made non-null; the two campaign columns are added blank with default `""`. Reversing drops the three columns, losing only the deal snapshot of lines placed after the migration — their `unit_price` (the amount charged) is untouched.
 
 **Soft Delete:** N/A — lives and dies with the order (which never dies).
 
 **Example:**
 ```json
-{ "id": "…", "product_name": "Zephyrus G14", "sku": "ZEP-G14-16", "unit_price": "250000.00", "quantity": 1, "line_total": "250000.00" }
+{ "id": "…", "product_name": "Zephyrus G14", "sku": "ZEP-G14-16", "unit_price": "229000.00", "regular_unit_price": "250000.00", "campaign_name": "Dashain Deals", "campaign_code": "DASHAIN-DEALS", "quantity": 1, "line_total": "229000.00", "discount_amount": "0.00" }
 ```
 
-**Cross-App Dependencies:** `inventory.ProductVariant` (FK, PROTECT — recorded in inventory's contract).
+**Cross-App Dependencies:** `inventory.ProductVariant` (FK, PROTECT — recorded in inventory's contract). Deal prices are read through inventory's `selectors.live_deals` / `effective_price`, which the `promotions` app feeds through a registered provider; orders never imports promotions.
 
 ---
 

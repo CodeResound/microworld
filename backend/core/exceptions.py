@@ -1,6 +1,7 @@
 import logging
 import traceback
 
+from django.core.exceptions import SuspiciousOperation
 from rest_framework import status
 from rest_framework.exceptions import (
     AuthenticationFailed,
@@ -136,6 +137,20 @@ def _log_unhandled(exc: Exception) -> None:
 
 def global_exception_handler(exc: Exception, context: dict) -> Response:
     response = drf_exception_handler(exc, context)
+
+    if response is None and isinstance(exc, SuspiciousOperation):
+        # DRF parses a body lazily, inside the view, so Django's own upload
+        # guards (DATA_UPLOAD_MAX_NUMBER_FILES: one file per request;
+        # DATA_UPLOAD_MAX_MEMORY_SIZE; DATA_UPLOAD_MAX_NUMBER_FIELDS) raise here
+        # rather than before routing. They are the client's fault: the same 400
+        # BAD_REQUEST Django's own handler gives outside DRF, never a 500.
+        logger.warning("Request refused: %s", type(exc).__name__, extra={"exception_type": type(exc).__name__})
+        return _error_response(
+            code=ErrorCode.BAD_REQUEST,
+            message="Bad request.",
+            details={},
+            http_status=status.HTTP_400_BAD_REQUEST,
+        )
 
     if response is None:
         _log_unhandled(exc)

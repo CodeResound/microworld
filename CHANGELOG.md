@@ -32,7 +32,19 @@ leaves it, or retires it with a reason. Silent deletion is forbidden.
   hole: the client never sees it. Fix with a `default_server` on 443 that
   returns 444, or by sending that logger to WARNING without a traceback; until
   then an operator can ignore it in the journal. Deferred: operational, no
-  contract impact. **(PATCH)**
+  contract impact. **(PATCH)** Reviewed at 0.3.0: stays deferred; scheduled
+  as ROADMAP.md §21 Phase 3.
+- **Production and staging still require SMTP settings, though the MVP sends
+  no email** (found by the 0.3.0 audit). The owner decided on 2026-12-08 that
+  the MVP sells over WhatsApp and sends no email (ROADMAP.md §21.1), but
+  `EMAIL_HOST` and `DEFAULT_FROM_EMAIL` are still mandatory, and `deploy.md`
+  §11 step 11 and §12 steps 2–4 assume a working relay. Nothing breaks: the
+  outbox only queues, and the worker that sends is off until step 11. Until it
+  is fixed, a deployer sets both variables (e.g. `EMAIL_HOST=localhost`), skips
+  §11 step 11 and §12 steps 3–4, and a superadmin resets staff passwords from
+  the admin portal (`deploy.md` §22). Deferred: no deployment is scheduled and
+  the fix is a settings change that needs its own approval (§28 items 9, 11).
+  **(MINOR)**
 - ~~Repo-root `deploy.md` and the `deploy/` configs do not exist yet~~ —
   **retired 2026-09-26:** authored ahead of the first release (ROADMAP §17,
   Phase 8), with `backend/core/docs/templates/DEPLOYMENT_TEMPLATE.md`. The first
@@ -66,6 +78,78 @@ leaves it, or retires it with a reason. Silent deletion is forbidden.
   token flows stay per app: their rules differ (deleted accounts, revert
   lifetime, verified-email requirement). No behaviour change.
 - ~~2026-09-27 code audit, other open items and owner decisions~~ — **retired 2026-09-27:** shipped with the owner's decisions (7-day return window, revert link lapses after verification and a password change, `expected_total` required, refunds capped); see `### Changed` and `### Fixed`. The concurrent-refresh reuse rule was kept as designed.
+
+## [0.3.0] - 2026-12-08
+
+### Added
+
+- **Promotions: deals with a countdown** (ROADMAP.md §20 Phase 1, storefront
+  PRO-1). New `promotions` app: time-boxed campaigns with hand-picked deal
+  prices per variant, staff CRUD under `/api/v1/promotions/admin/campaigns/`
+  (11 endpoints in all), and two public reads — the live campaigns
+  (`public/campaigns/`) and a live campaign's products as ProductCards
+  (`public/campaigns/<code>/products/`).
+- Inventory ProductCard and VariantPublic gain `deal` (`{ campaign, code,
+  price, ends_at, ends_at_bs }` or null); so do the cards embedded in the
+  wishlist, recently viewed and new announcement snapshots.
+- Orders: cart lines gain `regular_price` and `deal`; order lines gain
+  `regular_unit_price`, `campaign_name` and `campaign_code` (migration
+  `orders.0005`, backfilled from `unit_price`).
+- **Promotions: coupons** (ROADMAP.md §20 Phase 2, storefront PRO-2). Staff
+  CRUD under `/api/v1/promotions/admin/coupons/` and a redemption ledger
+  (`admin/coupons/<id>/redemptions/`), 6 endpoints in all: a percentage
+  (with an optional cap) or a fixed amount, a minimum spend, total and
+  per-customer use limits, and an optional window. Migration
+  `promotions.0002`.
+- Orders: `POST` / `DELETE /api/v1/orders/cart/coupon/` apply or remove a
+  code on the cart (refusals are `PROMOTIONS_COUPON_*`, 400). The Cart gains
+  `coupon`, `discount` and `payable_total`; orders gain `coupon_code` and
+  `discount_amount`, order lines `discount_amount` (each line's share); the
+  trading report gains `discount`. Migration `orders.0006`. A coupon takes
+  nothing off a deal-priced line; checkout records the use, and cancelling the
+  order gives it back.
+- **Content: policy pages** (ROADMAP.md §20 Phase 3, storefront CON-2). New
+  `content` app: staff CRUD under `/api/v1/content/admin/pages/` and two
+  public reads — the published pages for the footer (`public/pages/`) and one
+  page by slug (`public/pages/<slug>/`), 7 endpoints in all. Bodies are
+  Markdown; HTML tags and link schemes other than http, https, mailto and tel
+  are refused. Migration `content.0001`.
+- **Content: curated collections** (ROADMAP.md §20 Phase 4, storefront
+  CON-1). Staff CRUD under `/api/v1/content/admin/collections/` with header
+  and card images, colours, an optional window and hand-picked, ordered
+  products (`…/items/`, `…/items/order/`), 9 endpoints; public reads of the
+  live collections (`public/collections/`) and one collection's header
+  (`public/collections/<slug>/`); a public image stream
+  (`collections/<id>/images/<kind>/`). Migration `content.0002`.
+- Inventory's public listing takes `?collection=<slug>` (a live collection's
+  products, with every filter, sort and facet) and `ordering=curated` (the
+  collection's own order, the default with `collection`).
+
+### Changed
+
+- A cart line's `unit_price` (and so `line_total`, `total`,
+  `orderable_total` and checkout's `expected_total` guard) is now the price
+  charged: the live deal price while the variant is in a live campaign and the
+  deal is below the regular price. Checkout and staff placement charge it.
+  Without a live campaign nothing changes.
+- Checkout's `expected_total` is the cart's new `payable_total`
+  (`orderable_total` less the coupon discount); without a coupon the two are
+  equal, so existing clients keep working. `grand_total` is now
+  `subtotal − discount_amount + delivery_fee`, and `vat_amount` is taken from
+  `subtotal − discount_amount`. A line already short of stock is refused
+  with `ORDERS_CHECKOUT_STOCK_INSUFFICIENT` before the total is compared, so
+  sending `payable_total` (which leaves such a line out) never misreports it
+  as a price change.
+- Sales reports (trading, top sellers, product and brand sales, product and
+  customer stats, the public bestsellers' tie-break) count revenue **net of
+  coupon discounts**: `line_total − discount_amount`. Without coupons the
+  figures are unchanged.
+
+### Fixed
+
+- A request carrying more than one uploaded file (or over Django's body or
+  field limits) is refused with `BAD_REQUEST` (400); inside an API view it
+  answered 500 before.
 
 ## [0.2.0] - 2026-12-08
 
@@ -616,5 +700,6 @@ The first release. Everything built since the remake (2026-08-18).
   - A login code can be resent at most 3 times, and resends count against the
     5 codes an hour.
 
-[Unreleased]: https://github.com/CodeResound/microworld/compare/v0.2.0...dev
+[Unreleased]: https://github.com/CodeResound/microworld/compare/v0.3.0...dev
+[0.3.0]: https://github.com/CodeResound/microworld/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/CodeResound/microworld/releases/tag/v0.2.0

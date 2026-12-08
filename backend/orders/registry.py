@@ -693,3 +693,127 @@ POLICY_ENDPOINTS += [
         ),
     ),
 ]
+
+# Promotions Phase 2 (ROADMAP.md §20, PRO-2): coupons on the cart.
+_PROMO2_REASON = (
+    "Promotions Phase 2 (ROADMAP.md §20, PRO-2; owner decisions 2026-12-08: a coupon skips deal-priced lines, "
+    "reports count revenue net of coupons): a shopper applies a coupon code to the cart; checkout charges it, "
+    "spreads the discount over the eligible lines and records the use with the promotions module; cancelling gives "
+    "the use back. Additive in shape (§22): every new field defaults to no coupon."
+)
+POLICY_ENDPOINTS += [
+    _entry(
+        model_key="cart",
+        model_display_name="Cart",
+        endpoint_key="cart-coupon-apply",
+        action="apply_coupon",
+        operation_type="custom",
+        display_name="Apply Coupon to My Cart",
+        description=(
+            "Puts a coupon code on the calling customer's cart when it applies now; refused with the reason's own "
+            "PROMOTIONS_COUPON_* code otherwise. Returns the cart with the discount and payable_total."
+        ),
+        http_method="POST",
+        route_pattern="/api/v1/orders/cart/coupon/",
+        view="CartCouponView",
+        risk_level="medium",
+        category=_SHOPPING,
+        requires="orders.cart.read",
+        change_summary="Initial registration of apply-coupon.",
+        change_reason=_PROMO2_REASON,
+    ),
+    _entry(
+        model_key="cart",
+        model_display_name="Cart",
+        endpoint_key="cart-coupon-remove",
+        action="remove_coupon",
+        operation_type="custom",
+        display_name="Remove Coupon from My Cart",
+        description="Takes the coupon code off the calling customer's cart; returns the cart.",
+        http_method="DELETE",
+        route_pattern="/api/v1/orders/cart/coupon/",
+        view="CartCouponView",
+        risk_level="low",
+        category=_SHOPPING,
+        requires="orders.cart.read",
+        change_summary="Initial registration of remove-coupon.",
+        change_reason=_PROMO2_REASON,
+    ),
+]
+
+# Promotions Phase 1 (ROADMAP.md §20, PRO-1): deal prices are charged.
+_PROMO1_REASON = (
+    "Promotions Phase 1 (ROADMAP.md §20, PRO-1; owner decision 2026-12-08): while a campaign is live, the cart, "
+    "checkout and staff-placed orders charge its deal price, and order lines snapshot the regular price and the "
+    "campaign. Additive in shape (§22); unit_price on a cart line now means the price charged, which equals the "
+    "regular price whenever no deal is live."
+)
+_CART_LINE = (
+    "Each line's unit_price and line_total are at the price charged now (the live deal price where one applies); "
+    "new regular_price and deal (the Deal shape, or null)."
+)
+_ORDER_LINE = "Each order line gains regular_unit_price, campaign_name and campaign_code (the deal snapshot)."
+_PROMO1_REVISIONS: dict[str, tuple[str, str]] = {
+    "orders.cart.read": ("1.3.0", _CART_LINE + " total and orderable_total are at those prices."),
+    "orders.cart_item.create": ("1.3.0", _CART_LINE),
+    "orders.cart_item.update": ("1.2.0", _CART_LINE),
+    "orders.order.checkout": (
+        "2.1.0",
+        "Charges live deal prices; expected_total is the cart's orderable_total at those prices. " + _ORDER_LINE,
+    ),
+    "orders.order.place": ("1.4.0", "Charges live deal prices. " + _ORDER_LINE),
+    "orders.order.read_own": ("1.3.0", _ORDER_LINE),
+    "orders.order.read_own_by_number": ("1.1.0", _ORDER_LINE),
+    "orders.order.cancel": ("1.3.0", _ORDER_LINE),
+    "orders.order.request_return": ("1.4.0", _ORDER_LINE),
+    "orders.order.read": ("1.2.0", _ORDER_LINE),
+    "orders.order.read_by_number": ("1.2.0", _ORDER_LINE),
+    "orders.order.set_fee": ("1.2.0", _ORDER_LINE),
+    "orders.order.set_staff_note": ("1.2.0", _ORDER_LINE),
+    "orders.order.transition": ("1.3.0", _ORDER_LINE),
+    "orders.bestseller.list": ("1.1.0", "Each ProductCard carries deal (inventory, additive)."),
+}
+for _rev_entry in POLICY_ENDPOINTS:
+    if _rev_entry["permission_key"] in _PROMO1_REVISIONS:
+        _version, _summary = _PROMO1_REVISIONS[_rev_entry["permission_key"]]
+        _rev_entry.update(version=_version, change_summary=_summary, change_reason=_PROMO1_REASON)
+
+# Promotions Phase 2 revisions (after Phase 1's, so these are the live versions).
+_CART_COUPON = (
+    "The cart gains coupon (code, is_applicable, reason, message, amount_needed, or null), discount and payable_total."
+)
+_ORDER_COUPON = "Order detail gains coupon_code and discount_amount; each line gains discount_amount (its share)."
+_NET = "Revenue is net of coupons: each line's line_total less its share of the coupon discount."
+_PROMO2_REVISIONS: dict[str, tuple[str, str]] = {
+    "orders.cart.read": ("1.4.0", _CART_COUPON),
+    "orders.cart.clear": ("1.1.0", _CART_COUPON),
+    "orders.order.reorder": ("1.1.0", _CART_COUPON),
+    "orders.order.checkout": (
+        "2.2.0",
+        "Charges the cart's coupon when it applies (evaluated with the coupon locked) and records its use; "
+        "expected_total is the cart's payable_total. " + _ORDER_COUPON,
+    ),
+    "orders.order.place": ("1.5.0", "Staff orders take no coupon. " + _ORDER_COUPON),
+    "orders.order.read_own": ("1.4.0", _ORDER_COUPON),
+    "orders.order.read_own_by_number": ("1.2.0", _ORDER_COUPON),
+    "orders.order.cancel": ("1.4.0", "Cancelling gives a coupon use back (a reversing redemption). " + _ORDER_COUPON),
+    "orders.order.request_return": ("1.5.0", _ORDER_COUPON),
+    "orders.order.read": ("1.3.0", _ORDER_COUPON),
+    "orders.order.read_by_number": ("1.3.0", _ORDER_COUPON),
+    "orders.order.set_fee": ("1.3.0", "grand_total = subtotal - discount_amount + delivery_fee. " + _ORDER_COUPON),
+    "orders.order.set_staff_note": ("1.3.0", _ORDER_COUPON),
+    "orders.order.transition": (
+        "1.4.0",
+        "Moving to cancelled gives a coupon use back (a reversing redemption); a return keeps it. " + _ORDER_COUPON,
+    ),
+    "orders.report.trading": ("1.2.0", _NET + " Series points and day figures gain discount."),
+    "orders.report.top_sellers": ("1.1.0", _NET),
+    "orders.report.product_sales": ("1.1.0", _NET),
+    "orders.report.product_stats": ("1.1.0", _NET),
+    "orders.report.brand_sales": ("1.1.0", _NET),
+    "orders.report.customer_stats": ("1.1.0", _NET + " total_spent is net of coupons."),
+}
+for _rev_entry in POLICY_ENDPOINTS:
+    if _rev_entry["permission_key"] in _PROMO2_REVISIONS:
+        _version, _summary = _PROMO2_REVISIONS[_rev_entry["permission_key"]]
+        _rev_entry.update(version=_version, change_summary=_summary, change_reason=_PROMO2_REASON)

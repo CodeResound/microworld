@@ -1,5 +1,18 @@
 # Debug History — Core
 
+## 2026-12-08 — A second uploaded file answered 500
+
+**Endpoint/module:** `core/exceptions.py` (`global_exception_handler`); every multipart endpoint (company profile, inventory brand/category/image uploads, content collections).
+**Problem:** `DATA_UPLOAD_MAX_NUMBER_FILES = 1`, and its settings comment said a request with more files "is rejected by Django before any view runs". A collection create carrying a header and a card image answered 500 `INTERNAL_SERVER_ERROR` instead.
+**Root cause:** DRF parses the body lazily, on the first `request.data` read inside the view, so Django's `TooManyFilesSent` (a `SuspiciousOperation`) is raised there and reaches DRF's exception handler, which does not know it. `global_exception_handler` treated it as unhandled. The same held for `RequestDataTooBig` and `TooManyFieldsSent`. Django's own `handler400` only covers exceptions raised outside DRF.
+**Changed files:** `core/exceptions.py`, `core/tests/test_error_codes.py`, `core/docs/API.md`, `core/docs/INTEGRATION.md`.
+**Fix summary:** a `SuspiciousOperation` reaching the DRF handler answers 400 `BAD_REQUEST` (`Bad request.`, `details: {}`), the same envelope Django's `handler400` gives outside DRF. It is logged as a warning by type name only.
+**Contract impact:** a 500 becomes the documented 400 `BAD_REQUEST`. Core `API.md` 1.5.0, `INTEGRATION.md` 1.28.0 §3. The one-file limit is unchanged.
+**Tests added/updated:** `test_error_codes.py::test_too_many_files_is_a_400_bad_request_not_a_500`; `content/tests/test_collections.py::CollectionAdminTests::test_images_upload_validate_replace_and_clear` sends two files through the real view.
+**Notes for future AI:** the settings comment's "before any view runs" is true only for non-DRF views. Any upload endpoint takes one file per request; a form with two images sends two PATCHes.
+
+---
+
 ## 2026-09-27 — Remaining HTML error pages, an undocumented `ERROR` code, and exception text in the log
 
 **Endpoint/module:** `core/urls.py` (`handler400`, `handler403`), `core/views.py` (`bad_request`, `permission_denied`), `core/exceptions.py` (`global_exception_handler`, `_FIXED_MESSAGE_MAP`, `_log_unhandled`), `core/constants.py` (`ErrorCode`)

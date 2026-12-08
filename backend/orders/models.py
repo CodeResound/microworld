@@ -26,6 +26,9 @@ class Cart(BaseModel):
     """The one open pre-order staging area per customer."""
 
     customer = models.OneToOneField("customers.Customer", on_delete=models.CASCADE, related_name="cart")
+    # The coupon the shopper applied, kept as typed (upper-cased). It is
+    # re-evaluated on every read and at checkout, never locked here.
+    coupon_code = models.CharField(max_length=40, blank=True)
 
     def __str__(self) -> str:
         return f"Cart of {self.customer.email}"
@@ -66,6 +69,10 @@ class Order(BaseModel):
     subtotal = models.DecimalField(max_digits=12, decimal_places=2)
     vat_amount = models.DecimalField(max_digits=12, decimal_places=2)
     delivery_fee = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    # The coupon used at checkout and the total it took off; "" and 0 without one.
+    coupon_code = models.CharField(max_length=40, blank=True)
+    discount_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    # subtotal − discount_amount + delivery_fee.
     grand_total = models.DecimalField(max_digits=12, decimal_places=2)
     customer_note = models.CharField(max_length=500, blank=True)
     # Internal; never serialized to customers.
@@ -116,9 +123,19 @@ class OrderItem(BaseModel):
     product_name = models.CharField(max_length=255)
     variant_suffix = models.CharField(max_length=150, blank=True)
     sku = models.CharField(max_length=50)
+    # The price charged: the live deal price when a campaign covered the
+    # variant at placement, else the regular price (ROADMAP.md §20).
     unit_price = models.DecimalField(max_digits=12, decimal_places=2)
+    # The variant's regular price at placement, equal to unit_price without a deal.
+    regular_unit_price = models.DecimalField(max_digits=12, decimal_places=2)
+    # The campaign whose deal set unit_price, snapshotted; blank without one.
+    campaign_name = models.CharField(max_length=150, blank=True)
+    campaign_code = models.CharField(max_length=40, blank=True)
     quantity = models.PositiveSmallIntegerField()
     line_total = models.DecimalField(max_digits=12, decimal_places=2)
+    # This line's share of the order's coupon discount (pricing rule 5); its
+    # revenue is line_total − discount_amount.
+    discount_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
 
     class Meta:
         ordering = ["created_at"]

@@ -36,6 +36,7 @@ from orders.serializers import (
     CartItemSerializer,
     CartQuantitySerializer,
     CheckoutSerializer,
+    CouponApplySerializer,
     CustomerStatsReportSerializer,
     DeliveryFeeSerializer,
     MyOrdersQuerySerializer,
@@ -92,7 +93,9 @@ def _domain_error(exc: OrdersError) -> Response:
 
 def _cart_data(customer: Any) -> dict[str, Any]:
     cart = selectors.get_cart_with_items(customer)
-    return cart_payload(list(cart.items.all()) if cart else [])
+    if cart is None:
+        return cart_payload([])
+    return cart_payload(list(cart.items.all()), coupon_code=cart.coupon_code, customer_id=customer.id)
 
 
 class CartView(APIView):
@@ -133,6 +136,28 @@ class CartItemsView(APIView):
         customer = _require_customer(request)
         services.clear_cart(customer=customer)
         return success_response(_cart_data(customer), message="Cart cleared.")
+
+
+class CartCouponView(APIView):
+    """Apply a coupon code to the cart, or take it off; both answer with the cart."""
+
+    authentication_classes = [CustomerJWTAuthentication]
+    permission_classes = [AllowAny]
+
+    def post(self, request: Request) -> Response:
+        customer = _require_customer(request)
+        serializer = CouponApplySerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            services.apply_coupon(customer=customer, code=serializer.validated_data["code"])
+        except OrdersError as exc:
+            return _domain_error(exc)
+        return success_response(_cart_data(customer), message="Code applied.")
+
+    def delete(self, request: Request) -> Response:
+        customer = _require_customer(request)
+        services.remove_coupon(customer=customer)
+        return success_response(_cart_data(customer), message="Code removed.")
 
 
 class CartItemDetailView(APIView):

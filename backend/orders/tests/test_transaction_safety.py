@@ -524,3 +524,100 @@ class CartWritesDuringCheckoutTests(TransactionTestCase):
         results = self._race(lambda: services.update_cart_item(item=self.line, quantity=3))
         self.assertIsInstance(results.get("write"), CartItemGoneError, repr(results.get("write")))
         self.assertFalse(CartItem.objects.filter(cart__customer=self.customer).exists())
+
+
+@requires_postgres
+class ConcurrentCouponLastUseTests(TransactionTestCase):
+    """Two shoppers racing for the last use of a limited coupon: exactly one gets
+    it (concepts/promotions.txt pricing rule 8). Checkout evaluates the coupon
+    with its row locked, so the second waits, then finds it used up and is
+    refused with the total it would now pay."""
+
+    def setUp(self) -> None:
+        from promotions.constants import CouponKind
+        from promotions.models import Coupon
+
+        self.staff = make_staff_user("admincoupon", AuthorityType.ADMIN)
+        self.taxonomy = make_taxonomy()
+        self.product, self.variant = make_product(self.taxonomy, self.staff, stock=10)
+        Coupon.objects.create(
+            code="LASTONE", kind=CouponKind.PERCENT, value=Decimal("10"), usage_limit=1, is_published=True
+        )
+        self.shoppers = []
+        for email in ("sita@example.com", "ram@example.com"):
+            customer = make_customer(email=email)
+            address = create_address(
+                customer=customer,
+                label="Home",
+                recipient_name="Sita Sharma",
+                phone="9800000000",
+                street="Baluwatar-4",
+                city="Kathmandu",
+                district="Kathmandu",
+            )
+            services.add_cart_item(customer=customer, variant=self.variant, quantity=1)
+            services.apply_coupon(customer=customer, code="LASTONE")
+            self.shoppers.append((customer, address))
+
+    def _blocked_backend_count(self) -> int:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
+            )
+            return cursor.fetchone()[0]
+
+    def test_the_second_shopper_waits_and_is_told_the_new_total(self) -> None:
+        from promotions.models import CouponRedemption
+
+        holder_has_lock = threading.Event()
+        release_holder = threading.Event()
+        results: dict[str, object] = {}
+        real_build_order = services._build_order
+
+        def paused_build_order(**kwargs: object) -> object:
+            # Runs after the coupon row is locked, inside the same transaction.
+            if not holder_has_lock.is_set():
+                holder_has_lock.set()
+                release_holder.wait(timeout=10)
+            return real_build_order(**kwargs)
+
+        def checkout(name: str, index: int) -> None:
+            customer, address = self.shoppers[index]
+            try:
+                results[name] = services.checkout(
+                    customer=customer, address=address, expected_total=Decimal("225000.00")
+                )
+            except Exception as exc:  # noqa: BLE001 — recorded, asserted on below
+                results[name] = exc
+            finally:
+                connections.close_all()
+
+        patcher = mock.patch.object(services, "_build_order", paused_build_order)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+        first = threading.Thread(target=checkout, args=("first", 0))
+        first.start()
+        self.assertTrue(holder_has_lock.wait(timeout=10), "first checkout never reached placement")
+        second = threading.Thread(target=checkout, args=("second", 1))
+        second.start()
+        for _ in range(100):
+            if self._blocked_backend_count() > 0:
+                break
+            second.join(timeout=0.1)
+        else:
+            release_holder.set()
+            first.join(timeout=10)
+            second.join(timeout=10)
+            self.fail("second checkout never blocked on the coupon row lock")
+        release_holder.set()
+        first.join(timeout=10)
+        second.join(timeout=10)
+
+        self.assertIsInstance(results.get("first"), Order, f"first checkout failed: {results.get('first')!r}")
+        refused = results.get("second")
+        self.assertIsInstance(refused, CheckoutError, f"expected a refusal, got {refused!r}")
+        self.assertEqual(refused.code, ErrorCode.CHECKOUT_PRICE_CHANGED)
+        self.assertEqual(refused.details["current_total"], ["250000.00"])
+        self.assertEqual(CouponRedemption.objects.count(), 1)
+        self.assertEqual(Order.objects.count(), 1)

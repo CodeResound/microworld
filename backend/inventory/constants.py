@@ -114,7 +114,19 @@ SEARCH_SIMILARITY_THRESHOLD = 0.5
 # today included (the anonymous view counter, ProductViewDaily).
 POPULARITY_WINDOW_DAYS = 30
 # The public listing's accepted ?ordering= values.
-PUBLIC_ORDERINGS = ("newest", "price_asc", "price_desc", "featured", "name", "rating", "popular", "discount")
+PUBLIC_ORDERINGS = (
+    "newest",
+    "price_asc",
+    "price_desc",
+    "featured",
+    "name",
+    "rating",
+    "popular",
+    "discount",
+    "curated",
+)
+# Valid only with ?collection= (the collection's own order), and its default there.
+CURATED_ORDERING = "curated"
 # ?release_years= accepts at most this many years.
 PUBLIC_RELEASE_YEARS_MAX = 10
 # A product card lists at most this many colour swatches.

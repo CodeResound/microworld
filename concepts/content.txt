@@ -1,145 +1,139 @@
 CONCEPT — Content
 =================
 
-Status note (2026-08-18): drafted from the owner's V2 parity decision. Pending
-the owner's review (§36). Not authorization to build — see ROADMAP.md §8 and
-the §25/§26 gates. This partly answers an open question left in
-concepts/company.txt (the public contact-us inbox, previously drafted out).
+Status note: first drafted 2026-08-18 from the owner's V2 parity decision.
+REWRITTEN 2026-12-08 from the storefront's requests CON-1, CON-2 and CON-3
+(ROADMAP.md §20), with the owner's decision that collections are hand-picked.
+The owner reviewed and approved building pages and collections on 2026-12-08
+(§36). The earlier draft's blog, FAQ, newsletter list and contact inbox are
+not in this cut; see "Constraints / Out of scope".
 
-REVISION 2026-12-08: two things this draft predates, for the owner's review.
-- The owner DECLINED a contact form on 2026-09-26 (ROADMAP.md §17.1). The
-  ContactMessage entity, flow 6, the Store / Contact form and the Admin /
-  Contact inbox below describe something not wanted today. They stay in this
-  draft only so the review can drop them or reverse the decision explicitly;
-  until then, contact stays display-only on the company profile.
-- The storefront asks for curated collections (its request CON-1, ROADMAP.md
-  §19): a named page with a title, tagline, description, header and card
-  images, colours, an ordered product membership or a saved listing query, a
-  published flag and an optional schedule. This draft has no such entity.
-  The review decides whether a Collection belongs here, beside Banner.
+REVISION 2026-12-08 (pages built, ROADMAP.md §20 Phase 3): besides HTML
+tags, a page body may not use a link or image target whose scheme is not
+http, https, mailto or tel (javascript: in a Markdown link is the same hole
+as raw HTML). "The time it was last changed" is a page's last-updated date,
+moved only by a title or body edit, so publishing or an SEO tweak does not
+restate a policy's date. The public page list is ordered by title.
+
+REVISION 2026-12-08 (collections built, ROADMAP.md §20 Phase 4): a
+collection's product grid is the catalogue's own listing scoped to the
+collection (inventory's ?collection=<slug>), so filters, sorts and facets
+need no copy here; content supplies the products through a provider
+inventory calls, keeping "inventory does not know collections exist". Its
+default order is the admin's ("curated"). A collection holds at most 200
+products, and a draft product may be staged in one, hidden until published.
+Each upload request carries one image, so the header and card images are
+sent separately. The home cards list only live collections that have at
+least one product the storefront shows.
 
 
 Purpose
 -------
-A storefront needs pages that are not products. mudita.com.np publishes a blog
-and five standing pages — shipping information, return policy, warranty policy,
-terms and conditions, and an about page — plus an FAQ and a homepage carousel.
-Microworld has none of them. The company app holds a profile and business hours
-and nothing else; concepts/company.txt explicitly drafts CMS out of V1.
+A storefront needs pages that are not product listings. Two kinds are asked
+for now:
 
-Some of this is commercial (a blog earns search traffic, a banner sells the
-week's offer). Some of it is not optional at all: a shopper about to spend
-150,000 rupees will look for the return and warranty terms first, and a store
-that cannot show them loses the sale.
+- Policy pages: returns, shipping, warranty and terms. A shopper about to
+  spend 150,000 rupees looks for the return and warranty terms first, and a
+  store that cannot show them loses the sale. The storefront's "Returns" and
+  "Shopping Help" links and its footer legal text have nowhere to point.
+- Curated collections: the storefront's /featured/<slug> pages and the home
+  "featured" cards ("Gaming Rigs", "Work From Home"). Today each one is a
+  constant in the frontend's code, so the store cannot add or change one
+  without a deploy.
 
-This app owns editorial data. It is not a portal and not a page builder — the
-storefront renders it, the same way it renders products.
+This app owns editorial data. It is not a page builder: the storefront renders
+it, the same way it renders products.
 
 
 Actors / Users
 --------------
-- Anonymous visitor: reads pages, posts and the FAQ; sees banners; subscribes
-  to the newsletter; sends a contact message. All without an account.
-- Customer: the same, with their identity pre-filled on the contact form.
-- Admin: writes and publishes everything, schedules banners, reads the contact
-  inbox.
-- Staff: drafts posts and answers contact messages; does not publish policy
-  pages, since those are commitments the store is bound by.
-- Search engines: consume the sitemap and the feed.
+- Anonymous visitor: reads policy pages and browses collections, without an
+  account.
+- Admin (any staff account): writes, publishes and unpublishes pages and
+  collections, and chooses and orders a collection's products.
 
 
 Core entities
 -------------
-- Page: a standing page — slug, title, body, SEO title and description, a
-  published state, and a last-reviewed date. The policy pages are the reason
-  the last-reviewed date exists: a warranty policy nobody has looked at in two
-  years is a liability, and the admin should be able to see that at a glance.
-- Post: a blog entry — slug, title, excerpt, body, hero image, author,
-  published-at, and optional links to products it discusses (mudita's EMI blog
-  post is exactly this: editorial that points at catalogue).
-- PostCategory: the blog's own taxonomy. Deliberately separate from
-  inventory's product taxonomy — an article about "choosing a laptop" is not a
-  product category, and conflating them was a legacy modelling error worth not
-  repeating.
-- Banner: a homepage or category slot — image, link target, a placement key, a
-  display order, and a schedule window in NPT. Scheduled, because the week's
-  offer banner should expire with the offer rather than by someone remembering.
-- FaqItem: question, answer, group, order. Small, but it is the thing that
-  deflects the most repetitive contact messages.
-- NewsletterSubscriber: email, source, confirmation state, and unsubscribe
-  token. Consent is a proven fact here, not an assumption — customers already
-  treats consent that way and this must match.
-- ContactMessage: an inbound enquiry — name, email, phone, subject, body,
-  optional product reference, and a handled state with who handled it. An
-  inbox, not a ticketing system.
+- Page: a standing page with an ASCII slug (§39.7, e.g. return-policy), a
+  title, a body, an SEO title and description, a published flag, and the time
+  it was last changed. The body is Markdown text. The storefront renders it
+  with raw HTML switched off, and the server refuses HTML tags in it: the
+  legacy system's raw-HTML description was its stored-XSS hole
+  (LEGACY_ANALYSIS.md §2), and this app must not bring it back. The page
+  list is fetchable in one call, because the footer on every page needs it.
+- Collection: a named editorial page with an ASCII slug, a short label for
+  menus, a card title (the home card), a page title, a tagline, a
+  description, a header image and a card image, a text colour and an action
+  colour (hex), a published flag, an optional schedule (shown from / until),
+  and a display order among collections. These are exactly the fields the
+  storefront keeps in its code today.
+- CollectionItem: a product in a collection, at a position (owner decision
+  2026-12-08: hand-picked and ordered, not a saved filter). A product may be
+  in several collections. Products the storefront does not show (draft,
+  archived, no active variant) are left out of the public page without being
+  removed from the collection, so they return when re-published.
 
 
 Key user flows
 --------------
-1. Publish a policy page (admin): draft -> preview -> publish -> it is live at
-   its slug and appears in the footer and the sitemap.
-   - Failure branch: a slug collision, or unpublishing a page still linked
-     from the footer — warned, not silently broken.
-2. Read a policy before buying (visitor): product page -> footer link ->
-   return or warranty policy -> back to the product. The shortest, highest
-   value flow in this app.
-3. Publish a post (staff then admin): staff drafts -> admin reviews and
-   publishes -> it appears in the blog index and the feed, and on any linked
-   product's page as related reading.
-4. Run a homepage banner (admin): upload -> set placement, link and schedule
-   -> it appears and disappears on time without further intervention.
-5. Subscribe (visitor): enters an email -> receives a confirmation message ->
-   confirms -> is subscribed, with a working unsubscribe link in every
-   subsequent send.
-   - Depends on the notifications app; without it, subscription can be
-     captured but not confirmed.
-6. Send and answer an enquiry (visitor then staff): submits the contact form
-   -> it lands in the inbox -> staff answers and marks it handled.
-   - Failure branch: spam. The form is public and throttled, and needs a
-     bot deterrent decided before launch (see open questions).
+1. Publish a policy page (admin): create return-policy with title and body ->
+   preview it unpublished -> publish -> it is live at its slug and in the
+   page list the footer reads.
+   - Failure branches: a slug already taken; HTML tags in the body; an
+     unpublished page reads as not found publicly.
+2. Read a policy before buying (visitor): product page -> footer "Returns" ->
+   the return policy, with its last-updated date -> back to the product.
+3. Build a collection (admin): create "Gaming Rigs" with its texts, colours
+   and images -> add products and drag them into order -> publish, optionally
+   with a start and end -> it appears in the collection list and its page.
+   - Failure branches: a slug taken; a colour not #RRGGBB; an image of the
+     wrong type or too large; adding a product twice.
+4. Browse a collection (visitor): home featured card -> /featured/gaming-rigs
+   -> the header, tagline and description, then the products as cards, in the
+   admin's order by default, filterable and sortable with the catalogue's own
+   listing filters (brand, price, attributes, availability, …).
 
 
 UI screens & wireframe notes
 ----------------------------
-- Store / Static page: title, body, last-updated date. One template serves all
-  five policy pages; they differ only in content.
-- Store / Blog index and post: index with category filter and pagination; post
-  with hero, body, author, date, and a related-products strip when the post
-  links products.
-- Store / FAQ: grouped accordion with in-page search.
-- Store / Homepage: the banner carousel occupies the slot above the featured
-  products the inventory app already serves.
-- Store / Contact: the form, plus the company profile, map and hours the
-  company app already provides — one screen, two owners.
-- Store / Footer: policy links, newsletter field. Rendered on every page, so
-  the page list must be fetchable in one call.
-- Admin / Pages, Posts, Banners, FAQ: list plus editor, each with preview and
-  a published toggle. Banners get a schedule picker and a placement preview.
-- Admin / Contact inbox: list with unhandled first, a detail view, and a
-  mark-handled action recording who handled it.
+- Store / Policy page: title, body (Markdown), "Last updated" with the BS
+  date. One template serves all policy pages.
+- Store / Footer: links to the published pages, from the one list call.
+- Store / Home featured cards: one card per live collection, in display
+  order: card title, card image, colours.
+- Store / Collection page: header image, title, tagline, description in the
+  collection's colours, then the product grid with the catalogue's filter
+  sidebar and sort menu ("Featured order" first).
+- Admin / Pages: list with published state and last change; an editor with a
+  Markdown preview and a publish toggle.
+- Admin / Collections: list with state and order; a form for texts, colours,
+  images and schedule; a products tab with a product picker and drag to
+  reorder.
 
 
 Constraints / Out of scope
 --------------------------
-- Not a page builder. Bodies are structured text with a constrained formatting
-  set, not arbitrary HTML. The legacy system's raw-HTML product description
-  was its stored-XSS hole (LEGACY_ANALYSIS.md §2) and inventory already
-  replaced it with structured specifications — this app must not reintroduce
-  the same hazard from the other direction.
-- English-only (§39.1). Slugs ASCII (§39.7). Text Unicode-normalized on write
-  (§39.2). Publish dates are user-facing, so BS alongside Gregorian (§39.4).
-- Public read endpoints are unauthenticated and throttled, consistent with the
-  storefront surfaces inventory, customers and company already expose.
-- Images follow the same local-filesystem and streaming-endpoint decision the
-  rest of the project made (§37); the shared upload validator this needs is
-  currently owned by inventory and should move to core first (ROADMAP.md §11.1).
-- The contact inbox is an inbox. No SLAs, no assignment, no threading — if
-  real support tooling is wanted that is a separate app and a separate
-  decision.
-- Newsletter *sending* belongs to notifications and campaign content belongs
-  to promotions. This app owns the subscriber list and the editorial copy.
-- No versioning or scheduled publishing for pages and posts in this scope
-  beyond the banner schedule — deliberately, to keep the first cut small.
+- Not a page builder. Bodies are Markdown without HTML. No layouts, widgets
+  or arbitrary blocks.
+- English-only (§39.1). Slugs ASCII (§39.7). Text Unicode-normalized on
+  write (§39.2). Schedules entered in Nepal time, stored in UTC (§39.5).
+- Public reads are unauthenticated, throttled and briefly cacheable, like the
+  other storefront reads.
+- Images are uploaded files on the local filesystem, served through the API
+  like category images (§37), with the same type and size checks.
+- Content references products; products never reference content. Inventory
+  does not know collections exist.
+- CON-3 (editable home hero, "difference" tiles, megamenu columns) is
+  deferred: the storefront has not said what fields each surface needs, and
+  guessing them would make a model nobody fills. It returns when they send
+  the field lists. Collections already cover the curated megamenu entries
+  that are product groups.
+- Declined or not in this cut: the contact form and inbox (declined by the
+  owner, ROADMAP.md §17.1), the blog and its categories, the FAQ, a newsletter
+  list (newsletter consent already lives in customers and sending in
+  notifications), sitemap.xml and RSS, page edit history, and scheduled
+  publishing of pages.
 
 
 Open questions
@@ -147,13 +141,6 @@ Open questions
 - Does sitemap.xml live here or in core? It spans inventory's products and
   categories as well as this app's pages, so it is arguably core
   infrastructure that composes per-app contributions.
-- Spam deterrent on the public contact and newsletter forms: throttling alone,
-  a honeypot, or a challenge? A challenge means a third-party dependency and
-  a §24/§28 conversation.
 - Do policy pages need an audit trail of edits? They are commitments to
-  customers, so a change history may matter more here than for a blog post.
-- Is the blog authored in-app, or is this only a rendering layer over content
-  written elsewhere?
-- Should posts be able to appear on product pages, or is that coupling
-  inventory to content too tightly? Drafted as: content references products,
-  never the reverse.
+  customers; the audit app's event log records who changed them and when,
+  but not the old text.

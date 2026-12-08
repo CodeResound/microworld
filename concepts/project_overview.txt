@@ -22,6 +22,16 @@ non-goals below. They now appear under "V2 scope" instead, and four new apps
 are named under Core domains. Sequence and priority live in ROADMAP.md at the
 repository root — deliberately not here, since a concept file is not a backlog.
 
+MVP decision (2026-12-08, owner; ROADMAP.md §21): the owner sells personally
+over WhatsApp. The storefront is a catalogue that hands the shopper to a
+WhatsApp conversation, and staff record the sale as an order. For the MVP that
+means no online payments (the payment-gateway direction above is on hold), no
+cart, no shopper accounts and no outgoing email (no SMTP). The cart, checkout,
+coupon and shopper-account endpoints already built stay in place, dormant, so
+online ordering can be switched on later. Returns follow a 3-day rule. Still to
+build: an editable home hero, a blog, an FAQ, and a superadmin database-backup
+button. Sitemap, banners and product compare belong to the storefront.
+
 
 Vision / Problem
 ----------------
@@ -127,10 +137,14 @@ and owner review of its concept file before any code):
 - payments — customer-facing payment: gateway clients behind an integration
   boundary (eSewa / Khalti / Fonepay / ConnectIPS / card), payment intents,
   webhooks, COD prepayment rules, and EMI plans. (concepts/payments.txt)
-- promotions — scheduled campaigns, coupon codes, and bundles; the discount
-  step checkout does not have. (concepts/promotions.txt)
-- content — the storefront's editorial surface: policy pages, blog, banners,
-  FAQ, newsletter, contact inbox, sitemap. (concepts/content.txt)
+- promotions — scheduled campaigns with hand-picked deal prices, and coupon
+  codes; the discount step checkout did not have. Bundles are not in the
+  first cut. (concepts/promotions.txt; being built, ROADMAP.md §20)
+- content — the storefront's editorial surface: policy pages and curated
+  collections first; banners and menus wait for the storefront's field
+  lists; blog, FAQ, newsletter list and sitemap are not in the first cut;
+  the contact inbox was declined. (concepts/content.txt; being built,
+  ROADMAP.md §20)
 - service — returns beyond the order-level flag: per-item RMA with a DOA
   window, warranty claims against the product's warranty term, and repair
   job tracking for the store's service counter. (concepts/service.txt)

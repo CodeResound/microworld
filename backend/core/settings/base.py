@@ -61,6 +61,8 @@ INSTALLED_APPS = [
     "orders",
     "company",
     "notifications",
+    "promotions",
+    "content",
 ]
 
 # Switch off every app's signal side effects for this process (§11). Set it for
@@ -287,7 +289,8 @@ FILE_UPLOAD_PERMISSIONS = 0o640
 FILE_UPLOAD_DIRECTORY_PERMISSIONS = 0o750
 
 # One file per request — every upload endpoint in this project accepts exactly
-# one. A request carrying more is rejected by Django before any view runs.
+# one. A request carrying more is refused with 400 BAD_REQUEST: by Django before
+# routing for a plain view, by core.exceptions when DRF parses the body.
 DATA_UPLOAD_MAX_NUMBER_FILES = 1
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"

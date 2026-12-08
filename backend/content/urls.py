@@ -1,0 +1,36 @@
+from django.urls import path
+
+from content import views
+
+app_name = "content"
+
+urlpatterns = [
+    path("admin/pages/", views.PageAdminView.as_view(), name="admin-pages"),
+    path("admin/pages/<str:pk>/", views.PageAdminDetailView.as_view(), name="admin-page-detail"),
+    path("public/pages/", views.PageListPublicView.as_view(), name="public-pages"),
+    path("public/pages/<str:slug>/", views.PagePublicView.as_view(), name="public-page-detail"),
+    path("admin/collections/", views.CollectionAdminView.as_view(), name="admin-collections"),
+    path("admin/collections/<str:pk>/", views.CollectionAdminDetailView.as_view(), name="admin-collection-detail"),
+    path(
+        "admin/collections/<str:pk>/items/",
+        views.CollectionItemsAdminView.as_view(),
+        name="admin-collection-items",
+    ),
+    path(
+        "admin/collections/<str:pk>/items/order/",
+        views.CollectionItemsOrderAdminView.as_view(),
+        name="admin-collection-items-order",
+    ),
+    path(
+        "admin/collections/<str:pk>/items/<str:item_id>/",
+        views.CollectionItemAdminDetailView.as_view(),
+        name="admin-collection-item-detail",
+    ),
+    path("public/collections/", views.CollectionListPublicView.as_view(), name="public-collections"),
+    path("public/collections/<str:slug>/", views.CollectionPublicView.as_view(), name="public-collection-detail"),
+    path(
+        "collections/<str:pk>/images/<str:kind>/",
+        views.CollectionImageFileView.as_view(),
+        name="collection-image",
+    ),
+]

@@ -9,7 +9,9 @@ N+1-free — the access patterns are documented per endpoint in
 from __future__ import annotations
 
 import uuid
-from datetime import date, timedelta
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -19,6 +21,7 @@ from django.contrib.postgres.search import TrigramWordSimilarity
 from django.db import connection
 from django.db.models import (
     BooleanField,
+    Case,
     Count,
     Exists,
     ExpressionWrapper,
@@ -34,8 +37,10 @@ from django.db.models import (
     Subquery,
     Sum,
     Value,
+    When,
 )
 from django.db.models.functions import Cast, Coalesce, Greatest
+from django.utils import timezone
 
 from inventory.constants import (
     AUTOCOMPLETE_LIMIT,
@@ -315,6 +320,102 @@ def image_file_url(image_id: Any) -> str:
     return f"/api/v1/inventory/images/{image_id}/file/"
 
 
+# ---------------------------------------------------------------------------
+# Live deals (ROADMAP.md §20). promotions owns campaigns; it registers a
+# provider here at start-up (promotions/apps.py), so this app never imports
+# promotions, which depends on it. Cards, variants, cart lines and orders all
+# read a variant's deal through ``live_deals``, so they agree on one answer.
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class LiveDeal:
+    """A variant's deal at one moment: the price and the campaign offering it."""
+
+    variant_id: Any
+    price: Decimal
+    campaign_name: str
+    campaign_code: str
+    ends_at: datetime
+
+
+# (variant ids, or None for every live deal; the moment) -> the deals live then.
+DealProvider = Callable[[list[Any] | None, datetime], Iterable[LiveDeal]]
+_DEAL_PROVIDERS: list[DealProvider] = []
+
+
+def register_deal_provider(provider: DealProvider) -> None:
+    if provider not in _DEAL_PROVIDERS:
+        _DEAL_PROVIDERS.append(provider)
+
+
+def live_deals(variant_ids: Iterable[Any] | None = None, *, at: datetime | None = None) -> dict[Any, LiveDeal]:
+    """The deal live at ``at`` (default now) on each variant, keyed by variant id.
+
+    ``variant_ids=None`` asks for every live deal: campaigns are hand-picked, so
+    that set stays small, and one read serves a whole page of cards. When two
+    deals cover one variant (concurrent admin edits can leave an overlap the
+    write-time check missed), the lowest price wins, then the earlier end, then
+    the campaign code, so every reader picks the same one. No provider, no deals.
+    """
+    ids: list[Any] | None = None
+    if variant_ids is not None:
+        ids = list(dict.fromkeys(variant_ids))
+        if not ids:
+            return {}
+    moment = at or timezone.now()
+    best: dict[Any, LiveDeal] = {}
+    for provider in _DEAL_PROVIDERS:
+        for deal in provider(ids, moment):
+            current = best.get(deal.variant_id)
+            if current is None or (deal.price, deal.ends_at, deal.campaign_code) < (
+                current.price,
+                current.ends_at,
+                current.campaign_code,
+            ):
+                best[deal.variant_id] = deal
+    return best
+
+
+# (collection slug) -> the ordered product ids of the LIVE collection with that
+# slug, or None when no live collection has it. Registered by the content app
+# (ContentConfig.ready), so the listing can scope itself to a collection while
+# inventory never imports content (concepts/content.txt: inventory does not
+# know collections exist).
+CollectionProvider = Callable[[str], list[Any] | None]
+_COLLECTION_PROVIDERS: list[CollectionProvider] = []
+
+
+def register_collection_provider(provider: CollectionProvider) -> None:
+    if provider not in _COLLECTION_PROVIDERS:
+        _COLLECTION_PROVIDERS.append(provider)
+
+
+def collection_product_ids(slug: str) -> list[Any] | None:
+    """The live collection's product ids in its curated order, or None when no
+    provider knows a live collection by ``slug`` (the listing's ``collection``
+    parameter). Not-visible products are still in the list; the listing's own
+    public filter drops them."""
+    for provider in _COLLECTION_PROVIDERS:
+        product_ids = provider(slug)
+        if product_ids is not None:
+            return product_ids
+    return None
+
+
+def effective_price(variant: ProductVariant, deals: dict[Any, LiveDeal]) -> tuple[Decimal, LiveDeal | None]:
+    """What a variant costs now, and the deal that sets it (None at the regular price).
+
+    A deal applies only while its price is below the regular price: if the
+    regular price later falls to or below it, the shopper pays the regular
+    price (concepts/promotions.txt, pricing rule 1).
+    """
+    deal = deals.get(variant.id)
+    if deal is not None and deal.price < variant.price:
+        return deal.price, deal
+    return variant.price, None
+
+
 def primary_image_ref(product: Product) -> dict[str, Any] | None:
     """``{url, alt_text}`` of a product's primary image (else its first by
     display order), read from prefetched ``images``; None when it has none.
@@ -412,8 +513,12 @@ def _filter_public_products(
     attribute_ranges: list[tuple[list[Any], Decimal | None, Decimal | None]] | None = None,
     query: str = "",
     featured_only: bool = False,
+    product_ids: list[Any] | None = None,
 ) -> QuerySet[Product]:
     """Every storefront listing filter, AND-combined, on ``queryset``.
+
+    ``product_ids`` scopes the listing to those products (a collection's,
+    ``collection_product_ids``); an empty list matches nothing.
 
     ``attribute_filters`` maps an ``Attribute`` id to the list of accepted
     ``AttributeValue`` ids (multi-select facets OR within an attribute, AND
@@ -430,6 +535,8 @@ def _filter_public_products(
     decides which, once per request). Facets call this again with one group's
     own filter left out, so every group counts disjunctively.
     """
+    if product_ids is not None:
+        queryset = queryset.filter(pk__in=product_ids)
     if category is not None:
         queryset = queryset.filter(category_id__in=get_category_descendant_ids(category))
     if department is not None:
@@ -542,9 +649,17 @@ def list_products_public(*, ordering: str | None = None, fuzzy: bool = False, **
     ``ordering`` absent means newest, except that a fuzzy search ranks by
     similarity. ``rating`` puts rated products first by average, then by review
     count; ``popular`` sorts by page views over the last 30 Nepal-time days;
-    ``discount`` by the card's percentage off, products without one last.
+    ``discount`` by the card's percentage off, products without one last;
+    ``curated`` keeps the order of ``product_ids`` (a collection's own order).
     """
     queryset = _filter_public_products(_public_product_base(), fuzzy=fuzzy, **filters).distinct()
+    if ordering == "curated":
+        positions = [When(pk=pk, then=Value(index)) for index, pk in enumerate(filters.get("product_ids") or [])]
+        if positions:
+            return queryset.annotate(
+                curated_position=Case(*positions, default=Value(len(positions)), output_field=IntegerField())
+            ).order_by("curated_position", "-created_at")
+        return queryset.order_by("-published_at", "-created_at")
     if fuzzy and ordering is None:
         return queryset.order_by("-search_similarity", "-created_at")
     if ordering == "rating":

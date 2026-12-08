@@ -10,6 +10,7 @@ urlpatterns = [
     # Customer — cart & checkout
     path("cart/", views.CartView.as_view(), name="cart"),
     path("cart/items/", views.CartItemsView.as_view(), name="cart-items"),
+    path("cart/coupon/", views.CartCouponView.as_view(), name="cart-coupon"),
     path("cart/items/<uuid:pk>/", views.CartItemDetailView.as_view(), name="cart-item-detail"),
     path("checkout/", views.CheckoutView.as_view(), name="checkout"),
     # Customer — my orders

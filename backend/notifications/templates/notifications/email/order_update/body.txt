@@ -13,7 +13,8 @@ Reference: {{ payment.reference }}{% endif %}{% endif %}
 
 {% for line in lines %}- {{ line.name }} x {{ line.quantity }}: Rs. {{ line.total }}
 {% endfor %}Subtotal: Rs. {{ subtotal }}
-Delivery: Rs. {{ delivery_fee }}
+{% if discount_amount %}Coupon {{ coupon_code }}: -Rs. {{ discount_amount }}
+{% endif %}Delivery: Rs. {{ delivery_fee }}
 Total: Rs. {{ grand_total }}
 
 See your order: {{ order_url }}{% endblock %}

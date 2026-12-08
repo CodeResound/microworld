@@ -15,6 +15,10 @@
       "display_name": "Company"
     },
     {
+      "app_key": "content",
+      "display_name": "Content"
+    },
+    {
       "app_key": "customers",
       "display_name": "Customers"
     },
@@ -33,6 +37,10 @@
     {
       "app_key": "policy_engine",
       "display_name": "Core Policy Engine"
+    },
+    {
+      "app_key": "promotions",
+      "display_name": "Promotions"
     }
   ],
   "categories": [
@@ -55,6 +63,10 @@
     {
       "category_key": "catalogue_management",
       "display_name": "Catalogue Management"
+    },
+    {
+      "category_key": "content",
+      "display_name": "Content"
     },
     {
       "category_key": "customer_account",
@@ -85,6 +97,10 @@
       "display_name": "Policy Engine Administration"
     },
     {
+      "category_key": "promotions",
+      "display_name": "Promotions"
+    },
+    {
       "category_key": "sales_reporting",
       "display_name": "Sales Reporting"
     },
@@ -105,7 +121,7 @@
       "display_name": "Public Storefront"
     }
   ],
-  "endpoint_count": 193,
+  "endpoint_count": 231,
   "endpoints": [
     {
       "permission_key": "audit.event.facets",
@@ -969,6 +985,425 @@
       ]
     },
     {
+      "permission_key": "content.collection.add_item",
+      "app_key": "content",
+      "model_key": "collection",
+      "endpoint_key": "admin-collection-item-add",
+      "display_name": "Add Collection Item",
+      "description": "Append a product (any status) to the end of a collection; at most 200 (staff).",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/content/admin/collections/<pk>/items/",
+      "operation_type": "custom",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "content",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "content.collection.list_items",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use content.collection.list_items."
+        }
+      ]
+    },
+    {
+      "permission_key": "content.collection.create",
+      "app_key": "content",
+      "model_key": "collection",
+      "endpoint_key": "admin-collection-create",
+      "display_name": "Create Collection",
+      "description": "Create a collection: slug, label, card and page titles, tagline, description, header and card images (multipart, JPEG/PNG/WEBP up to 5 MB), text and action colours (#RRGGBB), published flag, optional window (Nepal time), position (staff).",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/content/admin/collections/",
+      "operation_type": "create",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "content",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "content.collection.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use content.collection.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "content.collection.delete",
+      "app_key": "content",
+      "model_key": "collection",
+      "endpoint_key": "admin-collection-delete",
+      "display_name": "Delete Collection",
+      "description": "Delete a collection with its items and image files; the products are untouched (staff).",
+      "http_method": "DELETE",
+      "route_pattern": "/api/v1/content/admin/collections/<pk>/",
+      "operation_type": "delete",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "content",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "content.collection.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use content.collection.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "content.collection.list",
+      "app_key": "content",
+      "model_key": "collection",
+      "endpoint_key": "admin-collection-list",
+      "display_name": "List Collections",
+      "description": "Every collection, live or not, by position then card title, with item counts and is_live; ?q= matches card title, label or slug (staff).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/content/admin/collections/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "content",
+      "is_dependency_root": true,
+      "requires_superadmin": false,
+      "dependencies": []
+    },
+    {
+      "permission_key": "content.collection.list_items",
+      "app_key": "content",
+      "model_key": "collection",
+      "endpoint_key": "admin-collection-item-list",
+      "display_name": "List Collection Items",
+      "description": "A collection's products in order, any status, each with is_visible (staff).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/content/admin/collections/<pk>/items/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "content",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "content.collection.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use content.collection.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "content.collection.order_items",
+      "app_key": "content",
+      "model_key": "collection",
+      "endpoint_key": "admin-collection-item-order",
+      "display_name": "Reorder Collection Items",
+      "description": "Set the order of a collection's items: every item id exactly once (staff).",
+      "http_method": "PUT",
+      "route_pattern": "/api/v1/content/admin/collections/<pk>/items/order/",
+      "operation_type": "custom",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "content",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "content.collection.list_items",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use content.collection.list_items."
+        }
+      ]
+    },
+    {
+      "permission_key": "content.collection.read",
+      "app_key": "content",
+      "model_key": "collection",
+      "endpoint_key": "admin-collection-read",
+      "display_name": "Read Collection",
+      "description": "One collection, live or not, with its item counts (staff).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/content/admin/collections/<pk>/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "content",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "content.collection.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use content.collection.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "content.collection.remove_item",
+      "app_key": "content",
+      "model_key": "collection",
+      "endpoint_key": "admin-collection-item-remove",
+      "display_name": "Remove Collection Item",
+      "description": "Take a product out of a collection; the product itself is untouched (staff).",
+      "http_method": "DELETE",
+      "route_pattern": "/api/v1/content/admin/collections/<pk>/items/<item_id>/",
+      "operation_type": "custom",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "content",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "content.collection.list_items",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use content.collection.list_items."
+        }
+      ]
+    },
+    {
+      "permission_key": "content.collection.update",
+      "app_key": "content",
+      "model_key": "collection",
+      "endpoint_key": "admin-collection-update",
+      "display_name": "Update Collection",
+      "description": "Partial update, including publishing, the window and the images (null clears one; a replaced or cleared file is purged) (staff).",
+      "http_method": "PATCH",
+      "route_pattern": "/api/v1/content/admin/collections/<pk>/",
+      "operation_type": "update",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "content",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "content.collection.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use content.collection.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "content.page.create",
+      "app_key": "content",
+      "model_key": "page",
+      "endpoint_key": "admin-page-create",
+      "display_name": "Create Page",
+      "description": "Create a policy page: slug, title, Markdown body (HTML tags and unsafe link schemes refused), SEO title and description, published flag. Published, it is public at once (staff).",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/content/admin/pages/",
+      "operation_type": "create",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "content",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "content.page.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use content.page.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "content.page.delete",
+      "app_key": "content",
+      "model_key": "page",
+      "endpoint_key": "admin-page-delete",
+      "display_name": "Delete Page",
+      "description": "Delete a page; a published one disappears from the storefront at once (staff).",
+      "http_method": "DELETE",
+      "route_pattern": "/api/v1/content/admin/pages/<pk>/",
+      "operation_type": "delete",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "content",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "content.page.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use content.page.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "content.page.list",
+      "app_key": "content",
+      "model_key": "page",
+      "endpoint_key": "admin-page-list",
+      "display_name": "List Pages",
+      "description": "Every page, published or not, by title, without its body; ?q= matches title or slug (staff).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/content/admin/pages/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "content",
+      "is_dependency_root": true,
+      "requires_superadmin": false,
+      "dependencies": []
+    },
+    {
+      "permission_key": "content.page.read",
+      "app_key": "content",
+      "model_key": "page",
+      "endpoint_key": "admin-page-read",
+      "display_name": "Read Page",
+      "description": "One page with its body, published or not: the editor and its preview (staff).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/content/admin/pages/<pk>/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "content",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "content.page.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use content.page.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "content.page.update",
+      "app_key": "content",
+      "model_key": "page",
+      "endpoint_key": "admin-page-update",
+      "display_name": "Update Page",
+      "description": "Partial update, including publishing and unpublishing. A title or body change moves the page's public last-updated date (staff).",
+      "http_method": "PATCH",
+      "route_pattern": "/api/v1/content/admin/pages/<pk>/",
+      "operation_type": "update",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "content",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "content.page.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use content.page.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "content.storefront.collection",
+      "app_key": "content",
+      "model_key": "storefront",
+      "endpoint_key": "public-collection-read",
+      "display_name": "Live Collection",
+      "description": "PUBLIC. A live collection's page header by slug. Its products come from the inventory listing with ?collection=<slug>. 404 unless live.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/content/public/collections/<slug>/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "storefront",
+      "is_dependency_root": true,
+      "requires_superadmin": false,
+      "dependencies": []
+    },
+    {
+      "permission_key": "content.storefront.collection_image",
+      "app_key": "content",
+      "model_key": "storefront",
+      "endpoint_key": "collection-image-file",
+      "display_name": "Collection Image",
+      "description": "PUBLIC. Streams a collection's header or card image (kind header|card) while the collection is live; a staff session may preview otherwise.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/content/collections/<pk>/images/<kind>/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "storefront",
+      "is_dependency_root": true,
+      "requires_superadmin": false,
+      "dependencies": []
+    },
+    {
+      "permission_key": "content.storefront.collections",
+      "app_key": "content",
+      "model_key": "storefront",
+      "endpoint_key": "public-collection-list",
+      "display_name": "Live Collections",
+      "description": "PUBLIC. The live collections with at least one product the storefront shows, by position, unpaginated: the home featured cards.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/content/public/collections/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "storefront",
+      "is_dependency_root": true,
+      "requires_superadmin": false,
+      "dependencies": []
+    },
+    {
+      "permission_key": "content.storefront.page",
+      "app_key": "content",
+      "model_key": "storefront",
+      "endpoint_key": "public-page-read",
+      "display_name": "Published Page",
+      "description": "PUBLIC. One published page by slug: title, Markdown body, SEO fields and last-updated date (with BS). 404 unless published.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/content/public/pages/<slug>/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "storefront",
+      "is_dependency_root": true,
+      "requires_superadmin": false,
+      "dependencies": []
+    },
+    {
+      "permission_key": "content.storefront.pages",
+      "app_key": "content",
+      "model_key": "storefront",
+      "endpoint_key": "public-page-list",
+      "display_name": "Published Pages",
+      "description": "PUBLIC. The published pages' slugs and titles, by title, unpaginated: the storefront footer.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/content/public/pages/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "storefront",
+      "is_dependency_root": true,
+      "requires_superadmin": false,
+      "dependencies": []
+    },
+    {
       "permission_key": "customers.activity_event.list",
       "app_key": "customers",
       "model_key": "activity_event",
@@ -1004,7 +1439,7 @@
       "route_pattern": "/api/v1/customers/me/recently-viewed/",
       "operation_type": "list",
       "risk_level": "low",
-      "version": "1.4.0",
+      "version": "1.5.0",
       "category_key": "customer_shopping",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -2048,7 +2483,7 @@
       "route_pattern": "/api/v1/customers/me/wishlist/",
       "operation_type": "create",
       "risk_level": "low",
-      "version": "1.2.0",
+      "version": "1.3.0",
       "category_key": "customer_shopping",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -2098,7 +2533,7 @@
       "route_pattern": "/api/v1/customers/me/wishlist/",
       "operation_type": "list",
       "risk_level": "low",
-      "version": "1.4.0",
+      "version": "1.5.0",
       "category_key": "customer_shopping",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -2123,7 +2558,7 @@
       "route_pattern": "/api/v1/customers/admin/<pk>/wishlist/",
       "operation_type": "list",
       "risk_level": "low",
-      "version": "1.3.0",
+      "version": "1.4.0",
       "category_key": "customer_oversight",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -3344,7 +3779,7 @@
       "route_pattern": "/api/v1/inventory/public/products/",
       "operation_type": "list",
       "risk_level": "low",
-      "version": "1.7.0",
+      "version": "1.9.0",
       "category_key": "storefront",
       "is_dependency_root": true,
       "requires_superadmin": false,
@@ -3361,7 +3796,7 @@
       "route_pattern": "/api/v1/inventory/public/products/<slug>/",
       "operation_type": "read",
       "risk_level": "low",
-      "version": "1.5.0",
+      "version": "1.6.0",
       "category_key": "storefront",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -3587,7 +4022,7 @@
       "route_pattern": "/api/v1/notifications/admin/announcements/",
       "operation_type": "create",
       "risk_level": "high",
-      "version": "1.2.0",
+      "version": "1.3.0",
       "category_key": "marketing_email",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -3612,7 +4047,7 @@
       "route_pattern": "/api/v1/notifications/admin/announcements/",
       "operation_type": "list",
       "risk_level": "low",
-      "version": "1.2.0",
+      "version": "1.3.0",
       "category_key": "marketing_email",
       "is_dependency_root": true,
       "requires_superadmin": false,
@@ -3629,7 +4064,7 @@
       "route_pattern": "/api/v1/notifications/admin/announcements/<pk>/",
       "operation_type": "read",
       "risk_level": "low",
-      "version": "1.2.0",
+      "version": "1.3.0",
       "category_key": "marketing_email",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -3788,11 +4223,36 @@
       "route_pattern": "/api/v1/orders/public/bestsellers/",
       "operation_type": "list",
       "risk_level": "low",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "storefront",
       "is_dependency_root": true,
       "requires_superadmin": false,
       "dependencies": []
+    },
+    {
+      "permission_key": "orders.cart.apply_coupon",
+      "app_key": "orders",
+      "model_key": "cart",
+      "endpoint_key": "cart-coupon-apply",
+      "display_name": "Apply Coupon to My Cart",
+      "description": "Puts a coupon code on the calling customer's cart when it applies now; refused with the reason's own PROMOTIONS_COUPON_* code otherwise. Returns the cart with the discount and payable_total.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/orders/cart/coupon/",
+      "operation_type": "custom",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "customer_shopping",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "orders.cart.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use orders.cart.read."
+        }
+      ]
     },
     {
       "permission_key": "orders.cart.clear",
@@ -3805,7 +4265,7 @@
       "route_pattern": "/api/v1/orders/cart/items/",
       "operation_type": "delete",
       "risk_level": "low",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "customer_shopping",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -3830,11 +4290,36 @@
       "route_pattern": "/api/v1/orders/cart/",
       "operation_type": "read",
       "risk_level": "low",
-      "version": "1.2.1",
+      "version": "1.4.0",
       "category_key": "customer_shopping",
       "is_dependency_root": true,
       "requires_superadmin": false,
       "dependencies": []
+    },
+    {
+      "permission_key": "orders.cart.remove_coupon",
+      "app_key": "orders",
+      "model_key": "cart",
+      "endpoint_key": "cart-coupon-remove",
+      "display_name": "Remove Coupon from My Cart",
+      "description": "Takes the coupon code off the calling customer's cart; returns the cart.",
+      "http_method": "DELETE",
+      "route_pattern": "/api/v1/orders/cart/coupon/",
+      "operation_type": "custom",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "customer_shopping",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "orders.cart.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use orders.cart.read."
+        }
+      ]
     },
     {
       "permission_key": "orders.cart_item.create",
@@ -3847,7 +4332,7 @@
       "route_pattern": "/api/v1/orders/cart/items/",
       "operation_type": "create",
       "risk_level": "low",
-      "version": "1.2.0",
+      "version": "1.3.0",
       "category_key": "customer_shopping",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -3897,7 +4382,7 @@
       "route_pattern": "/api/v1/orders/cart/items/<pk>/",
       "operation_type": "update",
       "risk_level": "low",
-      "version": "1.1.1",
+      "version": "1.2.0",
       "category_key": "customer_shopping",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -3922,7 +4407,7 @@
       "route_pattern": "/api/v1/orders/mine/<pk>/cancel/",
       "operation_type": "custom",
       "risk_level": "medium",
-      "version": "1.2.0",
+      "version": "1.4.0",
       "category_key": "customer_shopping",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -3947,7 +4432,7 @@
       "route_pattern": "/api/v1/orders/checkout/",
       "operation_type": "create",
       "risk_level": "high",
-      "version": "2.0.0",
+      "version": "2.2.0",
       "category_key": "customer_shopping",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -4006,7 +4491,7 @@
       "route_pattern": "/api/v1/orders/admin/",
       "operation_type": "create",
       "risk_level": "high",
-      "version": "1.3.0",
+      "version": "1.5.0",
       "category_key": "order_fulfilment",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -4031,7 +4516,7 @@
       "route_pattern": "/api/v1/orders/admin/<pk>/",
       "operation_type": "read",
       "risk_level": "medium",
-      "version": "1.1.0",
+      "version": "1.3.0",
       "category_key": "order_fulfilment",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -4056,7 +4541,7 @@
       "route_pattern": "/api/v1/orders/admin/by-number/<order_number>/",
       "operation_type": "read",
       "risk_level": "medium",
-      "version": "1.1.0",
+      "version": "1.3.0",
       "category_key": "order_fulfilment",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -4081,7 +4566,7 @@
       "route_pattern": "/api/v1/orders/mine/<pk>/",
       "operation_type": "read",
       "risk_level": "low",
-      "version": "1.2.0",
+      "version": "1.4.0",
       "category_key": "customer_shopping",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -4106,7 +4591,7 @@
       "route_pattern": "/api/v1/orders/mine/by-number/<order_number>/",
       "operation_type": "read",
       "risk_level": "low",
-      "version": "1.0.0",
+      "version": "1.2.0",
       "category_key": "customer_shopping",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -4131,7 +4616,7 @@
       "route_pattern": "/api/v1/orders/mine/<pk>/reorder/",
       "operation_type": "custom",
       "risk_level": "low",
-      "version": "1.0.1",
+      "version": "1.1.0",
       "category_key": "customer_shopping",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -4156,7 +4641,7 @@
       "route_pattern": "/api/v1/orders/mine/<pk>/return/",
       "operation_type": "custom",
       "risk_level": "medium",
-      "version": "1.3.0",
+      "version": "1.5.0",
       "category_key": "customer_shopping",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -4181,7 +4666,7 @@
       "route_pattern": "/api/v1/orders/admin/<pk>/",
       "operation_type": "update",
       "risk_level": "medium",
-      "version": "1.1.0",
+      "version": "1.3.0",
       "category_key": "order_fulfilment",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -4206,7 +4691,7 @@
       "route_pattern": "/api/v1/orders/admin/<pk>/staff-note/",
       "operation_type": "update",
       "risk_level": "low",
-      "version": "1.1.0",
+      "version": "1.3.0",
       "category_key": "order_fulfilment",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -4231,7 +4716,7 @@
       "route_pattern": "/api/v1/orders/admin/<pk>/transition/",
       "operation_type": "custom",
       "risk_level": "high",
-      "version": "1.2.0",
+      "version": "1.4.0",
       "category_key": "order_fulfilment",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -4281,7 +4766,7 @@
       "route_pattern": "/api/v1/orders/admin/reports/brands/",
       "operation_type": "read",
       "risk_level": "low",
-      "version": "1.0.1",
+      "version": "1.1.0",
       "category_key": "sales_reporting",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -4306,7 +4791,7 @@
       "route_pattern": "/api/v1/orders/admin/reports/customers/<pk>/",
       "operation_type": "read",
       "risk_level": "medium",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "sales_reporting",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -4331,7 +4816,7 @@
       "route_pattern": "/api/v1/orders/admin/reports/products/",
       "operation_type": "read",
       "risk_level": "low",
-      "version": "1.0.1",
+      "version": "1.1.0",
       "category_key": "sales_reporting",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -4356,7 +4841,7 @@
       "route_pattern": "/api/v1/orders/admin/reports/products/<pk>/",
       "operation_type": "read",
       "risk_level": "low",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "sales_reporting",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -4406,7 +4891,7 @@
       "route_pattern": "/api/v1/orders/admin/reports/top-sellers/",
       "operation_type": "read",
       "risk_level": "low",
-      "version": "1.0.1",
+      "version": "1.1.0",
       "category_key": "sales_reporting",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -4431,7 +4916,7 @@
       "route_pattern": "/api/v1/orders/admin/reports/trading/",
       "operation_type": "read",
       "risk_level": "low",
-      "version": "1.1.1",
+      "version": "1.2.0",
       "category_key": "sales_reporting",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -4611,6 +5096,399 @@
           "reason": "The permission tree aggregates data across all registered applications."
         }
       ]
+    },
+    {
+      "permission_key": "promotions.campaign.create",
+      "app_key": "promotions",
+      "model_key": "campaign",
+      "endpoint_key": "admin-campaign-create",
+      "display_name": "Create Campaign",
+      "description": "Create a time-boxed sale (name, unique ASCII code, headline, window in Nepal time, at most 90 days). Created with no variants; audited.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/promotions/admin/campaigns/",
+      "operation_type": "create",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "promotions",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "promotions.campaign.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use promotions.campaign.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "promotions.campaign.delete",
+      "app_key": "promotions",
+      "model_key": "campaign",
+      "endpoint_key": "admin-campaign-delete",
+      "display_name": "Delete Campaign",
+      "description": "Delete a campaign that was never published, with its items; refused (409) once published. Audited.",
+      "http_method": "DELETE",
+      "route_pattern": "/api/v1/promotions/admin/campaigns/<pk>/",
+      "operation_type": "delete",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "promotions",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "promotions.campaign.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use promotions.campaign.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "promotions.campaign.list",
+      "app_key": "promotions",
+      "model_key": "campaign",
+      "endpoint_key": "admin-campaign-list",
+      "display_name": "List Campaigns",
+      "description": "Every campaign with its derived state and item count, newest start first; ?state=, ?q= (staff).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/promotions/admin/campaigns/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "promotions",
+      "is_dependency_root": true,
+      "requires_superadmin": false,
+      "dependencies": []
+    },
+    {
+      "permission_key": "promotions.campaign.read",
+      "app_key": "promotions",
+      "model_key": "campaign",
+      "endpoint_key": "admin-campaign-read",
+      "display_name": "Read Campaign",
+      "description": "One campaign with its derived state and item count (staff).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/promotions/admin/campaigns/<pk>/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "promotions",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "promotions.campaign.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use promotions.campaign.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "promotions.campaign.update",
+      "app_key": "promotions",
+      "model_key": "campaign",
+      "endpoint_key": "admin-campaign-update",
+      "display_name": "Update Campaign",
+      "description": "Partial update, including publishing and the window, which decide what shoppers are charged. Publishing or moving a published window re-checks overlaps; the code freezes once published. Audited.",
+      "http_method": "PATCH",
+      "route_pattern": "/api/v1/promotions/admin/campaigns/<pk>/",
+      "operation_type": "update",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "promotions",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "promotions.campaign.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use promotions.campaign.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "promotions.campaign_item.create",
+      "app_key": "promotions",
+      "model_key": "campaign_item",
+      "endpoint_key": "admin-campaign-item-create",
+      "display_name": "Add Variant to Campaign",
+      "description": "Add an active variant at a deal price below its regular price. Refused when the variant is already in another published campaign over overlapping dates. Sets what shoppers pay while live; audited.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/promotions/admin/campaigns/<pk>/items/",
+      "operation_type": "create",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "promotions",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "promotions.campaign_item.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use promotions.campaign_item.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "promotions.campaign_item.delete",
+      "app_key": "promotions",
+      "model_key": "campaign_item",
+      "endpoint_key": "admin-campaign-item-delete",
+      "display_name": "Remove Variant from Campaign",
+      "description": "Remove a variant from a campaign; it returns to its regular price at once if live. Audited.",
+      "http_method": "DELETE",
+      "route_pattern": "/api/v1/promotions/admin/campaigns/<pk>/items/<item_pk>/",
+      "operation_type": "delete",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "promotions",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "promotions.campaign_item.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use promotions.campaign_item.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "promotions.campaign_item.list",
+      "app_key": "promotions",
+      "model_key": "campaign_item",
+      "endpoint_key": "admin-campaign-item-list",
+      "display_name": "List Campaign Variants",
+      "description": "A campaign's variants with regular and deal prices, in the order added (staff).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/promotions/admin/campaigns/<pk>/items/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "promotions",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "promotions.campaign.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use promotions.campaign.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "promotions.campaign_item.update",
+      "app_key": "promotions",
+      "model_key": "campaign_item",
+      "endpoint_key": "admin-campaign-item-update",
+      "display_name": "Change Deal Price",
+      "description": "Change a campaign variant's deal price (still below the regular price); audited.",
+      "http_method": "PATCH",
+      "route_pattern": "/api/v1/promotions/admin/campaigns/<pk>/items/<item_pk>/",
+      "operation_type": "update",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "promotions",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "promotions.campaign_item.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use promotions.campaign_item.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "promotions.coupon.create",
+      "app_key": "promotions",
+      "model_key": "coupon",
+      "endpoint_key": "admin-coupon-create",
+      "display_name": "Create Coupon",
+      "description": "Create a checkout code: percentage (with an optional rupee cap) or fixed amount, optional minimum spend, window and total limit, a per-customer limit. Once published, shoppers can take money off with it. Audited.",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/promotions/admin/coupons/",
+      "operation_type": "create",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "promotions",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "promotions.coupon.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use promotions.coupon.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "promotions.coupon.delete",
+      "app_key": "promotions",
+      "model_key": "coupon",
+      "endpoint_key": "admin-coupon-delete",
+      "display_name": "Delete Coupon",
+      "description": "Delete a coupon that was never used; refused (409) once it has a redemption. Audited.",
+      "http_method": "DELETE",
+      "route_pattern": "/api/v1/promotions/admin/coupons/<pk>/",
+      "operation_type": "delete",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "promotions",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "promotions.coupon.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use promotions.coupon.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "promotions.coupon.list",
+      "app_key": "promotions",
+      "model_key": "coupon",
+      "endpoint_key": "admin-coupon-list",
+      "display_name": "List Coupons",
+      "description": "Every coupon with its derived state, net uses and discount given, newest first; ?state=, ?q= (staff).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/promotions/admin/coupons/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "promotions",
+      "is_dependency_root": true,
+      "requires_superadmin": false,
+      "dependencies": []
+    },
+    {
+      "permission_key": "promotions.coupon.read",
+      "app_key": "promotions",
+      "model_key": "coupon",
+      "endpoint_key": "admin-coupon-read",
+      "display_name": "Read Coupon",
+      "description": "One coupon with its derived state, net uses and discount given (staff).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/promotions/admin/coupons/<pk>/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "promotions",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "promotions.coupon.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use promotions.coupon.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "promotions.coupon.update",
+      "app_key": "promotions",
+      "model_key": "coupon",
+      "endpoint_key": "admin-coupon-update",
+      "display_name": "Update Coupon",
+      "description": "Partial update, including publishing, the value and the limits, which decide what shoppers are charged; carts re-evaluate on their next read. The code freezes once published. Audited.",
+      "http_method": "PATCH",
+      "route_pattern": "/api/v1/promotions/admin/coupons/<pk>/",
+      "operation_type": "update",
+      "risk_level": "high",
+      "version": "1.0.0",
+      "category_key": "promotions",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "promotions.coupon.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use promotions.coupon.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "promotions.coupon_redemption.list",
+      "app_key": "promotions",
+      "model_key": "coupon_redemption",
+      "endpoint_key": "admin-coupon-redemptions",
+      "display_name": "List Coupon Redemptions",
+      "description": "A coupon's append-only use ledger, newest first: each redemption and reversal with the customer, the order and the amount (staff).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/promotions/admin/coupons/<pk>/redemptions/",
+      "operation_type": "list",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "promotions",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "promotions.coupon.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use promotions.coupon.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "promotions.storefront.campaign_products",
+      "app_key": "promotions",
+      "model_key": "storefront",
+      "endpoint_key": "public-campaign-products",
+      "display_name": "Live Campaign Products",
+      "description": "PUBLIC. A live campaign's storefront-visible products as inventory ProductCards (each with its deal), paginated, in the order added. 404 unless the campaign is live.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/promotions/public/campaigns/<code>/products/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "storefront",
+      "is_dependency_root": true,
+      "requires_superadmin": false,
+      "dependencies": []
+    },
+    {
+      "permission_key": "promotions.storefront.campaigns",
+      "app_key": "promotions",
+      "model_key": "storefront",
+      "endpoint_key": "public-campaign-list",
+      "display_name": "Live Campaigns",
+      "description": "PUBLIC. The live campaigns with at least one storefront-visible product: name, code, headline, start, end (with BS) and product count, soonest-ending first.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/promotions/public/campaigns/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "storefront",
+      "is_dependency_root": true,
+      "requires_superadmin": false,
+      "dependencies": []
     }
   ]
 }
