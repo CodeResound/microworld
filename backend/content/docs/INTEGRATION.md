@@ -1,7 +1,7 @@
 # Integration — Content
 
 **Owner app:** `content`
-**Version:** 1.1.1
+**Version:** 1.2.0
 **Status:** Active
 **Created:** 2026-12-08
 
@@ -11,6 +11,7 @@
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
+| 1.2.0 | 2026-12-09 | AI (Claude Opus 5.5) | FAQ and blog (ROADMAP.md §21 Phase 5): staff FAQ items and blog posts (10 endpoints), the public FAQ, the public blog list and post, and the blog cover stream; FaqAdmin, FaqPublic, BlogAdmin, BlogAdminRow, BlogCard and BlogPostPublic; two flows. A §19.5 consumer review then pinned: an empty first page is `[]`, every order's tie-breaks, the default FAQ position, case-sensitive topics, ignored read-only fields and validation order on FAQ and blog writes, that a republished post keeps its place, re-encoding keeps the format, and new gaps (alt text, image size, concurrent edits, the preview 404); the collection examples' `?v=` now match their `updated_at` |
 | 1.1.1 | 2026-12-08 | AI (Claude Opus 5.5) | §19.5 consumer review of the collections: token handling on the image stream, multipart encoding, which fields `null` clears, colour roles, error keys and fixed strings, the grid's pointers into the inventory contract and its cache skew, the admin preview through an object URL, image cache and URL versioning, metadata stripped from uploaded images (code changed in the same commit), worked failure and CollectionPublic examples, new gaps |
 | 1.1.0 | 2026-12-08 | AI (Claude Opus 5.5) | Collections (ROADMAP.md §20 Phase 4, storefront CON-1): staff collections and their ordered items (9 endpoints), the public collection cards and page header, the collection image stream, and the collection grid through the inventory listing's `?collection=` |
 | 1.0.0 | 2026-12-08 | AI (Claude Opus 5.5) | Initial consumer contract (ROADMAP.md §20 Phase 3, storefront CON-2): staff pages (5 endpoints) and two public reads, the footer's page list and one page by slug. A §19.5 consumer review then fixed: the staff list omits `body` (PageAdminRow); the body rules name the Markdown dialect, what counts as a tag, the decoding before the scheme check and the two fixed refusal strings; write semantics, the 403 case, slug and `q` error details, and path edge cases are stated |
@@ -19,9 +20,9 @@
 
 ## 1. Module
 
-- **Name:** Content — the storefront's editorial pages. Two kinds: standing **policy pages** (return policy, warranty, terms: a title, a Markdown body without HTML, SEO fields and a "last updated" date) and curated **collections** (the storefront's `/featured/<slug>` pages and home featured cards: texts, colours, two images, an optional schedule, and hand-picked products in the admin's order). Staff write them; the storefront reads the published and live ones. A collection's product grid is not served here: it is the inventory module's product listing with `?collection=<slug>`, so it has the catalogue's filters, sorts and facets.
+- **Name:** Content — the storefront's editorial pages. Four kinds: standing **policy pages** (return policy, warranty, terms: a title, a Markdown body without HTML, SEO fields and a "last updated" date) and curated **collections** (the storefront's `/featured/<slug>` pages and home featured cards: texts, colours, two images, an optional schedule, and hand-picked products in the admin's order), the **FAQ** (questions with Markdown answers, grouped by an optional topic) and the **blog** (articles with a Markdown body and an optional cover image). Staff write them; the storefront reads the published and live ones. A collection's product grid is not served here: it is the inventory module's product listing with `?collection=<slug>`, so it has the catalogue's filters, sorts and facets.
 - **Base path:** `/api/v1/content/`
-- **Auth:** the `public/…` endpoints need no auth, and a Bearer token sent to them is ignored, never refused. The collection image stream (`collections/<id>/images/<kind>/`) is public too; it also reads a staff token: a valid staff session may fetch the image of a collection that is not live. Every other token — a shopper's, an expired or revoked one, garbage, or a staff session still held at a credential gate (`AUTH_PASSWORD_CHANGE_REQUIRED`, `AUTH_MFA_ENROLLMENT_REQUIRED`) — is treated as anonymous, never refused. The `admin/…` endpoints need a Bearer **staff** access token with administrator authority (`is_staff`), issued by the authenticate module; a shopper's token is refused there.
+- **Auth:** the `public/…` endpoints need no auth, and a Bearer token sent to them is ignored, never refused. The image streams (`collections/<id>/images/<kind>/` and `blog/<id>/cover/`) are public too; they also read a staff token: a valid staff session may fetch the image of a collection that is not live, or the cover of an unpublished post. Every other token — a shopper's, an expired or revoked one, garbage, or a staff session still held at a credential gate (`AUTH_PASSWORD_CHANGE_REQUIRED`, `AUTH_MFA_ENROLLMENT_REQUIRED`) — is treated as anonymous, never refused. The `admin/…` endpoints need a Bearer **staff** access token with administrator authority (`is_staff`), issued by the authenticate module; a shopper's token is refused there.
 - **Status:** active
 
 ## 2. Requires
@@ -30,7 +31,7 @@
 |------------|------|-----|------------------------|
 | `core` | framework | Response envelope, exception handler, pagination, the `storefront_read` throttle scope, the public cache header, Unicode normalization, BS dates | Responses lose the envelope and error codes; the last-updated date loses its BS twin |
 | `authenticate` | framework | The staff request user behind the `admin/…` access check | Every admin endpoint answers 401/403 |
-| `audit` | service call | Every staff write records one central audit event (`page_created`, `page_updated`, `page_deleted`, `collection_created`, `collection_updated`, `collection_deleted`, `collection_item_added`, `collection_item_removed`, `collection_items_reordered`) | Staff writes fail (the record is written inside the same transaction) |
+| `audit` | service call | Every staff write records one central audit event (`page_created`, `page_updated`, `page_deleted`, `collection_created`, `collection_updated`, `collection_deleted`, `collection_item_added`, `collection_item_removed`, `collection_items_reordered`, `faq_item_created`, `faq_item_updated`, `faq_item_deleted`, `blog_post_created`, `blog_post_updated`, `blog_post_deleted`) | Staff writes fail (the record is written inside the same transaction) |
 | `inventory` | FK + service call | A collection item references an inventory product; the storefront-visibility rule (published, under an active brand, category and department) decides `is_visible` and the public counts; the product picker validates an id through inventory | Collections cannot hold products; counts and visibility cannot be computed |
 
 **Consumed by (inbound):** `inventory` — its public listing's `?collection=<slug>` asks this module for a live collection's products in order (a provider this module registers at start-up; inventory never imports content). Without this module that parameter answers `VALIDATION_ERROR` for every slug.
@@ -43,27 +44,27 @@
 { "success": true, "message": "", "data": [ { "slug": "return-policy", "title": "Return policy" }, { "slug": "warranty", "title": "Warranty" } ], "meta": {} }
 ```
 
-- **Error:** `{ success: false, error: { code, message, details }, meta }`. On this module's own codes `details` maps a field name to a **list of strings**: per-field messages on a `VALIDATION_ERROR` (e.g. `details.q`, `details.slug`), `{ "slug": ["Already in use."] }` on `CONTENT_PAGE_SLUG_TAKEN` and `CONTENT_COLLECTION_SLUG_TAKEN`, the reasons on `CONTENT_PAGE_BODY_UNSAFE`, `details.shows_until` on `CONTENT_COLLECTION_WINDOW_INVALID`, `details.product` on the item codes and `details.items` on `CONTENT_COLLECTION_ORDER_INVALID`. Auth failures follow the core contract §3 (`details.reason`).
+- **Error:** `{ success: false, error: { code, message, details }, meta }`. On this module's own codes `details` maps a field name to a **list of strings**: per-field messages on a `VALIDATION_ERROR` (e.g. `details.q`, `details.slug`), `{ "slug": ["Already in use."] }` on `CONTENT_PAGE_SLUG_TAKEN` and `CONTENT_COLLECTION_SLUG_TAKEN`, the reasons on `CONTENT_PAGE_BODY_UNSAFE`, `details.shows_until` on `CONTENT_COLLECTION_WINDOW_INVALID`, `details.product` on the item codes, `details.items` on `CONTENT_COLLECTION_ORDER_INVALID`, `details.answer` on `CONTENT_FAQ_ANSWER_UNSAFE`, `details.question` on `CONTENT_FAQ_FULL`, `{ "slug": ["Already in use."] }` on `CONTENT_BLOG_SLUG_TAKEN` and the reasons in `details.body` on `CONTENT_BLOG_BODY_UNSAFE`. Auth failures follow the core contract §3 (`details.reason`).
 
 ```json
 { "success": false, "error": { "code": "CONTENT_PAGE_BODY_UNSAFE", "message": "The page body contains HTML or an unsafe link.", "details": { "body": ["HTML tags are not allowed; use Markdown."] } }, "meta": {} }
 ```
 
-- **Auth failures** (admin endpoints only): `AUTHENTICATION_REQUIRED` (401) with no token; `AUTHENTICATION_FAILED` (401) for a bad, expired or revoked token or a shopper's token (`error.details.reason` says which; the core contract §3 lists the values); `PERMISSION_DENIED` (403) for a signed-in staff account whose `is_staff` flag has been turned off (normally every staff account has it). Both staff tiers, superadmin and admin, may manage pages and collections.
-- **Pagination:** only the staff page list and the staff collection list paginate: `?page=` / `?page_size=` (default 20, max 100). Paginated `data` is a **bare array**, with `meta` carrying `count`, `page`, `page_size`, `next`, `previous` (absolute URLs or null). `public/pages/`, `public/collections/` and a collection's staff item list return bare, unpaginated arrays.
-- **Throttling:** the public reads use the per-IP `storefront_read` scope (120/minute, one budget shared with the other storefront reads); the collection image stream uses the per-IP `storefront_media` scope (600/minute, shared with the catalogue's image streams). Staff endpoints use the project default (1000/hour). A trip returns `RATE_LIMIT_EXCEEDED` (429) with `Retry-After`.
-- **Caching:** a successful public read carries `Cache-Control: public, max-age=60`, so a page or collection can appear, change or disappear up to a minute late on a cached copy. Errors carry no public cache header. A collection image served publicly carries `Cache-Control: public, max-age=86400`; its URL changes whenever the collection is edited (`?v=`), so a replaced image is never stale. A staff preview of a not-live collection's image carries `private, no-store`.
-- **Write statuses:** creates (a page, a collection, an item) answer 201; updates, the reorder and deletes 200.
-- **Uploads:** collection images are sent as `multipart/form-data` on create or PATCH, **one file per request**: a request carrying two files is refused with `BAD_REQUEST` (400) before anything is saved, so send the second image in its own PATCH. JPEG, PNG or WEBP (checked by decoding, not by file name), at most 5 MB and 40 megapixels; anything else is a `VALIDATION_ERROR` on that field. Send the field as JSON `null` (or an empty multipart value) to clear an image. A replaced or cleared file is deleted from storage. The image is stored re-encoded without its metadata (EXIF position, camera details) under a server-generated name; it is not resized or cropped, so upload it at the size the storefront shows it. In a multipart request the other fields travel beside the file as form values: booleans as `true`/`false` (or `1`/`0`), `position` as digits, a datetime as text, and an empty value for `shows_from` / `shows_until` clears it.
-- **IDs:** pages, collections and collection items are UUID strings on the staff surface; a malformed id is `NOT_FOUND` (404), like an unknown one. The public surface addresses a page by its `slug`: lowercase ASCII letters and digits in hyphen-separated groups (`return-policy`), at most 80 characters, unique. A slug may be sent in any case; it is stored and matched lower-case. On the public read any slug that matches no published page — including one that breaks the pattern — is `NOT_FOUND`, never a 400. A deleted page's slug can be used again. Collections follow the same slug rules (their own namespace: a page and a collection may share a slug).
-- **Times:** ISO 8601, UTC (`…Z`). `last_updated_at_bs`, `shows_from_bs` and `shows_until_bs` are the Bikram Sambat date in Nepal time: `{ year, month, day, month_name, display }`, or `null` with their time. A collection's `shows_from` / `shows_until` may be sent with an offset (`2026-12-10T09:00:00+05:45`, `…Z`) or without one, which is read as **Nepal time**.
+- **Auth failures** (admin endpoints only): `AUTHENTICATION_REQUIRED` (401) with no token; `AUTHENTICATION_FAILED` (401) for a bad, expired or revoked token or a shopper's token (`error.details.reason` says which; the core contract §3 lists the values); `PERMISSION_DENIED` (403) for a signed-in staff account whose `is_staff` flag has been turned off (normally every staff account has it). Both staff tiers, superadmin and admin, may manage pages, collections, the FAQ and the blog.
+- **Pagination:** the staff page, collection, FAQ and blog lists and the public blog list paginate: `?page=` / `?page_size=` (default 20, max 100); a page number past the end is `NOT_FOUND` (404), but the first page of an empty list is a 200 with `data: []`. A `page_size` above 100 is capped at 100. Paginated `data` is a **bare array**, with `meta` carrying `count`, `page`, `page_size`, `next`, `previous` (absolute URLs or null). `public/pages/`, `public/collections/`, `public/faq/` and a collection's staff item list return bare, unpaginated arrays.
+- **Throttling:** the public reads use the per-IP `storefront_read` scope (120/minute, one budget shared with the other storefront reads); the two image streams use the per-IP `storefront_media` scope (600/minute, shared with the catalogue's image streams). Staff endpoints use the project default (1000/hour). A trip returns `RATE_LIMIT_EXCEEDED` (429) with `Retry-After`.
+- **Caching:** a successful public read carries `Cache-Control: public, max-age=60`, so a page or collection can appear, change or disappear up to a minute late on a cached copy. Errors carry no public cache header. A collection image served publicly carries `Cache-Control: public, max-age=86400`; its URL changes whenever the collection is edited (`?v=`), so a replaced image is never stale. A staff preview of a not-live collection's image carries `private, no-store`. A blog cover behaves the same way: public and cached for a day while the post is published (its URL changes on every edit of the post), `private, no-store` as a staff preview.
+- **Write statuses:** creates (a page, a collection, an item, an FAQ item, a post) answer 201; updates, the reorder and deletes 200.
+- **Uploads:** collection images and a blog post's `cover_image` (one optional file; a JSON create without it is fine) are sent as `multipart/form-data` on create or PATCH, **one file per request**: a request carrying two files is refused with `BAD_REQUEST` (400) before anything is saved, so send the second image in its own PATCH. JPEG, PNG or WEBP (checked by decoding, not by file name), at most 5 MB and 40 megapixels; anything else is a `VALIDATION_ERROR` on that field. Send the field as JSON `null` (or an empty multipart value) to clear an image. A replaced or cleared file is deleted from storage. The image is stored re-encoded without its metadata (EXIF position, camera details) under a server-generated name; it keeps its format (a PNG stays PNG) and is not resized or cropped, so upload it at the size the storefront shows it. In a multipart request the other fields travel beside the file as form values: booleans as `true`/`false` (or `1`/`0`), `position` as digits, a datetime as text, and an empty value for `shows_from` / `shows_until` clears it.
+- **IDs:** pages, collections, collection items, FAQ items and blog posts are UUID strings on the staff surface; a malformed id is `NOT_FOUND` (404), like an unknown one. The public surface addresses a page by its `slug`: lowercase ASCII letters and digits in hyphen-separated groups (`return-policy`), at most 80 characters, unique. A slug may be sent in any case; it is stored and matched lower-case. On the public read any slug that matches no published page — including one that breaks the pattern — is `NOT_FOUND`, never a 400. A deleted page's slug can be used again. Collections and blog posts follow the same slug rules, each in its own namespace (a page, a collection and a post may share a slug); a post's slug may be up to 120 characters. FAQ items have no slug: the public FAQ carries each item's `id`, usable as an anchor.
+- **Times:** ISO 8601, UTC (`…Z`). `last_updated_at_bs`, `shows_from_bs`, `shows_until_bs` and `published_at_bs` are the Bikram Sambat date in Nepal time: `{ year, month, day, month_name, display }`, or `null` with their time. A collection's `shows_from` / `shows_until` may be sent with an offset (`2026-12-10T09:00:00+05:45`, `…Z`) or without one, which is read as **Nepal time**.
 - **Colours:** `text_color` and `action_color` are `#RRGGBB` (either case on input, stored upper-case) or `""` for none; the storefront keeps its own default then. They are the two colours the storefront's featured collections already carry: `text_color` for the collection's text drawn over its header and card images, `action_color` for its call to action (the card's link and the page's buttons). The server only stores them.
-- **Text:** `body` is **CommonMark** Markdown (GFM tables and strikethrough are fine to use). Render it with a CommonMark/GFM renderer with raw HTML switched off, and do not turn bare `www.` text into links beyond what GFM does. The server refuses a body that contains:
+- **Text:** a page's `body`, an FAQ item's `answer` and a blog post's `body` are **CommonMark** Markdown under the same rules; below, "body" means any of the three (the refusal reasons land in `details.answer` for an FAQ answer) (GFM tables and strikethrough are fine to use). Render it with a CommonMark/GFM renderer with raw HTML switched off, and do not turn bare `www.` text into links beyond what GFM does. The server refuses a body that contains:
   - an HTML tag — `<` immediately followed by a letter-led name and then whitespace, `/` or `>` (`<b>`, `</div>`, `<img src=x>`); a comment `<!--`; a declaration `<!DOCTYPE` or `<![CDATA[`; or a processing instruction `<?`. `a < b` (a space after `<`) and an autolink `<https://example.com>` are not tags; `a<b and c>d` is read as a tag, so put a space after `<` in prose. The check reads the raw text, **including inside code spans and fences**: write `&lt;b&gt;` there.
   - a link or image target (`[x](target)`, `[x](<target>)`, a reference definition `[id]: target`, or an autolink `<scheme:…>`) whose scheme is not `http`, `https`, `mailto` or `tel`. Before the check, HTML entities are decoded (`javascript&#58;`), whitespace and control characters are removed, and the scheme is compared ignoring case. A target with no scheme — `/pages/terms`, `#warranty`, `//cdn.example.com/x.png` — is allowed. Relative targets resolve against the storefront's own origin; this module stores no images.
   - The two refusal reasons in `details.body` are fixed strings: `"HTML tags are not allowed; use Markdown."` and `"Links may use http, https, mailto or tel, or a relative path; not <scheme>:."` (with the refused scheme).
-  - `title`, `seo_title` and `seo_description` are plain text, not checked for HTML: escape them when rendering. So are every collection text field (`label`, `card_title`, `page_title`, `tagline`, `description`): render them as text, never as HTML or Markdown. All text is NFC-normalized and trimmed on write; length limits count the text as sent.
-- **List/search/filter/order params:** staff page list — `?q=` (case-insensitive substring of title or slug, at most 100 characters; longer is a `VALIDATION_ERROR` with `details.q`); both page lists are ordered by title, then slug. Staff collection list — `?q=` (case-insensitive substring of card title, label or slug, at most 100 characters; longer is a `VALIDATION_ERROR` with `details.q`), ordered by `position`, then card title, then slug; `public/collections/` uses the same order. A collection's items are in their own order (`position`). Nothing else filters or sorts.
+  - `title`, `seo_title` and `seo_description` are plain text, not checked for HTML: escape them when rendering. So are an FAQ item's `question` and `topic` and a post's `excerpt` and `author_name`. So are every collection text field (`label`, `card_title`, `page_title`, `tagline`, `description`): render them as text, never as HTML or Markdown. All text is NFC-normalized and trimmed on write; length limits count the text as sent.
+- **List/search/filter/order params:** staff page list — `?q=` (case-insensitive substring of title or slug, at most 100 characters; longer is a `VALIDATION_ERROR` with `details.q`); both page lists are ordered by title, then slug. Staff collection list — `?q=` (case-insensitive substring of card title, label or slug, at most 100 characters; longer is a `VALIDATION_ERROR` with `details.q`), ordered by `position`, then card title, then slug; `public/collections/` uses the same order. A collection's items are in their own order (`position`). Staff FAQ list — `?q=` (case-insensitive substring of question or topic, at most 100 characters), in display order (`position`, then creation time, oldest first); `public/faq/` uses the same order. Staff blog list — `?q=` (case-insensitive substring of title or slug, at most 100 characters): never-published drafts first (newest created first), then by `published_at`, newest first, ties by newest created; `public/blog/` is the same without the drafts. A post unpublished and published again keeps its first `published_at`, so it returns to its old place in both lists, not to the top. Nothing else filters or sorts.
 
 ## 4. Models
 
@@ -95,6 +96,27 @@
 
 **CollectionPublic** — `{ slug, label, card_title, page_title, tagline, description, header_image_url?, card_image_url?, text_color, action_color, product_count }`
 - A collection page's header. `product_count` as in CollectionCard, but may be 0 on a live collection whose products are all hidden: show the header and an empty grid. The products themselves come from the inventory listing (§7, Collection grid).
+
+**FaqAdmin** — `{ id, question, answer, topic, position, is_published, created_at, updated_at }`
+- `question` at most 300 characters and `answer` at most 10,000, both required, not blank. `topic` at most 60, may be `""` (no group).
+- `position` a whole number 0–1,000,000; omitted on create, it is the highest existing position + 1 (0 for the first item). Positions need not be unique: ties go by creation time, oldest first.
+- At most 200 items in all, published or not.
+
+**FaqPublic** — `{ id, question, answer, topic }`
+- A published item as the storefront shows it. Group the list by `topic` in the order topics first appear; topics compare as exact text (`Delivery` and `delivery` are two groups, so staff should reuse one spelling). Items with `topic: ""` belong to no group; where that block goes is the storefront's choice.
+
+**BlogAdmin** — `{ id, slug, title, excerpt, body, cover_image_url?, author_name, seo_title, seo_description, is_published, published_at?, published_at_bs?:json, created_at, updated_at }`
+- `title` at most 200 and `body` at most 100,000 characters, both required, not blank. `excerpt` at most 300, `author_name` at most 100 (a byline as plain text, not an account), `seo_title` at most 70 and `seo_description` at most 160; each may be `""`.
+- `cover_image_url` is a path on this API (`/api/v1/content/blog/<id>/cover/?v=…`), or `null` with no cover. Prefix it with the API origin.
+- `published_at` is `null` until the post is first published, then fixed: unpublishing and publishing again keep the first date.
+
+**BlogAdminRow** — BlogAdmin without `body`: the staff list's rows.
+
+**BlogCard** — `{ slug, title, excerpt, cover_image_url?, author_name, published_at, published_at_bs:json }`
+- One entry of the public blog list; `published_at` is always set here.
+
+**BlogPostPublic** — `{ slug, title, excerpt, body, cover_image_url?, author_name, seo_title, seo_description, published_at, published_at_bs:json }`
+- A published post as the storefront renders it. `seo_title` / `seo_description` are `""` when unset — fall back to `title` and `excerpt`.
 
 ### Worked examples
 
@@ -139,7 +161,7 @@
     "label": "Gaming",
     "card_title": "Gaming Rigs",
     "tagline": "Frames, not excuses.",
-    "card_image_url": "/api/v1/content/collections/0c7e7a52-3f0e-4f8e-9a52-1d1b2b6f7a10/images/card/?v=1765190400000000",
+    "card_image_url": "/api/v1/content/collections/0c7e7a52-3f0e-4f8e-9a52-1d1b2b6f7a10/images/card/?v=1796725200000000",
     "text_color": "#FFFFFF",
     "action_color": "#FF5500",
     "product_count": 12
@@ -158,7 +180,7 @@
   "page_title": "Gaming rigs for every budget",
   "tagline": "Frames, not excuses.",
   "description": "Laptops and desktops that hold 144 fps in the games people play.",
-  "header_image_url": "/api/v1/content/collections/0c7e7a52-3f0e-4f8e-9a52-1d1b2b6f7a10/images/header/?v=1765190400000000",
+  "header_image_url": "/api/v1/content/collections/0c7e7a52-3f0e-4f8e-9a52-1d1b2b6f7a10/images/header/?v=1796725200000000",
   "card_image_url": null,
   "text_color": "#FFFFFF",
   "action_color": "#FF5500",
@@ -195,8 +217,8 @@
   "page_title": "Gaming rigs for every budget",
   "tagline": "Frames, not excuses.",
   "description": "Laptops and desktops that hold 144 fps in the games people play.",
-  "header_image_url": "/api/v1/content/collections/0c7e7a52-3f0e-4f8e-9a52-1d1b2b6f7a10/images/header/?v=1765190400000000",
-  "card_image_url": "/api/v1/content/collections/0c7e7a52-3f0e-4f8e-9a52-1d1b2b6f7a10/images/card/?v=1765190400000000",
+  "header_image_url": "/api/v1/content/collections/0c7e7a52-3f0e-4f8e-9a52-1d1b2b6f7a10/images/header/?v=1796725200000000",
+  "card_image_url": "/api/v1/content/collections/0c7e7a52-3f0e-4f8e-9a52-1d1b2b6f7a10/images/card/?v=1796725200000000",
   "text_color": "#FFFFFF",
   "action_color": "#FF5500",
   "product_count": 12
@@ -217,10 +239,70 @@
 
 The reorder (`PUT …/items/order/` with `{ "items": ["9e4b7a2c-…", "5d2a8c1e-…"] }`) answers 200 with the list[CollectionItem] above in the new order, positions renumbered from 0; an add answers 201 with one CollectionItem.
 
+`GET /api/v1/content/public/faq/` → 200, list[**FaqPublic**] (as `data`):
+
+```json
+[
+  { "id": "0d6c2b1a-3e4f-4a5b-9c8d-7e6f5a4b3c2d", "question": "Do you deliver outside Kathmandu valley?", "answer": "Yes, anywhere in Nepal. [Message us on WhatsApp](https://wa.me/9779800000000) for a quote.", "topic": "Delivery" },
+  { "id": "7f1e2d3c-4b5a-4c6d-8e7f-9a0b1c2d3e4f", "question": "Is there a warranty?", "answer": "Every item carries the brand's warranty. See [our warranty](/pages/warranty).", "topic": "Warranty" }
+]
+```
+
+`GET /api/v1/content/public/blog/?page=1` → 200, paginated list[**BlogCard**] (the whole body):
+
+```json
+{
+  "success": true,
+  "message": "",
+  "data": [
+    {
+      "slug": "choosing-a-laptop",
+      "title": "Choosing a laptop for college",
+      "excerpt": "Start with what you run, then pick the screen.",
+      "cover_image_url": "/api/v1/content/blog/9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d/cover/?v=1796794200000000",
+      "author_name": "Microworld team",
+      "published_at": "2026-12-09T05:30:00Z",
+      "published_at_bs": { "year": 2083, "month": 8, "day": 23, "month_name": "Mangsir", "display": "2083 Mangsir 23" }
+    }
+  ],
+  "meta": { "count": 1, "page": 1, "page_size": 20, "next": null, "previous": null }
+}
+```
+
+`GET /api/v1/content/public/blog/choosing-a-laptop/` → 200, **BlogPostPublic** (as `data`): the BlogCard above plus `"body": "# Choosing a laptop\n\nStart with **what you run**."`, `"seo_title": ""` and `"seo_description": ""`.
+
+`GET /api/v1/content/admin/blog/<id>/` → 200, **BlogAdmin** (as `data`), for a draft never published:
+
+```json
+{
+  "id": "4c3b2a19-0f8e-4d7c-b6a5-948372615a0b",
+  "slug": "phones-under-50000",
+  "title": "Phones under 50,000",
+  "excerpt": "",
+  "body": "# Phones under 50,000\n\nThree picks.",
+  "cover_image_url": null,
+  "author_name": "",
+  "seo_title": "",
+  "seo_description": "",
+  "is_published": false,
+  "published_at": null,
+  "published_at_bs": null,
+  "created_at": "2026-12-09T06:00:00Z",
+  "updated_at": "2026-12-09T06:00:00Z"
+}
+```
+
+`POST /api/v1/content/admin/faq/` past the cap → 400:
+
+```json
+{ "success": false, "error": { "code": "CONTENT_FAQ_FULL", "message": "The FAQ holds at most 200 items.", "details": { "question": ["At most 200 items."] } }, "meta": {} }
+```
+
 ## 5. Enums
 
 - `CollectionItem.product.status`: `draft | published | archived` — the inventory module's product status, shown so staff can see why an item is hidden.
 - Collection image `kind` (path segment): `header | card`.
+- FAQ `topic` is free text, not an enum: the storefront shows whatever labels staff type.
 
 ## 6. Dependency order
 
@@ -228,8 +310,10 @@ The reorder (`PUT …/items/order/` with `{ "items": ["9e4b7a2c-…", "5d2a8c1e-
 - A public page read needs a **published** page.
 - A collection needs nothing else. A collection item needs a collection and an inventory product `(external module: inventory)`.
 - A public collection read and the collection grid need a **live** collection; a home card also needs at least one visible product in it.
+- An FAQ item needs nothing else; the public FAQ shows **published** items.
+- A blog post needs nothing else; the public list and read show **published** posts. A cover needs the post to exist (send it on create or in a later PATCH).
 
-**Start here:** staff, `POST /api/v1/content/admin/pages/` or `POST /api/v1/content/admin/collections/`; storefront, `GET /api/v1/content/public/pages/` and `GET /api/v1/content/public/collections/`.
+**Start here:** staff, `POST /api/v1/content/admin/pages/`, `…/admin/collections/`, `…/admin/faq/` or `…/admin/blog/`; storefront, `GET /api/v1/content/public/pages/`, `…/public/collections/`, `…/public/faq/` and `…/public/blog/`.
 
 ## 7. Endpoints
 
@@ -427,6 +511,121 @@ The reorder (`PUT …/items/order/` with `{ "items": ["9e4b7a2c-…", "5d2a8c1e-
 - `NOT_FOUND` (404, JSON envelope) — unknown or malformed id, an unknown `kind`, no such image, or the collection is not live and the caller is not staff.
 - `RATE_LIMIT_EXCEEDED` (429) — the `storefront_media` budget.
 
+### FAQ items — `/api/v1/content/admin/faq/`
+
+**Use it when:** the admin FAQ screen — the list in display order with published state, and the form for a question, its answer, topic and position.
+**Methods:**
+- `GET /api/v1/content/admin/faq/` — paginated list, in display order (permission: `content.faq_item.list`, risk: low)
+- `POST /api/v1/content/admin/faq/` — create (permission: `content.faq_item.create`, risk: medium)
+- `GET /api/v1/content/admin/faq/<id>/` — one item, published or not (permission: `content.faq_item.read`, risk: low)
+- `PATCH /api/v1/content/admin/faq/<id>/` — partial update, including `position` and `is_published` (permission: `content.faq_item.update`, risk: medium)
+- `DELETE /api/v1/content/admin/faq/<id>/` — delete (permission: `content.faq_item.delete`, risk: medium)
+**Send (create/update):**
+- create: `question` (required), `answer` (required), `topic`, `position` (default: last), `is_published` (default `false`)
+- update: any subset of the same fields
+**Returns:** FaqAdmin (list: list[FaqAdmin]; delete: `data: {}`).
+**Requires state:** an administrator token. Create needs fewer than 200 items; read, update and delete need the item to exist.
+**Side effects:**
+- Every write records one audit event `(audit module)`.
+- A published item appears in `public/faq/` at once; unpublishing or deleting removes it (cached copies may show it for up to a minute).
+**Notes:**
+- Reordering is one PATCH per moved item (`{ position }`); there is no bulk reorder. After a drag, PATCH each item whose position changed, or renumber all of them.
+- A PATCH that changes nothing saves nothing and records no audit event. Fields this module does not accept (`id`, `created_at`, …) are ignored. `null` is refused for every field; send `""` to clear `topic`. Field validation runs first; the answer's safety and the 200-item cap are checked once the fields are valid. `is_published` takes a boolean or the strings `"true"`/`"false"`.
+- Delete is permanent.
+**Errors:**
+- `VALIDATION_ERROR` (400) — a missing or blank `question` or `answer`, a field over its length, a `position` that is not a whole number from 0 to 1,000,000, or `?q=` over 100 characters; per field in `error.details`.
+- `CONTENT_FAQ_ANSWER_UNSAFE` (400) — the answer has an HTML tag or an unsafe link target; `error.details.answer` says which. Nothing is saved.
+- `CONTENT_FAQ_FULL` (400) — 200 items already exist; delete one first.
+- `NOT_FOUND` (404) — no item with this id, or a malformed id.
+
+### Storefront FAQ — `/api/v1/content/public/faq/` — **PUBLIC**
+
+**Use it when:** the storefront FAQ page, and short "questions" blocks elsewhere (filter the list by `topic` on the client).
+**Methods:**
+- `GET /api/v1/content/public/faq/` — every published item in display order (permission: `content.storefront.faq`, risk: low)
+**Send (create/update):** none.
+**Returns:** list[FaqPublic] — unpaginated, at most 200; `[]` when nothing is published.
+**Requires state:** none.
+**Side effects:** none.
+**Notes:**
+- Render `answer` as Markdown with raw HTML off; `question` and `topic` are plain text.
+**Errors:**
+- `RATE_LIMIT_EXCEEDED` (429) — wait for `Retry-After`; keep the last list.
+
+### Blog posts — `/api/v1/content/admin/blog/`
+
+**Use it when:** the admin blog screen — the list with published state and date, and the editor with its Markdown preview, cover upload and publish toggle.
+**Methods:**
+- `GET /api/v1/content/admin/blog/` — paginated list without bodies, drafts first, then newest published (permission: `content.blog_post.list`, risk: low)
+- `POST /api/v1/content/admin/blog/` — create, JSON or multipart with the cover (permission: `content.blog_post.create`, risk: medium)
+- `GET /api/v1/content/admin/blog/<id>/` — one post with its body, published or not (permission: `content.blog_post.read`, risk: low)
+- `PATCH /api/v1/content/admin/blog/<id>/` — partial update, including `is_published` and the cover (permission: `content.blog_post.update`, risk: medium)
+- `DELETE /api/v1/content/admin/blog/<id>/` — delete the post and its cover (permission: `content.blog_post.delete`, risk: medium)
+**Send (create/update):**
+- create: `slug` (required), `title` (required), `body` (required), `excerpt`, `cover_image` (a file), `author_name`, `seo_title`, `seo_description`, `is_published` (default `false`)
+- update: any subset of the same fields; `cover_image: null` (JSON) or an empty multipart value clears the cover
+**Returns:** BlogAdmin (list: list[BlogAdminRow]; delete: `data: {}`).
+**Requires state:** an administrator token. Read, update and delete need the post to exist.
+**Side effects:**
+- Every write records one audit event `(audit module)`.
+- The first time a post is published (on create or by PATCH), `published_at` is set to now and never changes after.
+- A published post is public at once in `public/blog/` and at `public/blog/<slug>/`; unpublishing or deleting takes it off at once (cached copies may show it for up to a minute). A slug change moves its public address: the old one answers `NOT_FOUND`.
+- A replaced or cleared cover file, and a deleted post's cover, are deleted from storage.
+**Notes:**
+- Preview an unpublished post from this module's read; show its cover through the staff preview of the cover stream.
+- A PATCH that changes nothing saves nothing and records no audit event. Fields this module does not accept — `published_at`, `id`, `created_at`, … — are ignored: `published_at` cannot be set by hand. `null` is refused for every field except `cover_image`; send `""` to clear a text field. Field validation runs first; the body's safety and the slug's uniqueness are checked once the fields are valid. `is_published` takes a boolean or the strings `"true"`/`"false"`.
+- A deleted post's slug can be used again. A slug change to a slug another post holds is `CONTENT_BLOG_SLUG_TAKEN`.
+- Delete is permanent.
+**Errors:**
+- `VALIDATION_ERROR` (400) — a missing or blank `title` or `body`, a `slug` not matching the pattern, a field over its length, a cover that is not a JPEG, PNG or WEBP up to 5 MB and 40 megapixels, or `?q=` over 100 characters; per field in `error.details`.
+- `BAD_REQUEST` (400) — more than one file in the request.
+- `CONTENT_BLOG_BODY_UNSAFE` (400) — the body has an HTML tag or an unsafe link target; `error.details.body` says which. Nothing is saved.
+- `CONTENT_BLOG_SLUG_TAKEN` (409) — another post has this slug (on create or a slug change); `error.details.slug` is `["Already in use."]`.
+- `NOT_FOUND` (404) — no post with this id, or a malformed id.
+
+### Published blog posts — `/api/v1/content/public/blog/` — **PUBLIC**
+
+**Use it when:** the storefront blog index and a "latest posts" strip (`?page_size=3`; with no posts it answers 200 with `[]`, so hide the strip).
+**Methods:**
+- `GET /api/v1/content/public/blog/` — published posts, newest first (permission: `content.storefront.blog_posts`, risk: low)
+**Send (create/update):** none.
+**Returns:** list[BlogCard] — paginated (`?page=`, `?page_size=`, default 20, max 100).
+**Requires state:** none.
+**Side effects:** none.
+**Errors:**
+- `NOT_FOUND` (404) — a `page` past the end.
+- `RATE_LIMIT_EXCEEDED` (429) — retry after `Retry-After`.
+
+### Published blog post — `/api/v1/content/public/blog/<slug>/` — **PUBLIC**
+
+**Use it when:** the storefront post page: cover, title, byline, date with its BS twin, and the Markdown body.
+**Methods:**
+- `GET /api/v1/content/public/blog/<slug>/` — one published post (permission: `content.storefront.blog_post`, risk: low)
+**Send (create/update):** none.
+**Returns:** BlogPostPublic.
+**Requires state:** the post exists and is published.
+**Side effects:** none.
+**Notes:**
+- Render `body` as Markdown with raw HTML off; use `seo_title` and `seo_description` for the document head when set.
+**Errors:**
+- `NOT_FOUND` (404) — unknown slug, or the post is unpublished: show the storefront's not-found page.
+- `RATE_LIMIT_EXCEEDED` (429) — retry after `Retry-After`.
+
+### Blog cover — `/api/v1/content/blog/<id>/cover/` — **PUBLIC**
+
+**Use it when:** the `<img src>` of a post's cover; always use `cover_image_url` from a response, which carries `?v=`.
+**Methods:**
+- `GET /api/v1/content/blog/<id>/cover/` — the image bytes (permission: `content.storefront.blog_cover`, risk: low)
+**Send (create/update):** none.
+**Returns:** the raw image (`image/jpeg`, `image/png` or `image/webp`), not an envelope.
+**Requires state:** the post is published and has a cover. A staff Bearer token may fetch an unpublished post's cover (the admin preview), through an object URL as for collection images.
+**Side effects:** none.
+**Notes:**
+- `Cache-Control: public, max-age=86400` while the post is published, for staff too; `private, no-store` for a staff preview of an unpublished post.
+**Errors:**
+- `NOT_FOUND` (404, JSON envelope) — unknown or malformed id, no cover, or the post is unpublished and the caller is not staff. A staff token that has expired, been revoked or is held at a credential gate counts as no token here, so an admin preview that 404s on a draft may mean the token needs refreshing: refresh it and retry once.
+- `RATE_LIMIT_EXCEEDED` (429) — the `storefront_media` budget.
+
 ## 8. Flows
 
 **Publish a policy page (staff)**
@@ -460,6 +659,21 @@ The reorder (`PUT …/items/order/` with `{ "items": ["9e4b7a2c-…", "5d2a8c1e-
 2. `GET /api/v1/content/public/pages/return-policy/` → PagePublic; show `title`, the rendered `body` and "Last updated `last_updated_at_bs.display`".
    - `NOT_FOUND` → the page was unpublished or renamed; show the not-found page and reload the footer list.
 
+**Write and publish a blog post (staff)**
+1. `POST /api/v1/content/admin/blog/` `{ slug: "choosing-a-laptop", title: "Choosing a laptop for college", body: "# Choosing a laptop…", excerpt: "Start with what you run." }` → 201 BlogAdmin, `is_published: false`, `published_at: null`; keep `id`.
+   - `CONTENT_BLOG_BODY_UNSAFE` → remove the HTML or the link named in `error.details.body`.
+   - `CONTENT_BLOG_SLUG_TAKEN` → choose another slug.
+2. `PATCH /api/v1/content/admin/blog/<id>/` multipart `cover_image=<file>` → 200 with `cover_image_url`.
+   - `VALIDATION_ERROR` on `cover_image` → JPEG, PNG or WEBP up to 5 MB.
+3. `PATCH /api/v1/content/admin/blog/<id>/` `{ is_published: true }` → 200, `published_at` set; on this first publish the post leads `public/blog/`. (Republishing a post unpublished later keeps its first date and its old place.)
+
+**Read the FAQ and the blog (visitor)**
+1. FAQ page: `GET /api/v1/content/public/faq/` → group by `topic` in first-appearance order; render each `answer` as Markdown.
+2. Blog index: `GET /api/v1/content/public/blog/?page=1` → BlogCards; follow `meta.next` for more.
+   - `NOT_FOUND` on a page → past the end; stop paging.
+3. Post: `GET /api/v1/content/public/blog/<slug>/` → BlogPostPublic; the cover from `cover_image_url`.
+   - `NOT_FOUND` → the post was unpublished or renamed; show the not-found page.
+
 ## 9. Gaps
 
 - **No saved-filter collections.** A collection is hand-picked (owner decision, 2026-12-08); "every laptop under 100,000" must be picked product by product, or linked as a plain listing URL.
@@ -473,3 +687,12 @@ The reorder (`PUT …/items/order/` with `{ "items": ["9e4b7a2c-…", "5d2a8c1e-
 - **No edit history or scheduled publishing.** The audit log records who changed a page and when, not the old text; publishing is immediate (`concepts/content.txt` Out of scope).
 - **No redirect after a slug change.** The old slug answers `NOT_FOUND`.
 - **Not-found is the generic `NOT_FOUND`.** This module declares no per-resource not-found code.
+- **No blog categories, tags, comments, related products or scheduled publishing** (`concepts/content.txt`, revision 2026-12-09). Publishing is immediate; `published_at` cannot be set by hand.
+- **No blog search or filter on the public list.** It is newest first only.
+- **No FAQ topic order.** Topics appear in the order of their first item; to move a topic, move its items.
+- **No bulk FAQ reorder.** Positions are set one item at a time: a drag is several PATCHes, each audited and each counted against the staff rate budget, and a failure partway leaves a mixed order (re-read the list and retry).
+- **No topic list.** There is no endpoint listing the topics in use; collect them from the staff list.
+- **No cover alt text or image size.** A post has no alt-text field (use `title`), and no width or height is returned; the full-size image is served (no thumbnails).
+- **No images inside a post body.** This module stores no inline images; a relative image path in the body resolves against the storefront's own origin.
+- **No public `updated_at` or post id.** A storefront cannot show "updated on"; public posts are addressed by `slug` only.
+- **No concurrency control on edits.** Two editors saving the same item or post overwrite each other field by field; the last save wins.

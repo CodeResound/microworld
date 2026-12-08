@@ -21,6 +21,9 @@ validate_page_slug = RegexValidator(
 # /featured/<slug> segment.
 validate_collection_slug = validate_page_slug
 
+# Blog slugs too: the storefront's /blog/<slug> segment.
+validate_blog_slug = validate_page_slug
+
 # A collection's text and action colours: #RRGGBB, stored as entered.
 validate_hex_color = RegexValidator(
     regex=HEX_COLOR_PATTERN,

@@ -33,4 +33,12 @@ urlpatterns = [
         views.CollectionImageFileView.as_view(),
         name="collection-image",
     ),
+    path("admin/faq/", views.FaqAdminView.as_view(), name="admin-faq"),
+    path("admin/faq/<str:pk>/", views.FaqAdminDetailView.as_view(), name="admin-faq-detail"),
+    path("public/faq/", views.FaqPublicView.as_view(), name="public-faq"),
+    path("admin/blog/", views.BlogAdminView.as_view(), name="admin-blog"),
+    path("admin/blog/<str:pk>/", views.BlogAdminDetailView.as_view(), name="admin-blog-detail"),
+    path("public/blog/", views.BlogListPublicView.as_view(), name="public-blog"),
+    path("public/blog/<str:slug>/", views.BlogPostPublicView.as_view(), name="public-blog-detail"),
+    path("blog/<str:pk>/cover/", views.BlogCoverFileView.as_view(), name="blog-cover"),
 ]

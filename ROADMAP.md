@@ -1071,7 +1071,7 @@ WhatsApp conversation. That settles most of the open questions left by §6–§1
 | 2 — performance | §3.5 order number allocated last; §3.6 grouped facet aggregate; §3.12 the two missing indexes | done |
 | 3 — access checks and small debts | §4 item 4 (`IsStaff` / `IsCustomer`); company uploads stripped of metadata; the unknown-host log noise (CHANGELOG `### Deferred`) | done |
 | 4 — hygiene re-check | §11, item by item; §3.13 items 5, 6 and 8 | done |
-| 5 — FAQ and blog | `content`: FAQ items and blog posts, staff CRUD, public reads | pending |
+| 5 — FAQ and blog | `content`: FAQ items and blog posts, staff CRUD, public reads | done |
 | 6 — home hero | `content`: hero slides, staff CRUD, public list | pending |
 | 7 — database backups | A superadmin-only backup trigger and history, a scheduled runner, retention of 14 | pending |
 

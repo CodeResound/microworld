@@ -21,10 +21,24 @@ COLLECTION_DESCRIPTION_MAX_LENGTH = 2000
 COLLECTION_SEARCH_MAX_LENGTH = 100
 # Hand-picked, so small; also bounds the curated-order CASE the listing builds.
 COLLECTION_ITEMS_MAX = 200
-# Uploaded header and card images, checked by inventory's validate_image_upload
+# Uploaded header and card images, checked by core.media's validate_image_upload
 # with its IMAGE_MAX_BYTES (JPEG, PNG or WEBP, decoded with Pillow, 5 MB).
 COLLECTION_IMAGE_FIELDS = ("header_image", "card_image")
 HEX_COLOR_PATTERN = r"^#[0-9A-Fa-f]{6}$"
+
+FAQ_QUESTION_MAX_LENGTH = 300
+FAQ_ANSWER_MAX_LENGTH = 10_000
+FAQ_TOPIC_MAX_LENGTH = 60
+FAQ_SEARCH_MAX_LENGTH = 100
+# The storefront reads every published item in one call; the cap keeps it small.
+FAQ_ITEMS_MAX = 200
+
+BLOG_SLUG_MAX_LENGTH = 120
+BLOG_TITLE_MAX_LENGTH = 200
+BLOG_EXCERPT_MAX_LENGTH = 300
+BLOG_BODY_MAX_LENGTH = 100_000
+BLOG_AUTHOR_MAX_LENGTH = 100
+BLOG_SEARCH_MAX_LENGTH = 100
 
 
 class ErrorCode:
@@ -36,3 +50,7 @@ class ErrorCode:
     COLLECTION_ITEM_PRODUCT_INVALID = "CONTENT_COLLECTION_ITEM_PRODUCT_INVALID"
     COLLECTION_ITEMS_FULL = "CONTENT_COLLECTION_ITEMS_FULL"
     COLLECTION_ORDER_INVALID = "CONTENT_COLLECTION_ORDER_INVALID"
+    FAQ_ANSWER_UNSAFE = "CONTENT_FAQ_ANSWER_UNSAFE"
+    FAQ_FULL = "CONTENT_FAQ_FULL"
+    BLOG_SLUG_TAKEN = "CONTENT_BLOG_SLUG_TAKEN"
+    BLOG_BODY_UNSAFE = "CONTENT_BLOG_BODY_UNSAFE"

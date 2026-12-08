@@ -4,6 +4,8 @@ See ``content/docs/DATA_CONTRACT.md``. A Page is a standing storefront page
 (return policy, warranty, terms) whose body is Markdown without HTML
 (``concepts/content.txt``). A Collection is a hand-picked, ordered set of
 products with the texts, colours and images of its storefront page and card.
+An FaqItem is one question and answer; a BlogPost is an article with an
+optional cover image.
 """
 
 from __future__ import annotations
@@ -13,18 +15,24 @@ from django.db import models
 from django.db.models import F, Q
 
 from content.constants import (
+    BLOG_AUTHOR_MAX_LENGTH,
+    BLOG_EXCERPT_MAX_LENGTH,
+    BLOG_SLUG_MAX_LENGTH,
+    BLOG_TITLE_MAX_LENGTH,
     COLLECTION_CARD_TITLE_MAX_LENGTH,
     COLLECTION_DESCRIPTION_MAX_LENGTH,
     COLLECTION_LABEL_MAX_LENGTH,
     COLLECTION_PAGE_TITLE_MAX_LENGTH,
     COLLECTION_SLUG_MAX_LENGTH,
     COLLECTION_TAGLINE_MAX_LENGTH,
+    FAQ_QUESTION_MAX_LENGTH,
+    FAQ_TOPIC_MAX_LENGTH,
     PAGE_SEO_DESCRIPTION_MAX_LENGTH,
     PAGE_SEO_TITLE_MAX_LENGTH,
     PAGE_SLUG_MAX_LENGTH,
     PAGE_TITLE_MAX_LENGTH,
 )
-from content.validators import validate_collection_slug, validate_hex_color, validate_page_slug
+from content.validators import validate_blog_slug, validate_collection_slug, validate_hex_color, validate_page_slug
 
 
 class Page(BaseModel):
@@ -110,3 +118,50 @@ class CollectionItem(BaseModel):
 
     def __str__(self) -> str:
         return f"{self.collection_id} #{self.position}: {self.product_id}"
+
+
+class FaqItem(BaseModel):
+    """One storefront FAQ entry. The answer is Markdown without HTML, like a
+    page body. Public while published, in ``position`` order."""
+
+    question = models.CharField(max_length=FAQ_QUESTION_MAX_LENGTH)
+    answer = models.TextField()
+    topic = models.CharField(max_length=FAQ_TOPIC_MAX_LENGTH, blank=True)
+    position = models.PositiveIntegerField(default=0)
+    is_published = models.BooleanField(default=False)
+
+    class Meta:
+        ordering = ["position", "created_at"]
+        indexes = [
+            # The storefront's one-call FAQ read.
+            models.Index(fields=["is_published", "position"], name="idx_faq_published_pos"),
+        ]
+
+    def __str__(self) -> str:
+        return self.question
+
+
+class BlogPost(BaseModel):
+    """A blog article, public at its slug while published. ``published_at`` is
+    set the first time it is published and never moves after."""
+
+    slug = models.SlugField(max_length=BLOG_SLUG_MAX_LENGTH, unique=True, validators=[validate_blog_slug])
+    title = models.CharField(max_length=BLOG_TITLE_MAX_LENGTH)
+    excerpt = models.CharField(max_length=BLOG_EXCERPT_MAX_LENGTH, blank=True)
+    body = models.TextField()
+    cover_image = models.ImageField(upload_to="content/blog/", null=True, blank=True)
+    author_name = models.CharField(max_length=BLOG_AUTHOR_MAX_LENGTH, blank=True)
+    seo_title = models.CharField(max_length=PAGE_SEO_TITLE_MAX_LENGTH, blank=True)
+    seo_description = models.CharField(max_length=PAGE_SEO_DESCRIPTION_MAX_LENGTH, blank=True)
+    is_published = models.BooleanField(default=False)
+    published_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-published_at", "-created_at"]
+        indexes = [
+            # The storefront's blog list: published posts, newest first.
+            models.Index(fields=["is_published", "-published_at"], name="idx_blog_published_at"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.title} ({self.slug})"
