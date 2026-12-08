@@ -1,10 +1,10 @@
 # Data Contract — Promotions
 
 **Owner app:** `promotions`
-**Version:** 1.1.0
+**Version:** 1.1.1
 **Status:** Active
 **Created:** 2026-12-08
-**Purpose:** Owns time-boxed sales: a `Campaign` and its `CampaignItem`s, each a hand-picked inventory variant at a deal price (owner decision 2026-12-08, `concepts/promotions.txt`). It does NOT own the price — inventory's `ProductVariant.price` stays the regular price and this app never writes to it — nor order lines, which snapshot the deal themselves (orders `DATA_CONTRACT.md`). Coupons are a later phase (ROADMAP.md §20).
+**Purpose:** Owns time-boxed sales: a `Campaign` and its `CampaignItem`s, each a hand-picked inventory variant at a deal price (owner decision 2026-12-08, `concepts/promotions.txt`). It does NOT own the price — inventory's `ProductVariant.price` stays the regular price and this app never writes to it — nor order lines, which snapshot the deal themselves (orders `DATA_CONTRACT.md`). It also owns coupons — `Coupon` and its append-only `CouponRedemption` ledger (§4, §5) — which the orders app applies through this app's services.
 
 ---
 
@@ -14,6 +14,7 @@
 |---------|------|--------|---------|
 | 1.0.0 | 2026-12-08 | AI (Claude Opus 5.5) | Initial contract (ROADMAP.md §20 Phase 1): `Campaign`, `CampaignItem`; the live-deal provider registered with inventory |
 | 1.1.0 | 2026-12-08 | AI (Claude Opus 5.5) | Migration `0002_coupons` (ROADMAP.md §20 Phase 2): `Coupon`, `CouponRedemption` (append-only); the computed `CouponQuote` the orders app reads |
+| 1.1.1 | 2026-12-08 | AI (Claude Opus 5.5) | Purpose names the coupon models (it still called coupons a later phase). Docs only |
 
 ---
 

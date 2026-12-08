@@ -42,6 +42,12 @@ tag (§41.2).
   trading report gains `discount`. Migration `orders.0006`. A coupon takes
   nothing off a deal-priced line; checkout records the use, and cancelling the
   order gives it back.
+- **Content: policy pages** (ROADMAP.md §20 Phase 3, storefront CON-2). New
+  `content` app: staff CRUD under `/api/v1/content/admin/pages/` and two
+  public reads — the published pages for the footer (`public/pages/`) and one
+  page by slug (`public/pages/<slug>/`), 7 endpoints in all. Bodies are
+  Markdown; HTML tags and link schemes other than http, https, mailto and tel
+  are refused. Migration `content.0001`.
 
 ### Changed
 

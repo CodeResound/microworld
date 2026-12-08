@@ -1,7 +1,7 @@
 # Integration — Promotions
 
 **Owner app:** `promotions`
-**Version:** 1.1.0
+**Version:** 1.1.1
 **Status:** Active
 **Created:** 2026-12-08
 
@@ -13,6 +13,7 @@
 |---------|------|--------|---------|
 | 1.0.0 | 2026-12-08 | AI (Claude Opus 5.5) | Initial contract (ROADMAP.md §20 Phase 1, storefront request PRO-1): campaigns with hand-picked deal prices — 9 staff endpoints and 2 public reads. The deal itself appears on inventory's cards and variants and on orders' cart lines. §19.5 consumer review applied before first publication: window boundaries and end-of-day guidance, code length and case, filter validation, list ordering, the deal code is not a coupon, cross-module field names, overlap and item rules, four new gaps |
 | 1.1.0 | 2026-12-08 | AI (Claude Opus 5.5) | ROADMAP.md §20 Phase 2 (storefront PRO-2): coupons. Staff CRUD under `admin/coupons/` and the redemption ledger (6 endpoints); new **CouponAdmin** and **CouponRedemption** models and the `CouponAdmin.state`, `CouponAdmin.kind`, `CouponRedemption.kind` enums. Shoppers apply a code through the orders module's cart; the refusal codes `PROMOTIONS_COUPON_*` are defined here. §2 gains `customers` (FK) and the orders inbound calls. A §19.5 consumer review then fixed §3 (pagination, IDs, list params and Times cover coupons), a stale "not built yet" line, the example order number's year, and stated the minimum-spend base, null meanings, what an update may change, the redemption `amount` sign and `customer_email`, and why the ledger and the orders report differ; two gaps added |
+| 1.1.1 | 2026-12-08 | AI (Claude Opus 5.5) | §3: a delete answers `data: {}` (the project envelope's empty object), not `data: null` as written since 1.0.0. Docs only |
 
 ---
 
@@ -37,7 +38,7 @@
 
 ## 3. Conventions
 
-- **Response:** project envelope `{ success: true, message, data, meta }`. Deletes answer `data: null` with a `message`.
+- **Response:** project envelope `{ success: true, message, data, meta }`. Deletes answer an empty object, `data: {}`, with a `message`.
 
 ```json
 { "success": true, "message": "", "data": { "name": "Weekend deals", "code": "WEEKEND-DEALS", "headline": "Five deals, live until Sunday", "starts_at": "2026-12-10T18:15:00Z", "ends_at": "2026-12-13T18:14:00Z", "ends_at_bs": { "year": 2083, "month": 8, "day": 27, "month_name": "Mangsir", "display": "2083 Mangsir 27" }, "product_count": 5 }, "meta": {} }

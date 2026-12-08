@@ -62,6 +62,7 @@ INSTALLED_APPS = [
     "company",
     "notifications",
     "promotions",
+    "content",
 ]
 
 # Switch off every app's signal side effects for this process (§11). Set it for

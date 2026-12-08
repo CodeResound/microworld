@@ -1,7 +1,7 @@
 # API Documentation — Promotions
 
 **Owner app:** `promotions`
-**Version:** 1.1.0
+**Version:** 1.1.1
 **Status:** Active
 **Created:** 2026-12-08
 **Base prefix:** `/api/v1/promotions/`
@@ -17,6 +17,7 @@
 |---------|------|--------|---------|
 | 1.0.0 | 2026-12-08 | AI (Claude Opus 5.5) | Initial API (ROADMAP.md §20 Phase 1, PRO-1): staff campaigns and campaign items, public live campaigns and their products |
 | 1.1.0 | 2026-12-08 | AI (Claude Opus 5.5) | ROADMAP.md §20 Phase 2, PRO-2: §4 coupons (staff CRUD and the redemption ledger) and §5 the coupon services the orders app calls; the `PROMOTIONS_COUPON_*` codes |
+| 1.1.1 | 2026-12-08 | AI (Claude Opus 5.5) | Deletes answer `data: {}` (the envelope's empty object), not `data: null` as written in §1.2, §2.2 and §4.2. Docs only |
 
 ---
 
@@ -63,7 +64,7 @@ Paginated lists (§1.1, §2.1, §3.2, §4.1, §4.3) use `core.pagination.Standar
 **Policy key(s):** `promotions.campaign.read` (low), `promotions.campaign.update` (high), `promotions.campaign.delete` (medium)
 **Access:** staff.
 **Request (PATCH):** any subset of the §1.1 POST fields.
-**Response:** CampaignAdmin; DELETE answers `data: null`, `message: "Deleted."`.
+**Response:** CampaignAdmin; DELETE answers `data: {}`, `message: "Deleted."`.
 **Error codes:** `VALIDATION_ERROR` (400), `PROMOTIONS_CAMPAIGN_WINDOW_INVALID` (400), `PROMOTIONS_CAMPAIGN_CODE_TAKEN` (409), `PROMOTIONS_CAMPAIGN_CODE_LOCKED` (409), `PROMOTIONS_CAMPAIGN_OVERLAP` (409, `details.overlaps`), `PROMOTIONS_CAMPAIGN_DELETE_BLOCKED` (409), `NOT_FOUND` (404).
 **Business rules:** the update runs on the locked row and saves only changed fields. Publishing, or moving a published window, runs the overlap check over every item. The first publish sets `first_published_at`. Delete only while `first_published_at` is null; items go with it (CASCADE). Risk is high because publishing and the window decide what checkout charges.
 
@@ -89,7 +90,7 @@ Paginated lists (§1.1, §2.1, §3.2, §4.1, §4.3) use `core.pagination.Standar
 **Policy key(s):** `promotions.campaign_item.update` (high), `promotions.campaign_item.delete` (medium)
 **Access:** staff.
 **Request (PATCH):** `{ "deal_price": "225000.00" }`
-**Response:** CampaignItem; DELETE answers `data: null`, `message: "Removed."`.
+**Response:** CampaignItem; DELETE answers `data: {}`, `message: "Removed."`.
 **Error codes:** `VALIDATION_ERROR` (400), `PROMOTIONS_ITEM_PRICE_INVALID` (400), `NOT_FOUND` (404 — also an item of another campaign).
 
 ---
@@ -138,7 +139,7 @@ Paginated lists (§1.1, §2.1, §3.2, §4.1, §4.3) use `core.pagination.Standar
 **Policy key(s):** `promotions.coupon.read` (low), `promotions.coupon.update` (high), `promotions.coupon.delete` (medium)
 **Access:** staff.
 **Request (PATCH):** any subset of the §4.1 POST fields.
-**Response:** CouponAdmin; DELETE answers `data: null`, `message: "Deleted."`.
+**Response:** CouponAdmin; DELETE answers `data: {}`, `message: "Deleted."`.
 **Error codes:** `VALIDATION_ERROR` (400), `PROMOTIONS_COUPON_VALUE_INVALID` (400), `PROMOTIONS_COUPON_WINDOW_INVALID` (400), `PROMOTIONS_COUPON_CODE_TAKEN` (409), `PROMOTIONS_COUPON_CODE_LOCKED` (409), `PROMOTIONS_COUPON_DELETE_BLOCKED` (409), `NOT_FOUND` (404).
 **Business rules:** the update runs on the locked row and saves only changed fields, then re-checks the merged row. The first publish sets `first_published_at`, after which the code is frozen. Delete only without redemptions. A change reaches every cart on its next read; checkout's total check refuses a total shown before it. Audited (`coupon_updated`, `coupon_deleted`).
 
