@@ -48,6 +48,8 @@ Core entities
   REVISION 2026-09-27 (owner): a shopper may request a return only within 7
   days of delivery. The window never restarts, even after a rejected return.
   Staff can still record a return request at any time.
+  REVISION 2026-12-08 (owner, ROADMAP.md §21): the window is 3 days, not 7.
+  It stays one constant; the rest of the rule is unchanged.
 - OrderStatusLog: append-only (order, from, to, actor — staff, customer, or
   system —, reason, timestamp). The customer sees this as their tracking
   timeline; it is also mirrored to the central audit.
