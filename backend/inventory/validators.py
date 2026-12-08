@@ -35,6 +35,13 @@ validate_attribute_code = RegexValidator(
     code="invalid_code",
 )
 
+# A swatch colour: "#" and six hex digits (stored uppercase by the serializer).
+validate_swatch_hex = RegexValidator(
+    regex=r"^#[0-9A-Fa-f]{6}$",
+    message="Must be a colour in the form #RRGGBB.",
+    code="invalid_swatch_hex",
+)
+
 _SKU_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 

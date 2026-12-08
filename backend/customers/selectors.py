@@ -6,11 +6,16 @@ from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
-from django.db.models import Avg, Count, Prefetch, Q, QuerySet
+from django.db.models import Avg, Count, Q, QuerySet
 from django.utils import timezone
 from inventory.constants import ProductStatus
 from inventory.models import Product, ProductVariant
-from inventory.selectors import get_product_by_id, is_product_publicly_visible, publicly_visible_q
+from inventory.selectors import (
+    card_variants_prefetch,
+    get_product_by_id,
+    is_product_publicly_visible,
+    publicly_visible_q,
+)
 
 from customers.constants import RECENTLY_VIEWED_LIMIT, ActivityEventType, ReviewStatus
 from customers.models import (
@@ -170,7 +175,8 @@ def get_address(customer: Customer, address_id: Any) -> Address | None:
     return customer.addresses.filter(pk=address_id).first()
 
 
-_CARD_VARIANTS = Prefetch("product__variants", queryset=ProductVariant.objects.filter(is_active=True))
+# Inventory's card prefetch: active variants with their coordinates (the swatches).
+_CARD_VARIANTS = card_variants_prefetch("product__")
 
 
 def get_wishlist(

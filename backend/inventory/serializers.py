@@ -17,11 +17,13 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 
 from inventory.constants import (
+    CARD_SWATCHES_MAX,
     CATEGORY_IMAGE_MAX_BYTES,
     IMAGE_MAX_BYTES,
     LOGO_MAX_BYTES,
     TAG_MAX_LENGTH,
     TAGS_MAX_COUNT,
+    AttributeDisplay,
     Availability,
     RelatedProductRelation,
 )
@@ -230,6 +232,7 @@ class AttributeSerializer(NormalizedTextMixin, serializers.ModelSerializer):
             "unit",
             "is_filterable",
             "is_variant_axis",
+            "display_as",
             "display_order",
             "created_at",
             "updated_at",
@@ -250,12 +253,17 @@ class AttributeValueSerializer(NormalizedTextMixin, serializers.ModelSerializer)
             "attribute",
             "value_text",
             "value_number",
+            "swatch_hex",
             "display_order",
             "usage_count",
             "created_at",
             "updated_at",
         ]
         read_only_fields = ["id", "value_number", "usage_count", "created_at", "updated_at"]
+
+    def validate_swatch_hex(self, value: str) -> str:
+        """Stored uppercase, so one colour is one spelling (format checked by the model validator)."""
+        return value.upper()
 
 
 # ---------------------------------------------------------------------------
@@ -685,14 +693,48 @@ class VariantPublicSerializer(serializers.ModelSerializer):
         return variant_availability(obj)
 
     def get_coordinates(self, obj: ProductVariant) -> list[dict[str, Any]]:
-        return [
-            {
-                "attribute": link.attribute_value.attribute.name,
-                "code": link.attribute_value.attribute.code,
-                "value": link.attribute_value.value_text,
-            }
-            for link in obj.coordinates.all()
-        ]
+        coordinates = []
+        for link in obj.coordinates.all():
+            value = link.attribute_value
+            attribute = value.attribute
+            is_swatch = attribute.display_as == AttributeDisplay.SWATCH
+            coordinates.append(
+                {
+                    "attribute": attribute.name,
+                    "code": attribute.code,
+                    "value": value.value_text,
+                    "unit": attribute.unit,
+                    "display_as": attribute.display_as,
+                    "swatch_hex": value.swatch_hex if is_swatch else "",
+                }
+            )
+        return coordinates
+
+
+def card_swatches(product: Product) -> list[dict[str, str]]:
+    """The distinct swatch values across a product's active variants (in stock
+    or not), ordered by attribute then value display order, at most
+    ``CARD_SWATCHES_MAX``. ``id`` is the attribute value's (it feeds
+    ``?values=``) and ``code`` the axis's, so two swatch axes stay apart.
+
+    Reads the variants and coordinates ``selectors.card_variants_prefetch``
+    loads, so it costs no query. ``swatch_hex`` is ``""`` for a value whose
+    colour staff have not set.
+    """
+    values: dict[Any, AttributeValue] = {}
+    for variant in product.variants.all():
+        for link in variant.coordinates.all():
+            value = link.attribute_value
+            if value.attribute.display_as == AttributeDisplay.SWATCH:
+                values.setdefault(value.pk, value)
+    ordered = sorted(
+        values.values(),
+        key=lambda value: (value.attribute.display_order, value.attribute.name, value.display_order, value.value_text),
+    )
+    return [
+        {"id": str(value.pk), "code": value.attribute.code, "value": value.value_text, "swatch_hex": value.swatch_hex}
+        for value in ordered[:CARD_SWATCHES_MAX]
+    ]
 
 
 class ProductCardSerializer(serializers.ModelSerializer):
@@ -713,6 +755,7 @@ class ProductCardSerializer(serializers.ModelSerializer):
     availability = serializers.SerializerMethodField()
     primary_image = serializers.SerializerMethodField()
     rating_average = serializers.SerializerMethodField()
+    swatches = serializers.SerializerMethodField()
 
     class Meta:
         model = Product
@@ -733,6 +776,7 @@ class ProductCardSerializer(serializers.ModelSerializer):
             "primary_image",
             "rating_average",
             "rating_count",
+            "swatches",
         ]
         read_only_fields = fields
 
@@ -778,6 +822,9 @@ class ProductCardSerializer(serializers.ModelSerializer):
 
     def get_primary_image(self, obj: Product) -> dict[str, Any] | None:
         return primary_image_ref(obj)
+
+    def get_swatches(self, obj: Product) -> list[dict[str, str]]:
+        return card_swatches(obj)
 
 
 class AutocompleteProductSerializer(ProductCardSerializer):
@@ -862,6 +909,7 @@ class FacetValueSerializer(serializers.Serializer):
     id = serializers.UUIDField()
     value_text = serializers.CharField()
     value_number = serializers.DecimalField(max_digits=12, decimal_places=3, allow_null=True)
+    swatch_hex = serializers.CharField()
     product_count = serializers.IntegerField()
 
 
@@ -873,6 +921,7 @@ class AttributeFacetSerializer(serializers.Serializer):
     code = serializers.CharField()
     value_type = serializers.CharField()
     unit = serializers.CharField()
+    display_as = serializers.CharField()
     values = FacetValueSerializer(many=True)
     min = serializers.DecimalField(max_digits=12, decimal_places=3, allow_null=True, required=False)
     max = serializers.DecimalField(max_digits=12, decimal_places=3, allow_null=True, required=False)
@@ -885,7 +934,13 @@ class AttributeFacetSerializer(serializers.Serializer):
         return data
 
 
+class FacetReleaseYearSerializer(serializers.Serializer):
+    year = serializers.IntegerField()
+    product_count = serializers.IntegerField()
+
+
 class ListingFacetsSerializer(serializers.Serializer):
     brands = FacetBrandSerializer(many=True)
     price = FacetPriceSerializer()
+    release_years = FacetReleaseYearSerializer(many=True)
     attributes = AttributeFacetSerializer(many=True)

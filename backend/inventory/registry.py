@@ -1036,3 +1036,39 @@ for _rev_entry in POLICY_ENDPOINTS:
     if _rev_entry["permission_key"] in _AUDIT_REST_REVISIONS:
         _version, _summary = _AUDIT_REST_REVISIONS[_rev_entry["permission_key"]]
         _rev_entry.update(version=_version, change_summary=_summary, change_reason=_AUDIT_REST_REASON)
+
+# Storefront requests, round 2, Phase 1 (ROADMAP.md §19): swatches, sale, years, units.
+_R2_REASON = (
+    "Storefront requests round 2, Phase 1 (ROADMAP.md §19, INV-3, INV-5, INV-9, INV-13): cards could not show "
+    "colour swatches, on_sale returned cards with no visible discount, there was no discount sort, no "
+    "multi-year filter or year facet, and variant coordinates had no unit. Additive except on_sale, whose "
+    "rule changes in place (owner, 2026-12-08; nothing released; CHANGELOG Changed)."
+)
+_R2_REVISIONS: dict[str, tuple[str, str]] = {
+    "inventory.storefront.browse": (
+        "1.7.0",
+        "?on_sale=true now means the card's own variant (the default, else the first active) is discounted and in stock. New ?ordering=discount (largest percentage off on the card's variant first, undiscounted last) and ?release_years=YYYY,YYYY (OR, at most 10). meta.facets gains release_years [{year, product_count}], counted without any release-year filter. ProductCard gains swatches [{id, code, value, swatch_hex}] (at most 6). Attribute facets gain display_as, and each facet value swatch_hex.",
+    ),
+    "inventory.storefront.detail": (
+        "1.5.0",
+        'ProductCard fields gain swatches. Each variant coordinate gains unit, display_as and swatch_hex ("" unless the attribute displays as a swatch). Related cards carry swatches.',
+    ),
+    "inventory.attribute.list": ("1.1.0", "Each attribute carries display_as (text | swatch)."),
+    "inventory.attribute.read": ("1.1.0", "The attribute carries display_as (text | swatch)."),
+    "inventory.attribute.create": ("1.1.0", "Optional display_as (text | swatch, default text)."),
+    "inventory.attribute.update": ("1.1.0", "display_as is writable (text | swatch)."),
+    "inventory.attribute_value.list": ("1.1.0", 'Each value carries swatch_hex (#RRGGBB, or "" when unset).'),
+    "inventory.attribute_value.read": ("1.1.0", 'The value carries swatch_hex (#RRGGBB, or "" when unset).'),
+    "inventory.attribute_value.create": (
+        "1.1.0",
+        "Optional swatch_hex: #RRGGBB in either case, stored uppercase; anything else is VALIDATION_ERROR.",
+    ),
+    "inventory.attribute_value.update": (
+        "1.1.0",
+        'swatch_hex is writable: #RRGGBB in either case, stored uppercase, or "" to clear.',
+    ),
+}
+for _rev_entry in POLICY_ENDPOINTS:
+    if _rev_entry["permission_key"] in _R2_REVISIONS:
+        _version, _summary = _R2_REVISIONS[_rev_entry["permission_key"]]
+        _rev_entry.update(version=_version, change_summary=_summary, change_reason=_R2_REASON)

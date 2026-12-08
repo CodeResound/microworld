@@ -15,6 +15,7 @@ from django.contrib.postgres.indexes import GinIndex
 from django.db import models
 
 from inventory.constants import (
+    AttributeDisplay,
     AttributeValueType,
     ProductStatus,
     RelatedProductRelation,
@@ -24,6 +25,7 @@ from inventory.validators import (
     validate_attribute_code,
     validate_sku_format,
     validate_slug_format,
+    validate_swatch_hex,
 )
 
 
@@ -120,6 +122,8 @@ class Attribute(BaseModel):
     unit = models.CharField(max_length=20, blank=True)
     is_filterable = models.BooleanField(default=True)
     is_variant_axis = models.BooleanField(default=False)
+    # ``swatch``: the storefront shows each value as a colour dot (AttributeValue.swatch_hex).
+    display_as = models.CharField(max_length=10, choices=AttributeDisplay.choices, default=AttributeDisplay.TEXT)
     display_order = models.PositiveSmallIntegerField(default=0)
 
     class Meta:
@@ -142,6 +146,8 @@ class AttributeValue(BaseModel):
     value_text = models.CharField(max_length=100)
     # Set by the service from value_text for integer/decimal attributes; null otherwise.
     value_number = models.DecimalField(max_digits=12, decimal_places=3, null=True, blank=True)
+    # "#RRGGBB" for a swatch attribute's value; "" when unset.
+    swatch_hex = models.CharField(max_length=7, blank=True, validators=[validate_swatch_hex])
     display_order = models.PositiveSmallIntegerField(default=0)
 
     class Meta:
@@ -231,7 +237,9 @@ class ProductVariant(BaseModel):
     weight_grams = models.PositiveIntegerField(null=True, blank=True)
 
     class Meta:
-        ordering = ["-is_default", "name_suffix"]
+        # ``id`` breaks ties, so the card's variant (the default, else the first)
+        # is the same row in Python and in SQL (selectors.card_variant_subquery).
+        ordering = ["-is_default", "name_suffix", "id"]
         constraints = [
             models.UniqueConstraint(
                 fields=["product"],

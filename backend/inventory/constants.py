@@ -10,6 +10,13 @@ class AttributeValueType(models.TextChoices):
     BOOLEAN = "boolean", "Boolean"
 
 
+class AttributeDisplay(models.TextChoices):
+    """How the storefront presents an attribute's values (``swatch``: a colour dot per value)."""
+
+    TEXT = "text", "Text"
+    SWATCH = "swatch", "Swatch"
+
+
 class ProductStatus(models.TextChoices):
     DRAFT = "draft", "Draft"
     PUBLISHED = "published", "Published"
@@ -107,4 +114,8 @@ SEARCH_SIMILARITY_THRESHOLD = 0.5
 # today included (the anonymous view counter, ProductViewDaily).
 POPULARITY_WINDOW_DAYS = 30
 # The public listing's accepted ?ordering= values.
-PUBLIC_ORDERINGS = ("newest", "price_asc", "price_desc", "featured", "name", "rating", "popular")
+PUBLIC_ORDERINGS = ("newest", "price_asc", "price_desc", "featured", "name", "rating", "popular", "discount")
+# ?release_years= accepts at most this many years.
+PUBLIC_RELEASE_YEARS_MAX = 10
+# A product card lists at most this many colour swatches.
+CARD_SWATCHES_MAX = 6

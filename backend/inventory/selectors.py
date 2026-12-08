@@ -18,9 +18,12 @@ from core.querying import narrow_to_window
 from django.contrib.postgres.search import TrigramWordSimilarity
 from django.db import connection
 from django.db.models import (
+    BooleanField,
     Count,
     Exists,
+    ExpressionWrapper,
     F,
+    FloatField,
     IntegerField,
     Max,
     Min,
@@ -32,7 +35,7 @@ from django.db.models import (
     Sum,
     Value,
 )
-from django.db.models.functions import Coalesce, Greatest
+from django.db.models.functions import Cast, Coalesce, Greatest
 
 from inventory.constants import (
     AUTOCOMPLETE_LIMIT,
@@ -40,6 +43,7 @@ from inventory.constants import (
     CATEGORY_MAX_DEPTH,
     POPULARITY_WINDOW_DAYS,
     SEARCH_SIMILARITY_THRESHOLD,
+    AttributeDisplay,
     AttributeValueType,
     ProductStatus,
 )
@@ -344,13 +348,44 @@ def is_product_publicly_visible(product_id: Any) -> bool:
     return Product.objects.filter(publicly_visible_q(), pk=product_id).exists()
 
 
+def card_variants_prefetch(prefix: str = "") -> Prefetch:
+    """The active variants a product card reads (its price row, availability
+    and swatches), each with its coordinates' values and attributes, so a page
+    of cards costs one query per level, never one per card.
+
+    ``prefix`` reaches the product through a relation (``"product__"`` from a
+    wishlist row, ``"to_product__"`` from a related link). Every place that
+    serializes a ``ProductCardSerializer`` uses this, the customers module
+    included.
+    """
+    return Prefetch(
+        f"{prefix}variants",
+        queryset=ProductVariant.objects.filter(is_active=True).prefetch_related(
+            Prefetch(
+                "coordinates",
+                queryset=VariantAttributeValue.objects.select_related("attribute_value__attribute"),
+            )
+        ),
+    )
+
+
+def card_variant_subquery() -> QuerySet[ProductVariant]:
+    """The variant a product card prices itself from, correlated to the outer
+    product row: its active default variant, else its first active one by the
+    model ordering (``ProductCardSerializer._default_variant``, in SQL). Slice
+    ``[:1]`` after picking the column."""
+    return ProductVariant.objects.filter(product=OuterRef("pk"), is_active=True).order_by(
+        "-is_default", "name_suffix", "id"
+    )
+
+
 def _public_product_base() -> QuerySet[Product]:
     return (
         Product.objects.filter(publicly_visible_q())
         .select_related("brand", "category")
         .prefetch_related(
             "images",  # default ordering (display_order); primary read in serializer
-            Prefetch("variants", queryset=ProductVariant.objects.filter(is_active=True)),
+            card_variants_prefetch(),
         )
         .annotate(
             display_price=Min("variants__price", filter=Q(variants__is_active=True)),
@@ -372,6 +407,7 @@ def _filter_public_products(
     on_sale_only: bool = False,
     release_year: int | None = None,
     release_year_min: int | None = None,
+    release_years: list[int] | None = None,
     attribute_filters: dict[Any, list[Any]] | None = None,
     attribute_ranges: list[tuple[list[Any], Decimal | None, Decimal | None]] | None = None,
     query: str = "",
@@ -406,6 +442,8 @@ def _filter_public_products(
         queryset = queryset.filter(release_year=release_year)
     if release_year_min is not None:
         queryset = queryset.filter(release_year__gte=release_year_min)
+    if release_years:
+        queryset = queryset.filter(release_year__in=release_years)
     # Price and availability must be satisfied by ONE variant, not by three
     # different ones. Chaining .filter() calls across a multi-valued relation
     # opens a separate JOIN per call, so a product with a 50,000 variant and a
@@ -423,13 +461,15 @@ def _filter_public_products(
     if price_min is not None or price_max is not None or in_stock_only:
         queryset = queryset.filter(Exists(ProductVariant.objects.filter(variant_match, product=OuterRef("pk"))))
     if on_sale_only:
-        # Its own Exists(): "on sale" is a property of any active variant, not
-        # of the one that met the price bounds.
-        queryset = queryset.filter(
-            Exists(
-                ProductVariant.objects.filter(product=OuterRef("pk"), is_active=True, compare_at_price__gt=F("price"))
-            )
+        # "On sale" is what the card shows: the variant it prices itself from
+        # is discounted and in stock. Not "any variant", which returned cards
+        # with no strike-through (owner, 2026-12-08; ROADMAP.md §19.1).
+        card_on_sale = ExpressionWrapper(
+            Q(compare_at_price__gt=F("price"), stock_cached__gt=0), output_field=BooleanField()
         )
+        queryset = queryset.annotate(
+            card_on_sale=Subquery(card_variant_subquery().annotate(sale=card_on_sale).values("sale")[:1])
+        ).filter(card_on_sale=True)
     # One Exists() pair per attribute group, like the ranges below. A chained
     # .filter() on the multi-valued attribute_links / variants__coordinates
     # relations opened a fresh set of LEFT JOINs per group, multiplying rows
@@ -501,13 +541,25 @@ def list_products_public(*, ordering: str | None = None, fuzzy: bool = False, **
 
     ``ordering`` absent means newest, except that a fuzzy search ranks by
     similarity. ``rating`` puts rated products first by average, then by review
-    count; ``popular`` sorts by page views over the last 30 Nepal-time days.
+    count; ``popular`` sorts by page views over the last 30 Nepal-time days;
+    ``discount`` by the card's percentage off, products without one last.
     """
     queryset = _filter_public_products(_public_product_base(), fuzzy=fuzzy, **filters).distinct()
     if fuzzy and ordering is None:
         return queryset.order_by("-search_similarity", "-created_at")
     if ordering == "rating":
         return queryset.order_by(F("rating_average").desc(nulls_last=True), "-rating_count", "-created_at")
+    if ordering == "discount":
+        # Float, not decimal: SQLite may store a whole-number price as an
+        # integer and divide integers. The figure only sorts; it is never shown.
+        percent_off = ExpressionWrapper(
+            Cast(F("compare_at_price") - F("price"), FloatField()) / Cast(F("compare_at_price"), FloatField()),
+            output_field=FloatField(),
+        )
+        card_discount = Subquery(card_variant_subquery().annotate(off=percent_off).values("off")[:1])
+        return queryset.annotate(card_discount=card_discount).order_by(
+            F("card_discount").desc(nulls_last=True), "-created_at"
+        )
     if ordering == "popular":
         since = nepal_today() - timedelta(days=POPULARITY_WINDOW_DAYS - 1)
         views = (
@@ -570,8 +622,7 @@ def get_published_product_by_slug(slug: str) -> Product | None:
         Product.objects.filter(publicly_visible_q(), slug=slug)
         .select_related("brand", "category", "product_type")
         .prefetch_related(
-            Prefetch("variants", queryset=ProductVariant.objects.filter(is_active=True)),
-            "variants__coordinates__attribute_value__attribute",
+            card_variants_prefetch(),
             "attribute_links__attribute_value__attribute",
             "specifications",
             "images",
@@ -583,10 +634,7 @@ def get_published_product_by_slug(slug: str) -> Product | None:
                     "to_product", "to_product__brand", "to_product__category"
                 )
                 .filter(publicly_visible_q("to_product__"))
-                .prefetch_related(
-                    "to_product__images",
-                    Prefetch("to_product__variants", queryset=ProductVariant.objects.filter(is_active=True)),
-                ),
+                .prefetch_related("to_product__images", card_variants_prefetch("to_product__")),
             ),
         )
         .first()
@@ -640,13 +688,15 @@ def get_listing_facets(filters: dict[str, Any], *, fuzzy: bool = False) -> dict[
 
     - ``brands``: counts without the ``brands`` filter.
     - ``price``: min/max over active variants without the price bounds.
+    - ``release_years``: ``{year, product_count}`` per release year present,
+      newest first, without any release-year filter.
     - ``attributes``: the filterable attributes of the listing's product type
       (the category's, else the one type every result shares), each counted
       without its own values and ranges; numeric ones add ``min``/``max`` over
       the values present.
 
-    One query per group (brands, price, each attribute) plus, without a
-    category, one to find the shared product type. Live and uncached
+    One query per group (brands, price, release years, each attribute) plus,
+    without a category, one to find the shared product type. Live and uncached
     (one-level rule; revisit only if measured slow — ROADMAP.md §3.6).
     """
     visible = Product.objects.filter(publicly_visible_q())
@@ -664,6 +714,15 @@ def get_listing_facets(filters: dict[str, Any], *, fuzzy: bool = False) -> dict[
     price_bounds = ProductVariant.objects.filter(
         product_id__in=ids_without(price_min=None, price_max=None), is_active=True
     ).aggregate(min=Min("price"), max=Max("price"))
+    year_rows = (
+        Product.objects.filter(
+            pk__in=ids_without(release_year=None, release_year_min=None, release_years=None),
+            release_year__isnull=False,
+        )
+        .values("release_year")
+        .annotate(product_count=Count("id"))
+        .order_by("-release_year")
+    )
 
     category = filters.get("category")
     product_type_id = getattr(category, "product_type_id", None)
@@ -709,10 +768,13 @@ def get_listing_facets(filters: dict[str, Any], *, fuzzy: bool = False) -> dict[
                     )
                 )
                 .filter(product_count__gt=0)
-                .values("id", "value_text", "value_number", "product_count")
+                .values("id", "value_text", "value_number", "swatch_hex", "product_count")
                 .order_by("display_order", "value_text")
             )
             rows = list(value_rows)
+            if attribute.display_as != AttributeDisplay.SWATCH:
+                for row in rows:
+                    row["swatch_hex"] = ""
             if not rows:
                 continue
             facet: dict[str, Any] = {
@@ -721,6 +783,7 @@ def get_listing_facets(filters: dict[str, Any], *, fuzzy: bool = False) -> dict[
                 "code": attribute.code,
                 "value_type": attribute.value_type,
                 "unit": attribute.unit,
+                "display_as": attribute.display_as,
                 "values": rows,
             }
             if attribute.value_type in (AttributeValueType.INTEGER, AttributeValueType.DECIMAL):
@@ -731,6 +794,7 @@ def get_listing_facets(filters: dict[str, Any], *, fuzzy: bool = False) -> dict[
     return {
         "brands": list(brand_rows),
         "price": price_bounds,
+        "release_years": [{"year": row["release_year"], "product_count": row["product_count"]} for row in year_rows],
         "attributes": attribute_facets,
     }
 
