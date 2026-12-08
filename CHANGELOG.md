@@ -27,6 +27,13 @@ tag (§41.2).
   card first) and `?release_years=2024,2025` (any of the years, at most 10),
   and its facets gain `release_years` (ROADMAP §19 Phase 1, storefront INV-5,
   INV-9).
+- A customer can open their own order by its number:
+  `GET /api/v1/orders/mine/by-number/<order_number>/` (ROADMAP §19 Phase 2,
+  storefront ORD-5).
+- `GET /api/v1/orders/public/bestsellers/`, the first public endpoint in
+  orders: storefront products ranked by units sold over the last N days (the
+  staff sales rule), returned as product cards with no sales figures
+  (ROADMAP §19 Phase 2, storefront INV-7).
 
 - `pip-audit==2.10.1` as dev tooling (owner-approved 2026-09-27): the CVE pass
   for releases, `pip-audit -r requirements/base.txt -r requirements/production.txt`

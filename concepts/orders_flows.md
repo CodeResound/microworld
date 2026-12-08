@@ -1,7 +1,7 @@
 # FLOWS — Orders
 
 **Owner app:** `orders`
-**Updated:** 2026-09-27
+**Updated:** 2026-12-08
 **Purpose:** The user-flow binding layer for the orders app — connects the product intent in
 `concepts/orders.txt` to the callable endpoints in `backend/orders/docs/INTEGRATION.md`.
 Authored and updated by the backend author in the same commit as any endpoint change (CLAUDE.md §36).
@@ -172,6 +172,35 @@ Authored and updated by the backend author in the same commit as any endpoint ch
    - **Requires state:** the order belongs to the caller.
    - **Side effects:** none. The timeline is the status log (fee changes appear as same-status rows with a note); a staff row's `actor_label` is `"Store"`; payment state is `payment_status` + net `amount_paid` — individual records are staff-only.
    - *Failure — `NOT_FOUND`:* unknown or not the caller's order — back to the list.
+3. **Store / My orders + Order detail (by number)** — the shopper arrives with an order number (an email, the confirmation page, a typed search) →
+   `GET /api/v1/orders/mine/by-number/<order_number>/` (`orders.order.read_own_by_number`)
+   - **Requires state:** signed-in customer; the order belongs to the caller.
+   - **Side effects:** none. Same detail as step 2; the match ignores letter case; a malformed number is just `NOT_FOUND`.
+   - *Failure — `NOT_FOUND`:* a mistyped number or someone else's order (indistinguishable) — offer the list.
+   - *Failure — `AUTHENTICATION_REQUIRED`:* not signed in — sign in (customers login), then retry.
+   - *Failure — `AUTHENTICATION_FAILED` (`details.reason: "token_not_valid"`):* refresh the access token (customers refresh) and retry once.
+
+## Flow: Show the home bestseller strip
+
+- **Actor:** Anonymous visitor (or a signed-in customer; the token is not needed)
+- **Goal:** See what is selling now, and open or buy one of those products.
+- **Entry point:** Store / Homepage — Bestsellers strip
+
+**Steps:**
+
+1. **Store / Homepage — Bestsellers strip** — load the strip →
+   `GET /api/v1/orders/public/bestsellers/?limit=12` (`orders.bestseller.list`)
+   - **Requires state:** none.
+   - **Side effects:** none. Returns inventory ProductCards, best seller first, no figures; cached a minute. Render them with the listing's card component.
+   - *Failure — empty `data`:* no sales in the last 30 days — hide the strip.
+   - *Failure — `RATE_LIMIT_EXCEEDED`:* shares the storefront's 120/minute/IP budget — hide the strip, retry after `Retry-After`.
+2. **Store / Product detail** — a card is tapped →
+   `GET /api/v1/inventory/public/products/<slug>/` (`inventory.storefront.detail`) **(cross-app: inventory)**
+   - **Requires state:** the product is still on the storefront.
+   - **Side effects:** none here; see the inventory flow file.
+3. **Store / Cart** — "Add to cart" on a card, signed in →
+   `POST /api/v1/orders/cart/items/` (`orders.cart_item.create`) with the card's `default_variant`
+   - **Requires state:** signed-in customer; continue with "Build a cart and place the order".
 
 ## Flow: Buy again
 
@@ -282,6 +311,8 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 | `orders.order.checkout` | `POST /api/v1/orders/checkout/` | Build a cart and place the order | Needs a verified email (403) and `expected_total`; consumes inventory stock; removes the ordered lines |
 | `orders.order.list_own` | `GET /api/v1/orders/mine/` | Track my order | Paginated; BS date twins; date and fiscal-year filters |
 | `orders.order.read_own` | `GET /api/v1/orders/mine/<id>/` | Track my order | Timeline + net payments only |
+| `orders.order.read_own_by_number` | `GET /api/v1/orders/mine/by-number/<order_number>/` | Track my order | Same detail by `MW-…` number; another customer's is 404 |
+| `orders.bestseller.list` | `GET /api/v1/orders/public/bestsellers/` | Show the home bestseller strip | **Public**; inventory ProductCards by units sold; no figures; `days` 1–90, `limit` 1–24 |
 | `orders.order.cancel` | `POST /api/v1/orders/mine/<id>/cancel/` | Cancel an order | `pending`/`confirmed` only; restores stock |
 | `orders.order.request_return` | `POST /api/v1/orders/mine/<id>/return/` | Return a delivered order | `delivered` only, within 7 days of delivery; moves nothing yet |
 | `orders.order.list` | `GET /api/v1/orders/admin/` | Fulfil an order to delivery; Return a delivered order; Read the Today board; See catalogue and customer sales | Status tabs, payment badge, search; date/fiscal-year and product/variant filters; `amount_paid`/`balance_due` |
@@ -307,7 +338,9 @@ Authored and updated by the backend author in the same commit as any endpoint ch
     checkout, staff placement, cancellation, and return completion create inventory `StockMovement`
     rows server-side (consume at placement, restore on cancel/return, order number as reference).
     No inventory endpoint is called by the frontend for this; variant ids come from the inventory
-    storefront (`inventory.storefront.detail`) **(cross-app: inventory)**.
+    storefront (`inventory.storefront.detail`) **(cross-app: inventory)**. The bestseller strip's
+    cards are inventory ProductCards rendered server-side (`published_product_cards`), and the strip
+    links into the inventory product detail **(cross-app: inventory)**.
   - **customers** — Store / Checkout's address picker is the customers address book
     (`customers.address.list`); staff placement finds the buyer via `customers.customer.list`;
     every placement logs an `order_placed` activity event into the customer's behavioural timeline

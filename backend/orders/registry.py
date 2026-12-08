@@ -9,6 +9,7 @@ from typing import Any
 _SHOPPING = {"category_key": "customer_shopping", "category_display_name": "Customer Shopping"}
 _FULFILMENT = {"category_key": "order_fulfilment", "category_display_name": "Order Fulfilment"}
 _REPORTING = {"category_key": "sales_reporting", "category_display_name": "Sales Reporting"}
+_STOREFRONT = {"category_key": "storefront", "category_display_name": "Public Storefront"}
 _REPORTS_REASON = (
     "Admin-portal requests 2.1-2.6 and 4.5 (ROADMAP.md §16): the Today board, product/brand lists and the "
     "customer record needed sales figures the API did not produce. Revenue follows the owner's rule "
@@ -641,3 +642,54 @@ for _rev_entry in POLICY_ENDPOINTS:
     if _rev_entry["permission_key"] in _AUDIT_REST_REVISIONS:
         _version, _summary = _AUDIT_REST_REVISIONS[_rev_entry["permission_key"]]
         _rev_entry.update(version=_version, change_summary=_summary, change_reason=_AUDIT_REST_REASON)
+
+
+# Storefront requests, round 2, Phase 2 (ROADMAP.md §19): ORD-5 and INV-7.
+POLICY_ENDPOINTS += [
+    _entry(
+        model_key="order",
+        model_display_name="Order",
+        endpoint_key="my-order-by-number",
+        action="read_own_by_number",
+        operation_type="read",
+        display_name="My Order by Number",
+        description=(
+            "One own order addressed by its order number (e.g. MW-2026-000042), case-insensitive; "
+            "another customer's number is NOT_FOUND."
+        ),
+        http_method="GET",
+        route_pattern="/api/v1/orders/mine/by-number/<order_number>/",
+        view="MyOrderByNumberView",
+        risk_level="low",
+        category=_SHOPPING,
+        requires="orders.order.list_own",
+        change_summary="Initial registration of the customer order-number lookup.",
+        change_reason=(
+            "Storefront request ORD-5 (ROADMAP.md §19): order emails and the confirmation page carry the "
+            "order number, and opening one cost a list search. Ownership-scoped like mine/<id>/. Additive."
+        ),
+    ),
+    _entry(
+        model_key="bestseller",
+        model_display_name="Bestseller",
+        endpoint_key="public-bestsellers",
+        action="list",
+        operation_type="list",
+        display_name="Storefront Bestsellers",
+        description=(
+            "PUBLIC. The storefront products that sold the most units in the last N Nepal-time days, as "
+            "inventory ProductCards, best first. No sales figure is returned."
+        ),
+        http_method="GET",
+        route_pattern="/api/v1/orders/public/bestsellers/",
+        view="BestsellersPublicView",
+        risk_level="low",
+        category=_STOREFRONT,
+        change_summary="Initial registration of the public bestsellers strip.",
+        change_reason=(
+            "Storefront request INV-7 (ROADMAP.md §19): the home page needs a units-sold ranking, which "
+            "ordering=popular (page views, owner decision §18.1) does not give. Ranks by the §16.1 sales rule, "
+            "storefront-visible products only, cards only. Additive; the first public endpoint in orders."
+        ),
+    ),
+]

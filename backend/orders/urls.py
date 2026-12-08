@@ -15,9 +15,12 @@ urlpatterns = [
     # Customer — my orders
     path("mine/", views.MyOrdersView.as_view(), name="my-orders"),
     path("mine/<uuid:pk>/", views.MyOrderDetailView.as_view(), name="my-order-detail"),
+    path("mine/by-number/<str:order_number>/", views.MyOrderByNumberView.as_view(), name="my-order-by-number"),
     path("mine/<uuid:pk>/cancel/", views.MyOrderCancelView.as_view(), name="my-order-cancel"),
     path("mine/<uuid:pk>/reorder/", views.MyOrderReorderView.as_view(), name="my-order-reorder"),
     path("mine/<uuid:pk>/return/", views.MyOrderReturnView.as_view(), name="my-order-return"),
+    # Public — storefront
+    path("public/bestsellers/", views.BestsellersPublicView.as_view(), name="public-bestsellers"),
     # Staff — fulfilment
     path("admin/", views.OrderAdminListView.as_view(), name="admin-list"),
     path(

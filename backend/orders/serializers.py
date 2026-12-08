@@ -18,6 +18,10 @@ from inventory.selectors import primary_image_ref
 from rest_framework import serializers
 
 from orders.constants import (
+    BESTSELLERS_DAYS_DEFAULT,
+    BESTSELLERS_DAYS_MAX,
+    BESTSELLERS_LIMIT_DEFAULT,
+    BESTSELLERS_LIMIT_MAX,
     REPORT_DAYS_DEFAULT,
     REPORT_DAYS_MAX,
     REPORT_PRODUCT_IDS_MAX,
@@ -538,6 +542,19 @@ class TopSellersQuerySerializer(ReportDaysQuerySerializer):
 
     def validate_limit(self, value: str) -> int:
         return _bounded_int(value, default=TOP_SELLERS_LIMIT_DEFAULT, maximum=TOP_SELLERS_LIMIT_MAX)
+
+
+class BestsellersQuerySerializer(_QueryParamsSerializer):
+    """``?days=`` (1–90, default 30) and ``?limit=`` (1–24, default 12) on the public bestsellers."""
+
+    days = serializers.CharField(required=False, allow_blank=True, default="")
+    limit = serializers.CharField(required=False, allow_blank=True, default="")
+
+    def validate_days(self, value: str) -> int:
+        return _bounded_int(value, default=BESTSELLERS_DAYS_DEFAULT, maximum=BESTSELLERS_DAYS_MAX)
+
+    def validate_limit(self, value: str) -> int:
+        return _bounded_int(value, default=BESTSELLERS_LIMIT_DEFAULT, maximum=BESTSELLERS_LIMIT_MAX)
 
 
 class ProductSalesQuerySerializer(ReportDaysQuerySerializer):

@@ -11,7 +11,7 @@ from __future__ import annotations
 from typing import Any
 
 from core.pagination import StandardPagination
-from core.responses import error_response, success_response
+from core.responses import PublicCacheMixin, error_response, success_response
 from customers.authentication import CustomerJWTAuthentication
 from customers.models import Customer
 from customers.selectors import get_address, get_customer_by_id
@@ -30,6 +30,7 @@ from orders.exceptions import CartItemGoneError, OrdersError
 from orders.serializers import (
     AdminOrderQuerySerializer,
     AdminPlaceSerializer,
+    BestsellersQuerySerializer,
     BrandSalesReportSerializer,
     CartAddSerializer,
     CartItemSerializer,
@@ -230,6 +231,34 @@ class MyOrderDetailView(APIView):
         if order is None:
             raise NotFound
         return success_response(OrderDetailSerializer(order).data)
+
+
+class MyOrderByNumberView(APIView):
+    """GET /api/v1/orders/mine/by-number/<order_number>/ — one own order, addressed by its number."""
+
+    authentication_classes = [CustomerJWTAuthentication]
+    permission_classes = [AllowAny]
+
+    def get(self, request: Request, order_number: str) -> Response:
+        customer = _require_customer(request)
+        order = selectors.get_own_order_by_number(customer, order_number)
+        if order is None:
+            raise NotFound
+        return success_response(OrderDetailSerializer(order).data)
+
+
+class BestsellersPublicView(PublicCacheMixin, APIView):
+    """GET /api/v1/orders/public/bestsellers/?days=&limit= — the storefront's bestseller cards."""
+
+    authentication_classes: list = []  # public: a sent token is ignored, never refused
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "storefront_read"
+
+    def get(self, request: Request) -> Response:
+        query = BestsellersQuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
+        return success_response(services.public_bestseller_cards(**query.validated_data))
 
 
 class MyOrderReorderView(APIView):

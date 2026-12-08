@@ -105,7 +105,7 @@
       "display_name": "Public Storefront"
     }
   ],
-  "endpoint_count": 191,
+  "endpoint_count": 193,
   "endpoints": [
     {
       "permission_key": "audit.event.facets",
@@ -3778,6 +3778,23 @@
       ]
     },
     {
+      "permission_key": "orders.bestseller.list",
+      "app_key": "orders",
+      "model_key": "bestseller",
+      "endpoint_key": "public-bestsellers",
+      "display_name": "Storefront Bestsellers",
+      "description": "PUBLIC. The storefront products that sold the most units in the last N Nepal-time days, as inventory ProductCards, best first. No sales figure is returned.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/orders/public/bestsellers/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "storefront",
+      "is_dependency_root": true,
+      "requires_superadmin": false,
+      "dependencies": []
+    },
+    {
       "permission_key": "orders.cart.clear",
       "app_key": "orders",
       "model_key": "cart",
@@ -4065,6 +4082,31 @@
       "operation_type": "read",
       "risk_level": "low",
       "version": "1.2.0",
+      "category_key": "customer_shopping",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "orders.order.list_own",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use orders.order.list_own."
+        }
+      ]
+    },
+    {
+      "permission_key": "orders.order.read_own_by_number",
+      "app_key": "orders",
+      "model_key": "order",
+      "endpoint_key": "my-order-by-number",
+      "display_name": "My Order by Number",
+      "description": "One own order addressed by its order number (e.g. MW-2026-000042), case-insensitive; another customer's number is NOT_FOUND.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/orders/mine/by-number/<order_number>/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
       "category_key": "customer_shopping",
       "is_dependency_root": false,
       "requires_superadmin": false,

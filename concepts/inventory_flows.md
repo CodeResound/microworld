@@ -259,11 +259,12 @@ Authored and updated by the backend author in the same commit as any endpoint ch
   coupling: every staff mutation emits a central audit event through the audit `record_event`
   service **(cross-app: audit)** — visible in the audit app's log screen, not through an inventory
   endpoint.
-- **Referenced by other apps (inbound):** none yet. When `orders` ships, its flows will consume and
-  restore stock through inventory's internal stock services (`sale` / `cancellation_return` ledger
-  rows carrying the order reference) — a service-call coupling, not a flow-endpoint reference — and
-  its flow file will reference `inventory.storefront.detail` / `inventory.storefront.browse` for the
-  buying journey.
+- **Referenced by other apps (inbound):** `concepts/orders_flows.md` — its flows consume and restore
+  stock through inventory's internal stock services (`sale` / `cancellation_return` ledger rows
+  carrying the order reference; a service-call coupling, not a flow-endpoint reference), its cart
+  flow takes variant ids from `inventory.storefront.detail`, and its "Show the home bestseller strip"
+  flow renders inventory ProductCards (through `published_product_cards`) and links into
+  `inventory.storefront.detail`.
 
 When an endpoint here is added, changed, or deprecated, grep `concepts/*_flows.md` for its
 `permission_key` and update every referencing flow in the same commit (the CLAUDE.md §36 ripple rule) —

@@ -1,7 +1,7 @@
 # Roadmap — Microworld V2
 
 **Owner app:** `core`
-**Version:** 1.11.1
+**Version:** 1.11.2
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -11,6 +11,7 @@
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
+| 1.11.2 | 2026-12-08 | AI (Claude Opus 5.5) | §19.3: Phase 1 done (PR #47), Phase 2 in progress. §19.4: the shipped forms of INV-3, INV-5, INV-7, INV-9, INV-13 and ORD-5 |
 | 1.11.1 | 2026-12-08 | AI (Claude Opus 5.5) | §19.3: Phase 0 done (PR #46), Phase 1 in progress |
 | 1.11.0 | 2026-12-08 | AI (Claude Opus 5.5) | §19 added: the storefront's second request list (2026-12-01), triaged against `dev`, with the owner's decisions, the phase plan, the hand-back and the breaking changes the storefront has not seen |
 | 1.10.0 | 2026-09-27 | AI (Claude Opus 5.5) | §18 complete: Phase 7 done (PRs #39, #40); §18.5 hand-back to the storefront |
@@ -849,8 +850,8 @@ predates several breaking changes (§19.5). Every item was checked against `dev`
 | Phase | Scope | Status |
 |---|---|---|
 | 0 — triage and doc fixes | This section; stale lines in orders, customers and core `INTEGRATION.md` and `deploy.md`; `concepts/content.txt` revision | done (PR #46) |
-| 1 — inventory | INV-13, INV-9, INV-5, INV-3 (migration) | in progress |
-| 2 — orders | ORD-5, INV-7 | pending |
+| 1 — inventory | INV-13, INV-9, INV-5, INV-3 (migration) | done (PR #47) |
+| 2 — orders | ORD-5, INV-7 | in progress |
 | 3 — first release | `/release`, which also refreshes `deploy.md` | pending |
 
 ### 19.4 Hand-back to the storefront
@@ -863,19 +864,20 @@ differs from the proposal in `changes_for_backend.md`, the shipped form is:
 |---|---|
 | INV-1 | Each `related` entry is a full ProductCard plus `product_id` (equal to `id`) and `relation` (`accessory` \| `similar`). Use it directly, and drop the same-category stand-in |
 | INV-2 | `video_url` on ProductDetailPublic is `""` when unset (not null), otherwise any `https://` URL of up to 500 characters, **not only YouTube**. Show the button when it is non-empty; open a non-YouTube URL in a new tab, or hide the button for it |
+| INV-3 | `Attribute.display_as` (`text` \| `swatch`) and `AttributeValue.swatch_hex` (`#RRGGBB` uppercase, `""` when unset). Cards carry `swatches: [ { id, code, value, swatch_hex } ]` (at most 6, variant axes only); each `variants[].coordinates` item carries `display_as` and `swatch_hex`; facet attributes carry `display_as` and their values `swatch_hex`. Draw a neutral dot or the name when `swatch_hex` is `""` |
 | INV-4 | Categories carry `image_url` (null when unset) on `/public/navigation/`, which feeds the category tiles. Department image and icon: not planned; keep the slug → emoji map |
-| INV-5 | `?on_sale=true` and `ordering=discount`: Phase 1 (§19.1 rule). Until then, `on_sale` already exists with the older any-variant rule |
+| INV-5 | `?on_sale=true` matches the card: its own variant is discounted and in stock. `ordering=discount` sorts by percent off on that variant. No percentage field: compute `1 − price ÷ compare_at_price` |
 | INV-6 | Without `category`, attribute facets appear when every result shares one product type, so a search for one model gets its specs. Mixed-type results get brand and price facets only. Keep the "pick a category" stand-in |
-| INV-7 | `ordering=popular` exists now: product-page views over the last 30 Nepal-time days. Use it for "Most Popular". The units-sold home strip is `GET /api/v1/orders/public/bestsellers/` (Phase 2) |
+| INV-7 | `ordering=popular` exists now: product-page views over the last 30 Nepal-time days. Use it for "Most Popular". The units-sold home strip is `GET /api/v1/orders/public/bestsellers/?days=30&limit=12` (public; `days` 1–90, `limit` 1–24): ProductCards best first, no figures, `[]` with no sales |
 | INV-8 | Flat `rating_average` (number, 1 decimal, null with no reviews) and `rating_count` on ProductCard and ProductDetailPublic, and `ordering=rating`. Show "Top Rated" |
-| INV-9 | `?release_year=` (one year) and `?release_year_min=` exist now. `?release_years=` (a list) and `meta.facets.release_years` come in Phase 1 |
+| INV-9 | `?release_years=2024,2023` (any of them, at most 10) beside `?release_year=` / `?release_year_min=`; `meta.facets.release_years: [ { year, product_count } ]`, newest first, counted without any year filter |
 | INV-10 | Autocomplete `data` is `{ products, categories, brands }`. Products (up to 10) are `{ id, name, slug, category_slug, primary_image?, price? }`; categories and brands (up to 5 each) are `{ name, slug }`. Changed in place, with no `?shape=` param |
 | INV-11 | `?w=320`, `640` or `1024` on `/api/v1/inventory/images/<id>/file/` returns a WebP copy, or the original when it is not wider. Any other `w` is a 400. Brand logos and category images take no `w` |
 | INV-12 | `?attr.<code>_min=` / `?attr.<code>_max=` (inclusive); numeric facets carry `min` and `max` |
-| INV-13 | `unit` on each coordinate: Phase 1 |
+| INV-13 | `unit` on each coordinate (`"GB"` or `""`); render `value` and `unit` with your own spacing |
 | ORD-1 | `primary_image: { url, alt_text } \| null` on CartItem and OrderItem, read live, next to `product_slug` |
 | ORD-2 | Declined for now (§18.1): the fee stays staff-set, and the customer is emailed when it changes. **Q8, the wording at checkout, is the store owner's call**; until they give it, use the sentence already in your Meanwhile |
-| ORD-5 | `GET /api/v1/orders/mine/by-number/<order_number>/`: Phase 2 |
+| ORD-5 | `GET /api/v1/orders/mine/by-number/<order_number>/` → OrderDetail; case-insensitive; another customer's number is `NOT_FOUND` (404) |
 | ORD-6 | `?status=`, `?date_from=` / `?date_to=` (`YYYY-MM-DD`, Nepal-time days) and `?fiscal_year=` (`2082/83`) on `GET orders/mine/` |
 | ORD-8 | Not built. A whole-order return is accepted only within **7 days of delivery** (`ORDERS_RETURN_WINDOW_CLOSED`, 400); state that on the form |
 | CUS-1 | `POST customers/password/reset/` `{ email }` (always 202) and `…/password/reset/confirm/` `{ token, new_password }`; `POST customers/verify-email/` `{ token }`; `POST customers/me/verify-email/resend/`. Emailed links open `/verify-email#token=…`, `/reset-password#token=…` and `/revert-email#token=…` on the storefront. The token is in the fragment, so these must be real routes. Build the screens |

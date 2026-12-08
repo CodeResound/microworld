@@ -26,7 +26,7 @@ from django.utils import timezone
 from inventory.exceptions import StockError
 from inventory.models import ProductVariant
 from inventory.selectors import is_product_publicly_visible
-from inventory.services import consume_stock_for_sale, restore_stock
+from inventory.services import consume_stock_for_sale, published_product_cards, restore_stock
 
 from orders import mail as order_mail
 from orders import selectors
@@ -715,3 +715,14 @@ def record_payment(
         metadata={"reference": reference, "reverses": str(reverses.id) if reverses else None},
     )
     return payment
+
+
+def public_bestseller_cards(*, days: int, limit: int) -> list[dict[str, Any]]:
+    """The storefront's bestseller strip: inventory ProductCards, best first.
+
+    Ranks with ``selectors.public_bestseller_product_ids`` and renders through
+    inventory's ``published_product_cards`` (§4: never its serializers), which
+    also drops anything that left the storefront in between. No unit or
+    revenue figure is returned: sales data stays staff-only (§16.1).
+    """
+    return published_product_cards(selectors.public_bestseller_product_ids(days=days, limit=limit))

@@ -136,3 +136,10 @@ TOP_SELLERS_LIMIT_MAX = 50
 REPORT_PRODUCT_IDS_MAX = 100
 # The two windows the per-product stats report (days).
 PRODUCT_STATS_WINDOWS = (14, 30)
+
+# Public bestsellers (ROADMAP.md §19 Phase 2, storefront INV-7): the home
+# strip ranks products by units sold under the §16.1 rule, shows cards only.
+BESTSELLERS_DAYS_DEFAULT = 30
+BESTSELLERS_DAYS_MAX = REPORT_DAYS_MAX
+BESTSELLERS_LIMIT_DEFAULT = 12
+BESTSELLERS_LIMIT_MAX = 24
