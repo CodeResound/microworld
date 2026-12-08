@@ -1072,3 +1072,24 @@ for _rev_entry in POLICY_ENDPOINTS:
     if _rev_entry["permission_key"] in _R2_REVISIONS:
         _version, _summary = _R2_REVISIONS[_rev_entry["permission_key"]]
         _rev_entry.update(version=_version, change_summary=_summary, change_reason=_R2_REASON)
+
+# Promotions Phase 1 (ROADMAP.md §20, PRO-1): deals on cards and variants.
+_PROMO1_REASON = (
+    "Promotions Phase 1 (ROADMAP.md §20, storefront request PRO-1): the storefront's countdown and deal strip had "
+    "no data. Cards and variants carry the live deal promotions registers through inventory's deal provider. "
+    "Additive (§22); price, price filters and price ordering keep the regular price."
+)
+_PROMO1_REVISIONS: dict[str, tuple[str, str]] = {
+    "inventory.storefront.browse": (
+        "1.8.0",
+        "ProductCard gains deal: the live deal on the card's variant ({campaign, code, price, ends_at, ends_at_bs}) or null (additive).",
+    ),
+    "inventory.storefront.detail": (
+        "1.6.0",
+        "ProductCard gains deal: the live deal on the card's variant ({campaign, code, price, ends_at, ends_at_bs}) or null (additive). Each variant and each related card carries deal too.",
+    ),
+}
+for _rev_entry in POLICY_ENDPOINTS:
+    if _rev_entry["permission_key"] in _PROMO1_REVISIONS:
+        _version, _summary = _PROMO1_REVISIONS[_rev_entry["permission_key"]]
+        _rev_entry.update(version=_version, change_summary=_summary, change_reason=_PROMO1_REASON)

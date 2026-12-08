@@ -1,7 +1,7 @@
 # Integration — Notifications
 
 **Owner app:** `notifications`
-**Version:** 1.6.0
+**Version:** 1.7.0
 **Status:** Active
 **Created:** 2026-09-26
 
@@ -18,6 +18,7 @@
 | 1.4.0 | 2026-09-27 | AI (Claude Opus 5.5) | §2 inbound note: customers queues back-in-stock alerts (template `customer_back_in_stock`). No endpoint change |
 | 1.5.0 | 2026-09-27 | AI (Claude Opus 5.5) | Worker behaviour behind existing endpoints: account and order mail is sent ahead of announcement mail; announcement fan-out is paced by the marketing backlog; a customer whose stored address is undeliverable is skipped; an email cancelled while being sent stays `cancelled`. No shape change |
 | 1.5.1 | 2026-09-27 | AI (Claude Opus 5.5) | §2: `customers` is now a registered newsletter-audience provider (this module no longer imports customers; a missing provider fails loudly with a 500 instead of sending to nobody) and `inventory` is one service call (`published_product_cards`) instead of selector + serializer reuse. Internal refactor: no endpoint, shape, behaviour or error-code change |
+| 1.7.0 | 2026-12-08 | AI (Claude Opus 5.5) | §4 Announcement `products`: snapshots taken from 2026-12-08 carry inventory's ProductCard `deal` as it stood at creation (ROADMAP.md §20 Phase 1). Additive |
 | 1.6.0 | 2026-12-08 | AI (Claude Opus 5.5) | §4 Announcement `products`: snapshots taken from 2026-12-08 carry inventory's ProductCard `swatches` (ROADMAP.md §19 Phase 1). Additive; older snapshots keep their shape |
 
 ---
@@ -82,7 +83,7 @@
 - Oldest first. One per try; append-only.
 
 **Announcement** — `{ id, subject, intro, products:[ProductCard], status:[enum], audience_size, queued_count, pending_count, sent_count, failed_count, cancelled_count, created_by_username?, created_at, completed_at?, cancelled_at? }`
-- `products` is a list of the inventory module's public **ProductCard** shape — `{ id, name, slug, brand_name, category_slug, short_description, is_featured, price?, compare_at_price?, availability, primary_image?:{ url, alt_text } }` — snapshotted when the announcement was created (a later price change or archive does not alter the email). Announcements created from 2026-09-26 also carry the card's newer fields (`default_variant`, `price_min`, `price_max`, `rating_average`, `rating_count`), and those created from 2026-12-08 also `swatches`; older snapshots do not, so treat those as optional.
+- `products` is a list of the inventory module's public **ProductCard** shape — `{ id, name, slug, brand_name, category_slug, short_description, is_featured, price?, compare_at_price?, availability, primary_image?:{ url, alt_text } }` — snapshotted when the announcement was created (a later price change or archive does not alter the email). Announcements created from 2026-09-26 also carry the card's newer fields (`default_variant`, `price_min`, `price_max`, `rating_average`, `rating_count`), and those created from 2026-12-08 also `swatches` and `deal` (the inventory module's **Deal** `{ campaign, code, price, ends_at, ends_at_bs }` or null, **as it stood when the announcement was created** — compare `deal.ends_at` with now before showing a countdown); older snapshots do not, so treat those as optional.
 - `audience_size` is how many customers qualified at creation (0 is accepted: the announcement completes on the worker's next cycle with no email). `queued_count` is how many emails the worker has created so far; the other four count those emails by delivery status now (`pending` = queued or sending) and add up to `queued_count`. An email stopped because its customer unsubscribed mid-send, or by a cancel, counts as `cancelled`, even if the relay had already been handed it at that moment. A customer whose stored address is not a valid email address is skipped and never counted, so `queued_count` can finish below `audience_size`.
 - `completed_at` is when every recipient had an email created, not when they were delivered; delivery continues after it (watch `pending_count`).
 - `created_by_username` is null only if the announcing account was removed.

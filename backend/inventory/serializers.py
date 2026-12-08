@@ -12,6 +12,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from core.media import versioned_media_url
+from core.nepal.calendar import to_bs
 from core.nepal.text import normalize_unicode
 from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
@@ -41,7 +42,14 @@ from inventory.models import (
     RelatedProduct,
     StockMovement,
 )
-from inventory.selectors import get_attribute_values_by_ids, image_file_url, primary_image_ref
+from inventory.selectors import (
+    LiveDeal,
+    effective_price,
+    get_attribute_values_by_ids,
+    image_file_url,
+    live_deals,
+    primary_image_ref,
+)
 from inventory.validators import parse_uuid, sanitized_image_upload, validate_image_upload
 
 
@@ -678,19 +686,68 @@ class BrandPublicSerializer(serializers.ModelSerializer):
         return brand_logo_url(obj)
 
 
+def context_deals(serializer: serializers.Field) -> dict[Any, LiveDeal]:
+    """Every live deal, read once per response and shared through the root
+    serializer's context, so a page of cards or variants costs one query."""
+    context = serializer.context
+    deals = context.get("live_deals")
+    if deals is None:
+        deals = live_deals()
+        context["live_deals"] = deals
+    return deals
+
+
+_DATETIME = serializers.DateTimeField()
+
+
+def deal_payload(deal: LiveDeal | None) -> dict[str, Any] | None:
+    """The public **Deal** shape (``INTEGRATION.md`` §4), or None."""
+    if deal is None:
+        return None
+    return {
+        "campaign": deal.campaign_name,
+        "code": deal.campaign_code,
+        "price": str(deal.price),
+        "ends_at": _DATETIME.to_representation(deal.ends_at),
+        "ends_at_bs": to_bs(deal.ends_at).to_dict(),
+    }
+
+
+def variant_deal(serializer: serializers.Field, variant: ProductVariant | None) -> dict[str, Any] | None:
+    """The live deal on ``variant`` as the public Deal shape, or None."""
+    if variant is None:
+        return None
+    _price, deal = effective_price(variant, context_deals(serializer))
+    return deal_payload(deal)
+
+
 class VariantPublicSerializer(serializers.ModelSerializer):
     """Public variant shape: no cost price, no raw stock count — availability only."""
 
     availability = serializers.SerializerMethodField()
     coordinates = serializers.SerializerMethodField()
+    deal = serializers.SerializerMethodField()
 
     class Meta:
         model = ProductVariant
-        fields = ["id", "sku", "name_suffix", "is_default", "price", "compare_at_price", "availability", "coordinates"]
+        fields = [
+            "id",
+            "sku",
+            "name_suffix",
+            "is_default",
+            "price",
+            "compare_at_price",
+            "deal",
+            "availability",
+            "coordinates",
+        ]
         read_only_fields = fields
 
     def get_availability(self, obj: ProductVariant) -> str:
         return variant_availability(obj)
+
+    def get_deal(self, obj: ProductVariant) -> dict[str, Any] | None:
+        return variant_deal(self, obj)
 
     def get_coordinates(self, obj: ProductVariant) -> list[dict[str, Any]]:
         coordinates = []
@@ -756,6 +813,7 @@ class ProductCardSerializer(serializers.ModelSerializer):
     primary_image = serializers.SerializerMethodField()
     rating_average = serializers.SerializerMethodField()
     swatches = serializers.SerializerMethodField()
+    deal = serializers.SerializerMethodField()
 
     class Meta:
         model = Product
@@ -777,6 +835,7 @@ class ProductCardSerializer(serializers.ModelSerializer):
             "rating_average",
             "rating_count",
             "swatches",
+            "deal",
         ]
         read_only_fields = fields
 
@@ -825,6 +884,11 @@ class ProductCardSerializer(serializers.ModelSerializer):
 
     def get_swatches(self, obj: Product) -> list[dict[str, str]]:
         return card_swatches(obj)
+
+    def get_deal(self, obj: Product) -> dict[str, Any] | None:
+        """The live deal on the card's own variant (the one ``price`` and
+        ``default_variant`` describe), or None (ROADMAP.md §20)."""
+        return variant_deal(self, self._default_variant(obj))
 
 
 class AutocompleteProductSerializer(ProductCardSerializer):
@@ -878,7 +942,7 @@ class ProductDetailPublicSerializer(ProductCardSerializer):
         same as ``id``, kept for existing clients) and ``relation``."""
         return [
             {
-                **ProductCardSerializer(link.to_product).data,
+                **ProductCardSerializer(link.to_product, context=self.context).data,
                 "product_id": str(link.to_product_id),
                 "relation": link.relation,
             }

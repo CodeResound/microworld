@@ -9,7 +9,9 @@ N+1-free — the access patterns are documented per endpoint in
 from __future__ import annotations
 
 import uuid
-from datetime import date, timedelta
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -36,6 +38,7 @@ from django.db.models import (
     Value,
 )
 from django.db.models.functions import Cast, Coalesce, Greatest
+from django.utils import timezone
 
 from inventory.constants import (
     AUTOCOMPLETE_LIMIT,
@@ -313,6 +316,76 @@ def get_product_admin(product_id: Any) -> Product | None:
 def image_file_url(image_id: Any) -> str:
     """Public path of the image-streaming endpoint (inventory.image.file)."""
     return f"/api/v1/inventory/images/{image_id}/file/"
+
+
+# ---------------------------------------------------------------------------
+# Live deals (ROADMAP.md §20). promotions owns campaigns; it registers a
+# provider here at start-up (promotions/apps.py), so this app never imports
+# promotions, which depends on it. Cards, variants, cart lines and orders all
+# read a variant's deal through ``live_deals``, so they agree on one answer.
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class LiveDeal:
+    """A variant's deal at one moment: the price and the campaign offering it."""
+
+    variant_id: Any
+    price: Decimal
+    campaign_name: str
+    campaign_code: str
+    ends_at: datetime
+
+
+# (variant ids, or None for every live deal; the moment) -> the deals live then.
+DealProvider = Callable[[list[Any] | None, datetime], Iterable[LiveDeal]]
+_DEAL_PROVIDERS: list[DealProvider] = []
+
+
+def register_deal_provider(provider: DealProvider) -> None:
+    if provider not in _DEAL_PROVIDERS:
+        _DEAL_PROVIDERS.append(provider)
+
+
+def live_deals(variant_ids: Iterable[Any] | None = None, *, at: datetime | None = None) -> dict[Any, LiveDeal]:
+    """The deal live at ``at`` (default now) on each variant, keyed by variant id.
+
+    ``variant_ids=None`` asks for every live deal: campaigns are hand-picked, so
+    that set stays small, and one read serves a whole page of cards. When two
+    deals cover one variant (concurrent admin edits can leave an overlap the
+    write-time check missed), the lowest price wins, then the earlier end, then
+    the campaign code, so every reader picks the same one. No provider, no deals.
+    """
+    ids: list[Any] | None = None
+    if variant_ids is not None:
+        ids = list(dict.fromkeys(variant_ids))
+        if not ids:
+            return {}
+    moment = at or timezone.now()
+    best: dict[Any, LiveDeal] = {}
+    for provider in _DEAL_PROVIDERS:
+        for deal in provider(ids, moment):
+            current = best.get(deal.variant_id)
+            if current is None or (deal.price, deal.ends_at, deal.campaign_code) < (
+                current.price,
+                current.ends_at,
+                current.campaign_code,
+            ):
+                best[deal.variant_id] = deal
+    return best
+
+
+def effective_price(variant: ProductVariant, deals: dict[Any, LiveDeal]) -> tuple[Decimal, LiveDeal | None]:
+    """What a variant costs now, and the deal that sets it (None at the regular price).
+
+    A deal applies only while its price is below the regular price: if the
+    regular price later falls to or below it, the shopper pays the regular
+    price (concepts/promotions.txt, pricing rule 1).
+    """
+    deal = deals.get(variant.id)
+    if deal is not None and deal.price < variant.price:
+        return deal.price, deal
+    return variant.price, None
 
 
 def primary_image_ref(product: Product) -> dict[str, Any] | None:

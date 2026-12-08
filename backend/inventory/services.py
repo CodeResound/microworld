@@ -64,7 +64,7 @@ from inventory.models import (
     StockRiskSnapshot,
     VariantAttributeValue,
 )
-from inventory.serializers import ProductCardSerializer
+from inventory.serializers import ProductCardSerializer, deal_payload
 
 logger = logging.getLogger(__name__)
 
@@ -1078,3 +1078,10 @@ def published_product_cards(product_ids: list[Any]) -> list[dict[str, Any]]:
     """
     products = selectors.get_published_products_by_ids(product_ids)
     return [dict(card) for card in ProductCardSerializer(products, many=True).data]
+
+
+def public_deal(deal: Any) -> dict[str, Any] | None:
+    """A live deal (``selectors.LiveDeal``) as the public **Deal** shape, or None:
+    the same object cards and variants carry, for other apps' payloads (the
+    orders cart line). Another app never imports this app's serializers (§4)."""
+    return deal_payload(deal)

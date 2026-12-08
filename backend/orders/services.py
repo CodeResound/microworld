@@ -25,7 +25,7 @@ from django.db import transaction
 from django.utils import timezone
 from inventory.exceptions import StockError
 from inventory.models import ProductVariant
-from inventory.selectors import is_product_publicly_visible
+from inventory.selectors import LiveDeal, effective_price, is_product_publicly_visible, live_deals
 from inventory.services import consume_stock_for_sale, published_product_cards, restore_stock
 
 from orders import mail as order_mail
@@ -74,6 +74,24 @@ def line_total(price: Decimal, quantity: int) -> Decimal:
 def lines_total(lines: Iterable[tuple[Decimal, int]]) -> Decimal:
     """Sum of ``line_total`` over ``(price, quantity)`` pairs; ``0.00`` when empty."""
     return sum((line_total(price, quantity) for price, quantity in lines), Decimal("0.00"))
+
+
+def deals_for(variants: Iterable[ProductVariant]) -> dict[Any, LiveDeal]:
+    """The deals live now on ``variants`` (one read), for ``unit_price``."""
+    return live_deals([variant.id for variant in variants])
+
+
+def unit_price(variant: ProductVariant, deals: dict[Any, LiveDeal]) -> Decimal:
+    """What one unit costs now: the live deal price when it is below the
+    regular price, else the regular price. The one rule cart lines, the
+    drift guard and placement share (concepts/promotions.txt, pricing rule 1)."""
+    return effective_price(variant, deals)[0]
+
+
+def priced_total(lines: list[tuple[ProductVariant, int]]) -> Decimal:
+    """The total of ``(variant, quantity)`` lines at the prices charged now."""
+    deals = deals_for(variant for variant, _quantity in lines)
+    return lines_total((unit_price(variant, deals), quantity) for variant, quantity in lines)
 
 
 def unorderable_reason(variant: ProductVariant, *, product_on_sale: bool) -> str | None:
@@ -278,6 +296,7 @@ def _build_order(
     *,
     customer: Customer | None,
     lines: list[tuple[ProductVariant, int]],
+    deals: dict[Any, LiveDeal],
     shipping_address: dict[str, str],
     billing_address: dict[str, str] | None,
     channel: str,
@@ -288,8 +307,13 @@ def _build_order(
 ) -> Order:
     """Shared placement core (checkout + staff-placed orders). Caller-validated
     lines; runs inside one transaction; variants locked in ``variant_lock_key``
-    order by the per-line stock consumption (inventory's row lock)."""
-    subtotal = lines_total((variant.price, quantity) for variant, quantity in lines)
+    order by the per-line stock consumption (inventory's row lock).
+
+    ``deals`` is the caller's one read of the live deals, so the lines are
+    priced exactly as the caller's drift guard priced them. Each line
+    snapshots the price charged, the regular price and the deal's campaign."""
+    priced = [(variant, quantity, *effective_price(variant, deals)) for variant, quantity in lines]
+    subtotal = lines_total((price, quantity) for _variant, quantity, price, _deal in priced)
     vat_amount = (subtotal * VAT_RATE / (1 + VAT_RATE)).quantize(_TWO_PLACES, rounding=ROUND_HALF_UP)
     order = Order.objects.create(
         order_number=_allocate_order_number(),
@@ -321,11 +345,14 @@ def _build_order(
                 product_name=variant.product.name,
                 variant_suffix=variant.name_suffix,
                 sku=variant.sku,
-                unit_price=variant.price,
+                unit_price=price,
+                regular_unit_price=variant.price,
+                campaign_name=deal.campaign_name if deal else "",
+                campaign_code=deal.campaign_code if deal else "",
                 quantity=quantity,
-                line_total=line_total(variant.price, quantity),
+                line_total=line_total(price, quantity),
             )
-            for variant, quantity in lines
+            for variant, quantity, price, deal in priced
         ]
     )
     _log(order, from_status="", to_status=OrderStatus.PENDING, actor_type=actor_type, actor_label=actor_label)
@@ -402,7 +429,9 @@ def checkout(
     for item in items:
         _require_orderable(item.variant, product_on_sale=item.product_on_sale)
         lines.append((item.variant, item.quantity))
-    live_total = lines_total((variant.price, quantity) for variant, quantity in lines)
+    # One read of the live deals prices both the drift guard and the order lines.
+    deals = deals_for(variant for variant, _quantity in lines)
+    live_total = lines_total((unit_price(variant, deals), quantity) for variant, quantity in lines)
     if live_total != expected_total.quantize(_TWO_PLACES):
         raise CheckoutError(
             "Prices changed since the cart was shown.",
@@ -412,6 +441,7 @@ def checkout(
     order = _build_order(
         customer=customer,
         lines=lines,
+        deals=deals,
         shipping_address=snapshot_address(address),
         billing_address=billing_snapshot,
         channel=OrderChannel.ONLINE,
@@ -464,6 +494,7 @@ def place_order_for_customer(
     order = _build_order(
         customer=customer,
         lines=items,
+        deals=deals_for(variant for variant, _quantity in items),
         shipping_address=shipping_address,
         billing_address=None,
         channel=channel,

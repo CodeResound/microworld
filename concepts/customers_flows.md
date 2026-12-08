@@ -1,7 +1,7 @@
 # FLOWS — Customers
 
 **Owner app:** `customers`
-**Updated:** 2026-09-27
+**Updated:** 2026-12-08
 **Purpose:** The user-flow binding layer for the customers app — connects the product intent in
 `concepts/customers.txt` to the callable endpoints in `backend/customers/docs/INTEGRATION.md`.
 Authored and updated by the backend author in the same commit as any endpoint change (CLAUDE.md §36).
@@ -157,7 +157,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 2. **Store / Account (wishlist grid)** — load →
    `GET /api/v1/customers/me/wishlist/` (`customers.wishlist_item.list`)
    - **Requires state:** logged-in customer.
-   - **Side effects:** none. Each row embeds an inventory ProductCard; tap-through navigates by the card's `slug` to `inventory.storefront.detail` **(cross-app: inventory)**. "Add to cart" posts the row's `variant`, or the card's `default_variant` when it is null, to `orders.cart_item.create` **(cross-app: orders)**. Only products still on the storefront are listed; a hidden one is kept and comes back if the product returns, so no "may be unavailable" warning is needed.
+   - **Side effects:** none. Each row embeds an inventory ProductCard; tap-through navigates by the card's `slug` to `inventory.storefront.detail` **(cross-app: inventory)**. "Add to cart" posts the row's `variant`, or the card's `default_variant` when it is null, to `orders.cart_item.create` **(cross-app: orders)**. Only products still on the storefront are listed; a hidden one is kept and comes back if the product returns, so no "may be unavailable" warning is needed. A card's `deal` (or null) shows a live campaign price exactly as on the catalogue grid **(cross-app: promotions**, via inventory**)**.
 3. **Store / Account (wishlist grid)** — remove an item →
    `DELETE /api/v1/customers/me/wishlist/<id>/` (`customers.wishlist_item.delete`)
    - **Requires state:** the item belongs to the caller.

@@ -288,3 +288,18 @@ for _rev_entry in POLICY_ENDPOINTS:
     if _rev_entry["permission_key"] in _R2_REVISIONS:
         _version, _summary = _R2_REVISIONS[_rev_entry["permission_key"]]
         _rev_entry.update(version=_version, change_summary=_summary, change_reason=_R2_REASON)
+
+# Promotions Phase 1 (ROADMAP.md §20): inventory's ProductCard gained deal.
+_PROMO1_REASON = (
+    "Promotions Phase 1 (ROADMAP.md §20, PRO-1): inventory's ProductCard gained deal. Announcements snapshot cards, "
+    "so a new snapshot carries the deal live when it was taken. Additive (§22)."
+)
+_PROMO1_REVISIONS: dict[str, tuple[str, str]] = {
+    "notifications.announcement.create": ("1.3.0", "New announcements snapshot cards that carry deal."),
+    "notifications.announcement.read": ("1.3.0", "products is the snapshot: newer ones carry deal."),
+    "notifications.announcement.list": ("1.3.0", "products is each snapshot: newer ones carry deal."),
+}
+for _rev_entry in POLICY_ENDPOINTS:
+    if _rev_entry["permission_key"] in _PROMO1_REVISIONS:
+        _version, _summary = _PROMO1_REVISIONS[_rev_entry["permission_key"]]
+        _rev_entry.update(version=_version, change_summary=_summary, change_reason=_PROMO1_REASON)
