@@ -1,7 +1,7 @@
 # Integration — Orders
 
 **Owner app:** `orders`
-**Version:** 1.13.0
+**Version:** 1.14.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -30,6 +30,7 @@
 | 1.11.0 | 2026-12-08 | AI (Claude Opus 5.5) | ROADMAP.md §19 Phase 2 (storefront ORD-5, INV-7). **Added:** `GET mine/by-number/<order_number>/` (the caller's own order by its number; another customer's is `NOT_FOUND`) and `GET public/bestsellers/` — the module's first **public** endpoint: storefront products ranked by units sold, as inventory ProductCards with no figures. §1 auth, §2 core and inventory rows, §3 auth-failure reasons, throttling, pagination and ids, §6, §7, §8 and §9 updated after a §19.5 consumer review (which also found this table broken by a multi-line 1.2.0 row — joined and sorted) |
 | 1.12.0 | 2026-12-08 | AI (Claude Opus 5.5) | ROADMAP.md §20 Phase 1 (deals, storefront PRO-1). **Changed:** a CartItem's `unit_price` is now the price the line is charged — the live deal price while the variant is in a live campaign, otherwise the regular price (before, always the regular price) — and `line_total`, `total`, `orderable_total` and the checkout drift guard follow it; checkout and staff placement charge it. **Added:** CartItem `regular_price` and `deal` (inventory's Deal or null); OrderItem `regular_unit_price`, `campaign_name`, `campaign_code`. §2 inventory row names the deal selectors |
 | 1.13.0 | 2026-12-08 | AI (Claude Opus 5.5) | ROADMAP.md §20 Phase 2 (coupons, storefront PRO-2). **Added:** `POST` / `DELETE cart/coupon/` (apply or remove a coupon code); Cart `coupon`, `discount`, `payable_total`; OrderDetail `coupon_code`, `discount_amount`; OrderItem `discount_amount`; TradingReport series and DayFigures `discount`. **Changed:** checkout's `expected_total` is the cart's `payable_total` (equal to `total` when no coupon applies); `grand_total = subtotal − discount_amount + delivery_fee` and `vat_amount` is taken from `subtotal − discount_amount`; every report's revenue is net of coupon discounts. Cancelling an order gives its coupon use back. §2 gains the `promotions` service call. A §19.5 consumer review then fixed: worked examples now match the promotions `DASHAIN10` (cap Rs. 5000); `subtotal`, `item_count`, the share and VAT rounding, the cart coupon on an empty or unavailable cart, and the `details` list shape are stated; §3 names the 403 exception and shows a coupon refusal envelope; checkout separates an ignored code from a 409; two gaps added |
+| 1.14.0 | 2026-12-08 | AI (Claude Opus 5.5) | A shopper's return request is accepted within 3 days of `delivered_at`, not 7 (owner decision, ROADMAP.md §21). No shape change |
 
 ---
 
@@ -254,7 +255,7 @@
 - `confirmed` → `processing` (staff) | `cancelled` (customer)
 - `processing` → `shipped` (staff) | `cancelled` (staff)
 - `shipped` → `delivered` (staff — stamps `delivered_at`)
-- `delivered` → `return_requested` (customer — only within 7 days of `delivered_at`; staff at any time)
+- `delivered` → `return_requested` (customer — only within 3 days of `delivered_at`; staff at any time)
 - `return_requested` → `returned` (staff) | `delivered` (staff — the return request is rejected; the order stands, `delivered_at` unchanged)
 
 Entering `cancelled` or `returned` restores every line's stock (inventory module) and re-derives `payment_status`. `payment_status` derivation: net payments ≤ 0 with prior payments on a cancelled/returned order → `refunded`; net ≤ 0 otherwise → `unpaid`; net < `grand_total` → `partial`; else `paid`.
@@ -409,7 +410,7 @@ Entering `cancelled` or `returned` restores every line's stock (inventory module
 **Send (create/update):**
 - either: `reason` (optional, ≤ 255 — appears in the customer-visible timeline)
 **Returns:** OrderDetail with the new status (`cancelled` / `return_requested`).
-**Requires state:** the order belongs to the caller. Cancel: status is `pending` or `confirmed` (a `processing` order can only be cancelled by staff; later states not at all). Return: status is `delivered` **and** at most 7 days have passed since `delivered_at` (owner decision 2026-09-27; the window never restarts, even after a rejected return).
+**Requires state:** the order belongs to the caller. Cancel: status is `pending` or `confirmed` (a `processing` order can only be cancelled by staff; later states not at all). Return: status is `delivered` **and** at most 3 days have passed since `delivered_at` (owner decision 2026-09-27; 3 days since 2026-12-08; the window never restarts, even after a rejected return).
 **Side effects:** cancel restores every line's stock in the inventory ledger (reference = the order number) `(inventory module)`, gives the coupon use back when the order had one (a reversal in the coupon's ledger, so the shopper can use the code again) `(promotions module)`, stamps `closed_at`, re-derives `payment_status`, and writes a timeline row. Request-return only moves the status and writes the timeline row — stock and refund happen when staff complete the return. Both email the customer a confirmation (with the reason) `(notifications module)`.
 **Notes:**
 - Show the cancel button only while `pending`/`confirmed`; afterwards route the shopper to support (staff can still cancel through fulfilment).
@@ -417,7 +418,7 @@ Entering `cancelled` or `returned` restores every line's stock (inventory module
 **Errors:**
 - `ORDERS_ORDER_TRANSITION_INVALID` (400) — the order moved on (e.g. shipped before the cancel landed); refresh the detail.
 - `ORDERS_ORDER_TRANSITION_FORBIDDEN` (400) — the order is `processing`, where cancellation is staff-only; show the support path.
-- `ORDERS_RETURN_WINDOW_CLOSED` (400) — return only: more than 7 days since `delivered_at`; hide the return action past `delivered_at` + 7 days and show the support path.
+- `ORDERS_RETURN_WINDOW_CLOSED` (400) — return only: more than 3 days since `delivered_at`; hide the return action past `delivered_at` + 3 days and show the support path.
 - `NOT_FOUND` (404) — unknown id or another customer's order.
 
 ### Fulfilment queue & staff placement — `/api/v1/orders/admin/`
@@ -589,7 +590,7 @@ Entering `cancelled` or `returned` restores every line's stock (inventory module
 2. If money had been received: staff `POST /api/v1/orders/admin/<id>/payments/` `{ amount: "-100000.00", method: "bank_transfer" }` → `payment_status: "refunded"`.
 
 **Return (shopper, then staff)**
-1. Shopper on a `delivered` order, within 7 days of `delivered_at`: `POST /api/v1/orders/mine/<id>/return/` `{ reason }` → `return_requested`.
+1. Shopper on a `delivered` order, within 3 days of `delivered_at`: `POST /api/v1/orders/mine/<id>/return/` `{ reason }` → `return_requested`.
    - Failure `ORDERS_RETURN_WINDOW_CLOSED` → the window has passed; show the support path (staff can still record the request).
 2. Staff inspect the goods: `POST /api/v1/orders/admin/<id>/transition/` `{ to_status: "returned" }` → stock restored, `closed_at` stamped.
 3. Staff record the refund fact: `POST /api/v1/orders/admin/<id>/payments/` `{ amount: "-250000.00", method: "cash" }` → `payment_status: "refunded"`.

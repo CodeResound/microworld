@@ -15,6 +15,13 @@ tag (§41.2).
 
 ## [Unreleased]
 
+### Changed
+
+- **Returns: 3 days.** A shopper may request a return only within 3 days of
+  delivery, not 7 (owner decision 2026-12-08, ROADMAP.md §21).
+  `ORDERS_RETURN_WINDOW_CLOSED` now answers after 3 days; staff can still
+  record a later request. No shape change.
+
 ### Deferred
 
 <!--

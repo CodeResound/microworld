@@ -1,7 +1,7 @@
 # API Documentation — Orders
 
 **Owner app:** `orders`
-**Version:** 1.12.0
+**Version:** 1.13.0
 **Status:** Active
 **Created:** 2026-08-18
 **Base prefix:** `/api/v1/orders/`
@@ -37,6 +37,7 @@
 - new §4.7 lookup by order number and §4.8 staff note
 - two error codes |
 | 1.1.1 | 2026-09-26 | AI (Claude Opus 5.5) | Docs caught up with code (no behavior change): `closed_at`/`closed_at_bs` listed on OrderDetail and in the BS-twins note; the staff-only `return_requested → delivered` (return rejected) edge added to the status-machine table |
+| 1.13.0 | 2026-12-08 | AI (Claude Opus 5.5) | Return window is 3 days, not 7 (owner decision 2026-12-08, ROADMAP.md §21): §2 machine table, §4.4 errors and business rules, the error-code table. No shape change |
 
 ---
 
@@ -86,7 +87,7 @@
 | `processing` | `shipped` | staff only | — |
 | `processing` | `cancelled` | staff only | stock restored; `closed_at` set; `payment_status` re-derived |
 | `shipped` | `delivered` | staff only | `delivered_at` set |
-| `delivered` | `return_requested` | customer (within 7 days of `delivered_at`) or staff (any time) | — |
+| `delivered` | `return_requested` | customer (within 3 days of `delivered_at`) or staff (any time) | — |
 | `return_requested` | `returned` | staff only | stock restored; `closed_at` set; `payment_status` re-derived |
 | `return_requested` | `delivered` | staff only | — (the return request is rejected; the order stands and `delivered_at` is unchanged) |
 
@@ -252,8 +253,8 @@ Placement and delivery times are user-facing, so they carry Bikram Sambat twins:
 **Policy key(s):** `orders.order.request_return` (risk: medium)
 **Request:** `{ "reason": "Dead pixels" }` — optional, max 255 (over-length is rejected, not truncated).
 **Response:** the updated OrderDetail (§3.2) with `status: "return_requested"`.
-**Error codes:** `ORDERS_ORDER_TRANSITION_INVALID` (400 — the order is not `delivered`); `ORDERS_RETURN_WINDOW_CLOSED` (400 — more than 7 days have passed since `delivered_at`); `NOT_FOUND` (404); global auth failures.
-**Business rules:** only a `delivered` order can enter `return_requested`, and a customer may ask only within `RETURN_WINDOW_DAYS` (7) days of `delivered_at` (owner decision 2026-09-27). `delivered_at` is stamped by the first `delivered` transition and kept when a rejected return re-enters `delivered`, so the window never restarts. Staff may still record a later request (§4.5); nothing moves yet — stock restores and `payment_status` flips to `refunded` only when staff complete the return (§4.5, `returned` + a negative payment fact §4.6). The whole order returns; per-item returns do not exist.
+**Error codes:** `ORDERS_ORDER_TRANSITION_INVALID` (400 — the order is not `delivered`); `ORDERS_RETURN_WINDOW_CLOSED` (400 — more than 3 days have passed since `delivered_at`); `NOT_FOUND` (404); global auth failures.
+**Business rules:** only a `delivered` order can enter `return_requested`, and a customer may ask only within `RETURN_WINDOW_DAYS` (3) days of `delivered_at` (owner decision 2026-09-27; 3 days since 2026-12-08, was 7). `delivered_at` is stamped by the first `delivered` transition and kept when a rejected return re-enters `delivered`, so the window never restarts. Staff may still record a later request (§4.5); nothing moves yet — stock restores and `payment_status` flips to `refunded` only when staff complete the return (§4.5, `returned` + a negative payment fact §4.6). The whole order returns; per-item returns do not exist.
 
 ---
 
@@ -465,7 +466,7 @@ All `ORDERS_*` codes are defined in `orders/constants.py` (`ErrorCode`). Domain 
 | `ORDERS_ORDER_FEE_LOCKED` | 400 | Delivery fee change after the order left `pending`/`confirmed` |
 | `ORDERS_PAYMENT_AMOUNT_INVALID` | 400 | Payment fact with amount 0; an unlinked refund larger than the net paid; a positive amount on a `cancelled`/`returned` order (`details.amount` on the last two) |
 | `ORDERS_PLACE_CUSTOMER_INACTIVE` | 400 | Staff placement for a blocked or deleted customer (`details.customer`) |
-| `ORDERS_RETURN_WINDOW_CLOSED` | 400 | A customer return request more than 7 days after `delivered_at` |
+| `ORDERS_RETURN_WINDOW_CLOSED` | 400 | A customer return request more than 3 days after `delivered_at` |
 | `ORDERS_PLACE_ITEMS_INVALID` | 400 | Staff placement with no items, or a nonexistent variant id (`details.variant`) |
 | `ORDERS_PLACE_CUSTOMER_REQUIRED` | 400 | Service-level guard: a non-walk-in placement without a customer. Over HTTP the serializer answers first with `VALIDATION_ERROR` (`details.customer`), so a client normally never sees this code |
 | `ORDERS_PAYMENT_REVERSAL_INVALID` | 400 | A linked reversal that is not negative, targets a refund or another order's payment, changes method, or exceeds what is left of the original |

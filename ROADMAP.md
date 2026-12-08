@@ -1035,7 +1035,7 @@ WhatsApp conversation. That settles most of the open questions left by §6–§1
 |---|---|---|
 | 0 — housekeeping | This section; stale statuses in §3, §6–§14 | done (PR #57) |
 | Release `0.3.0` | Promotions and content (§20) on `main` | done (`v0.3.0`) |
-| 1 — returns | `RETURN_WINDOW_DAYS` = 3, docs and tests | pending |
+| 1 — returns | `RETURN_WINDOW_DAYS` = 3, docs and tests | done |
 | 2 — performance | §3.5 order number allocated last; §3.6 grouped facet aggregate; §3.12 the two missing indexes | pending |
 | 3 — access checks and small debts | §4 item 4 (`IsStaff` / `IsCustomer`); company uploads stripped of metadata; the unknown-host log noise (CHANGELOG `### Deferred`) | pending |
 | 4 — hygiene re-check | §11, item by item | pending |
