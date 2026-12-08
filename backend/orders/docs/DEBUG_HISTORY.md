@@ -1,5 +1,18 @@
 # Debug History — Orders
 
+## 2026-12-08 — A checkout waiting for stock held the order counter every other checkout needed
+
+**Endpoint/module:** `POST /api/v1/orders/checkout/`, `POST /api/v1/orders/admin/orders/` (`orders.services._create_order`, `_allocate_order_number`)
+**Problem:** ROADMAP.md §3.5. Placement allocated the order number first, taking the year's `OrderCounter` row lock, and only then locked the variant rows to consume stock. The counter lock is held until commit, so a checkout parked on a busy variant (another order or a restock of the same item) made every other checkout in the system queue behind it, whatever it was buying.
+**Root cause:** A global lock was taken before the contended, per-item locks instead of after them.
+**Changed files:** `orders/services.py`, `inventory/services.py`, `orders/tests/test_transaction_safety.py`
+**Fix summary:** `_create_order` locks every ordered variant first, in the shared `variant_lock_key` order, through the new `inventory.services.lock_variant_for_sale`, and allocates the number afterwards. From the allocation to commit there are only inserts. Lock order is now customer → cart → coupon → variants → order counter. Numbering stays gap-free and sequential.
+**Contract impact:** None.
+**Tests added/updated:** PostgreSQL-only `test_transaction_safety.py::OrderCounterNotHeldWhileWaitingTests`: a checkout parked on a locked variant no longer blocks a checkout of another variant, which takes the earlier number. It fails against the old order ("the second checkout queued behind the first one's counter lock").
+**Notes for future AI:** Take a lock every request shares (a counter, a singleton) last, after every lock you might wait for.
+
+---
+
 ## 2026-09-27 — Checkout could place an order on an account being deleted
 
 - **Endpoint/module:** `POST /api/v1/orders/checkout/` (`orders.services.checkout`).

@@ -1,5 +1,18 @@
 # Debug History — Inventory
 
+## 2026-12-08 — Public facets ran one aggregate per filterable attribute
+
+**Endpoint/module:** `GET /api/v1/inventory/public/products/?include_facets=true` (`inventory.selectors.get_listing_facets`)
+**Problem:** ROADMAP.md §3.6. The attribute facets ran one aggregate per filterable attribute, each re-executing the filtered listing as a subquery. On a type with 12 filterable attributes that was 12 listing executions on top of brands, price and years, on an anonymous endpoint (120 requests a minute per IP).
+**Root cause:** Disjunctive counting needs a product set per attribute only for the attributes the request filters on, but every attribute got its own query.
+**Changed files:** `inventory/selectors.py`, `inventory/tests/test_listing_filters.py`
+**Fix summary:** `_facet_value_rows` counts the values of many attributes in one grouped query. Attributes the request does not filter on share the full filter set and are counted together; each attribute it filters on still gets its own query, without its own values. The payload is unchanged.
+**Contract impact:** None.
+**Tests added/updated:** `test_listing_filters.py::DisjunctiveFacetTests::test_facet_queries_do_not_grow_with_filterable_attributes` — six more filterable attributes add no query; it failed before the fix.
+**Notes for future AI:** This also unblocks INV-6 (attribute facets on mixed listings), which was deferred until this was fixed.
+
+---
+
 ## 2026-09-27 — Integrity audit: category moves, variant and image deletes, write races, attribute edits
 
 **Endpoint/module:** `PATCH categories/<pk>/` (`services.validate_category_tree`, `update_category`); `PATCH`/`DELETE variants/<pk>/` (`services.update_variant`, `delete_variant`); `POST products/<pk>/variants/` (`create_variant`); `POST products/<pk>/images/`, `PATCH`/`DELETE images/<pk>/` (`add_image`, `update_image`, `delete_image`); `DELETE products/<pk>/` (`delete_draft_product`); `PATCH attributes/<pk>/` (`update_taxonomy_record`); `PATCH attribute-values/<pk>/` (`update_attribute_value`); `PATCH products/<pk>/` (`update_product`)

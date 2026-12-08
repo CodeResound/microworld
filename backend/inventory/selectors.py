@@ -795,6 +795,40 @@ def get_department_by_slug_public(slug: str) -> Department | None:
     return Department.objects.filter(slug=slug, is_active=True).first()
 
 
+def _facet_value_rows(attribute_ids: list[Any], product_ids: QuerySet[Any]) -> dict[Any, list[dict[str, Any]]]:
+    """Per attribute, its values that occur on ``product_ids`` with a product
+    count each (a value set on the product or on one of its active variants),
+    in display order. One grouped query for any number of attributes; values
+    with no product are left out, and so is an attribute with none."""
+    if not attribute_ids:
+        return {}
+    value_rows = (
+        AttributeValue.objects.filter(attribute_id__in=attribute_ids)
+        .annotate(
+            product_count=Count(
+                "product_links__product",
+                filter=Q(product_links__product_id__in=product_ids),
+                distinct=True,
+            )
+            + Count(
+                "variant_links__variant__product",
+                filter=Q(
+                    variant_links__variant__product_id__in=product_ids,
+                    variant_links__variant__is_active=True,
+                ),
+                distinct=True,
+            )
+        )
+        .filter(product_count__gt=0)
+        .values("id", "attribute_id", "value_text", "value_number", "swatch_hex", "product_count")
+        .order_by("attribute_id", "display_order", "value_text")
+    )
+    grouped: dict[Any, list[dict[str, Any]]] = {}
+    for row in value_rows:
+        grouped.setdefault(row.pop("attribute_id"), []).append(row)
+    return grouped
+
+
 def get_listing_facets(filters: dict[str, Any], *, fuzzy: bool = False) -> dict[str, Any]:
     """Facet payload for a listing, counted **disjunctively**: each group is
     computed over the listing's filters minus that group's own, so ticking one
@@ -810,9 +844,11 @@ def get_listing_facets(filters: dict[str, Any], *, fuzzy: bool = False) -> dict[
       without its own values and ranges; numeric ones add ``min``/``max`` over
       the values present.
 
-    One query per group (brands, price, release years, each attribute) plus,
-    without a category, one to find the shared product type. Live and uncached
-    (one-level rule; revisit only if measured slow — ROADMAP.md §3.6).
+    One query each for brands, price and release years; without a category, one
+    to find the shared product type; one for the type's filterable attributes;
+    one grouped query for every attribute the request does not filter on; and
+    one more per attribute it does filter on (ROADMAP.md §3.6). Live and
+    uncached (one-level rule).
     """
     visible = Product.objects.filter(publicly_visible_q())
 
@@ -851,47 +887,36 @@ def get_listing_facets(filters: dict[str, Any], *, fuzzy: bool = False) -> dict[
 
     attribute_facets: list[dict[str, Any]] = []
     if product_type_id is not None:
-        filterable = Attribute.objects.filter(product_type_id=product_type_id, is_filterable=True).order_by(
-            "display_order"
+        filterable = list(
+            Attribute.objects.filter(product_type_id=product_type_id, is_filterable=True).order_by("display_order")
         )
+        value_filters = filters.get("attribute_filters") or {}
+        ranges = filters.get("attribute_ranges") or []
+        # Disjunctive counting needs a product set per attribute *the shopper is
+        # filtering on* (all filters but its own). Every other attribute shares
+        # the full filter set, so one grouped query counts all of them at once:
+        # the query count grows with the filters sent, not with how many
+        # filterable attributes the type has (ROADMAP.md §3.6).
+        active = {
+            attribute.id
+            for attribute in filterable
+            if attribute.id in value_filters or any(attribute.id in entry[0] for entry in ranges)
+        }
+        rows_by_attribute = _facet_value_rows([a.id for a in filterable if a.id not in active], ids_without())
         for attribute in filterable:
-            product_ids = ids_without(
-                attribute_filters={
-                    key: value
-                    for key, value in (filters.get("attribute_filters") or {}).items()
-                    if key != attribute.id
-                },
-                attribute_ranges=[
-                    entry for entry in (filters.get("attribute_ranges") or []) if attribute.id not in entry[0]
-                ],
-            )
-            value_rows = (
-                AttributeValue.objects.filter(attribute=attribute)
-                .annotate(
-                    product_count=Count(
-                        "product_links__product",
-                        filter=Q(product_links__product_id__in=product_ids),
-                        distinct=True,
-                    )
-                    + Count(
-                        "variant_links__variant__product",
-                        filter=Q(
-                            variant_links__variant__product_id__in=product_ids,
-                            variant_links__variant__is_active=True,
-                        ),
-                        distinct=True,
-                    )
+            if attribute.id in active:
+                product_ids = ids_without(
+                    attribute_filters={key: value for key, value in value_filters.items() if key != attribute.id},
+                    attribute_ranges=[entry for entry in ranges if attribute.id not in entry[0]],
                 )
-                .filter(product_count__gt=0)
-                .values("id", "value_text", "value_number", "swatch_hex", "product_count")
-                .order_by("display_order", "value_text")
-            )
-            rows = list(value_rows)
+                rows_by_attribute.update(_facet_value_rows([attribute.id], product_ids))
+        for attribute in filterable:
+            rows = rows_by_attribute.get(attribute.id, [])
+            if not rows:
+                continue
             if attribute.display_as != AttributeDisplay.SWATCH:
                 for row in rows:
                     row["swatch_hex"] = ""
-            if not rows:
-                continue
             facet: dict[str, Any] = {
                 "attribute_id": attribute.id,
                 "name": attribute.name,

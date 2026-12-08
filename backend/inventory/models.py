@@ -208,6 +208,8 @@ class Product(BaseModel):
             models.Index(fields=["status", "is_featured"], name="idx_product_status_featured"),
             models.Index(fields=["category", "status"], name="idx_product_category_status"),
             models.Index(fields=["brand", "status"], name="idx_product_brand_status"),
+            # The storefront's default "newest" order over published products.
+            models.Index(fields=["status", "-published_at"], name="idx_product_status_published"),
             # Trigram search over product names (§39.6).
             GinIndex(fields=["name"], name="idx_product_name_trgm", opclasses=["gin_trgm_ops"]),
         ]

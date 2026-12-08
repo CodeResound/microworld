@@ -64,6 +64,10 @@ class Customer(BaseModel):
         indexes = [
             # Trigram search over customer names (§39.6 — admin customer lookup).
             GinIndex(fields=["name"], name="idx_customer_name_trgm", opclasses=["gin_trgm_ops"]),
+            # The same staff lookup also matches email and phone with icontains
+            # (customers and orders selectors); a btree cannot serve that.
+            GinIndex(fields=["email"], name="idx_customer_email_trgm", opclasses=["gin_trgm_ops"]),
+            GinIndex(fields=["phone"], name="idx_customer_phone_trgm", opclasses=["gin_trgm_ops"]),
         ]
 
     def __str__(self) -> str:

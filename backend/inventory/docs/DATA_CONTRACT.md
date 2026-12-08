@@ -1,7 +1,7 @@
 # Data Contract — Inventory
 
 **Owner app:** `inventory`
-**Version:** 1.10.0
+**Version:** 1.11.0
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** Owns the catalogue and stock: classification (`Department`, `Category`, `Brand`, `ProductType`), the typed attribute system (`Attribute`, `AttributeValue`), sellable items (`Product`, `ProductVariant`, `VariantAttributeValue`, `ProductAttributeValue`), presentation (`ProductSpecification`, `ProductImage`, `RelatedProduct`), and the append-only stock ledger (`StockMovement`). It does NOT own customers, wishlists, or reviews (`customers` app), orders or price-at-sale snapshots (`orders` app — order lines snapshot variant data into their own tables), or the store profile (`company` app).
@@ -28,6 +28,7 @@
 | 1.8.0 | 2026-12-08 | AI (Claude Opus 5.5) | Migration `0006_attribute_swatches` (ROADMAP.md §19 Phase 1, storefront INV-3): §5 `Attribute.display_as` (`text` default, `swatch`); §6 `AttributeValue.swatch_hex` (`#RRGGBB` or blank). Additive with defaults: no backfill, reversible. §8 `ProductVariant` default ordering gains `id` as a final tie-break (Meta option only, no SQL), so the card's variant is the same row in Python and SQL |
 | 1.9.0 | 2026-12-08 | AI (Claude Opus 5.5) | §8: inbound `promotions.CampaignItem.variant` (CASCADE) and the live-deal provider registry (`selectors.register_deal_provider`); no schema change in this app |
 | 1.10.0 | 2026-12-08 | AI (Claude Opus 5.5) | §7: inbound `content.CollectionItem.product` (CASCADE) and the collection provider registry (`selectors.register_collection_provider`); no schema change in this app |
+| 1.11.0 | 2026-12-08 | AI (Claude Opus 5.5) | Migration `0007_product_published_index`: `idx_product_status_published` on `Product (status, -published_at)` (ROADMAP.md §3.12). New service hook `lock_variant_for_sale` for orders placement (§3.5) |
 
 ---
 
@@ -275,7 +276,7 @@ Deviations from the legacy schema (`LEGACY_ANALYSIS.md` §6), all deliberate:
 - `tags`: list of ≤ 20 strings, each ≤ 30 chars, lowercased + normalized.
 - Attribute links (via variants) must belong to this product's `product_type`.
 
-**Indexes:** `slug` (unique), `(status, is_featured)`, `(category, status)`, `(brand, status)`, trigram GIN on `name` (§39.6).
+**Indexes:** `slug` (unique), `(status, is_featured)`, `(category, status)`, `(brand, status)`, `idx_product_status_published` `(status, -published_at)` — the storefront's default `newest` order (migration `0007`), trigram GIN on `name` (§39.6).
 
 **Soft Delete:** `status='archived'` acts as the soft-delete state — archived products leave the public surface but remain queryable in admin and referencable by order lines. Default selectors exclude them from public reads only.
 
@@ -462,7 +463,7 @@ Deviations from the legacy schema (`LEGACY_ANALYSIS.md` §6), all deliberate:
 - `quantity != 0`. A consuming movement may not take the ledger sum below 0 — enforced in `services.record_stock_movement` with a row lock on the variant (oversell guard).
 - Append-only: no update or delete endpoint exists; corrections are new `correction` rows. The one column ever rewritten is the derived `balance_after`, and only by `rebuild_stock_cache` when it disagrees with the running sum of `quantity`.
 - **Migration & rollback (0002):** adds `balance_after` as nullable and backfills it with a running sum per variant in `(created_at, id)` order, in the same migration. Reversing drops the column. That loses only derived data, which the backfill or `rebuild_stock_cache` recreates.
-- `sale`/`cancellation_return` rows are written by the orders app through `services.consume_stock_for_sale` / `services.restore_stock`, carrying the order reference.
+- `sale`/`cancellation_return` rows are written by the orders app through `services.consume_stock_for_sale` / `services.restore_stock`, carrying the order reference. Placement first takes each variant's row lock through `services.lock_variant_for_sale`, before it allocates the order number.
 
 **Indexes:** `(variant, created_at)`.
 
