@@ -169,3 +169,194 @@ POLICY_ENDPOINTS: list[dict[str, Any]] = [
         risk_level="low",
     ),
 ]
+
+
+_COLLECTION_REASON = (
+    "Content Phase 4 (ROADMAP.md §20; storefront request CON-1): hand-picked, ordered collections per "
+    "concepts/content.txt, approved by the owner on 2026-12-08. New endpoints, no prior consumers, no "
+    "compatibility impact (§22)."
+)
+_COLLECTIONS = "/api/v1/content/admin/collections/"
+_COLLECTION = "/api/v1/content/admin/collections/<pk>/"
+_ITEMS = "/api/v1/content/admin/collections/<pk>/items/"
+_COLLECTION_FIELDS = {
+    "model_key": "collection",
+    "model_display_name": "Collection",
+    "category": _CATEGORY,
+    "change_reason": _COLLECTION_REASON,
+}
+_PUBLIC_COLLECTION = {**_PUBLIC, "change_reason": _COLLECTION_REASON}
+
+POLICY_ENDPOINTS += [
+    _entry(
+        **_COLLECTION_FIELDS,
+        endpoint_key="admin-collection-list",
+        action="list",
+        operation_type="list",
+        display_name="List Collections",
+        description=(
+            "Every collection, live or not, by position then card title, with item counts and is_live; ?q= "
+            "matches card title, label or slug (staff)."
+        ),
+        http_method="GET",
+        route_pattern=_COLLECTIONS,
+        view="CollectionAdminView",
+        risk_level="low",
+    ),
+    _entry(
+        **_COLLECTION_FIELDS,
+        endpoint_key="admin-collection-create",
+        action="create",
+        operation_type="create",
+        display_name="Create Collection",
+        description=(
+            "Create a collection: slug, label, card and page titles, tagline, description, header and card images "
+            "(multipart, JPEG/PNG/WEBP up to 5 MB), text and action colours (#RRGGBB), published flag, optional "
+            "window (Nepal time), position (staff)."
+        ),
+        http_method="POST",
+        route_pattern=_COLLECTIONS,
+        view="CollectionAdminView",
+        risk_level="medium",
+        requires="content.collection.list",
+    ),
+    _entry(
+        **_COLLECTION_FIELDS,
+        endpoint_key="admin-collection-read",
+        action="read",
+        operation_type="read",
+        display_name="Read Collection",
+        description="One collection, live or not, with its item counts (staff).",
+        http_method="GET",
+        route_pattern=_COLLECTION,
+        view="CollectionAdminDetailView",
+        risk_level="low",
+        requires="content.collection.list",
+    ),
+    _entry(
+        **_COLLECTION_FIELDS,
+        endpoint_key="admin-collection-update",
+        action="update",
+        operation_type="update",
+        display_name="Update Collection",
+        description=(
+            "Partial update, including publishing, the window and the images (null clears one; a replaced or "
+            "cleared file is purged) (staff)."
+        ),
+        http_method="PATCH",
+        route_pattern=_COLLECTION,
+        view="CollectionAdminDetailView",
+        risk_level="medium",
+        requires="content.collection.read",
+    ),
+    _entry(
+        **_COLLECTION_FIELDS,
+        endpoint_key="admin-collection-delete",
+        action="delete",
+        operation_type="delete",
+        display_name="Delete Collection",
+        description="Delete a collection with its items and image files; the products are untouched (staff).",
+        http_method="DELETE",
+        route_pattern=_COLLECTION,
+        view="CollectionAdminDetailView",
+        risk_level="medium",
+        requires="content.collection.read",
+    ),
+    _entry(
+        **_COLLECTION_FIELDS,
+        endpoint_key="admin-collection-item-list",
+        action="list_items",
+        operation_type="list",
+        display_name="List Collection Items",
+        description="A collection's products in order, any status, each with is_visible (staff).",
+        http_method="GET",
+        route_pattern=_ITEMS,
+        view="CollectionItemsAdminView",
+        risk_level="low",
+        requires="content.collection.read",
+    ),
+    _entry(
+        **_COLLECTION_FIELDS,
+        endpoint_key="admin-collection-item-add",
+        action="add_item",
+        operation_type="custom",
+        display_name="Add Collection Item",
+        description="Append a product (any status) to the end of a collection; at most 200 (staff).",
+        http_method="POST",
+        route_pattern=_ITEMS,
+        view="CollectionItemsAdminView",
+        risk_level="medium",
+        requires="content.collection.list_items",
+    ),
+    _entry(
+        **_COLLECTION_FIELDS,
+        endpoint_key="admin-collection-item-order",
+        action="order_items",
+        operation_type="custom",
+        display_name="Reorder Collection Items",
+        description="Set the order of a collection's items: every item id exactly once (staff).",
+        http_method="PUT",
+        route_pattern="/api/v1/content/admin/collections/<pk>/items/order/",
+        view="CollectionItemsOrderAdminView",
+        risk_level="medium",
+        requires="content.collection.list_items",
+    ),
+    _entry(
+        **_COLLECTION_FIELDS,
+        endpoint_key="admin-collection-item-remove",
+        action="remove_item",
+        operation_type="custom",
+        display_name="Remove Collection Item",
+        description="Take a product out of a collection; the product itself is untouched (staff).",
+        http_method="DELETE",
+        route_pattern="/api/v1/content/admin/collections/<pk>/items/<item_id>/",
+        view="CollectionItemAdminDetailView",
+        risk_level="medium",
+        requires="content.collection.list_items",
+    ),
+    _entry(
+        **_PUBLIC_COLLECTION,
+        endpoint_key="public-collection-list",
+        action="collections",
+        operation_type="list",
+        display_name="Live Collections",
+        description=(
+            "PUBLIC. The live collections with at least one product the storefront shows, by position, "
+            "unpaginated: the home featured cards."
+        ),
+        http_method="GET",
+        route_pattern="/api/v1/content/public/collections/",
+        view="CollectionListPublicView",
+        risk_level="low",
+    ),
+    _entry(
+        **_PUBLIC_COLLECTION,
+        endpoint_key="public-collection-read",
+        action="collection",
+        operation_type="read",
+        display_name="Live Collection",
+        description=(
+            "PUBLIC. A live collection's page header by slug. Its products come from the inventory listing with "
+            "?collection=<slug>. 404 unless live."
+        ),
+        http_method="GET",
+        route_pattern="/api/v1/content/public/collections/<slug>/",
+        view="CollectionPublicView",
+        risk_level="low",
+    ),
+    _entry(
+        **_PUBLIC_COLLECTION,
+        endpoint_key="collection-image-file",
+        action="collection_image",
+        operation_type="read",
+        display_name="Collection Image",
+        description=(
+            "PUBLIC. Streams a collection's header or card image (kind header|card) while the collection is live; "
+            "a staff session may preview otherwise."
+        ),
+        http_method="GET",
+        route_pattern="/api/v1/content/collections/<pk>/images/<kind>/",
+        view="CollectionImageFileView",
+        risk_level="low",
+    ),
+]

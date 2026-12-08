@@ -1093,3 +1093,21 @@ for _rev_entry in POLICY_ENDPOINTS:
     if _rev_entry["permission_key"] in _PROMO1_REVISIONS:
         _version, _summary = _PROMO1_REVISIONS[_rev_entry["permission_key"]]
         _rev_entry.update(version=_version, change_summary=_summary, change_reason=_PROMO1_REASON)
+
+# Content Phase 4 (ROADMAP.md §20, CON-1): the listing scoped to a collection.
+_CON1_REASON = (
+    "Content Phase 4 (ROADMAP.md §20, storefront request CON-1): a collection page shows its hand-picked products "
+    "with the catalogue's own filters, sorts and facets. The content app registers a collection provider, so "
+    "inventory never imports content. New optional parameter and ordering value; additive (§22)."
+)
+for _rev_entry in POLICY_ENDPOINTS:
+    if _rev_entry["permission_key"] == "inventory.storefront.browse":
+        _rev_entry.update(
+            version="1.9.0",
+            change_summary=(
+                "New ?collection=<slug>: only the products of that live collection (unknown or not live is "
+                "VALIDATION_ERROR on collection); facets are scoped to it too. New ?ordering=curated, the "
+                "collection's own order: the default with ?collection= and valid only with it."
+            ),
+            change_reason=_CON1_REASON,
+        )

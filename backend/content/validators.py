@@ -7,7 +7,7 @@ import re
 
 from django.core.validators import RegexValidator
 
-from content.constants import SAFE_LINK_SCHEMES
+from content.constants import HEX_COLOR_PATTERN, SAFE_LINK_SCHEMES
 
 # Page slugs are ASCII system identifiers (§39.7) used in storefront URLs:
 # lowercase letters and digits in hyphen-separated groups (return-policy).
@@ -15,6 +15,17 @@ validate_page_slug = RegexValidator(
     regex=r"^[a-z0-9]+(?:-[a-z0-9]+)*$",
     message="Use lowercase letters and digits, optionally in groups separated by single hyphens.",
     code="invalid_slug",
+)
+
+# Collection slugs follow the same rule: they are the storefront's
+# /featured/<slug> segment.
+validate_collection_slug = validate_page_slug
+
+# A collection's text and action colours: #RRGGBB, stored as entered.
+validate_hex_color = RegexValidator(
+    regex=HEX_COLOR_PATTERN,
+    message="Use a hex colour in the form #RRGGBB.",
+    code="invalid_color",
 )
 
 # An HTML start or end tag (<b>, </div>, <img src=x>), comment, declaration

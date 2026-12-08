@@ -1,7 +1,7 @@
 # API Documentation — Core
 
 **App:** `core`
-**Version:** 1.4.0
+**Version:** 1.5.0
 **Base prefix:** N/A — registered directly in `core/urls.py`, not under `/api/v1/` (per CLAUDE.md §23)
 **Auth:** Public — both endpoints, no auth required (§23)
 **Throttle:** None — excluded from rate limiting (§23)
@@ -14,6 +14,7 @@
 | 1.0.0 | 2026-06-18 | Claude Code | Initial scaffold — health check endpoints and standard response envelope |
 | 1.1.0 | 2026-06-29 | AI (Claude) | Reformats to the project-wide documentation format standard: adds metadata header, converts Change History to the standard `Version\|Date\|Author\|Summary` shape, numbers endpoints hierarchically — no content/contract changes |
 | 1.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | §1.1 `/health/` also returns the running `version` (additive); §1 both probes answer over plain HTTP in staging and production (`SECURE_REDIRECT_EXEMPT`), so a load balancer's HTTP probe is not redirected (deploy.md §15 (Health endpoints)) |
+| 1.5.0 | 2026-12-08 | AI (Claude Opus 5.5) | `BAD_REQUEST` (400) also answers Django's upload guards raised while DRF reads the body (more than one file, body or field-count limits) — they were a 500 (`DEBUG_HISTORY.md` 2026-12-08) |
 | 1.4.0 | 2026-09-27 | AI (Claude Opus 5.5) | Global Error Codes: new `MALFORMED_REQUEST` (400), `NOT_ACCEPTABLE` (406), `UNSUPPORTED_MEDIA_TYPE` (415) with fixed messages, replacing the undocumented `ERROR` code and the parser's own text; outside DRF, a request Django refuses before routing now returns 400 `BAD_REQUEST` and Django's `PermissionDenied` 403 `PERMISSION_DENIED`, in the standard envelope (`handler400`/`handler403`) instead of HTML |
 | 1.3.0 | 2026-09-27 | AI (Claude Opus 5.5) | Global Error Codes: `NOT_FOUND` and `INTERNAL_SERVER_ERROR` now also cover requests that never reach a DRF view — an unrouted URL and an exception raised outside DRF return the standard error envelope (`core/urls.py` `handler404`/`handler500`) instead of Django's HTML pages |
 
@@ -75,7 +76,7 @@ All API endpoints (under `/api/v1/`) use these shapes. The two endpoints in this
 | `MALFORMED_REQUEST` | 400 | The request body could not be parsed (malformed JSON, broken multipart). Message is always `The request body could not be parsed.` — never the parser's own text |
 | `NOT_ACCEPTABLE` | 406 | No renderer satisfies the `Accept` header. Message `The requested response format is not available.` |
 | `UNSUPPORTED_MEDIA_TYPE` | 415 | The request body's `Content-Type` is not one the endpoint accepts. Message `Unsupported media type.` (the sent type is not echoed) |
-| `BAD_REQUEST` | 400 | Outside DRF only: Django refused the request before any view ran — a `Host` not in `ALLOWED_HOSTS`, or another `SuspiciousOperation`. Message `Bad request.` |
+| `BAD_REQUEST` | 400 | Django refused the request: before any view ran (a `Host` not in `ALLOWED_HOSTS`, another `SuspiciousOperation`), or inside a DRF view while reading the body — `DATA_UPLOAD_MAX_NUMBER_FILES` (one file per request), `DATA_UPLOAD_MAX_MEMORY_SIZE`, `DATA_UPLOAD_MAX_NUMBER_FIELDS` (`global_exception_handler`, since 2026-12-08; was a 500). Message `Bad request.` |
 
 All four carry `details: {}`. Before 2026-09-27 the first three fell through to an undocumented `ERROR` code carrying DRF's message (e.g. `JSON parse error - Expecting value: line 1 column 1 (char 0)`), and `BAD_REQUEST` was an HTML page.
 

@@ -32,6 +32,7 @@ from rest_framework.views import APIView
 
 from inventory import selectors, services
 from inventory.constants import (
+    CURATED_ORDERING,
     IMAGE_DERIVATIVE_WIDTHS,
     PUBLIC_ORDERINGS,
     PUBLIC_QUERY_MAX_LENGTH,
@@ -811,6 +812,20 @@ def _parse_public_filters(request: Request) -> tuple[dict[str, Any], str | None,
     ordering = params.get("ordering") or None  # absent: newest, or relevance for a typo-tolerant match
     if ordering is not None and ordering not in PUBLIC_ORDERINGS:
         errors["ordering"] = [f"Must be one of: {', '.join(PUBLIC_ORDERINGS)}."]
+    # ?collection= scopes the listing to a live collection's products (the
+    # content app provides them; collection_product_ids). Its own order is the
+    # default there, and only there.
+    collection_slug = _checked_text(params, "collection", errors)
+    if collection_slug:
+        product_ids = selectors.collection_product_ids(collection_slug.strip().lower())
+        if product_ids is None:
+            errors["collection"] = ["Unknown collection."]
+        else:
+            kwargs["product_ids"] = product_ids
+            if ordering is None:
+                ordering = CURATED_ORDERING
+    if ordering == CURATED_ORDERING and not collection_slug:
+        errors["ordering"] = ["'curated' needs ?collection=."]
     raw_values = params.get("values", "")
     if raw_values:
         value_ids: list[str] = []

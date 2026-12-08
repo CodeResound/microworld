@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
+from typing import Any
 
-from django.db.models import Q, QuerySet
+from django.db.models import BooleanField, Count, ExpressionWrapper, Q, QuerySet
+from django.utils import timezone
+from inventory.selectors import get_product_by_id, publicly_visible_q
 
-from content.models import Page
+from content.models import Collection, CollectionItem, Page
 
 
 def list_pages_admin(*, query: str = "") -> QuerySet[Page]:
@@ -42,3 +46,157 @@ def list_published_pages() -> QuerySet[Page]:
 
 def get_published_page(slug: str) -> Page | None:
     return Page.objects.filter(is_published=True, slug=slug).first()
+
+
+# ---------------------------------------------------------------------------
+# Collections
+# ---------------------------------------------------------------------------
+
+
+def live_collection_q(at: datetime | None = None) -> Q:
+    """Live: published, and inside its window where one is set (from is
+    inclusive, until exclusive)."""
+    moment = at or timezone.now()
+    return (
+        Q(is_published=True)
+        & (Q(shows_from__isnull=True) | Q(shows_from__lte=moment))
+        & (Q(shows_until__isnull=True) | Q(shows_until__gt=moment))
+    )
+
+
+def _visible_item_count() -> Count:
+    """Items whose product the storefront shows (inventory's publicly_visible_q)."""
+    return Count("items", filter=publicly_visible_q("items__product__"), distinct=True)
+
+
+def list_collections_admin(*, query: str = "") -> QuerySet[Collection]:
+    """Every collection, by position then card title, with its item count and
+    visible-item count; ``query`` matches card title, label or slug."""
+    collections = Collection.objects.annotate(
+        item_count=Count("items", distinct=True), visible_item_count=_visible_item_count()
+    )
+    if query:
+        collections = collections.filter(
+            Q(card_title__icontains=query) | Q(label__icontains=query) | Q(slug__icontains=query)
+        )
+    return collections.order_by("position", "card_title", "slug")
+
+
+def get_collection_admin(pk: uuid.UUID) -> Collection | None:
+    return (
+        Collection.objects.annotate(item_count=Count("items", distinct=True), visible_item_count=_visible_item_count())
+        .filter(pk=pk)
+        .first()
+    )
+
+
+def lock_collection(pk: uuid.UUID) -> Collection | None:
+    """The collection row locked for the caller's transaction (staff writes,
+    item changes: the item count and positions are read under it)."""
+    return Collection.objects.select_for_update().filter(pk=pk).first()
+
+
+def collection_slug_taken(slug: str, *, exclude: uuid.UUID | None = None) -> bool:
+    collections = Collection.objects.filter(slug=slug)
+    if exclude is not None:
+        collections = collections.exclude(pk=exclude)
+    return collections.exists()
+
+
+def _item_is_visible() -> ExpressionWrapper:
+    return ExpressionWrapper(publicly_visible_q("product__"), output_field=BooleanField())
+
+
+def list_collection_items(collection_id: uuid.UUID) -> QuerySet[CollectionItem]:
+    """A collection's items in order, each with its product's name, slug and
+    status and whether the storefront shows it (``is_visible``)."""
+    return (
+        CollectionItem.objects.filter(collection_id=collection_id)
+        .select_related("product")
+        .annotate(is_visible=_item_is_visible())
+        .order_by("position", "created_at")
+    )
+
+
+def get_collection_item(collection_id: uuid.UUID, item_id: uuid.UUID) -> CollectionItem | None:
+    return CollectionItem.objects.filter(collection_id=collection_id, pk=item_id).first()
+
+
+def get_collection_item_annotated(item_id: uuid.UUID) -> CollectionItem | None:
+    return (
+        CollectionItem.objects.select_related("product")
+        .annotate(is_visible=_item_is_visible())
+        .filter(pk=item_id)
+        .first()
+    )
+
+
+def collection_items_for_update(collection_id: uuid.UUID) -> list[CollectionItem]:
+    """A collection's items, for a reorder (the caller holds the collection lock)."""
+    return list(CollectionItem.objects.filter(collection_id=collection_id))
+
+
+def collection_item_count(collection_id: uuid.UUID) -> int:
+    return CollectionItem.objects.filter(collection_id=collection_id).count()
+
+
+def collection_has_product(collection_id: uuid.UUID, product_id: Any) -> bool:
+    return CollectionItem.objects.filter(collection_id=collection_id, product_id=product_id).exists()
+
+
+def next_item_position(collection_id: uuid.UUID) -> int:
+    last = (
+        CollectionItem.objects.filter(collection_id=collection_id)
+        .order_by("-position")
+        .values_list("position", flat=True)
+        .first()
+    )
+    return 0 if last is None else last + 1
+
+
+def get_product_for_collection(product_id: Any) -> Any:
+    """Any product, whatever its status (inventory's ``get_product_by_id``):
+    staff may stage a draft in a collection; the public page leaves it out
+    until it is published."""
+    return get_product_by_id(product_id)
+
+
+def list_live_collections() -> QuerySet[Collection]:
+    """The storefront's collection cards: live collections with at least one
+    product the storefront shows, by position, each with that count."""
+    return (
+        Collection.objects.filter(live_collection_q())
+        .annotate(product_count=_visible_item_count())
+        .filter(product_count__gt=0)
+        .order_by("position", "card_title", "slug")
+    )
+
+
+def get_live_collection(slug: str) -> Collection | None:
+    """A live collection by slug, with its visible product count (a live
+    collection with none still reads: its grid is simply empty)."""
+    return (
+        Collection.objects.filter(live_collection_q(), slug=slug).annotate(product_count=_visible_item_count()).first()
+    )
+
+
+def get_collection_for_media(pk: uuid.UUID) -> Collection | None:
+    return Collection.objects.filter(pk=pk).first()
+
+
+def is_collection_live(collection: Collection) -> bool:
+    return Collection.objects.filter(live_collection_q(), pk=collection.pk).exists()
+
+
+def live_collection_product_ids(slug: str) -> list[Any] | None:
+    """The collection provider inventory's listing calls (``?collection=``):
+    the live collection's product ids in curated order, or None when no live
+    collection has ``slug``. Registered in ``ContentConfig.ready``."""
+    collection_id = Collection.objects.filter(live_collection_q(), slug=slug).values_list("id", flat=True).first()
+    if collection_id is None:
+        return None
+    return list(
+        CollectionItem.objects.filter(collection_id=collection_id)
+        .order_by("position", "created_at")
+        .values_list("product_id", flat=True)
+    )
