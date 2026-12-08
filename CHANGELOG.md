@@ -21,6 +21,11 @@ tag (§41.2).
   delivery, not 7 (owner decision 2026-12-08, ROADMAP.md §21).
   `ORDERS_RETURN_WINDOW_CLOSED` now answers after 3 days; staff can still
   record a later request. No shape change.
+- Staff and customer access checks are declared once per view as the
+  `IsStaff` / `IsCustomer` permission classes instead of a hand-written first
+  line in every handler (ROADMAP.md §4 item 4). Responses are unchanged; an
+  anonymous call to a customer endpoint is now refused before it counts
+  against the endpoint's rate limit.
 
 ### Fixed
 
@@ -35,6 +40,14 @@ tag (§41.2).
   (`inventory.0007`) and for the staff search over customer email and phone
   (`customers.0008`, trigram) (ROADMAP.md §3.12). Both migrations only add
   indexes.
+- **Requests for an unknown host name no longer log an ERROR traceback.**
+  The nginx sample gains a `default_server` on 443 that refuses the TLS
+  handshake for any name but the API host, so scanners hitting the bare IP
+  never reach Django (`deploy.md` §8). Reinstall it with
+  `deploy/install-nginx.sh` on upgrade, as usual.
+- Store-profile images (logos, hero) are stored without their metadata
+  (EXIF GPS position, camera serial) under a server-generated name, like the
+  catalogue's and the collections' images.
 
 ### Deferred
 
@@ -45,16 +58,8 @@ deferred, and the suggested bump type. A later release either ships the item,
 leaves it, or retires it with a reason. Silent deletion is forbidden.
 -->
 
-- **Unknown-host requests log an ERROR traceback** (found by the 0.2.0 smoke
-  boot). The nginx sample's HTTPS server is the only one on 443, so a request
-  for any other host name (an internet scanner hitting the IP) reaches Django,
-  which answers the documented 400 `BAD_REQUEST` envelope but logs
-  `django.security.DisallowedHost` at ERROR with a traceback. Noise, not a
-  hole: the client never sees it. Fix with a `default_server` on 443 that
-  returns 444, or by sending that logger to WARNING without a traceback; until
-  then an operator can ignore it in the journal. Deferred: operational, no
-  contract impact. **(PATCH)** Reviewed at 0.3.0: stays deferred; scheduled
-  as ROADMAP.md §21 Phase 3.
+- ~~Unknown-host requests log an ERROR traceback~~ — **retired 2026-12-08:**
+  fixed in the nginx sample (ROADMAP.md §21 Phase 3; see `### Fixed`).
 - **Production and staging still require SMTP settings, though the MVP sends
   no email** (found by the 0.3.0 audit). The owner decided on 2026-12-08 that
   the MVP sells over WhatsApp and sends no email (ROADMAP.md §21.1), but

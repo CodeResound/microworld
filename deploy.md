@@ -290,6 +290,7 @@ nginx must:
 - **Send an allowed `Host`.**
   - On 443, pass the request's host (`$host`).
   - On the probe locations, always send `<API_HOST>`, so a load balancer probing by IP address is not rejected by `ALLOWED_HOSTS`. The port-80 server is the `default_server` for that reason.
+  - **Refuse every other host name on 443 at the TLS handshake** (a `default_server` with `ssl_reject_handshake on`, nginx ≥ 1.19.4). A scanner hitting the bare IP, or a stray DNS name, then never reaches Django, which would log each one as an ERROR with a traceback. Probe the API over plain HTTP on port 80, never by IP over HTTPS.
 - **Allow request bodies up to 6 MB** (`client_max_body_size 6m`). The largest upload is a 5 MB image.
 - **Serve `/static/`** from `/srv/microworld/backend/staticfiles/` with a short cache (`expires 1h`). Only Django admin (`/admin/`) uses it, and its file names are not content-hashed.
 - **Never serve `/var/lib/microworld/media`.** Every image reaches clients through API endpoints that check the product, brand or curated collection is public. The sample answers 404 on `/media/`.

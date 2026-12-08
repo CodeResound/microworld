@@ -257,6 +257,30 @@ class CompanyImageClearingTests(APITestCase):
         self.assertFalse(self.storage.exists(self.hero_name))
         self.assertTrue(self.storage.exists(self.logo_name))
 
+    def test_an_upload_is_stored_without_metadata_under_a_generated_name(self) -> None:
+        """Like the catalogue's images (§14): EXIF dropped, client name never stored."""
+        import io
+
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from PIL import ExifTags, Image
+
+        exif = Image.Exif()
+        exif[ExifTags.Base.Make] = "SpyCam"
+        exif.get_ifd(ExifTags.IFD.GPSInfo)[ExifTags.GPS.GPSLatitudeRef] = "N"
+        buffer = io.BytesIO()
+        Image.new("RGB", (40, 20), "red").save(buffer, format="JPEG", exif=exif)
+        upload = SimpleUploadedFile("owner-home.jpg", buffer.getvalue(), content_type="image/jpeg")
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client_s.patch(self.url, {"hero_image": upload}, format="multipart")
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        stored = get_or_create_company().hero_image
+        self.assertNotIn("owner-home", stored.name)
+        self.assertTrue(stored.name.endswith(".jpg"), stored.name)
+        with stored.open("rb") as handle, Image.open(handle) as image:
+            exif_after = image.getexif()
+            self.assertNotIn(ExifTags.Base.Make, exif_after)
+            self.assertEqual(dict(exif_after.get_ifd(ExifTags.IFD.GPSInfo)), {})
+
     def test_an_unrelated_edit_keeps_every_file(self) -> None:
         with self.captureOnCommitCallbacks(execute=True):
             self.client_s.patch(self.url, {"tagline": "Laptops and more"}, format="json")

@@ -372,7 +372,7 @@ An unlinked negative amount remains a valid general refund or correction, **up t
 
 ## 5. Sales reports (staff)
 
-All seven are staff-only (`_require_staff`), read-only, unpaginated, and use the project default throttles. The figures follow one rule (owner decision, `ROADMAP.md` §16.1):
+All seven are staff-only (`IsStaff`), read-only, unpaginated, and use the project default throttles. The figures follow one rule (owner decision, `ROADMAP.md` §16.1):
 - **A sale** is an `OrderItem` whose order's status is not in `STOCK_RESTORING_STATUSES` (`cancelled`, `returned`).
 - **Revenue** = `Σ (line_total − discount_amount)`: net of coupons (owner decision 2026-12-08), VAT-inclusive, delivery fee excluded. A deal needs no adjustment — its line total is already the deal price. **Units** = `Σ quantity`.
 - **Discount** (trading report only) = `Σ discount_amount`: what coupons took off.
