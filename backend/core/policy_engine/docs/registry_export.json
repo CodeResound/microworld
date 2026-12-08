@@ -15,6 +15,10 @@
       "display_name": "Company"
     },
     {
+      "app_key": "content",
+      "display_name": "Content"
+    },
+    {
       "app_key": "customers",
       "display_name": "Customers"
     },
@@ -59,6 +63,10 @@
     {
       "category_key": "catalogue_management",
       "display_name": "Catalogue Management"
+    },
+    {
+      "category_key": "content",
+      "display_name": "Content"
     },
     {
       "category_key": "customer_account",
@@ -113,7 +121,7 @@
       "display_name": "Public Storefront"
     }
   ],
-  "endpoint_count": 212,
+  "endpoint_count": 219,
   "endpoints": [
     {
       "permission_key": "audit.event.facets",
@@ -975,6 +983,157 @@
           "reason": "Meaningful only for a caller who can already use company.profile.read."
         }
       ]
+    },
+    {
+      "permission_key": "content.page.create",
+      "app_key": "content",
+      "model_key": "page",
+      "endpoint_key": "admin-page-create",
+      "display_name": "Create Page",
+      "description": "Create a policy page: slug, title, Markdown body (HTML tags and unsafe link schemes refused), SEO title and description, published flag. Published, it is public at once (staff).",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/content/admin/pages/",
+      "operation_type": "create",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "content",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "content.page.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use content.page.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "content.page.delete",
+      "app_key": "content",
+      "model_key": "page",
+      "endpoint_key": "admin-page-delete",
+      "display_name": "Delete Page",
+      "description": "Delete a page; a published one disappears from the storefront at once (staff).",
+      "http_method": "DELETE",
+      "route_pattern": "/api/v1/content/admin/pages/<pk>/",
+      "operation_type": "delete",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "content",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "content.page.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use content.page.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "content.page.list",
+      "app_key": "content",
+      "model_key": "page",
+      "endpoint_key": "admin-page-list",
+      "display_name": "List Pages",
+      "description": "Every page, published or not, by title, without its body; ?q= matches title or slug (staff).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/content/admin/pages/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "content",
+      "is_dependency_root": true,
+      "requires_superadmin": false,
+      "dependencies": []
+    },
+    {
+      "permission_key": "content.page.read",
+      "app_key": "content",
+      "model_key": "page",
+      "endpoint_key": "admin-page-read",
+      "display_name": "Read Page",
+      "description": "One page with its body, published or not: the editor and its preview (staff).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/content/admin/pages/<pk>/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "content",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "content.page.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use content.page.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "content.page.update",
+      "app_key": "content",
+      "model_key": "page",
+      "endpoint_key": "admin-page-update",
+      "display_name": "Update Page",
+      "description": "Partial update, including publishing and unpublishing. A title or body change moves the page's public last-updated date (staff).",
+      "http_method": "PATCH",
+      "route_pattern": "/api/v1/content/admin/pages/<pk>/",
+      "operation_type": "update",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "content",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "content.page.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use content.page.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "content.storefront.page",
+      "app_key": "content",
+      "model_key": "storefront",
+      "endpoint_key": "public-page-read",
+      "display_name": "Published Page",
+      "description": "PUBLIC. One published page by slug: title, Markdown body, SEO fields and last-updated date (with BS). 404 unless published.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/content/public/pages/<slug>/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "storefront",
+      "is_dependency_root": true,
+      "requires_superadmin": false,
+      "dependencies": []
+    },
+    {
+      "permission_key": "content.storefront.pages",
+      "app_key": "content",
+      "model_key": "storefront",
+      "endpoint_key": "public-page-list",
+      "display_name": "Published Pages",
+      "description": "PUBLIC. The published pages' slugs and titles, by title, unpaginated: the storefront footer.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/content/public/pages/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "storefront",
+      "is_dependency_root": true,
+      "requires_superadmin": false,
+      "dependencies": []
     },
     {
       "permission_key": "customers.activity_event.list",

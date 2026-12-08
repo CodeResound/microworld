@@ -8,6 +8,13 @@ The owner reviewed and approved building pages and collections on 2026-12-08
 (§36). The earlier draft's blog, FAQ, newsletter list and contact inbox are
 not in this cut; see "Constraints / Out of scope".
 
+REVISION 2026-12-08 (pages built, ROADMAP.md §20 Phase 3): besides HTML
+tags, a page body may not use a link or image target whose scheme is not
+http, https, mailto or tel (javascript: in a Markdown link is the same hole
+as raw HTML). "The time it was last changed" is a page's last-updated date,
+moved only by a title or body edit, so publishing or an SEO tweak does not
+restate a policy's date. The public page list is ordered by title.
+
 
 Purpose
 -------
