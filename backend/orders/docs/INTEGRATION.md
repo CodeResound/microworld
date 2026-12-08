@@ -1,7 +1,7 @@
 # Integration — Orders
 
 **Owner app:** `orders`
-**Version:** 1.10.0
+**Version:** 1.10.1
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -21,6 +21,7 @@
 | 1.6.0 | 2026-09-26 | AI (Claude Opus 5.5) | Trading report history (ROADMAP.md §17 Phase 6): DayFigures `stock_at_risk` on `yesterday` is the day's closing snapshot (null only when none was taken); `product_views` counts every product-page open, signed in or not. §2: the trading-report reads move from customers to inventory. §9 report-history gap narrowed to revenue |
 | 1.5.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §17 Phase 4, all additive: the customer is emailed at each customer-facing step and for each payment or refund; checkout accepts an optional `billing_address`; "my orders" accepts `?date_from=`, `?date_to=`, `?fiscal_year=`. Two §9 gaps retired |
 | 1.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | Admin order console (admin-portal requests 2.7, 4.1–4.3, 4.6, 4.8, 4.10–4.12), all additive:
+| 1.10.1 | 2026-12-08 | AI (Claude Opus 5.5) | §3: the My-orders parameter line still read "`?page=`/`?page_size=` only"; it now lists `status`, `date_from`, `date_to` and `fiscal_year`, which §7 and the API have accepted since 1.5.0 and 1.9.0. Docs only: no behaviour change |
 | 1.10.0 | 2026-09-27 | AI (Claude Opus 5.5) | Owner decisions and audit fixes: checkout's `expected_total` is **required**; a shopper may request a return only within 7 days of delivery (`ORDERS_RETURN_WINDOW_CLOSED`); an unlinked refund cannot exceed the net paid and a cancelled/returned order takes refunds only (`ORDERS_PAYMENT_AMOUNT_INVALID`); staff cannot place an order for a blocked or deleted customer (`ORDERS_PLACE_CUSTOMER_INACTIVE`); a product whose brand, category or department is inactive is no longer orderable (`unpublished`); checkout removes only the lines it ordered, and a quantity change to a line checkout just ordered is `NOT_FOUND`. §2 inventory row names the visibility selectors |
 | 1.9.1 | 2026-09-27 | AI (Claude Opus 5.5) | §2 customers row: orders also registers the verified-buyer purchase checker (ROADMAP.md §18 Phase 5). No endpoint change |
 | 1.9.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 4 (storefront 4.3–4.7, 5.3–5.5, 5.7): CartItem gains `category_slug`, `primary_image`, `unavailable_reason`, `available_quantity`; Cart gains `orderable_total`; add takes `mode`; new clear-cart and reorder endpoints; `?status=` on my orders; OrderItem gains `product_slug` and `primary_image`; a changed delivery fee emails the customer. Enums `CartItem.unavailable_reason` and add `mode`. §2 inventory gains a selector call (line images) |
@@ -82,7 +83,7 @@
 - **Times:** ISO 8601 UTC. User-facing dates additionally carry a Bikram Sambat twin object `{ year, month, day, month_name, display }` (English month names): `placed_at_bs`, `delivered_at_bs`, `closed_at_bs`, and `created_at_bs` on each timeline entry. A `_bs` twin is `null` whenever its Gregorian source is null.
 - **Amounts:** decimal strings with 2 places (`"250000.00"`), NPR throughout (no currency field). Displayed prices are **VAT-inclusive**; `vat_amount` is the extracted 13/113 share of `subtotal` — an informational invoice line, not tax accounting. `grand_total = subtotal + delivery_fee`.
 - **List/search/filter/order params:**
-  - My orders: `?page=`/`?page_size=` only. Newest first, fixed.
+  - My orders (newest first, fixed; all filters combine): `?status=` (one `Order.status` value), `?date_from=` / `?date_to=` (`YYYY-MM-DD`, Nepal-time days of placement, `date_to` inclusive), `?fiscal_year=` (`YYYY/YY`, e.g. `2082/83`), `?page=`/`?page_size=`.
   - Staff queue (newest first, fixed; all filters combine):
     - `?status=`: any `Order.status` value (the queue tabs).
     - `?payment_status=`: any `Order.payment_status` value.

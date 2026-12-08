@@ -6,6 +6,18 @@ the owner's review (§36). Not authorization to build — see ROADMAP.md §8 and
 the §25/§26 gates. This partly answers an open question left in
 concepts/company.txt (the public contact-us inbox, previously drafted out).
 
+REVISION 2026-12-08: two things this draft predates, for the owner's review.
+- The owner DECLINED a contact form on 2026-09-26 (ROADMAP.md §17.1). The
+  ContactMessage entity, flow 6, the Store / Contact form and the Admin /
+  Contact inbox below describe something not wanted today. They stay in this
+  draft only so the review can drop them or reverse the decision explicitly;
+  until then, contact stays display-only on the company profile.
+- The storefront asks for curated collections (its request CON-1, ROADMAP.md
+  §19): a named page with a title, tagline, description, header and card
+  images, colours, an ordered product membership or a saved listing query, a
+  published flag and an optional schedule. This draft has no such entity.
+  The review decides whether a Collection belongs here, beside Banner.
+
 
 Purpose
 -------

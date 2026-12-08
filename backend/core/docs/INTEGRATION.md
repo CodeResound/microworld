@@ -1,7 +1,7 @@
 # Integration — Microworld Backend
 
 **Owner app:** `core`
-**Version:** 1.23.1
+**Version:** 1.23.2
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** The entry point for anyone — human or AI — integrating a client against this backend from outside the repository. Read this file first, then the per-app `INTEGRATION.md` for each app you consume.
@@ -14,6 +14,7 @@
 |---------|------|--------|---------|
 | 1.0.0 | 2026-08-18 | AI (Claude Fable 5) | Initial project-level integration entry point for the Microworld remake: platform infrastructure ported (core + policy engine) with `authenticate` and `audit`; inventory reset to those three apps. The commerce apps (`inventory`, `customers`, `orders`, `company`) are rebuilt in subsequent sessions and join this inventory as they ship |
 | 1.1.0 | 2026-08-18 | AI (Claude Fable 5) | Added `inventory` (`/api/v1/inventory/`) to the app inventory and dependency graph — the first commerce app, and **the first app with a public (unauthenticated) surface**: the storefront endpoints under `/api/v1/inventory/public/` plus two media-streaming routes. §10's "no public API surface" gap is corrected accordingly |
+| 1.23.2 | 2026-12-08 | AI (Claude Opus 5.5) | §4: the customer `Origin` check covers login and login/verify as well as refresh and logout (customers 3.0.0, 2026-09-27); this line still named only refresh and logout. Docs only: no behaviour change |
 | 1.23.1 | 2026-09-27 | AI (Claude Opus 5.5) | §7: `notifications` no longer imports `customers` (the newsletter audience is a provider customers registers) or inventory's serializers (`published_product_cards` service call); `authenticate` and `customers` share `core.security` / `core.network.submitted_text` instead of carrying copies. Internal refactor: no endpoint change |
 | 1.23.0 | 2026-09-27 | AI (Claude Opus 5.5) | §3 Error codes: new global codes `MALFORMED_REQUEST` (400, unparseable body), `NOT_ACCEPTABLE` (406), `UNSUPPORTED_MEDIA_TYPE` (415) with fixed messages — these used to arrive as an undocumented `ERROR` code with the parser's text — and `BAD_REQUEST` (400, a request refused before routing, e.g. a disallowed `Host`); Django's own 403 outside DRF now uses the envelope too. `?fiscal_year=` (every app that accepts it) now refuses a suffix that is not the following year (`2082/99` → 400 `VALIDATION_ERROR`; it used to be read as `2082/83`) |
 | 1.22.0 | 2026-09-27 | AI (Claude Opus 5.5) | §3 Error codes and §4: the two staff credential gates, `AUTH_PASSWORD_CHANGE_REQUIRED` and `AUTH_MFA_ENROLLMENT_REQUIRED` (403), can answer any signed-in staff endpoint in any app; public media routes treat a gated session as anonymous. Behavior change, owner-approved hardening |
@@ -189,7 +190,7 @@ change revoke access immediately regardless of token lifetime.
   login/refresh response body. See `authenticate/docs/INTEGRATION.md` §3.
 - Customer tokens follow the same rules under their own names: the `microworld_customer_refresh` and
   `microworld_customer_device` (trusted device, 90 days) cookies on `/api/v1/customers/`, plus an
-  allowed `Origin` on customer refresh and logout. See `customers/docs/INTEGRATION.md` §3.
+  allowed `Origin` on customer login, login/verify, refresh and logout (staging and production). See `customers/docs/INTEGRATION.md` §3.
 
 **Getting a token today.** Create the initial superadmin with
 `python backend/manage.py bootstrap_superadmin --username <name>`, then `POST /api/v1/auth/login/`.
