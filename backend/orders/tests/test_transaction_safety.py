@@ -621,3 +621,105 @@ class ConcurrentCouponLastUseTests(TransactionTestCase):
         self.assertEqual(refused.details["current_total"], ["250000.00"])
         self.assertEqual(CouponRedemption.objects.count(), 1)
         self.assertEqual(Order.objects.count(), 1)
+
+
+@requires_postgres
+class OrderCounterNotHeldWhileWaitingTests(TransactionTestCase):
+    """A checkout waiting for a busy stock row must not hold the order counter.
+
+    Every placement in a year shares one ``OrderCounter`` row lock, held until
+    commit. Until 2026-12-08 placement took it first and only then the variant
+    rows, so one checkout parked on a busy variant made every other checkout
+    in the system queue behind it (ROADMAP.md §3.5). Placement now locks its
+    variants first and allocates the number last.
+    """
+
+    def setUp(self) -> None:
+        self.staff = make_staff_user("admincounter", AuthorityType.ADMIN)
+        self.taxonomy = make_taxonomy()
+        _p, self.busy_variant = make_product(self.taxonomy, self.staff, stock=10)
+        _q, self.free_variant = make_product(
+            self.taxonomy, self.staff, name="Swift Go 14", slug="swift-go-14", sku="SWIFT-GO-14", stock=10
+        )
+        self.waiting = self._shopper("waiting@example.com", self.busy_variant)
+        self.passing = self._shopper("passing@example.com", self.free_variant)
+
+    def _shopper(self, email: str, variant: ProductVariant) -> tuple[object, object]:
+        customer = make_customer(email)
+        address = create_address(
+            customer=customer,
+            label="Home",
+            recipient_name="Sita Sharma",
+            phone="9800000000",
+            street="Baluwatar-4",
+            city="Kathmandu",
+            district="Kathmandu",
+        )
+        services.add_cart_item(customer=customer, variant=variant, quantity=1)
+        return customer, address
+
+    def _blocked_backend_count(self) -> int:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
+            )
+            return cursor.fetchone()[0]
+
+    def test_a_checkout_on_another_variant_finishes_while_one_waits(self) -> None:
+        from django.db import transaction
+
+        holding = threading.Event()
+        release = threading.Event()
+        results: dict[str, object] = {}
+
+        def hold_busy_variant() -> None:
+            try:
+                with transaction.atomic():
+                    list(ProductVariant.objects.select_for_update().filter(pk=self.busy_variant.pk))
+                    holding.set()
+                    release.wait(timeout=20)
+            finally:
+                connections.close_all()
+
+        def checkout(name: str, shopper: tuple[object, object]) -> None:
+            customer, address = shopper
+            try:
+                results[name] = services.checkout(
+                    customer=customer, address=address, expected_total=Decimal("250000.00")
+                )
+            except Exception as exc:  # noqa: BLE001 — recorded, asserted on below
+                results[name] = exc
+            finally:
+                connections.close_all()
+
+        holder = threading.Thread(target=hold_busy_variant)
+        holder.start()
+        self.assertTrue(holding.wait(timeout=10), "holder never locked the variant")
+
+        waiting = threading.Thread(target=checkout, args=("waiting", self.waiting))
+        waiting.start()
+        for _ in range(100):
+            if self._blocked_backend_count() > 0:
+                break
+            waiting.join(timeout=0.1)
+        else:
+            release.set()
+            holder.join(timeout=10)
+            waiting.join(timeout=10)
+            self.fail("the first checkout never blocked on the busy variant")
+
+        passing = threading.Thread(target=checkout, args=("passing", self.passing))
+        passing.start()
+        passing.join(timeout=10)
+        finished_while_waiting = not passing.is_alive()
+
+        release.set()
+        holder.join(timeout=10)
+        waiting.join(timeout=10)
+        passing.join(timeout=10)
+
+        self.assertTrue(finished_while_waiting, "the second checkout queued behind the first one's counter lock")
+        self.assertIsInstance(results.get("passing"), Order, repr(results.get("passing")))
+        self.assertIsInstance(results.get("waiting"), Order, repr(results.get("waiting")))
+        # The one that did not wait took the earlier number.
+        self.assertLess(results["passing"].order_number, results["waiting"].order_number)

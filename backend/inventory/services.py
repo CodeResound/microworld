@@ -951,6 +951,18 @@ def record_stock_movement(
     return movement
 
 
+def lock_variant_for_sale(*, variant: ProductVariant) -> None:
+    """Order placement hook (called by the orders app): take the variant's row
+    lock now, the same lock ``record_stock_movement`` takes.
+
+    Placement locks every variant it sells before it allocates an order number,
+    so a checkout waiting for a busy stock row never holds the year's order
+    counter while it waits (ROADMAP.md §3.5). The later stock movement re-takes
+    the lock this transaction already holds, which costs nothing.
+    """
+    list(ProductVariant.objects.select_for_update().filter(pk=variant.pk).values_list("pk", flat=True))
+
+
 def consume_stock_for_sale(*, variant: ProductVariant, quantity: int, order_reference: str) -> StockMovement:
     """Order placement hook (called by the orders app): consume stock atomically."""
     return record_stock_movement(

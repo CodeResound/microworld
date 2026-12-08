@@ -26,7 +26,7 @@ from django.utils import timezone
 from inventory.exceptions import StockError
 from inventory.models import ProductVariant
 from inventory.selectors import LiveDeal, effective_price, is_product_publicly_visible, live_deals
-from inventory.services import consume_stock_for_sale, published_product_cards, restore_stock
+from inventory.services import consume_stock_for_sale, lock_variant_for_sale, published_product_cards, restore_stock
 from promotions.services import CouponLine, CouponQuote, evaluate_coupon, record_redemption, reverse_redemption
 
 from orders import mail as order_mail
@@ -357,6 +357,10 @@ def _allocate_order_number() -> str:
     The year is the Gregorian year **in Nepal time** (§39.5). With the UTC
     clock, an order placed between 00:00 and 05:45 NPT on 1 January carried
     the previous year's number.
+
+    The lock is held until the placement commits, and every placement in the
+    year shares the row, so call this only once every contended lock is
+    already held (``_create_order`` locks the variants first; ROADMAP.md §3.5).
     """
     year = nepal_today().year
     counter, _created = OrderCounter.objects.get_or_create(year=year)
@@ -410,6 +414,13 @@ def _build_order(
     shares = coupon.allocations if coupon is not None and discount > 0 else {}
     taxable = subtotal - discount
     vat_amount = (taxable * VAT_RATE / (1 + VAT_RATE)).quantize(_TWO_PLACES, rounding=ROUND_HALF_UP)
+    # Stable lock order prevents deadlock with concurrent placements and restocks.
+    locking_order = sorted(lines, key=lambda pair: variant_lock_key(pair[0].id))
+    # Every variant row first, the year's order counter last: a placement that
+    # waits for a busy stock row must not hold the counter every other
+    # placement needs (ROADMAP.md §3.5). From here to commit is only inserts.
+    for variant, _quantity in locking_order:
+        lock_variant_for_sale(variant=variant)
     order = Order.objects.create(
         order_number=_allocate_order_number(),
         customer=customer,
@@ -424,8 +435,7 @@ def _build_order(
         customer_note=customer_note,
         placed_by=placed_by,
     )
-    # Stable lock order prevents deadlock with concurrent placements and restocks.
-    for variant, quantity in sorted(lines, key=lambda pair: variant_lock_key(pair[0].id)):
+    for variant, quantity in locking_order:
         try:
             consume_stock_for_sale(variant=variant, quantity=quantity, order_reference=order.order_number)
         except StockError as exc:

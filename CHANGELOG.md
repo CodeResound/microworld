@@ -22,6 +22,20 @@ tag (§41.2).
   `ORDERS_RETURN_WINDOW_CLOSED` now answers after 3 days; staff can still
   record a later request. No shape change.
 
+### Fixed
+
+- **Checkout no longer queues behind an unrelated order.** Placement locked
+  the year's order counter before the stock rows, so one checkout waiting for
+  a busy item held up every other checkout. It now locks the items first and
+  numbers the order last (ROADMAP.md §3.5).
+- **Storefront facets cost a bounded number of queries.** Attribute facets
+  ran one aggregate per filterable attribute; every attribute the request
+  does not filter on is now counted in one grouped query (ROADMAP.md §3.6).
+- **Indexes** for the storefront's default `newest` order
+  (`inventory.0007`) and for the staff search over customer email and phone
+  (`customers.0008`, trigram) (ROADMAP.md §3.12). Both migrations only add
+  indexes.
+
 ### Deferred
 
 <!--

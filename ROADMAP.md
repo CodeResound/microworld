@@ -169,7 +169,9 @@ and the helper it fails against reports "Staff access required."
 Two meanings of `is_staff` have collided: Django's ("may open the admin site") and this project's
 interim §9 access gate. Both are load-bearing, so this is not a one-line fix — see §4.
 
-### 3.5 P1 — Every checkout in the system serializes on one row — **scheduled, §21 Phase 2**
+### 3.5 P1 — Every checkout in the system serializes on one row — **DONE 2026-12-08**
+
+> Placement now locks its variants first and allocates the order number last (§21 Phase 2; orders `DEBUG_HISTORY.md` 2026-12-08). Original description retained below.
 
 `orders/services.py:164-165` calls `_allocate_order_number()` as the first argument to
 `Order.objects.create()`. That takes `select_for_update()` on the `OrderCounter` row
@@ -178,7 +180,9 @@ consumption, item creation, the status log and the activity row.
 
 **Fix:** allocate the number last, or move to a PostgreSQL sequence.
 
-### 3.6 P1 — Public facet computation is a request-amplification surface — **scheduled, §21 Phase 2**
+### 3.6 P1 — Public facet computation is a request-amplification surface — **DONE 2026-12-08**
+
+> Every attribute the request does not filter on is counted in one grouped query; only filtered attributes cost their own (§21 Phase 2; inventory `DEBUG_HISTORY.md` 2026-12-08). This unblocks INV-6, which is not scheduled. Original description retained below.
 
 `inventory/selectors.py:271-293` issues one aggregate per filterable attribute inside a loop, and
 re-executes the full filtered listing subquery for the brand facet, the price bounds, and each
@@ -255,9 +259,9 @@ multi-table service functions that currently write without one in `atomic()` —
 `link_related`/`unlink_related`), `orders/services.py:107-115`, `customers/services.py:369,429`,
 `company/services.py:34-39`.
 
-### 3.12 P1 — Missing indexes on fields filtered at scale — **partly done; the rest scheduled, §21 Phase 2**
+### 3.12 P1 — Missing indexes on fields filtered at scale — **DONE 2026-12-08**
 
-> `Order.payment_status` is indexed (`idx_order_payment_time`). `Product.published_at` and the `icontains` search on `Customer.email` / `phone` are still unindexed (checked 2026-12-08).
+> `Order.payment_status` is indexed (`idx_order_payment_time`, 2026-09-27). §21 Phase 2 added `idx_product_status_published` (inventory `0007`) and trigram GIN indexes on `Customer.email` and `phone` (customers `0008`).
 
 | Field | Query site | Status |
 |---|---|---|
@@ -1036,7 +1040,7 @@ WhatsApp conversation. That settles most of the open questions left by §6–§1
 | 0 — housekeeping | This section; stale statuses in §3, §6–§14 | done (PR #57) |
 | Release `0.3.0` | Promotions and content (§20) on `main` | done (`v0.3.0`) |
 | 1 — returns | `RETURN_WINDOW_DAYS` = 3, docs and tests | done |
-| 2 — performance | §3.5 order number allocated last; §3.6 grouped facet aggregate; §3.12 the two missing indexes | pending |
+| 2 — performance | §3.5 order number allocated last; §3.6 grouped facet aggregate; §3.12 the two missing indexes | done |
 | 3 — access checks and small debts | §4 item 4 (`IsStaff` / `IsCustomer`); company uploads stripped of metadata; the unknown-host log noise (CHANGELOG `### Deferred`) | pending |
 | 4 — hygiene re-check | §11, item by item | pending |
 | 5 — FAQ and blog | `content`: FAQ items and blog posts, staff CRUD, public reads | pending |

@@ -1,7 +1,7 @@
 # Data Contract — Orders
 
 **Owner app:** `orders`
-**Version:** 1.8.0
+**Version:** 1.8.1
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** Owns the order lifecycle: the pre-order cart (`Cart`, `CartItem`), the order of record (`Order`, `OrderItem` — snapshots of price and address at placement), the enforced status machine with its append-only customer-visible log (`OrderStatusLog`), staff-entered payment facts (`PaymentRecord` — **no gateway, no accounting**), and the per-year order-number counter (`OrderCounter`, internal). It does NOT own products or stock (`inventory` — stock moves only through inventory's `consume_stock_for_sale`/`restore_stock` services), customer identity or addresses (`customers` — orders snapshot addresses, never reference them), or payment processing (out of scope by design; project overview Non-goals).
@@ -22,6 +22,7 @@
 | 1.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | `idx_order_created` on `Order.created_at` (migration `0003`); the order-number year is taken in Nepal time |
 | 1.0.1 | 2026-09-26 | AI (Claude Opus 5.5) | Status machine: added the staff-only `return_requested → delivered` (return rejected) edge that `constants.STATUS_MACHINE` has always allowed |
 | 1.8.0 | 2026-12-08 | AI (Claude Opus 5.5) | No schema change: `RETURN_WINDOW_DAYS` is 3 (was 7; owner decision, ROADMAP.md §21) |
+| 1.8.1 | 2026-12-08 | AI (Claude Opus 5.5) | No schema change: placement locks the variants before allocating the order number (ROADMAP.md §3.5) |
 
 ---
 
@@ -128,7 +129,7 @@ Deviations from the legacy `orders` models (`LEGACY_ANALYSIS.md` §6), all delib
 
 **Coupons:** checkout evaluates the cart's code with the coupon row locked (`promotions.services.evaluate_coupon(lock=True)`), charges its discount, and records one redemption in the promotions ledger inside the same transaction; `transition_order` to `cancelled` records a reversal (`promotions.services.reverse_redemption`), `returned` does not.
 
-**Stock:** consumed at placement through `inventory.services.consume_stock_for_sale` (one ledger row per line, order number as reference; oversell aborts the whole placement); restored through `restore_stock` on `cancelled` and `returned`.
+**Stock:** locked at placement through `inventory.services.lock_variant_for_sale` before the order number is allocated, then consumed through `inventory.services.consume_stock_for_sale` (one ledger row per line, order number as reference; oversell aborts the whole placement); restored through `restore_stock` on `cancelled` and `returned`.
 
 **Validation Rules:**
 - Every transition writes one `OrderStatusLog` row.
