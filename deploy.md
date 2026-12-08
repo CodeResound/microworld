@@ -1,4 +1,4 @@
-# Microworld API — Deployment Contract (v0.2.0, 2026-12-08)
+# Microworld API — Deployment Contract (v0.3.0, 2026-12-08)
 
 This document takes a fresh Ubuntu server to a running Microworld API, and covers keeping it running: upgrades, backups, rollback and daily operations. Microworld is the backend of a single-vendor tech store. One API serves two browser apps, the public storefront and the staff admin portal. Those two frontends are built and hosted separately and are **not** covered here. You need only this file, the `deploy/` directory and the release.
 
@@ -20,7 +20,7 @@ Decide or obtain these before starting. The first column is the placeholder used
 | `<API_HOST>` | The API's public host name | `api.microworld.com.np` | Your choice; must share a registrable domain with the storefront (§4) |
 | `<STOREFRONT_ORIGIN>` | Storefront origin, scheme included | `https://microworld.com.np` | From the storefront's host |
 | `<ADMIN_ORIGIN>` | Admin portal origin | `https://admin.microworld.com.np` | From the admin portal's host |
-| `<VERSION>` | The release to deploy | `0.2.0` | A `vN.M.P` tag: the latest GitHub release, or the one the repository owner names |
+| `<VERSION>` | The release to deploy | `0.3.0` | A `vN.M.P` tag: the latest GitHub release, or the one the repository owner names |
 | `<DEPLOY_KEY_FILE>` | A read-only SSH deploy key for `github.com:CodeResound/microworld` | `/root/microworld_deploy` (private key file) | From the repository owner |
 | `<DB_PASSWORD>` | Database password | 32+ random characters | `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'` |
 | — | `SECRET_KEY` and `MFA_BACKUP_CODE_KEY` (two different values) | 64+ random characters each | `python3 -c 'import secrets; print(secrets.token_urlsafe(64))'`, run twice |
@@ -79,7 +79,7 @@ No Redis, message broker, container runtime or cloud service is needed. The rate
 
 ## 4. External prerequisites
 
-1. **Rotate the leaked legacy credentials — hard prerequisite for email.** The previous system published secrets in its Git history:
+1. **Rotate the leaked legacy credentials — hard prerequisite for email.** Microworld uses no AWS or other cloud service. The *previous* system, though, published secrets in its Git history, and they stay valid until someone revokes them:
    - the SMTP password of the mailbox `mail@microworld.com.np`;
    - an AWS access key pair;
    - a Django secret key.
@@ -292,7 +292,7 @@ nginx must:
   - On the probe locations, always send `<API_HOST>`, so a load balancer probing by IP address is not rejected by `ALLOWED_HOSTS`. The port-80 server is the `default_server` for that reason.
 - **Allow request bodies up to 6 MB** (`client_max_body_size 6m`). The largest upload is a 5 MB image.
 - **Serve `/static/`** from `/srv/microworld/backend/staticfiles/` with a short cache (`expires 1h`). Only Django admin (`/admin/`) uses it, and its file names are not content-hashed.
-- **Never serve `/var/lib/microworld/media`.** Every image reaches clients through API endpoints that check the product or brand is public. The sample answers 404 on `/media/`.
+- **Never serve `/var/lib/microworld/media`.** Every image reaches clients through API endpoints that check the product, brand or curated collection is public. The sample answers 404 on `/media/`.
 - **Keep one-click unsubscribe requests out of the access log** (`/api/v1/notifications/unsubscribe/`). Their signed token is in the path. gunicorn keeps no access log of its own.
 - Time out upstream requests at 60 s. gunicorn itself stops a request at 30 s.
 
@@ -318,7 +318,7 @@ Then `nginx -t && systemctl reload nginx`. `NUM_PROXIES` stays `1`: nginx still 
 | `/srv/microworld/.venv` | root:root 755 | Python virtual environment | no (rebuilt) | no |
 | `/srv/microworld/.env.production` | root:microworld 640 | §7 file | **copy it to the encrypted off-host store after every change**; not in the nightly backup | never |
 | `/etc/microworld/worker.env` | root:root 600 | `EMAIL_HOST_PASSWORD` | as above | never |
-| `/var/lib/microworld/media` | microworld:microworld 750 | Uploaded product, brand and store images | yes (§17) | never directly |
+| `/var/lib/microworld/media` | microworld:microworld 750 | Uploaded product, brand, store and collection images | yes (§17) | never directly |
 | `/srv/microworld/backend/staticfiles` | root:root 755 | `collectstatic` output | no (regenerated) | `/static/` |
 | `/srv/microworld/logs` | microworld:microworld 755 | Must exist; unused in production | no | no |
 | `/var/www/certbot` | root:root 755 | Certificate renewal challenges | no | `/.well-known/acme-challenge/` on port 80 |
@@ -788,6 +788,7 @@ Run §16, then `rm /var/backups/microworld/upgrade_state /var/backups/microworld
 - **Backups stay on the host** until you copy them off (§17). The environment files, drop-ins and local nginx files are not in them.
 - **The frontends are out of scope.** The storefront and admin portal deploy separately; this document fixes only their origins (§1) and the shared-domain requirement (§4). First boot (§12) needs the admin portal; there is no API-only procedure here.
 - **Rotating `SECRET_KEY` signs everyone out.** Tokens are signed with the current key only; the fallbacks cover unsubscribe links, not sessions.
+- **The MVP sends no email, but the settings still expect a relay.** The owner sells over WhatsApp, and the storefront offers no shopper accounts (2026-12-08). `EMAIL_HOST` and `DEFAULT_FROM_EMAIL` are nonetheless mandatory (§7). Until that changes, set both (for example `EMAIL_HOST=localhost`), and skip §11 step 11 and §12 steps 3–4; the email verification in §12 step 2 is skipped with them. Queued emails wait in the outbox and are never sent. Without a verified address, a staff member cannot reset their own password by email: a superadmin resets it from the admin portal (`POST /api/v1/auth/users/<id>/reset-password/`). This is recorded in `CHANGELOG.md` → `### Deferred`.
 - **The audit log is never pruned.** Its retention is an owner decision not yet taken; it grows slowly.
 - **The application needs a `logs/` directory** in the checkout at start-up, even though production writes nothing there (§6).
 - **What has been exercised, and what has not.**

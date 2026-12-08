@@ -15,6 +15,72 @@ tag (§41.2).
 
 ## [Unreleased]
 
+### Deferred
+
+<!--
+The §41.8 deferral registry. Every `/release` readiness-audit finding triaged as
+non-blocking is recorded here — one bullet per finding: what, why it was
+deferred, and the suggested bump type. A later release either ships the item,
+leaves it, or retires it with a reason. Silent deletion is forbidden.
+-->
+
+- **Unknown-host requests log an ERROR traceback** (found by the 0.2.0 smoke
+  boot). The nginx sample's HTTPS server is the only one on 443, so a request
+  for any other host name (an internet scanner hitting the IP) reaches Django,
+  which answers the documented 400 `BAD_REQUEST` envelope but logs
+  `django.security.DisallowedHost` at ERROR with a traceback. Noise, not a
+  hole: the client never sees it. Fix with a `default_server` on 443 that
+  returns 444, or by sending that logger to WARNING without a traceback; until
+  then an operator can ignore it in the journal. Deferred: operational, no
+  contract impact. **(PATCH)** Reviewed at 0.3.0: stays deferred; scheduled
+  as ROADMAP.md §21 Phase 3.
+- **Production and staging still require SMTP settings, though the MVP sends
+  no email** (found by the 0.3.0 audit). The owner decided on 2026-12-08 that
+  the MVP sells over WhatsApp and sends no email (ROADMAP.md §21.1), but
+  `EMAIL_HOST` and `DEFAULT_FROM_EMAIL` are still mandatory, and `deploy.md`
+  §11 step 11 and §12 steps 2–4 assume a working relay. Nothing breaks: the
+  outbox only queues, and the worker that sends is off until step 11. Until it
+  is fixed, a deployer sets both variables (e.g. `EMAIL_HOST=localhost`), skips
+  §11 step 11 and §12 steps 3–4, and a superadmin resets staff passwords from
+  the admin portal (`deploy.md` §22). Deferred: no deployment is scheduled and
+  the fix is a settings change that needs its own approval (§28 items 9, 11).
+  **(MINOR)**
+- ~~Repo-root `deploy.md` and the `deploy/` configs do not exist yet~~ —
+  **retired 2026-09-26:** authored ahead of the first release (ROADMAP §17,
+  Phase 8), with `backend/core/docs/templates/DEPLOYMENT_TEMPLATE.md`. The first
+  `/release` refreshes them (title version and date, §7, §16) rather than
+  creating them.
+- ~~`dev` does not contain `main`~~ — **retired 2026-09-26:** the merge-back
+  landed in pull request #5 on 2026-09-14 (merge commit `c148d44`), and
+  `git rev-list --count dev..main` is now `0`.
+- ~~Admin-portal request 1.1, self-service password reset~~ — **retired
+  2026-09-26:** shipped for staff (ROADMAP §17, Phase 2). The customer reset
+  follows in Phase 3.
+- ~~Admin-portal request 1.5, MFA backup codes~~ — **retired 2026-09-26:**
+  shipped (ROADMAP §17, Phase 2), in the app's own model rather than
+  `otp_static`, which stores codes in plain text and would open the Django
+  admin.
+- ~~The trading report's day-over-day "stock at risk" comparison~~ —
+  **retired 2026-09-26:** shipped as a daily snapshot (ROADMAP §17, Phase 6).
+  Product views from anonymous visitors, the related §16.3 item, shipped with
+  it.
+
+- ~~2026-09-27 code audit, **Batch B** (auth hardening)~~ — **retired
+  2026-09-27:** shipped with owner approval (§28 items 4–5); see `### Security`
+  above.
+- ~~2026-09-27 code audit, **Batch C** (migrations)~~ — **retired 2026-09-27:** shipped; see `### Fixed`.
+- ~~2026-09-27 code audit, **Batch D** (refactor)~~ — **retired 2026-09-27:**
+  shipped. The shared token and session primitives live once in
+  `core.security` (and the request-body guard in `core.network`);
+  `notifications` reads product cards through an inventory service and the
+  newsletter audience through a provider `customers` registers at start-up, so
+  it no longer imports `customers` or another app's serializer. The emailed-link
+  token flows stay per app: their rules differ (deleted accounts, revert
+  lifetime, verified-email requirement). No behaviour change.
+- ~~2026-09-27 code audit, other open items and owner decisions~~ — **retired 2026-09-27:** shipped with the owner's decisions (7-day return window, revert link lapses after verification and a password change, `expected_total` required, refunds capped); see `### Changed` and `### Fixed`. The concurrent-refresh reuse rule was kept as designed.
+
+## [0.3.0] - 2026-12-08
+
 ### Added
 
 - **Promotions: deals with a countdown** (ROADMAP.md §20 Phase 1, storefront
@@ -84,58 +150,6 @@ tag (§41.2).
 - A request carrying more than one uploaded file (or over Django's body or
   field limits) is refused with `BAD_REQUEST` (400); inside an API view it
   answered 500 before.
-
-### Deferred
-
-<!--
-The §41.8 deferral registry. Every `/release` readiness-audit finding triaged as
-non-blocking is recorded here — one bullet per finding: what, why it was
-deferred, and the suggested bump type. A later release either ships the item,
-leaves it, or retires it with a reason. Silent deletion is forbidden.
--->
-
-- **Unknown-host requests log an ERROR traceback** (found by the 0.2.0 smoke
-  boot). The nginx sample's HTTPS server is the only one on 443, so a request
-  for any other host name (an internet scanner hitting the IP) reaches Django,
-  which answers the documented 400 `BAD_REQUEST` envelope but logs
-  `django.security.DisallowedHost` at ERROR with a traceback. Noise, not a
-  hole: the client never sees it. Fix with a `default_server` on 443 that
-  returns 444, or by sending that logger to WARNING without a traceback; until
-  then an operator can ignore it in the journal. Deferred: operational, no
-  contract impact. **(PATCH)**
-- ~~Repo-root `deploy.md` and the `deploy/` configs do not exist yet~~ —
-  **retired 2026-09-26:** authored ahead of the first release (ROADMAP §17,
-  Phase 8), with `backend/core/docs/templates/DEPLOYMENT_TEMPLATE.md`. The first
-  `/release` refreshes them (title version and date, §7, §16) rather than
-  creating them.
-- ~~`dev` does not contain `main`~~ — **retired 2026-09-26:** the merge-back
-  landed in pull request #5 on 2026-09-14 (merge commit `c148d44`), and
-  `git rev-list --count dev..main` is now `0`.
-- ~~Admin-portal request 1.1, self-service password reset~~ — **retired
-  2026-09-26:** shipped for staff (ROADMAP §17, Phase 2). The customer reset
-  follows in Phase 3.
-- ~~Admin-portal request 1.5, MFA backup codes~~ — **retired 2026-09-26:**
-  shipped (ROADMAP §17, Phase 2), in the app's own model rather than
-  `otp_static`, which stores codes in plain text and would open the Django
-  admin.
-- ~~The trading report's day-over-day "stock at risk" comparison~~ —
-  **retired 2026-09-26:** shipped as a daily snapshot (ROADMAP §17, Phase 6).
-  Product views from anonymous visitors, the related §16.3 item, shipped with
-  it.
-
-- ~~2026-09-27 code audit, **Batch B** (auth hardening)~~ — **retired
-  2026-09-27:** shipped with owner approval (§28 items 4–5); see `### Security`
-  above.
-- ~~2026-09-27 code audit, **Batch C** (migrations)~~ — **retired 2026-09-27:** shipped; see `### Fixed`.
-- ~~2026-09-27 code audit, **Batch D** (refactor)~~ — **retired 2026-09-27:**
-  shipped. The shared token and session primitives live once in
-  `core.security` (and the request-body guard in `core.network`);
-  `notifications` reads product cards through an inventory service and the
-  newsletter audience through a provider `customers` registers at start-up, so
-  it no longer imports `customers` or another app's serializer. The emailed-link
-  token flows stay per app: their rules differ (deleted accounts, revert
-  lifetime, verified-email requirement). No behaviour change.
-- ~~2026-09-27 code audit, other open items and owner decisions~~ — **retired 2026-09-27:** shipped with the owner's decisions (7-day return window, revert link lapses after verification and a password change, `expected_total` required, refunds capped); see `### Changed` and `### Fixed`. The concurrent-refresh reuse rule was kept as designed.
 
 ## [0.2.0] - 2026-12-08
 
@@ -686,5 +700,6 @@ The first release. Everything built since the remake (2026-08-18).
   - A login code can be resent at most 3 times, and resends count against the
     5 codes an hour.
 
-[Unreleased]: https://github.com/CodeResound/microworld/compare/v0.2.0...dev
+[Unreleased]: https://github.com/CodeResound/microworld/compare/v0.3.0...dev
+[0.3.0]: https://github.com/CodeResound/microworld/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/CodeResound/microworld/releases/tag/v0.2.0
