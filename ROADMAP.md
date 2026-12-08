@@ -1,7 +1,7 @@
 # Roadmap — Microworld V2
 
 **Owner app:** `core`
-**Version:** 1.14.0
+**Version:** 1.14.1
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -11,6 +11,7 @@
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
+| 1.14.1 | 2026-12-08 | AI (Claude Opus 5.5) | §21.2: Phase 0 done (PR #57); release `0.3.0` cut |
 | 1.14.0 | 2026-12-08 | AI (Claude Opus 5.5) | Housekeeping and the owner's WhatsApp-MVP decisions. §20.2: Phase 4 done (PR #56), track complete. New §21 (Track 15): sales over WhatsApp, so no payments, no cart or shopper accounts in the MVP storefront, no SMTP; 3-day returns; home hero, blog, FAQ and database backups to build; all listed tech debt to fix. §3.8–3.11 marked done (fixed in the 2026-09-27 audit, verified against the code); §3.12 partly; §1.1, §6, §9, §10, §11, §12, §14 statuses brought up to date |
 | 1.13.4 | 2026-12-08 | AI (Claude Opus 5.5) | §20.2: Phase 3 done (PR #55), Phase 4 in progress |
 | 1.13.3 | 2026-12-08 | AI (Claude Opus 5.5) | §20.2: Phase 2 done (PR #54), Phase 3 in progress. §20.1: `promotions` keeps an order's id and number, not a foreign key to `orders.Order` (as built in Phase 2) |
@@ -1032,8 +1033,8 @@ WhatsApp conversation. That settles most of the open questions left by §6–§1
 
 | Phase | Scope | Status |
 |---|---|---|
-| 0 — housekeeping | This section; stale statuses in §3, §6–§14 | in progress |
-| Release `0.3.0` | Promotions and content (§20) on `main` | pending |
+| 0 — housekeeping | This section; stale statuses in §3, §6–§14 | done (PR #57) |
+| Release `0.3.0` | Promotions and content (§20) on `main` | done (`v0.3.0`) |
 | 1 — returns | `RETURN_WINDOW_DAYS` = 3, docs and tests | pending |
 | 2 — performance | §3.5 order number allocated last; §3.6 grouped facet aggregate; §3.12 the two missing indexes | pending |
 | 3 — access checks and small debts | §4 item 4 (`IsStaff` / `IsCustomer`); company uploads stripped of metadata; the unknown-host log noise (CHANGELOG `### Deferred`) | pending |
