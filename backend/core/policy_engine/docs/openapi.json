@@ -8500,6 +8500,59 @@
         }
       }
     },
+    "/api/v1/orders/mine/by-number/{order_number}/": {
+      "get": {
+        "operationId": "orders.order.read_own_by_number",
+        "summary": "My Order by Number",
+        "description": "One own order addressed by its order number (e.g. MW-2026-000042), case-insensitive; another customer's number is NOT_FOUND.\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
+        "tags": [
+          "orders"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-permission-key": "orders.order.read_own_by_number",
+        "x-risk-level": "low",
+        "x-requires-superadmin": false,
+        "x-operation-type": "read",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "parameters": [
+          {
+            "name": "order_number",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
     "/api/v1/orders/mine/{pk}/": {
       "get": {
         "operationId": "orders.order.read_own",
@@ -8710,6 +8763,49 @@
             }
           }
         ]
+      }
+    },
+    "/api/v1/orders/public/bestsellers/": {
+      "get": {
+        "operationId": "orders.bestseller.list",
+        "summary": "Storefront Bestsellers",
+        "description": "PUBLIC. The storefront products that sold the most units in the last N Nepal-time days, as inventory ProductCards, best first. No sales figure is returned.\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
+        "tags": [
+          "orders"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-permission-key": "orders.bestseller.list",
+        "x-risk-level": "low",
+        "x-requires-superadmin": false,
+        "x-operation-type": "list",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
       }
     },
     "/api/v1/policy/apps/": {

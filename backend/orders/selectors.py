@@ -195,6 +195,15 @@ def get_own_order(customer: Customer, order_id: Any) -> Order | None:
     return _order_base().filter(customer=customer, pk=order_id).first()
 
 
+def get_own_order_by_number(customer: Customer, order_number: str) -> Order | None:
+    """The caller's order with this number (exact, case-insensitive, spaces trimmed).
+
+    Ownership-scoped like ``get_own_order``: another customer's number is
+    indistinguishable from one that does not exist.
+    """
+    return _order_base().filter(customer=customer, order_number=order_number.strip().upper()).first()
+
+
 def get_order_admin(order_id: Any) -> Order | None:
     return _order_base().select_related("placed_by").filter(pk=order_id).first()
 
@@ -368,6 +377,25 @@ def top_sellers_report(*, days: int, limit: int) -> dict[str, Any]:
             for row in rows
         ],
     }
+
+
+def public_bestseller_product_ids(*, days: int, limit: int) -> list[Any]:
+    """Ids of the storefront-visible products that sold the most units in the
+    last ``days`` Nepal-time days, best first (units, then revenue, then id).
+
+    The §16.1 sales rule (``_sales_lines``: cancelled and returned orders do
+    not count) grouped by product rather than variant, restricted to what the
+    storefront may show. One grouped query; the figures never leave here.
+    """
+    date_from, date_to = report_window(days)
+    rows = (
+        _sales_lines(date_from, date_to)
+        .filter(publicly_visible_q("variant__product__"))
+        .values("variant__product_id")
+        .annotate(units=Sum("quantity"), revenue=Sum("line_total"))
+        .order_by("-units", "-revenue", "variant__product_id")[:limit]
+    )
+    return [row["variant__product_id"] for row in rows]
 
 
 def orders_summary() -> dict[str, Any]:

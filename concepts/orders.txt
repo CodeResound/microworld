@@ -108,6 +108,18 @@ Key user flows
 7. Buy again (customer, REVISION 2026-09-26): order detail -> "buy again"
    -> every line still on sale goes back in the cart at today's price, the
    rest listed as unavailable -> cart.
+   - REVISION 2026-12-08 (ROADMAP.md §19, storefront ORD-5): a customer can
+     also open an order by its number (MW-2026-000042), the handle in every
+     email and on the confirmation page. Only their own orders; another
+     customer's number reads as not found.
+8. Bestsellers (anonymous, REVISION 2026-12-08, ROADMAP.md §19, storefront
+   INV-7): the storefront home page shows the products that sold the most
+   units recently, ranked by the same sales rule as the staff reports
+   (cancelled and returned orders do not count) and limited to what the
+   storefront shows. The strip shows product cards only: no unit, revenue
+   or order figure leaves the staff surface. It sits beside inventory's
+   "popular" sort, which stays page views (owner, 2026-09-26) — the two
+   answer different questions.
 
 
 UI screens & wireframe notes
@@ -119,6 +131,9 @@ UI screens & wireframe notes
 - Store / My orders + Order detail: list with status chips; detail with
   timeline, items, totals, payments summary, cancel button while allowed,
   "buy again". Serves flows 3, 6, 7.
+- Store / Homepage — Bestsellers strip: up to 12 product cards, the same
+  card as the catalogue listing; hidden when there are no sales yet.
+  Serves flow 8.
 - Admin / Order queue: status-tab board (or filterable table) with age,
   customer, total, payment badge; bulk nothing (each order handled
   individually in V1). Serves flow 2.

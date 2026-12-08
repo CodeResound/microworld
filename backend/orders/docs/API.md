@@ -1,13 +1,13 @@
 # API Documentation — Orders
 
 **Owner app:** `orders`
-**Version:** 1.9.0
+**Version:** 1.10.0
 **Status:** Active
 **Created:** 2026-08-18
 **Base prefix:** `/api/v1/orders/`
-**Auth:** Two surfaces. (1) **Customer cart/checkout/tracking** (`/cart/…`, `/checkout/`, `/mine/…`): Bearer customer access token via the customers app's `CustomerJWTAuthentication` — every query is ownership-scoped, so another customer's order or cart item is a 404, never a 403. (2) **Staff fulfilment** (`/admin/…`): Bearer staff access token AND `is_staff` — interim access pattern (`CLAUDE.md` §9). The two token kinds are disjoint: a staff token is rejected on the customer surface (wrong `token_kind`) and a customer token is rejected on the staff surface.
-**Throttle:** Project defaults (`AnonRateThrottle` 100/hour, `UserRateThrottle` 1000/hour) everywhere except checkout, which carries a scoped `orders_checkout` throttle at **20/minute** (§2.1) — it is the one customer endpoint that consumes stock.
-**Access level:** Mixed — customer-owned shopping surface, staff-only fulfilment surface. No public endpoints.
+**Auth:** Two authenticated surfaces and one public endpoint. (0) **Public** (`/public/bestsellers/`, §6): no auth; `authentication_classes = []`, so a sent token is ignored. (1) **Customer cart/checkout/tracking** (`/cart/…`, `/checkout/`, `/mine/…`): Bearer customer access token via the customers app's `CustomerJWTAuthentication` — every query is ownership-scoped, so another customer's order or cart item is a 404, never a 403. (2) **Staff fulfilment** (`/admin/…`): Bearer staff access token AND `is_staff` — interim access pattern (`CLAUDE.md` §9). The two token kinds are disjoint: a staff token is rejected on the customer surface (wrong `token_kind`) and a customer token is rejected on the staff surface.
+**Throttle:** Project defaults (`AnonRateThrottle` 100/hour, `UserRateThrottle` 1000/hour) everywhere except checkout, which carries a scoped `orders_checkout` throttle at **20/minute** (§2.1) — it is the one customer endpoint that consumes stock — and the public bestsellers (§6.1), which carry the storefront's `storefront_read` scope (**120/minute/IP**, shared with inventory's storefront reads).
+**Access level:** Mixed — customer-owned shopping surface, staff-only fulfilment surface, and one public endpoint (§6.1).
 
 ---
 
@@ -26,6 +26,7 @@
 | 1.7.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 1 (storefront 0.6, 5.8): an empty cart's `total` is `"0.00"`; the customer's order timeline shows `"Store"` as the `actor_label` of staff rows instead of the staff username (`CustomerStatusLogSerializer`); the staff detail is unchanged |
 | 1.8.0 | 2026-09-26 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 4: §1.1 cart lines gain `category_slug`, `primary_image`, `unavailable_reason`, `available_quantity` (only when short), and the cart gains `orderable_total`; §1.2 `mode: increment`; new §1.5 clear cart; §3.1 `?status=`; order items gain `product_slug` and `primary_image` (live); new §3.5 reorder; §4.4 and "Order email": a changed delivery fee emails the customer |
 | 1.9.0 | 2026-09-27 | AI (Claude Opus 5.5) | Audit fixes and owner decisions (`DEBUG_HISTORY.md` 2026-09-27): §2.1 `expected_total` is **required** (missing → `VALIDATION_ERROR`); §3.4 a customer return only within 7 days of delivery (`ORDERS_RETURN_WINDOW_CLOSED`); §4.6 an unlinked refund cannot exceed the net paid and a cancelled/returned order takes no positive payment (`ORDERS_PAYMENT_AMOUNT_INVALID`); §4.2 a blocked or deleted customer cannot be ordered for (`ORDERS_PLACE_CUSTOMER_INACTIVE`); orderability follows the storefront rule (inactive brand/category/department → `unpublished` / `ORDERS_CART_ITEM_UNAVAILABLE`); checkout removes only the lines it ordered and cart writes wait for a running checkout (§1.2, §1.3 — a vanished line is `NOT_FOUND`, no longer a 500); query-string validation moved into serializers (the `VALIDATION_ERROR` message text changed, `details` unchanged); §4.1/§5.3 new indexes (migration `0004`) and a set-based owed total |
+| 1.10.0 | 2026-12-08 | AI (Claude Opus 5.5) | ROADMAP.md §19 Phase 2 (storefront ORD-5, INV-7): §3.6 customer order detail by number; §6.1 public bestsellers (the app's first public endpoint, `storefront_read`, cached 60 s, cards only). Header auth, throttle and access level updated |
 | 1.8.1 | 2026-09-27 | AI (Claude Opus 5.5) | Fix, no contract change: the `cancelled`/`returned` restock now visits lines in the same ascending variant-id order as placement, so a cancel and a concurrent checkout over the same variants no longer deadlock (a 500 on PostgreSQL) |
 - §4.1 queue filters (`variant`, `product`, `date_from`/`date_to`, `fiscal_year`) and row money/delivery fields
 - §4.2 walk-in placement without a customer (migration `0002`)
@@ -204,6 +205,16 @@ Placement and delivery times are user-facing, so they carry Bikram Sambat twins:
 **Response:** `data` = OrderDetail: every §3.1 field plus `channel`, `shipping_address` (the placement snapshot), `billing_address` (null = same as shipping), `subtotal`, `vat_amount`, `delivery_fee`, `customer_note`, `delivered_at`, `delivered_at_bs`, `closed_at`, `closed_at_bs`, `items` (frozen OrderItem snapshots — `DATA_CONTRACT.md §4` — each also carrying `product` (id), `product_slug` and `primary_image` (`{ url, alt_text }` or null), read **live** through the line's variant so a line can link to its product page; name, price and quantity stay the snapshot), `timeline` (the status log, oldest first: `from_status`, `to_status`, `actor_type`, `actor_label`, `note`, `created_at`, `created_at_bs`; on this customer shape a `staff` row's `actor_label` is always `"Store"` (`STAFF_ACTOR_PUBLIC_LABEL`) — the stored username appears only on the staff detail §4.2), and `amount_paid` (the net sum of payment facts, as a decimal string). **Never** `staff_note`, individual payment records, or `placed_by` — those are staff-only internals.
 **Error codes:** `NOT_FOUND` (404 — unknown id or another customer's order); global auth failures.
 **Query access pattern:** `selectors.get_own_order` — `_order_base`: customer `select_related`; items with their variant, product and images, status logs, and payments prefetched (no query per line).
+
+### 3.6 Detail by number — `GET /api/v1/orders/mine/by-number/<order_number>/`
+
+**Policy key(s):** `orders.order.read_own_by_number` (risk: low; requires `orders.order.list_own`)
+**Access:** customer.
+**Response:** `data` = OrderDetail, identical to §3.2.
+**Request:** the order number in the path (`MW-2026-000042`); matched exactly after trimming and uppercasing.
+**Error codes:** `NOT_FOUND` (404 — no order with that number, or another customer's — indistinguishable by design); global auth failures (a staff token is refused like on every customer route).
+**Business rules:** storefront request ORD-5 (ROADMAP.md §19): the number is what the customer has in the email and on the confirmation page. Ownership-scoped exactly like §3.2.
+**Query access pattern:** `selectors.get_own_order_by_number` — `_order_base` filtered on `customer` and `order_number` (unique index), same prefetches as §3.2.
 
 ### 3.5 Reorder — `POST /api/v1/orders/mine/<pk>/reorder/`
 
@@ -401,6 +412,21 @@ All seven are staff-only (`_require_staff`), read-only, unpaginated, and use the
 **Policy key(s):** `orders.report.customer_stats` (risk: medium — a customer's spend)
 **Response:** `{ customer, order_count, total_spent, last_order_at, last_order_at_bs }`. `order_count` and `total_spent` follow the revenue rule, so cancelled and returned orders are excluded. `last_order_at` is the newest order of **any** status.
 **Error codes:** `NOT_FOUND` (404 — no such customer, via `customers.selectors.get_customer_by_id`).
+
+---
+
+## 6. Storefront (public)
+
+### 6.1 Bestsellers — `GET /api/v1/orders/public/bestsellers/`
+
+**Policy key(s):** `orders.bestseller.list` (risk: low; dependency root)
+**Access:** **public** — `AllowAny`, `authentication_classes = []` (a token is ignored, never refused).
+**Throttle:** `ScopedRateThrottle`, scope `storefront_read` (120/minute/IP; it replaces the anonymous default). `PublicCacheMixin`: `Cache-Control: public, max-age=60` on a 200.
+**Request:** `?days=` 1–90 (default 30, `BESTSELLERS_DAYS_*`), `?limit=` 1–24 (default 12, `BESTSELLERS_LIMIT_*`), validated by `BestsellersQuerySerializer` (`_bounded_int`).
+**Response:** `data` = a bare array of inventory ProductCards (`inventory/docs/API.md` §12.3), best first; `[]` with no sales. Unpaginated. **No** units, revenue or order counts.
+**Error codes:** `VALIDATION_ERROR` (400 — `days`/`limit` out of range or not a whole number, per-field `details`); `RATE_LIMIT_EXCEEDED` (429).
+**Business rules:** storefront request INV-7 (ROADMAP.md §19). A sale is the §5 rule (`_sales_lines`: lines of orders not cancelled or returned, by NPT placement day in `report_window(days)`), grouped by **product**, ordered `-units, -revenue, product id`, restricted to `inventory.selectors.publicly_visible_q("variant__product__")`. `ordering=popular` on the inventory listing (page views, owner decision §18.1) is unchanged; this is a separate, units-based strip. Figures never leave the selector (§16.1: sales data is staff-only).
+**Query access pattern:** `selectors.public_bestseller_product_ids` — one grouped aggregate over `OrderItem` joined to `Order` (window on `idx_order_created`) and the product's brand/category/department for visibility; then `services.public_bestseller_cards` → `inventory.services.published_product_cards`, one prefetched card read (`_public_product_base`). Constant query count whatever `limit` is (tested).
 
 ---
 
