@@ -443,7 +443,9 @@ AUTH_SESSION_LAST_USED_RESOLUTION = timedelta(minutes=config("AUTH_SESSION_LAST_
 # Outbound email (notifications app; ROADMAP.md §17). Every message goes through
 # the notifications outbox and is sent by the `run_email_worker` process, never
 # inline in a request. Development prints to the console. Staging and
-# production require real SMTP settings and refuse to boot without them.
+# production send through SMTP when EMAIL_HOST is set; without it, delivery is
+# off and messages stay queued (EMAIL_DELIVERY_ENABLED, owner decision
+# 2026-12-09).
 # Credentials are read only here, and only the worker ever opens a connection.
 # ---------------------------------------------------------------------------
 # Django 6.1 replaces the EMAIL_BACKEND/EMAIL_HOST/... settings with MAILERS
@@ -466,6 +468,8 @@ MAILERS = {
     }
 }
 DEFAULT_FROM_EMAIL = config("DEFAULT_FROM_EMAIL", default="Microworld <no-reply@localhost>")
+# False leaves every outbox message queued: the worker claims nothing.
+EMAIL_DELIVERY_ENABLED = True
 EMAIL_REPLY_TO = config("EMAIL_REPLY_TO", default="")
 # Links in emails are built only from these, never from the request's Host.
 STOREFRONT_BASE_URL = config("STOREFRONT_BASE_URL", default="http://localhost:3000").rstrip("/")

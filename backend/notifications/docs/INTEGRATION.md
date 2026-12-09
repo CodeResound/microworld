@@ -1,7 +1,7 @@
 # Integration — Notifications
 
 **Owner app:** `notifications`
-**Version:** 1.7.0
+**Version:** 1.7.1
 **Status:** Active
 **Created:** 2026-09-26
 
@@ -18,6 +18,7 @@
 | 1.4.0 | 2026-09-27 | AI (Claude Opus 5.5) | §2 inbound note: customers queues back-in-stock alerts (template `customer_back_in_stock`). No endpoint change |
 | 1.5.0 | 2026-09-27 | AI (Claude Opus 5.5) | Worker behaviour behind existing endpoints: account and order mail is sent ahead of announcement mail; announcement fan-out is paced by the marketing backlog; a customer whose stored address is undeliverable is skipped; an email cancelled while being sent stays `cancelled`. No shape change |
 | 1.5.1 | 2026-09-27 | AI (Claude Opus 5.5) | §2: `customers` is now a registered newsletter-audience provider (this module no longer imports customers; a missing provider fails loudly with a 500 instead of sending to nobody) and `inventory` is one service call (`published_product_cards`) instead of selector + serializer reuse. Internal refactor: no endpoint, shape, behaviour or error-code change |
+| 1.7.1 | 2026-12-09 | AI (Claude Opus 5.5) | §2, §6: SMTP is optional for a deployment; without it every message stays `queued` (owner decision 2026-12-09). No shape change |
 | 1.7.0 | 2026-12-08 | AI (Claude Opus 5.5) | §4 Announcement `products`: snapshots taken from 2026-12-08 carry inventory's ProductCard `deal` as it stood at creation (ROADMAP.md §20 Phase 1). Additive |
 | 1.6.0 | 2026-12-08 | AI (Claude Opus 5.5) | §4 Announcement `products`: snapshots taken from 2026-12-08 carry inventory's ProductCard `swatches` (ROADMAP.md §19 Phase 1). Additive; older snapshots keep their shape |
 
@@ -40,7 +41,7 @@
 | `company` | selector call | Every email's layout carries the store name from the company profile | Rendering falls back to "Microworld" only when no profile exists; a failing company read fails the queueing call |
 | `customers` | registered provider | Announcements read the audience (active, not deleted, email verified, newsletter opted in), and the one-click unsubscribe turns the newsletter off, through the one newsletter-audience provider the customers module registers at start-up (dependency inversion — this module never imports customers); the customers side records the consent change and cancels the customer's queued announcement mail | With no provider registered, creating an announcement, the unsubscribe `POST` and retrying a failed announcement email each answer a 500 naming the missing provider, and the worker logs its announcement fan-out step as failed every cycle (announcements stay `queued`) — never a silent send to nobody or a dropped unsubscribe. All other mail is unaffected |
 | `inventory` | service call | An announcement's products are checked as published and snapshotted in inventory's public ProductCard shape by one inventory service (`published_product_cards`) | Nothing can be announced |
-| SMTP relay | external | The worker delivers through the relay configured by the operator (`EMAIL_HOST` and credentials) | Messages stay `queued`, then retry and end `failed`; nothing reaches an inbox |
+| SMTP relay | external | The worker delivers through the relay configured by the operator (`EMAIL_HOST` and credentials). Optional: a deployment without `EMAIL_HOST` has delivery off | With no relay configured (the WhatsApp MVP), every message stays `queued` with no attempts and is sent once a relay is configured; with a relay that fails, messages retry and end `failed`. Either way nothing reaches an inbox |
 
 **Consumed by (inbound):** authenticate and customers queue security mail and register the per-purpose renderers that create its links and codes; customers also registers the newsletter audience; orders queues transactional order and payment emails (template `order_update`); customers queues transactional back-in-stock alerts (template `customer_back_in_stock`, from its `send_stock_alerts` job). No other module calls this one over HTTP.
 
@@ -162,7 +163,7 @@ Status meanings: `queued` — waiting for the worker (or for its next retry time
 - A delivery-log row needs another module (or the test email) to have queued a message
 - A retry needs a row in `failed` status that is not `security`
 - The test email needs a superadmin account with a verified email address `(authenticate module)`
-- Actual sending needs the operator to run the worker and configure SMTP (outside the API)
+- Actual sending needs the operator to run the worker and configure SMTP (outside the API). Without SMTP, every message, the test email included, stays `queued`; the API does not say whether delivery is configured
 - An announcement needs 1–12 **published** products `(inventory module)`; it reaches customers who verified their email and opted in to the newsletter `(customers module)`
 - An unsubscribe link comes only from an announcement email
 

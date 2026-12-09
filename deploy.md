@@ -24,7 +24,7 @@ Decide or obtain these before starting. The first column is the placeholder used
 | `<DEPLOY_KEY_FILE>` | A read-only SSH deploy key for `github.com:CodeResound/microworld` | `/root/microworld_deploy` (private key file) | From the repository owner |
 | `<DB_PASSWORD>` | Database password | 32+ random characters | `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'` |
 | — | `SECRET_KEY` and `MFA_BACKUP_CODE_KEY` (two different values) | 64+ random characters each | `python3 -c 'import secrets; print(secrets.token_urlsafe(64))'`, run twice |
-| — | SMTP relay host, port and user | `smtp.provider.example`, `587` | Your mail provider. Needed now: every process requires the host |
+| — | SMTP relay host, port and user (optional) | `smtp.provider.example`, `587` | Your mail provider. Leave the host blank to run without email: messages stay queued and nothing is sent (§7) |
 | — | SMTP password | — | Your mail provider, only **after** the §4 step 1 rotation |
 | — | Sender address | `Microworld <no-reply@mail.microworld.com.np>` | A domain whose SPF, DKIM and DMARC you control (§4) |
 | — | Reply-to address (optional) | `support@microworld.com.np` | The shop's support inbox |
@@ -248,12 +248,12 @@ Values are read from **`/srv/microworld/.env.production`**, the repository root 
 | `STOREFRONT_BASE_URL` | yes, `https://` | — | `<STOREFRONT_ORIGIN>`; emailed links open `/verify-email`, `/reset-password`, `/revert-email`, `/unsubscribe`, `/account/orders/<id>` there | |
 | `ADMIN_PORTAL_BASE_URL` | yes, `https://` | — | `<ADMIN_ORIGIN>`; staff emailed links open there | |
 | `PUBLIC_API_BASE_URL` | yes, `https://` | — | `https://<API_HOST>`; the one-click unsubscribe header points here | |
-| `EMAIL_HOST` | yes | — | SMTP relay host | |
+| `EMAIL_HOST` | no | empty | SMTP relay host. Blank or unset: email delivery is off, messages stay `queued` in the outbox and nothing is sent (the MVP runs this way, §22) | No email reaches anyone |
 | `EMAIL_PORT` | no | `587` | | |
 | `EMAIL_HOST_USER` | no | empty | SMTP user | Relay rejects: mail ends `failed` |
 | `EMAIL_USE_TLS` / `EMAIL_USE_SSL` | no | `true` / `false` | STARTTLS on 587; for implicit TLS on 465 set them the other way round | |
 | `EMAIL_TIMEOUT` | no | `10` | SMTP timeout, seconds | |
-| `DEFAULT_FROM_EMAIL` | yes | — | Sender on the §4 sending domain | Mail lands in spam or is rejected |
+| `DEFAULT_FROM_EMAIL` | yes when `EMAIL_HOST` is set | — | Sender on the §4 sending domain | Refuses to start when `EMAIL_HOST` is set and this is blank; a wrong domain lands in spam or is rejected |
 | `EMAIL_REPLY_TO` | no | empty | Reply-to header | |
 | `EMAIL_SEND_RATE_PER_MINUTE` | no | `60` | Messages per minute per worker process | Relay throttles or blocks |
 | `MFA_BACKUP_CODE_KEY` | yes | — | Keys staff MFA backup-code hashes | Changing it voids every backup code (§19) |
@@ -268,7 +268,7 @@ Values are read from **`/srv/microworld/.env.production`**, the repository root 
 | `AUTH_SESSION_LAST_USED_MINUTES` | no | `5` | How often a session's last-used time is written | |
 | `JWT_ISSUER` / `JWT_AUDIENCE` | no | `microworld` / `microworld-api` | Token claims | Changing either invalidates every token |
 
-`EMAIL_BACKEND` is ignored in production; the SMTP backend is fixed.
+`EMAIL_BACKEND` is ignored in production: with `EMAIL_HOST` set the SMTP backend is fixed, and without it delivery is off.
 
 ## 8. Reverse proxy contract
 
@@ -386,7 +386,7 @@ cd /srv/microworld
 
 ```bash
 # 4. Gate: no required value left blank
-! grep -nE '^(SECRET_KEY|ALLOWED_HOSTS|DB_PASSWORD|CORS_ALLOWED_ORIGINS|CSRF_TRUSTED_ORIGINS|STOREFRONT_BASE_URL|ADMIN_PORTAL_BASE_URL|PUBLIC_API_BASE_URL|EMAIL_HOST|DEFAULT_FROM_EMAIL|MFA_BACKUP_CODE_KEY)=$' .env.production
+! grep -nE '^(SECRET_KEY|ALLOWED_HOSTS|DB_PASSWORD|CORS_ALLOWED_ORIGINS|CSRF_TRUSTED_ORIGINS|STOREFRONT_BASE_URL|ADMIN_PORTAL_BASE_URL|PUBLIC_API_BASE_URL|MFA_BACKUP_CODE_KEY)=$' .env.production
 
 # 5. Settings check
 deploy/manage.sh check --deploy --fail-level WARNING
@@ -800,7 +800,7 @@ Run §16, then `rm /var/backups/microworld/upgrade_state /var/backups/microworld
 - **Backups stay on the host** until you copy them off (§17). The environment files, drop-ins and local nginx files are not in them.
 - **The frontends are out of scope.** The storefront and admin portal deploy separately; this document fixes only their origins (§1) and the shared-domain requirement (§4). First boot (§12) needs the admin portal; there is no API-only procedure here.
 - **Rotating `SECRET_KEY` signs everyone out.** Tokens are signed with the current key only; the fallbacks cover unsubscribe links, not sessions.
-- **The MVP sends no email, but the settings still expect a relay.** The owner sells over WhatsApp, and the storefront offers no shopper accounts (2026-12-08). `EMAIL_HOST` and `DEFAULT_FROM_EMAIL` are nonetheless mandatory (§7). Until that changes, set both (for example `EMAIL_HOST=localhost`), and skip §11 step 11 and §12 steps 3–4; the email verification in §12 step 2 is skipped with them. Queued emails wait in the outbox and are never sent. Without a verified address, a staff member cannot reset their own password by email: a superadmin resets it from the admin portal (`POST /api/v1/auth/users/<id>/reset-password/`). This is recorded in `CHANGELOG.md` → `### Deferred`.
+- **The MVP sends no email.** The owner sells over WhatsApp, and the storefront offers no shopper accounts (2026-12-08). Leave `EMAIL_HOST` and `DEFAULT_FROM_EMAIL` blank (§7, optional since 2026-12-09), and skip §11 step 11 and §12 steps 3–4; the email verification in §12 step 2 is skipped with them. Queued emails wait in the outbox and are never sent, even if the worker is started: it logs `Email delivery is off` and claims nothing. Setting `EMAIL_HOST` later sends what is still queued, so cancel stale mail from the admin portal's delivery log first if it should not go out. Without a verified address, a staff member cannot reset their own password by email: a superadmin resets it from the admin portal (`POST /api/v1/auth/users/<id>/reset-password/`). This is recorded in `CHANGELOG.md` → `### Deferred`.
 - **The audit log is never pruned.** Its retention is an owner decision not yet taken; it grows slowly.
 - **The application needs a `logs/` directory** in the checkout at start-up, even though production writes nothing there (§6).
 - **What has been exercised, and what has not.**

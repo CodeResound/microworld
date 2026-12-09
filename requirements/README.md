@@ -108,22 +108,24 @@ browser call.
 Email is sent by a separate long-running process, `python manage.py run_email_worker`, never by the
 web process. Only the worker needs the SMTP credentials. Development defaults to the console
 backend (mail is printed, not sent); the test runner swaps every mailer to Django's in-memory
-backend. Staging and production force Django's SMTP backend and **refuse to start** without
-`EMAIL_HOST`, `DEFAULT_FROM_EMAIL`, `STOREFRONT_BASE_URL`, `ADMIN_PORTAL_BASE_URL` and
-`PUBLIC_API_BASE_URL`, or when any of those base URLs is not `https://`.
+backend. Staging and production use Django's SMTP backend when `EMAIL_HOST` is set, and then
+**refuse to start** without `DEFAULT_FROM_EMAIL`. With `EMAIL_HOST` blank or unset, email delivery
+is off: messages stay queued in the outbox and the worker sends nothing (the WhatsApp MVP runs this
+way, owner decision 2026-12-09). Both always **refuse to start** without `STOREFRONT_BASE_URL`,
+`ADMIN_PORTAL_BASE_URL` and `PUBLIC_API_BASE_URL`, or when any of them is not `https://`.
 
 **Before any live credential is configured, rotate the SMTP password leaked in the legacy
 repository (`LEGACY_ANALYSIS.md` §1).**
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `EMAIL_BACKEND` | console (development) | Development only; staging and production always use SMTP |
-| `EMAIL_HOST` | `localhost` | SMTP relay host. **Required** in staging/production |
+| `EMAIL_BACKEND` | console (development) | Development only; staging and production use SMTP when `EMAIL_HOST` is set |
+| `EMAIL_HOST` | `localhost` (development), empty (staging/production) | SMTP relay host. Blank in staging/production turns delivery off |
 | `EMAIL_PORT` | `587` | |
 | `EMAIL_HOST_USER` / `EMAIL_HOST_PASSWORD` | empty | Relay credentials — secrets, never committed |
 | `EMAIL_USE_TLS` / `EMAIL_USE_SSL` | `True` / `False` | STARTTLS on 587, or implicit TLS on 465; not both |
 | `EMAIL_TIMEOUT` | `10` | Seconds per SMTP connection |
-| `DEFAULT_FROM_EMAIL` | `Microworld <no-reply@localhost>` | Sender. **Required** in staging/production; its domain needs SPF, DKIM and DMARC |
+| `DEFAULT_FROM_EMAIL` | `Microworld <no-reply@localhost>` | Sender. **Required** in staging/production when `EMAIL_HOST` is set; its domain needs SPF, DKIM and DMARC |
 | `EMAIL_REPLY_TO` | empty | Optional Reply-To address |
 | `EMAIL_SEND_RATE_PER_MINUTE` | `60` | Worker-wide send cap, to stay inside the relay's quota |
 | `STOREFRONT_BASE_URL` | `http://localhost:3000` | Every customer link in an email is built from this, never from a request's Host. **Required, https** in staging/production |

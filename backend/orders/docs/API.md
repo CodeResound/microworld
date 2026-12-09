@@ -1,7 +1,7 @@
 # API Documentation — Orders
 
 **Owner app:** `orders`
-**Version:** 1.13.1
+**Version:** 1.14.0
 **Status:** Active
 **Created:** 2026-08-18
 **Base prefix:** `/api/v1/orders/`
@@ -39,6 +39,7 @@
 | 1.1.1 | 2026-09-26 | AI (Claude Opus 5.5) | Docs caught up with code (no behavior change): `closed_at`/`closed_at_bs` listed on OrderDetail and in the BS-twins note; the staff-only `return_requested → delivered` (return rejected) edge added to the status-machine table |
 | 1.13.0 | 2026-12-08 | AI (Claude Opus 5.5) | Return window is 3 days, not 7 (owner decision 2026-12-08, ROADMAP.md §21): §2 machine table, §4.4 errors and business rules, the error-code table. No shape change |
 | 1.13.1 | 2026-12-08 | AI (Claude Opus 5.5) | §2.1 placement locks the variants before allocating the order number (ROADMAP.md §3.5, `DEBUG_HISTORY.md` 2026-12-08). No contract change |
+| 1.14.0 | 2026-12-09 | AI (Claude Opus 5.5) | §4.4 a delivery-fee change writes no timeline row; its audit event carries the old and new fee and the note; the fee email is keyed on the order's `updated_at` (owner decision, ROADMAP.md §3.13 item 3). No shape change |
 
 ---
 
@@ -127,7 +128,7 @@ Placement and delivery times are user-facing, so they carry Bikram Sambat twins:
 | → `return_requested` | `return_requested` | `order:<id>:return_requested:<log id>` |
 | → `returned` | `return_approved` | `order:<id>:return_approved:<log id>` |
 | `return_requested` → `delivered` | `return_rejected` | `order:<id>:return_rejected:<log id>` |
-| `set_delivery_fee` that changes the amount | `delivery_fee_set` | `order:<id>:delivery_fee_set:<log id>` |
+| `set_delivery_fee` that changes the amount | `delivery_fee_set` | `order:<id>:delivery_fee_set:<order updated_at>` |
 | `record_payment`, amount > 0 / < 0 | `payment_received` / `refund_issued` | `order:<id>:<event>:<payment id>` |
 
 `→ processing` sends nothing. Mail goes only to a customer with `email_verified_at` set and `deleted_at` null; walk-in sales without a customer send nothing. The customer's name (cut to 40 characters, autoescaped) and the timeline note (cut to 300) are the only user-entered text; subjects are fixed per event. `order_mail.suppressed()` turns queueing off inside a block — used only by the development demo seed.
@@ -320,7 +321,7 @@ All §4 endpoints require a **staff** Bearer token (`is_staff` — interim §9 g
 **Request:** `{ "delivery_fee": "300.00", "note": "Outside ring road" }` — fee ≥ 0 required; `note` (≤ 255, normalized) optional.
 **Response:** the updated OrderAdminDetail (§4.3) with the recomputed `grand_total`.
 **Error codes:** `ORDERS_ORDER_FEE_LOCKED` (400 — the order has left `pending`/`confirmed`); `VALIDATION_ERROR` (400 — negative or malformed fee); `NOT_FOUND` (404); auth codes.
-**Business rules:** settable (and re-settable) only while `pending`/`confirmed` — the fee locks once processing starts. Recomputes `grand_total = subtotal − discount_amount + delivery_fee` and **re-derives `payment_status`** (a fee change can flip `paid` ↔ `partial`). Writes a customer-visible timeline row (same from/to status, note defaults to `"Delivery fee set to <amount>."`) and emits an `order_fee_set` audit event. When the amount actually changes it also queues the `delivery_fee_set` email with the new totals (§ "Order email"); re-saving the same amount sends nothing. There is no delivery-fee zone table — the amount is staff judgment (V1, `concepts/orders.txt`).
+**Business rules:** settable (and re-settable) only while `pending`/`confirmed` — the fee locks once processing starts. Recomputes `grand_total = subtotal − discount_amount + delivery_fee` and **re-derives `payment_status`** (a fee change can flip `paid` ↔ `partial`). Writes **no** timeline row: a fee change is not a status transition (owner decision 2026-12-09, ROADMAP.md §3.13 item 3; until then it wrote a row with the same from/to status). It emits an `order_fee_set` audit event whose `changes` carry `delivery_fee {from, to}` and the `note` (default `"Delivery fee set to <amount>."`); the note also goes into the email. When the amount actually changes it also queues the `delivery_fee_set` email with the new totals (§ "Order email"); re-saving the same amount sends nothing. There is no delivery-fee zone table — the amount is staff judgment (V1, `concepts/orders.txt`).
 
 ### 4.5 Transition — `POST /api/v1/orders/admin/<pk>/transition/`
 

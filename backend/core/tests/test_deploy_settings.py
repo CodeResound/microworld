@@ -131,7 +131,6 @@ class EmptyRequiredValueTests(SimpleTestCase):
     def test_each_blank_required_value_is_named(self) -> None:
         for environment in ("production", "staging"):
             for name in (
-                "EMAIL_HOST",
                 "DEFAULT_FROM_EMAIL",
                 "MFA_BACKUP_CODE_KEY",
                 "CORS_ALLOWED_ORIGINS",
@@ -142,6 +141,37 @@ class EmptyRequiredValueTests(SimpleTestCase):
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("Required setting(s) empty", result.stderr)
                     self.assertIn(name, result.stderr)
+
+    def test_smtp_is_optional(self) -> None:
+        """No EMAIL_HOST boots with delivery off; DEFAULT_FROM_EMAIL is then not needed (2026-12-09)."""
+        probe = (
+            "import django; django.setup(); from django.conf import settings; print(settings.EMAIL_DELIVERY_ENABLED)"
+        )
+        cases = {
+            "blank host": {"EMAIL_HOST": ""},
+            "no host, no sender": {"EMAIL_HOST": None, "DEFAULT_FROM_EMAIL": None},
+        }
+        for environment in ("production", "staging"):
+            for label, overrides in cases.items():
+                with self.subTest(environment=environment, case=label):
+                    env = {k: v for k, v in os.environ.items() if k not in ("ENVIRONMENT", "DJANGO_SETTINGS_MODULE")}
+                    env.update(_BASE_ENV, ENVIRONMENT=environment, DJANGO_SETTINGS_MODULE="core.settings")
+                    env.update(CACHE_BACKEND="django.core.cache.backends.db.DatabaseCache")
+                    for name, value in overrides.items():
+                        if value is None:
+                            env.pop(name, None)
+                        else:
+                            env[name] = value
+                    result = subprocess.run(
+                        [sys.executable, "-c", probe],
+                        cwd=str(BACKEND_DIR),
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        timeout=60,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.strip().splitlines()[-1], "False")
 
     def test_complete_values_boot(self) -> None:
         for environment in ("production", "staging"):

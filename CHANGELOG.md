@@ -58,6 +58,18 @@ tag (§41.2).
   now fails loudly in tests instead of silently sorting by newest. Unused
   validators were removed. New `orders/docs/SECURITY.md`.
 
+- **SMTP is optional in staging and production** (owner decision 2026-12-09,
+  §28 items 9 and 11). With `EMAIL_HOST` blank or unset, email delivery is
+  off: messages are still written to the outbox but stay `queued`, and the
+  worker claims and sends nothing (it logs `Email delivery is off`).
+  `DEFAULT_FROM_EMAIL` is required only when `EMAIL_HOST` is set. Operators
+  running the WhatsApp MVP leave both blank (deploy.md §7, §22).
+- **A delivery-fee change no longer appears on the order timeline**
+  (ROADMAP.md §3.13 item 3, owner decision 2026-12-09). It wrote a status-log
+  row whose `from_status` equalled `to_status`; now every timeline row is a
+  status change. The fee change is recorded in the audit log (old and new fee,
+  note) and the shopper is still emailed. No shape change.
+
 ### Fixed
 
 - **Checkout no longer queues behind an unrelated order.** Placement locked
@@ -94,8 +106,9 @@ leaves it, or retires it with a reason. Silent deletion is forbidden.
 
 - ~~Unknown-host requests log an ERROR traceback~~ — **retired 2026-12-08:**
   fixed in the nginx sample (ROADMAP.md §21 Phase 3; see `### Fixed`).
-- **Production and staging still require SMTP settings, though the MVP sends
-  no email** (found by the 0.3.0 audit). The owner decided on 2026-12-08 that
+- ~~**Production and staging still require SMTP settings, though the MVP sends
+  no email**~~ — **retired 2026-12-09:** SMTP is optional (owner approval
+  2026-12-09; see `### Changed`). Original text (found by the 0.3.0 audit): The owner decided on 2026-12-08 that
   the MVP sells over WhatsApp and sends no email (ROADMAP.md §21.1), but
   `EMAIL_HOST` and `DEFAULT_FROM_EMAIL` are still mandatory, and `deploy.md`
   §11 step 11 and §12 steps 2–4 assume a working relay. Nothing breaks: the

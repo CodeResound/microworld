@@ -1,7 +1,7 @@
 # FLOWS — Orders
 
 **Owner app:** `orders`
-**Updated:** 2026-12-08
+**Updated:** 2026-12-09
 **Purpose:** The user-flow binding layer for the orders app — connects the product intent in
 `concepts/orders.txt` to the callable endpoints in `backend/orders/docs/INTEGRATION.md`.
 Authored and updated by the backend author in the same commit as any endpoint change (CLAUDE.md §36).
@@ -178,7 +178,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 2. **Store / My orders + Order detail (detail)** — open an order: timeline, items, totals, payments summary, cancel/return button while allowed →
    `GET /api/v1/orders/mine/<id>/` (`orders.order.read_own`)
    - **Requires state:** the order belongs to the caller.
-   - **Side effects:** none. The timeline is the status log (fee changes appear as same-status rows with a note); a staff row's `actor_label` is `"Store"`; payment state is `payment_status` + net `amount_paid` — individual records are staff-only.
+   - **Side effects:** none. The timeline is the status log, status changes only (a delivery-fee change writes no row since 2026-12-09; read `delivery_fee` / `grand_total`); a staff row's `actor_label` is `"Store"`; payment state is `payment_status` + net `amount_paid` — individual records are staff-only.
    - *Failure — `NOT_FOUND`:* unknown or not the caller's order — back to the list.
 3. **Store / My orders + Order detail (by number)** — the shopper arrives with an order number (an email, the confirmation page, a typed search) →
    `GET /api/v1/orders/mine/by-number/<order_number>/` (`orders.order.read_own_by_number`)

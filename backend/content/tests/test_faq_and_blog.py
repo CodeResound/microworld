@@ -207,7 +207,9 @@ class BlogAdminTests(_Base):
         self.assertTrue(data["cover_image_url"].startswith(f"/api/v1/content/blog/{data['id']}/cover/"))
         post = BlogPost.objects.get(pk=data["id"])
         first_name = post.cover_image.name
-        self.assertNotIn("c.png", first_name)  # stored under a server-generated name
+        # Stored under a server-generated name. A substring check failed 1 run in 16, whenever the
+        # random hex ended in "c" (DEBUG_HISTORY.md 2026-12-09).
+        self.assertRegex(first_name, r"^content/blog/[0-9a-f]{32}\.png$")
 
         detail = reverse("v1:content:admin-blog-detail", args=[data["id"]])
         not_an_image = self.client_s.patch(

@@ -742,17 +742,19 @@ def set_delivery_fee(*, actor: Any, order: Order, delivery_fee: Decimal, note: s
     order.grand_total = (order.subtotal - order.discount_amount + order.delivery_fee).quantize(_TWO_PLACES)
     order.save(update_fields=["delivery_fee", "grand_total", "updated_at"])
     _derive_payment_status(order)
-    log = _log(
+    # A fee change is not a status transition, so it writes no timeline row
+    # (owner decision 2026-12-09, ROADMAP.md §3.13 item 3); the audit event is
+    # its record, and the shopper hears of it by email.
+    note = note or f"Delivery fee set to {order.delivery_fee}."
+    _staff_audit(
+        actor,
+        "order_fee_set",
         order,
-        from_status=order.status,
-        to_status=order.status,
-        actor_type=LogActorType.STAFF,
-        actor_label=getattr(actor, "username", ""),
-        note=note or f"Delivery fee set to {order.delivery_fee}.",
+        f"{order.order_number}: delivery fee {order.delivery_fee}.",
+        changes={"delivery_fee": {"from": str(previous_fee), "to": str(order.delivery_fee)}, "note": note},
     )
-    _staff_audit(actor, "order_fee_set", order, f"{order.order_number}: delivery fee {order.delivery_fee}.")
     if order.delivery_fee != previous_fee:
-        order_mail.delivery_fee_set(order, log_id=log.id, note=log.note)
+        order_mail.delivery_fee_set(order, change_id=order.updated_at.isoformat(), note=note)
     return order
 
 

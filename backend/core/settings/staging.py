@@ -65,18 +65,30 @@ SESSION_COOKIE_SECURE = True
 CSRF_COOKIE_SECURE = True
 
 # ---------------------------------------------------------------------------
-# Outbound email must be real here (ROADMAP.md §17). Every value is required,
-# so a deployment that forgets them fails at boot instead of silently printing
-# password-reset mail to a log. The link bases must be https, because a reset
-# link sent over plain http is readable on the wire.
+# Outbound email (ROADMAP.md §17, §21.1). SMTP is optional: the MVP sells over
+# WhatsApp and has no mail relay (owner decision 2026-12-09). With EMAIL_HOST
+# unset or blank, email delivery is off: messages are still written to the
+# outbox but stay queued, and the worker never claims them, so nothing is
+# printed to a log or marked sent. Setting EMAIL_HOST turns delivery on, and
+# DEFAULT_FROM_EMAIL is then required. The link bases are always required and
+# must be https, because a reset link sent over plain http is readable on the
+# wire.
 # ---------------------------------------------------------------------------
-MAILERS = {
-    "default": {
-        "BACKEND": "django.core.mail.backends.smtp.EmailBackend",
-        "OPTIONS": {**SMTP_MAILER_OPTIONS, "host": config("EMAIL_HOST")},  # noqa: F405 — host required
+_EMAIL_HOST = config("EMAIL_HOST", default="").strip()  # noqa: F405
+EMAIL_DELIVERY_ENABLED = bool(_EMAIL_HOST)
+if EMAIL_DELIVERY_ENABLED:
+    MAILERS = {
+        "default": {
+            "BACKEND": "django.core.mail.backends.smtp.EmailBackend",
+            "OPTIONS": {**SMTP_MAILER_OPTIONS, "host": _EMAIL_HOST},  # noqa: F405
+        }
     }
-}
-DEFAULT_FROM_EMAIL = config("DEFAULT_FROM_EMAIL")
+    DEFAULT_FROM_EMAIL = config("DEFAULT_FROM_EMAIL")  # noqa: F405 — required once delivery is on
+    require_non_empty(DEFAULT_FROM_EMAIL=DEFAULT_FROM_EMAIL)  # noqa: F405
+else:
+    # Never used while delivery is off (claim_due returns nothing); a dummy
+    # backend means a stray send can never reach a real server either.
+    MAILERS = {"default": {"BACKEND": "django.core.mail.backends.dummy.EmailBackend", "OPTIONS": {}}}
 STOREFRONT_BASE_URL = config("STOREFRONT_BASE_URL").rstrip("/")
 ADMIN_PORTAL_BASE_URL = config("ADMIN_PORTAL_BASE_URL").rstrip("/")
 PUBLIC_API_BASE_URL = config("PUBLIC_API_BASE_URL").rstrip("/")
@@ -103,7 +115,5 @@ require_non_empty(  # noqa: F405
     CACHE_BACKEND=CACHES["default"]["BACKEND"],  # noqa: F405
     CORS_ALLOWED_ORIGINS=CORS_ALLOWED_ORIGINS,
     CSRF_TRUSTED_ORIGINS=CSRF_TRUSTED_ORIGINS,
-    EMAIL_HOST=MAILERS["default"]["OPTIONS"]["host"],
-    DEFAULT_FROM_EMAIL=DEFAULT_FROM_EMAIL,
     MFA_BACKUP_CODE_KEY=MFA_BACKUP_CODE_KEY,
 )
