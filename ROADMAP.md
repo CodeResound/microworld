@@ -1,7 +1,7 @@
 # Roadmap — Microworld V2
 
 **Owner app:** `core`
-**Version:** 1.15.0
+**Version:** 1.16.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -11,6 +11,7 @@
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
+| 1.16.0 | 2026-12-09 | AI (Claude Opus 5.5) | Owner decisions of 2026-12-09: SMTP optional in staging and production; §3.13 item 3 done (fee changes off the timeline); §3.13 item 4 decided (`to_status` a ChoiceField after the v0.4.0 release, no payment cap); release v0.4.0 approved |
 | 1.15.0 | 2026-12-09 | AI (Claude Opus 5.5) | §21.2: Phases 1–7 done (PRs #60–#66); Track 15 complete. §1.1: the superadmin backup trigger shipped (app `backups`) |
 | 1.14.1 | 2026-12-08 | AI (Claude Opus 5.5) | §21.2: Phase 0 done (PR #57); release `0.3.0` cut |
 | 1.14.0 | 2026-12-08 | AI (Claude Opus 5.5) | Housekeeping and the owner's WhatsApp-MVP decisions. §20.2: Phase 4 done (PR #56), track complete. New §21 (Track 15): sales over WhatsApp, so no payments, no cart or shopper accounts in the MVP storefront, no SMTP; 3-day returns; home hero, blog, FAQ and database backups to build; all listed tech debt to fix. §3.8–3.11 marked done (fixed in the 2026-09-27 audit, verified against the code); §3.12 partly; §1.1, §6, §9, §10, §11, §12, §14 statuses brought up to date |
@@ -280,14 +281,15 @@ multi-table service functions that currently write without one in `atomic()` —
    (`orders/views.py:82`). **DONE 2026-09-26** (§18 Phase 1, PR #32: `"0.00"`).
 3. `set_delivery_fee` writes an `OrderStatusLog` row with `from_status == to_status`
    (`orders/services.py:369`). A fee change is not a transition and should not appear in the
-   customer-facing timeline. **Open** (re-checked 2026-12-08, §21 Phase 4): removing the row changes
-   what the customer timeline shows, so it waits for an owner decision on what a fee change should
-   look like there.
+   customer-facing timeline. **DONE 2026-12-09** (owner decision: keep it off the timeline): the row
+   is no longer written; the audit event carries the old and new fee and the note.
 4. `to_status` is a bare `CharField` (`orders/serializers.py:239`) where every other status parameter
    in the project is a `ChoiceField`; `PaymentCreateSerializer.amount` has no upper bound
-   (`orders/serializers.py:255`), so a mistyped figure is accepted. **Open** (re-checked 2026-12-08):
-   both change which error code a bad value returns (§29), and an upper bound on a payment is a
-   business number the owner has not given.
+   (`orders/serializers.py:255`), so a mistyped figure is accepted. **Decided 2026-12-09:** `to_status`
+   becomes a `ChoiceField`; no payment cap (the owner gave no figure). The `to_status` change turns an
+   unknown status from `ORDERS_ORDER_TRANSITION_INVALID` into `VALIDATION_ERROR`, a changed error
+   code (§29, a MAJOR under `CLAUDE.md` §41.1), so it lands on `dev` after the `v0.4.0` release, in its
+   own pull request.
 5. `edit_review` takes a `customer` argument it never references (`customers/services.py:416`) —
    it reads as ownership enforcement that is not there. Either assert it or drop it. **DONE
    2026-12-08** (§21 Phase 4): dropped. Ownership is the view's scoped `get_own_review` lookup.
@@ -1075,4 +1077,7 @@ WhatsApp conversation. That settles most of the open questions left by §6–§1
 | 5 — FAQ and blog | `content`: FAQ items and blog posts, staff CRUD, public reads | done |
 | 6 — home hero | `content`: hero slides, staff CRUD, public list | done |
 | 7 — database backups | A superadmin-only backup trigger and history, a scheduled runner, retention of 14 | done (new app `backups`) |
+| 8 — owner follow-ups | SMTP optional in staging and production; §3.13 item 3 (fee changes off the timeline) | done |
+| Release `0.4.0` | Phases 1–8 on `main` | approved 2026-12-09 |
+| 9 — `to_status` choices | §3.13 item 4: `to_status` a `ChoiceField` (a changed error code, so after `0.4.0`) | to do |
 

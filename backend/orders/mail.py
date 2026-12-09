@@ -171,9 +171,13 @@ def order_transitioned(order: Order, *, from_status: str, to_status: str, log_id
         _queue(order, event, f"order:{order.id}:{event}:{log_id}", note=note)
 
 
-def delivery_fee_set(order: Order, *, log_id: Any, note: str = "") -> None:
-    """The staff changed the delivery fee, so ``grand_total`` changed too."""
-    _queue(order, DELIVERY_FEE_SET, f"order:{order.id}:{DELIVERY_FEE_SET}:{log_id}", note=note)
+def delivery_fee_set(order: Order, *, change_id: str, note: str = "") -> None:
+    """The staff changed the delivery fee, so ``grand_total`` changed too.
+
+    ``change_id`` names this change (the order's ``updated_at`` after the
+    save): a fee change writes no status-log row to key on.
+    """
+    _queue(order, DELIVERY_FEE_SET, f"order:{order.id}:{DELIVERY_FEE_SET}:{change_id}", note=note)
 
 
 def payment_recorded(order: Order, payment: PaymentRecord) -> None:

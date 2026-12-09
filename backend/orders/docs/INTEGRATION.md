@@ -1,7 +1,7 @@
 # Integration — Orders
 
 **Owner app:** `orders`
-**Version:** 1.14.1
+**Version:** 1.15.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -32,6 +32,7 @@
 | 1.13.0 | 2026-12-08 | AI (Claude Opus 5.5) | ROADMAP.md §20 Phase 2 (coupons, storefront PRO-2). **Added:** `POST` / `DELETE cart/coupon/` (apply or remove a coupon code); Cart `coupon`, `discount`, `payable_total`; OrderDetail `coupon_code`, `discount_amount`; OrderItem `discount_amount`; TradingReport series and DayFigures `discount`. **Changed:** checkout's `expected_total` is the cart's `payable_total` (equal to `total` when no coupon applies); `grand_total = subtotal − discount_amount + delivery_fee` and `vat_amount` is taken from `subtotal − discount_amount`; every report's revenue is net of coupon discounts. Cancelling an order gives its coupon use back. §2 gains the `promotions` service call. A §19.5 consumer review then fixed: worked examples now match the promotions `DASHAIN10` (cap Rs. 5000); `subtotal`, `item_count`, the share and VAT rounding, the cart coupon on an empty or unavailable cart, and the `details` list shape are stated; §3 names the 403 exception and shows a coupon refusal envelope; checkout separates an ignored code from a 409; two gaps added |
 | 1.14.0 | 2026-12-08 | AI (Claude Opus 5.5) | A shopper's return request is accepted within 3 days of `delivered_at`, not 7 (owner decision, ROADMAP.md §21). No shape change |
 | 1.14.1 | 2026-12-08 | AI (Claude Opus 5.5) | §2: placement also calls inventory's `lock_variant_for_sale` (locks before the order number, ROADMAP.md §3.5). No contract change |
+| 1.15.0 | 2026-12-09 | AI (Claude Opus 5.5) | §4 timeline: a delivery-fee change no longer appears as a same-status row; every timeline row is a status change (owner decision, ROADMAP.md §3.13 item 3). No shape change |
 
 ---
 
@@ -116,7 +117,7 @@
 - `discount_amount` is this line's share of the order's coupon discount, `"0.00"` when none (always on a deal line). `line_total` stays before the discount; the shares add up exactly to the order's `discount_amount`. Each eligible line gets the discount × its `line_total` ÷ the eligible lines' total, rounded **down** to the paisa; the paisa left over go one each to the lines with the largest rounding remainders (ties: the earlier line). `vat_amount` is rounded half up to the paisa.
 
 **TimelineEntry** — `{ from_status, to_status, actor_type:[enum], actor_label, note, created_at, created_at_bs?:json }`
-- The customer-visible tracking timeline, oldest first. The opening (placement) row has an empty `from_status`. `actor_label` is the customer's email on a `customer` row; on a `staff` row the customer sees `"Store"`, and only the staff order detail carries the staff username. `note` carries transition reasons (customer-visible). A delivery-fee change appears as a row whose `from_status` equals `to_status`.
+- The customer-visible tracking timeline, oldest first. The opening (placement) row has an empty `from_status`. `actor_label` is the customer's email on a `customer` row; on a `staff` row the customer sees `"Store"`, and only the staff order detail carries the staff username. `note` carries transition reasons (customer-visible). Every row is a status change: a delivery-fee change writes no row (since 2026-12-09); the new figures are on the order itself (`delivery_fee`, `grand_total`) and the shopper is emailed.
 
 **OrderRow** — `{ id, order_number, status:[enum], payment_status:[enum], grand_total, item_count, placed_at, placed_at_bs:json }`
 
