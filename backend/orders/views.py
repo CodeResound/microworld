@@ -11,14 +11,14 @@ from __future__ import annotations
 from typing import Any
 
 from core.pagination import StandardPagination
+from core.permissions import IsCustomer, IsStaff
 from core.responses import PublicCacheMixin, error_response, success_response
 from customers.authentication import CustomerJWTAuthentication
-from customers.models import Customer
 from customers.selectors import get_address, get_customer_by_id
 from inventory.selectors import get_product_by_id, get_variant_by_id
 from rest_framework import status
-from rest_framework.exceptions import NotAuthenticated, NotFound, PermissionDenied
-from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.exceptions import NotFound
+from rest_framework.permissions import AllowAny
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
@@ -61,20 +61,6 @@ from orders.serializers import (
 )
 
 
-def _require_customer(request: Request) -> Customer:
-    if not isinstance(request.user, Customer):
-        raise NotAuthenticated("Customer authentication required.")
-    return request.user
-
-
-def _require_staff(request: Request) -> None:
-    """Interim access check (§9): fulfilment surfaces are staff-only."""
-    if not request.user.is_authenticated:
-        raise NotAuthenticated("Authentication required.")
-    if not request.user.is_staff:
-        raise PermissionDenied("Staff access required.")
-
-
 def _domain_error(exc: OrdersError) -> Response:
     http = status.HTTP_400_BAD_REQUEST
     if exc.code == ErrorCode.CHECKOUT_STOCK_INSUFFICIENT:
@@ -100,19 +86,19 @@ def _cart_data(customer: Any) -> dict[str, Any]:
 
 class CartView(APIView):
     authentication_classes = [CustomerJWTAuthentication]
-    permission_classes = [AllowAny]
+    permission_classes = [IsCustomer]
 
     def get(self, request: Request) -> Response:
-        customer = _require_customer(request)
+        customer = request.user
         return success_response(_cart_data(customer))
 
 
 class CartItemsView(APIView):
     authentication_classes = [CustomerJWTAuthentication]
-    permission_classes = [AllowAny]
+    permission_classes = [IsCustomer]
 
     def post(self, request: Request) -> Response:
-        customer = _require_customer(request)
+        customer = request.user
         serializer = CartAddSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         variant = get_variant_by_id(serializer.validated_data["variant"])
@@ -133,7 +119,7 @@ class CartItemsView(APIView):
 
     def delete(self, request: Request) -> Response:
         """Empty the cart; returns the (now empty) cart."""
-        customer = _require_customer(request)
+        customer = request.user
         services.clear_cart(customer=customer)
         return success_response(_cart_data(customer), message="Cart cleared.")
 
@@ -142,10 +128,10 @@ class CartCouponView(APIView):
     """Apply a coupon code to the cart, or take it off; both answer with the cart."""
 
     authentication_classes = [CustomerJWTAuthentication]
-    permission_classes = [AllowAny]
+    permission_classes = [IsCustomer]
 
     def post(self, request: Request) -> Response:
-        customer = _require_customer(request)
+        customer = request.user
         serializer = CouponApplySerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
@@ -155,17 +141,17 @@ class CartCouponView(APIView):
         return success_response(_cart_data(customer), message="Code applied.")
 
     def delete(self, request: Request) -> Response:
-        customer = _require_customer(request)
+        customer = request.user
         services.remove_coupon(customer=customer)
         return success_response(_cart_data(customer), message="Code removed.")
 
 
 class CartItemDetailView(APIView):
     authentication_classes = [CustomerJWTAuthentication]
-    permission_classes = [AllowAny]
+    permission_classes = [IsCustomer]
 
     def patch(self, request: Request, pk: str) -> Response:
-        customer = _require_customer(request)
+        customer = request.user
         item = selectors.get_cart_item(customer, pk)
         if item is None:
             raise NotFound
@@ -181,7 +167,7 @@ class CartItemDetailView(APIView):
         return success_response(CartItemSerializer(selectors.get_cart_item(customer, item.id)).data)
 
     def delete(self, request: Request, pk: str) -> Response:
-        customer = _require_customer(request)
+        customer = request.user
         item = selectors.get_cart_item(customer, pk)
         if item is None:
             raise NotFound
@@ -191,12 +177,12 @@ class CartItemDetailView(APIView):
 
 class CheckoutView(APIView):
     authentication_classes = [CustomerJWTAuthentication]
-    permission_classes = [AllowAny]
+    permission_classes = [IsCustomer]
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = THROTTLE_SCOPE_CHECKOUT
 
     def post(self, request: Request) -> Response:
-        customer = _require_customer(request)
+        customer = request.user
         serializer = CheckoutSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         address = get_address(customer, serializer.validated_data["address"])
@@ -235,10 +221,10 @@ class CheckoutView(APIView):
 
 class MyOrdersView(APIView):
     authentication_classes = [CustomerJWTAuthentication]
-    permission_classes = [AllowAny]
+    permission_classes = [IsCustomer]
 
     def get(self, request: Request) -> Response:
-        customer = _require_customer(request)
+        customer = request.user
         query = MyOrdersQuerySerializer(data=request.query_params)
         query.is_valid(raise_exception=True)
         paginator = StandardPagination()
@@ -248,10 +234,10 @@ class MyOrdersView(APIView):
 
 class MyOrderDetailView(APIView):
     authentication_classes = [CustomerJWTAuthentication]
-    permission_classes = [AllowAny]
+    permission_classes = [IsCustomer]
 
     def get(self, request: Request, pk: str) -> Response:
-        customer = _require_customer(request)
+        customer = request.user
         order = selectors.get_own_order(customer, pk)
         if order is None:
             raise NotFound
@@ -262,10 +248,10 @@ class MyOrderByNumberView(APIView):
     """GET /api/v1/orders/mine/by-number/<order_number>/ — one own order, addressed by its number."""
 
     authentication_classes = [CustomerJWTAuthentication]
-    permission_classes = [AllowAny]
+    permission_classes = [IsCustomer]
 
     def get(self, request: Request, order_number: str) -> Response:
-        customer = _require_customer(request)
+        customer = request.user
         order = selectors.get_own_order_by_number(customer, order_number)
         if order is None:
             raise NotFound
@@ -290,10 +276,10 @@ class MyOrderReorderView(APIView):
     """Put an earlier order's still-orderable lines back in the cart."""
 
     authentication_classes = [CustomerJWTAuthentication]
-    permission_classes = [AllowAny]
+    permission_classes = [IsCustomer]
 
     def post(self, request: Request, pk: str) -> Response:
-        customer = _require_customer(request)
+        customer = request.user
         order = selectors.get_own_order(customer, pk)
         if order is None:
             raise NotFound
@@ -305,10 +291,10 @@ class MyOrderReorderView(APIView):
 
 class MyOrderCancelView(APIView):
     authentication_classes = [CustomerJWTAuthentication]
-    permission_classes = [AllowAny]
+    permission_classes = [IsCustomer]
 
     def post(self, request: Request, pk: str) -> Response:
-        customer = _require_customer(request)
+        customer = request.user
         order = selectors.get_own_order(customer, pk)
         if order is None:
             raise NotFound
@@ -330,10 +316,10 @@ class MyOrderCancelView(APIView):
 
 class MyOrderReturnView(APIView):
     authentication_classes = [CustomerJWTAuthentication]
-    permission_classes = [AllowAny]
+    permission_classes = [IsCustomer]
 
     def post(self, request: Request, pk: str) -> Response:
-        customer = _require_customer(request)
+        customer = request.user
         order = selectors.get_own_order(customer, pk)
         if order is None:
             raise NotFound
@@ -359,10 +345,9 @@ class MyOrderReturnView(APIView):
 
 
 class OrderAdminListView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request) -> Response:
-        _require_staff(request)
         query = AdminOrderQuerySerializer(data=request.query_params)
         query.is_valid(raise_exception=True)
         params = dict(query.validated_data)
@@ -378,7 +363,6 @@ class OrderAdminListView(APIView):
 
     def post(self, request: Request) -> Response:
         """Staff-placed order (phone / walk-in)."""
-        _require_staff(request)
         serializer = AdminPlaceSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
@@ -416,10 +400,9 @@ class OrderAdminListView(APIView):
 
 
 class OrderAdminDetailView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         order = selectors.get_order_admin(pk)
         if order is None:
             raise NotFound
@@ -427,7 +410,6 @@ class OrderAdminDetailView(APIView):
 
     def patch(self, request: Request, pk: str) -> Response:
         """Set the delivery fee while pending/confirmed (recomputes grand_total)."""
-        _require_staff(request)
         order = selectors.get_order_admin(pk)
         if order is None:
             raise NotFound
@@ -448,10 +430,9 @@ class OrderAdminDetailView(APIView):
 class OrderAdminByNumberView(APIView):
     """GET /api/v1/orders/admin/by-number/<order_number>/ — the admin detail, addressed by number."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request, order_number: str) -> Response:
-        _require_staff(request)
         order = selectors.get_order_admin_by_number(order_number)
         if order is None:
             raise NotFound
@@ -461,10 +442,9 @@ class OrderAdminByNumberView(APIView):
 class OrderStaffNoteView(APIView):
     """PATCH /api/v1/orders/admin/<id>/staff-note/ — overwrite the internal staff note."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def patch(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         order = selectors.get_order_admin(pk)
         if order is None:
             raise NotFound
@@ -475,10 +455,9 @@ class OrderStaffNoteView(APIView):
 
 
 class OrderTransitionView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def post(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         order = selectors.get_order_admin(pk)
         if order is None:
             raise NotFound
@@ -499,10 +478,9 @@ class OrderTransitionView(APIView):
 
 
 class OrderPaymentsView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def post(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         order = selectors.get_order_admin(pk)
         if order is None:
             raise NotFound
@@ -534,10 +512,9 @@ class OrderPaymentsView(APIView):
 class TradingReportView(APIView):
     """GET /api/v1/orders/admin/reports/trading/?days= — daily series, today vs yesterday, by channel."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request) -> Response:
-        _require_staff(request)
         query = ReportDaysQuerySerializer(data=request.query_params)
         query.is_valid(raise_exception=True)
         return success_response(TradingReportSerializer(selectors.trading_report(**query.validated_data)).data)
@@ -546,10 +523,9 @@ class TradingReportView(APIView):
 class TopSellersReportView(APIView):
     """GET /api/v1/orders/admin/reports/top-sellers/?days=&limit= — best-selling variants."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request) -> Response:
-        _require_staff(request)
         query = TopSellersQuerySerializer(data=request.query_params)
         query.is_valid(raise_exception=True)
         return success_response(TopSellersReportSerializer(selectors.top_sellers_report(**query.validated_data)).data)
@@ -558,20 +534,18 @@ class TopSellersReportView(APIView):
 class OrdersSummaryReportView(APIView):
     """GET /api/v1/orders/admin/reports/summary/ — status and payment counts, money owed."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request) -> Response:
-        _require_staff(request)
         return success_response(OrdersSummarySerializer(selectors.orders_summary()).data)
 
 
 class ProductSalesReportView(APIView):
     """GET /api/v1/orders/admin/reports/products/?days=&product=<id>[,<id>…] — per-product sales."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request) -> Response:
-        _require_staff(request)
         query = ProductSalesQuerySerializer(data=request.query_params)
         query.is_valid(raise_exception=True)
         report = selectors.product_sales_report(**query.validated_data)
@@ -581,10 +555,9 @@ class ProductSalesReportView(APIView):
 class ProductStatsReportView(APIView):
     """GET /api/v1/orders/admin/reports/products/<id>/ — one product's 14/30-day figures."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         product = get_product_by_id(pk)
         if product is None:
             raise NotFound
@@ -596,10 +569,9 @@ class ProductStatsReportView(APIView):
 class BrandSalesReportView(APIView):
     """GET /api/v1/orders/admin/reports/brands/?days= — sales per brand."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request) -> Response:
-        _require_staff(request)
         query = ReportDaysQuerySerializer(data=request.query_params)
         query.is_valid(raise_exception=True)
         return success_response(BrandSalesReportSerializer(selectors.brand_sales_report(**query.validated_data)).data)
@@ -608,10 +580,9 @@ class BrandSalesReportView(APIView):
 class CustomerStatsReportView(APIView):
     """GET /api/v1/orders/admin/reports/customers/<id>/ — a customer's order count, spend, last order."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         customer = get_customer_by_id(pk)
         if customer is None:
             raise NotFound

@@ -6,11 +6,11 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from django.db.models import BooleanField, Count, ExpressionWrapper, Q, QuerySet
+from django.db.models import BooleanField, Count, ExpressionWrapper, F, Q, QuerySet
 from django.utils import timezone
 from inventory.selectors import get_product_by_id, publicly_visible_q
 
-from content.models import Collection, CollectionItem, Page
+from content.models import BlogPost, Collection, CollectionItem, FaqItem, HeroSlide, Page
 
 
 def list_pages_admin(*, query: str = "") -> QuerySet[Page]:
@@ -199,4 +199,124 @@ def live_collection_product_ids(slug: str) -> list[Any] | None:
         CollectionItem.objects.filter(collection_id=collection_id)
         .order_by("position", "created_at")
         .values_list("product_id", flat=True)
+    )
+
+
+# ---------------------------------------------------------------------------
+# FAQ
+# ---------------------------------------------------------------------------
+
+
+def list_faq_admin(*, query: str = "") -> QuerySet[FaqItem]:
+    """Every FAQ item, in display order; ``query`` matches question or topic."""
+    items = FaqItem.objects.all()
+    if query:
+        items = items.filter(Q(question__icontains=query) | Q(topic__icontains=query))
+    return items.order_by("position", "created_at")
+
+
+def get_faq_item(pk: uuid.UUID) -> FaqItem | None:
+    return FaqItem.objects.filter(pk=pk).first()
+
+
+def lock_faq_item(pk: uuid.UUID) -> FaqItem | None:
+    return FaqItem.objects.select_for_update().filter(pk=pk).first()
+
+
+def faq_item_count() -> int:
+    return FaqItem.objects.count()
+
+
+def next_faq_position() -> int:
+    last = FaqItem.objects.order_by("-position").values_list("position", flat=True).first()
+    return 0 if last is None else last + 1
+
+
+def list_published_faq() -> QuerySet[FaqItem]:
+    """The storefront FAQ: published items in display order."""
+    return FaqItem.objects.filter(is_published=True).order_by("position", "created_at")
+
+
+# ---------------------------------------------------------------------------
+# Blog
+# ---------------------------------------------------------------------------
+
+
+def list_blog_posts_admin(*, query: str = "") -> QuerySet[BlogPost]:
+    """Every post, newest first (drafts, never published, first by creation),
+    body deferred; ``query`` matches title or slug."""
+    posts = BlogPost.objects.defer("body")
+    if query:
+        posts = posts.filter(Q(title__icontains=query) | Q(slug__icontains=query))
+    return posts.order_by(F("published_at").desc(nulls_first=True), "-created_at")
+
+
+def get_blog_post_admin(pk: uuid.UUID) -> BlogPost | None:
+    return BlogPost.objects.filter(pk=pk).first()
+
+
+def lock_blog_post(pk: uuid.UUID) -> BlogPost | None:
+    return BlogPost.objects.select_for_update().filter(pk=pk).first()
+
+
+def blog_slug_taken(slug: str, *, exclude: uuid.UUID | None = None) -> bool:
+    posts = BlogPost.objects.filter(slug=slug)
+    if exclude is not None:
+        posts = posts.exclude(pk=exclude)
+    return posts.exists()
+
+
+def list_published_blog_posts() -> QuerySet[BlogPost]:
+    """The storefront blog list: published posts, newest first, body deferred."""
+    return BlogPost.objects.filter(is_published=True).defer("body").order_by("-published_at", "-created_at")
+
+
+def get_published_blog_post(slug: str) -> BlogPost | None:
+    return BlogPost.objects.filter(is_published=True, slug=slug).first()
+
+
+# ---------------------------------------------------------------------------
+# Home hero
+# ---------------------------------------------------------------------------
+
+
+def _hero_is_visible() -> ExpressionWrapper:
+    return ExpressionWrapper(publicly_visible_q("product__"), output_field=BooleanField())
+
+
+def list_hero_slides_admin() -> QuerySet[HeroSlide]:
+    """Every slide in display order, with its product and whether the storefront
+    shows that product (``is_visible``)."""
+    return (
+        HeroSlide.objects.select_related("product")
+        .annotate(is_visible=_hero_is_visible())
+        .order_by("position", "created_at")
+    )
+
+
+def get_hero_slide_admin(pk: uuid.UUID) -> HeroSlide | None:
+    return list_hero_slides_admin().filter(pk=pk).first()
+
+
+def lock_hero_slide(pk: uuid.UUID) -> HeroSlide | None:
+    return HeroSlide.objects.select_for_update().filter(pk=pk).first()
+
+
+def hero_slide_count() -> int:
+    return HeroSlide.objects.count()
+
+
+def next_hero_position() -> int:
+    last = HeroSlide.objects.order_by("-position").values_list("position", flat=True).first()
+    return 0 if last is None else last + 1
+
+
+def list_live_hero_slides() -> list[HeroSlide]:
+    """The storefront hero: live slides (published, inside their window) whose
+    product the storefront shows, in display order. "Live" is the collection
+    rule (``live_collection_q``: published, from inclusive, until exclusive)."""
+    return list(
+        HeroSlide.objects.filter(live_collection_q(), publicly_visible_q("product__")).order_by(
+            "position", "created_at"
+        )
     )

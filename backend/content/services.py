@@ -9,13 +9,14 @@ from core.constants import ErrorCode as CoreErrorCode
 from core.nepal.text import normalize_unicode
 from django.db import IntegrityError, transaction
 from django.utils import timezone
+from inventory.services import published_product_cards
 from rest_framework import status
 
 from content import selectors
-from content.constants import COLLECTION_IMAGE_FIELDS, COLLECTION_ITEMS_MAX, ErrorCode
+from content.constants import COLLECTION_IMAGE_FIELDS, COLLECTION_ITEMS_MAX, FAQ_ITEMS_MAX, HERO_SLIDES_MAX, ErrorCode
 from content.exceptions import ContentError
-from content.models import Collection, CollectionItem, Page
-from content.validators import body_safety_problems
+from content.models import BlogPost, Collection, CollectionItem, FaqItem, HeroSlide, Page
+from content.validators import body_safety_problems, youtube_video_id
 
 _PAGE_FIELDS = ("slug", "title", "body", "seo_title", "seo_description", "is_published")
 _TEXT_FIELDS = ("title", "body", "seo_title", "seo_description")
@@ -23,11 +24,20 @@ _TEXT_FIELDS = ("title", "body", "seo_title", "seo_description")
 _CONTENT_FIELDS = ("title", "body")
 
 
-def _audit(actor: Any, action: str, record: Page | Collection, summary: str) -> None:
+_ENTITY_TYPES: dict[type, str] = {
+    Page: "page",
+    Collection: "collection",
+    FaqItem: "faq_item",
+    BlogPost: "blog_post",
+    HeroSlide: "hero_slide",
+}
+
+
+def _audit(actor: Any, action: str, record: Page | Collection | FaqItem | BlogPost | HeroSlide, summary: str) -> None:
     record_event(
         app_label="content",
         action=action,
-        entity_type="page" if isinstance(record, Page) else "collection",
+        entity_type=_ENTITY_TYPES[type(record)],
         entity_id=str(record.id),
         actor_type="admin",
         actor_id=getattr(actor, "id", None),
@@ -340,3 +350,316 @@ def reorder_collection_items(*, actor: Any, collection: Collection, item_ids: li
         return
     CollectionItem.objects.bulk_update(to_update, ["position"])
     _audit(actor, "collection_items_reordered", locked, f"Reordered collection {locked.slug}.")
+
+
+# ---------------------------------------------------------------------------
+# FAQ
+# ---------------------------------------------------------------------------
+
+_FAQ_FIELDS = ("question", "answer", "topic", "position", "is_published")
+_FAQ_TEXT_FIELDS = ("question", "answer", "topic")
+
+
+def _clean_faq(field: str, value: Any) -> Any:
+    if field in _FAQ_TEXT_FIELDS and isinstance(value, str):
+        value = normalize_unicode(value).strip()
+    return value
+
+
+def _check_answer(answer: str) -> None:
+    problems = body_safety_problems(answer)
+    if problems:
+        raise ContentError(
+            "The answer contains HTML or an unsafe link.",
+            code=ErrorCode.FAQ_ANSWER_UNSAFE,
+            details={"answer": problems},
+        )
+
+
+@transaction.atomic
+def create_faq_item(*, actor: Any, **data: Any) -> FaqItem:
+    """Add an FAQ item; without a ``position`` it goes last. Refused past
+    ``FAQ_ITEMS_MAX`` items (the storefront reads them all in one call)."""
+    values = {field: _clean_faq(field, data[field]) for field in _FAQ_FIELDS if field in data}
+    _check_answer(values.get("answer", ""))
+    if selectors.faq_item_count() >= FAQ_ITEMS_MAX:
+        raise ContentError(
+            f"The FAQ holds at most {FAQ_ITEMS_MAX} items.",
+            code=ErrorCode.FAQ_FULL,
+            details={"question": [f"At most {FAQ_ITEMS_MAX} items."]},
+        )
+    if values.get("position") is None:
+        values["position"] = selectors.next_faq_position()
+    item = FaqItem.objects.create(**values)
+    _audit(actor, "faq_item_created", item, f"Created FAQ item {item.id}.")
+    return item
+
+
+@transaction.atomic
+def update_faq_item(*, actor: Any, item: FaqItem, **data: Any) -> FaqItem:
+    locked = selectors.lock_faq_item(item.pk)
+    if locked is None:
+        raise _not_found("FAQ item")
+    item = locked
+    changed: list[str] = []
+    for field in _FAQ_FIELDS:
+        if field not in data:
+            continue
+        value = _clean_faq(field, data[field])
+        if field == "answer":
+            _check_answer(value)
+        if getattr(item, field) != value:
+            setattr(item, field, value)
+            changed.append(field)
+    if not changed:
+        return item
+    item.save(update_fields=[*changed, "updated_at"])
+    _audit(actor, "faq_item_updated", item, f"Updated FAQ item {item.id}: {', '.join(sorted(changed))}.")
+    return item
+
+
+@transaction.atomic
+def delete_faq_item(*, actor: Any, item: FaqItem) -> None:
+    locked = selectors.lock_faq_item(item.pk)
+    if locked is None:
+        return
+    _audit(actor, "faq_item_deleted", locked, f"Deleted FAQ item {locked.id}.")
+    locked.delete()
+
+
+# ---------------------------------------------------------------------------
+# Blog
+# ---------------------------------------------------------------------------
+
+_BLOG_FIELDS = (
+    "slug",
+    "title",
+    "excerpt",
+    "body",
+    "cover_image",
+    "author_name",
+    "seo_title",
+    "seo_description",
+    "is_published",
+)
+_BLOG_TEXT_FIELDS = ("title", "excerpt", "body", "author_name", "seo_title", "seo_description")
+
+
+def _blog_slug_taken() -> ContentError:
+    return ContentError(
+        "Another post already uses this slug.",
+        code=ErrorCode.BLOG_SLUG_TAKEN,
+        details={"slug": ["Already in use."]},
+        http_status=status.HTTP_409_CONFLICT,
+    )
+
+
+def _clean_blog(field: str, value: Any) -> Any:
+    if field in _BLOG_TEXT_FIELDS and isinstance(value, str):
+        value = normalize_unicode(value).strip()
+    if field == "slug" and isinstance(value, str):
+        value = value.strip().lower()
+    return value
+
+
+def _check_blog_body(body: str) -> None:
+    problems = body_safety_problems(body)
+    if problems:
+        raise ContentError(
+            "The post body contains HTML or an unsafe link.",
+            code=ErrorCode.BLOG_BODY_UNSAFE,
+            details={"body": problems},
+        )
+
+
+def _save_blog_post(post: BlogPost, fields: list[str] | None) -> BlogPost:
+    try:
+        with transaction.atomic():
+            post.save(update_fields=fields)
+    except IntegrityError as exc:
+        raise _blog_slug_taken() from exc
+    return post
+
+
+@transaction.atomic
+def create_blog_post(*, actor: Any, **data: Any) -> BlogPost:
+    values = {field: _clean_blog(field, data[field]) for field in _BLOG_FIELDS if field in data}
+    _check_blog_body(values.get("body", ""))
+    if selectors.blog_slug_taken(values["slug"]):
+        raise _blog_slug_taken()
+    post = BlogPost(**values)
+    if post.is_published:
+        post.published_at = timezone.now()
+    _save_blog_post(post, None)
+    _audit(actor, "blog_post_created", post, f"Created blog post {post.slug}.")
+    return post
+
+
+@transaction.atomic
+def update_blog_post(*, actor: Any, post: BlogPost, **data: Any) -> BlogPost:
+    """Partial update on the locked row. The first publish sets
+    ``published_at``; later unpublishing and republishing keep it. A cover
+    sent as ``null`` is cleared; a replaced or cleared file is purged after
+    commit."""
+    locked = selectors.lock_blog_post(post.pk)
+    if locked is None:
+        raise _not_found("Post")
+    post = locked
+    changed: list[str] = []
+    purge: list[Any] = []
+    for field in _BLOG_FIELDS:
+        if field not in data:
+            continue
+        value = _clean_blog(field, data[field])
+        if field == "cover_image":
+            current = post.cover_image
+            if value is None and not current:
+                continue
+            if current:
+                purge.append((current.name, current.storage))
+            post.cover_image = value
+            changed.append(field)
+            continue
+        if field == "body":
+            _check_blog_body(value)
+        if field == "slug" and value != post.slug and selectors.blog_slug_taken(value, exclude=post.pk):
+            raise _blog_slug_taken()
+        if getattr(post, field) != value:
+            setattr(post, field, value)
+            changed.append(field)
+    if post.is_published and post.published_at is None:
+        post.published_at = timezone.now()
+        changed.append("published_at")
+    if not changed:
+        return post
+    _save_blog_post(post, [*changed, "updated_at"])
+    for name, storage in purge:
+        transaction.on_commit(lambda name=name, storage=storage: storage.delete(name))
+    _audit(actor, "blog_post_updated", post, f"Updated blog post {post.slug}: {', '.join(sorted(changed))}.")
+    return post
+
+
+@transaction.atomic
+def delete_blog_post(*, actor: Any, post: BlogPost) -> None:
+    """Delete a post and its cover image file (after commit)."""
+    locked = selectors.lock_blog_post(post.pk)
+    if locked is None:
+        return
+    _purge_after_commit(locked.cover_image)
+    _audit(actor, "blog_post_deleted", locked, f"Deleted blog post {locked.slug}.")
+    locked.delete()
+
+
+# ---------------------------------------------------------------------------
+# Home hero
+# ---------------------------------------------------------------------------
+
+_HERO_FIELDS = ("youtube_url", "quote", "display_price", "is_published", "shows_from", "shows_until", "position")
+
+
+def _clean_hero(field: str, value: Any) -> Any:
+    if field in ("quote", "youtube_url") and isinstance(value, str):
+        value = normalize_unicode(value).strip()
+    return value
+
+
+def _check_hero_window(shows_from: Any, shows_until: Any) -> None:
+    if shows_from is not None and shows_until is not None and shows_until <= shows_from:
+        raise ContentError(
+            "The slide must end after it starts.",
+            code=ErrorCode.HERO_WINDOW_INVALID,
+            details={"shows_until": ["Must be later than shows_from."]},
+        )
+
+
+def _hero_product(product_id: Any) -> Any:
+    product = selectors.get_product_for_collection(product_id)
+    if product is None:
+        raise ContentError(
+            "No such product.",
+            code=ErrorCode.HERO_PRODUCT_INVALID,
+            details={"product": ["Unknown product."]},
+        )
+    return product
+
+
+@transaction.atomic
+def create_hero_slide(*, actor: Any, product_id: Any, **data: Any) -> HeroSlide:
+    """Add a slide; without a ``position`` it goes last. The product may be any
+    status: a slide whose product the storefront does not show is left out of
+    the public hero until it is. Refused past ``HERO_SLIDES_MAX`` slides."""
+    values = {field: _clean_hero(field, data[field]) for field in _HERO_FIELDS if field in data}
+    _check_hero_window(values.get("shows_from"), values.get("shows_until"))
+    product = _hero_product(product_id)
+    if selectors.hero_slide_count() >= HERO_SLIDES_MAX:
+        raise ContentError(
+            f"The hero holds at most {HERO_SLIDES_MAX} slides.",
+            code=ErrorCode.HERO_FULL,
+            details={"product": [f"At most {HERO_SLIDES_MAX} slides."]},
+        )
+    if values.get("position") is None:
+        values["position"] = selectors.next_hero_position()
+    slide = HeroSlide.objects.create(product=product, **values)
+    _audit(actor, "hero_slide_created", slide, f"Created hero slide {slide.id} for product {product.slug}.")
+    return slide
+
+
+@transaction.atomic
+def update_hero_slide(*, actor: Any, slide: HeroSlide, product_id: Any = None, **data: Any) -> HeroSlide:
+    locked = selectors.lock_hero_slide(slide.pk)
+    if locked is None:
+        raise _not_found("Hero slide")
+    slide = locked
+    changed: list[str] = []
+    if product_id is not None:
+        product = _hero_product(product_id)
+        if slide.product_id != product.pk:
+            slide.product = product
+            changed.append("product")
+    for field in _HERO_FIELDS:
+        if field not in data:
+            continue
+        value = _clean_hero(field, data[field])
+        if getattr(slide, field) != value:
+            setattr(slide, field, value)
+            changed.append(field)
+    _check_hero_window(slide.shows_from, slide.shows_until)
+    if not changed:
+        return slide
+    slide.save(update_fields=[*changed, "updated_at"])
+    _audit(actor, "hero_slide_updated", slide, f"Updated hero slide {slide.id}: {', '.join(sorted(changed))}.")
+    return slide
+
+
+@transaction.atomic
+def delete_hero_slide(*, actor: Any, slide: HeroSlide) -> None:
+    locked = selectors.lock_hero_slide(slide.pk)
+    if locked is None:
+        return
+    _audit(actor, "hero_slide_deleted", locked, f"Deleted hero slide {locked.id}.")
+    locked.delete()
+
+
+def public_hero_slides() -> list[dict[str, Any]]:
+    """The storefront hero: each live slide with its product's card, in display
+    order. Cards come from inventory's ``published_product_cards`` (one
+    prefetched read; §4: never its serializers); a slide whose card is missing
+    (its product stopped showing since the slide query) is left out."""
+    slides = selectors.list_live_hero_slides()
+    cards = {card["id"]: card for card in published_product_cards([slide.product_id for slide in slides])}
+    payload: list[dict[str, Any]] = []
+    for slide in slides:
+        card = cards.get(str(slide.product_id))
+        if card is None:
+            continue
+        payload.append(
+            {
+                "id": str(slide.id),
+                "youtube_url": slide.youtube_url,
+                "youtube_video_id": youtube_video_id(slide.youtube_url),
+                "quote": slide.quote,
+                "display_price": None if slide.display_price is None else f"{slide.display_price:.2f}",
+                "product": card,
+            }
+        )
+    return payload

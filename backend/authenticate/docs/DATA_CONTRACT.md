@@ -1,7 +1,7 @@
 # Data Contract — Authenticate
 
 **Owner app:** `authenticate`
-**Version:** 1.5.2
+**Version:** 1.5.3
 **Status:** Active
 **Created:** 2026-07-22
 **Purpose:** Owns platform identity: the login account (`User`), its non-identity security state (`UserSecurityState`), revocable device-bound refresh sessions (`AuthSession`), and an append-only authentication audit log (`AuthEvent`). It establishes *who* is calling and *which authority level* applies. It does NOT own authorization decisions (which products/orders/customer records a user may touch — those stay with operational apps), the failed-login counter (owned by `django-axes`), or MFA device secrets (owned by `django-otp`, MFA phase).
@@ -20,6 +20,7 @@
 | 1.4.0 | 2026-09-26 | AI (Claude Opus 5.5) | Two payload contracts, no schema change: **AccountAdmin** (the `users/*` read shape, User + block metadata) and **Own profile update** (`PATCH /me/` input) |
 | 1.5.1 | 2026-09-27 | AI (Claude Opus 5.5) | AuthSession validation rules: the device cap counts live sessions only; `expires_at` wording. No schema change |
 | 1.5.2 | 2026-09-27 | AI (Claude Opus 5.5) | No schema change. UserSecurityState: its row lock is the per-user mutex of the second-factor limit and of session issuance. AuthEvent: `session_revoked` from self-service carries `reason=self_revoked` and `metadata.count`/`scope`. `uniq_user_email_ci`: the lookup form that the index serves |
+| 1.5.3 | 2026-12-09 | AI (Claude Opus 5.5) | Cross-App Dependencies: `User` is referenced by `backups.BackupRun.requested_by` (FK, SET_NULL). No schema change in this app |
 
 ---
 
@@ -361,7 +362,7 @@ A third value, `staff`, existed until 2026-08-18 and was removed: the store owne
 - **Depends on `audit`** (service call): `record_auth_event` also calls `audit.services.record_event` to federate each auth event into the central audit log. Best-effort — a failure is logged, never raised; `AuthEvent` remains this app's authoritative log. No model coupling (actor/subject are passed to audit as UUID values). Documented in `audit/docs/DATA_CONTRACT.md` and `INTEGRATION.md` §2.
 - **Depends on `notifications`** (service call): security mail is queued through `notifications.services` (`queue_security_email`, `record_recovery_request`, `cancel_queued_for_account`, `render_email`) and this app registers its renderers and its reset resolver in `notifications.handlers` at start-up (`email_handlers.py`). No model coupling: messages name the account by `account_type="staff"` and the user id as a string. Documented in both apps' `INTEGRATION.md` §2.
 - **Depends on `core`** (framework): `core.models.BaseModel` (UUID+timestamps) for `UserSecurityState`/`AuthSession`/`AuthEvent`; `core.nepal.text` for name normalization.
-- **Referenced by:** no other app yet. Future apps reference `authenticate.User` by FK for ownership/attribution and call `authenticate.selectors`/`services` (to be documented in both apps' contracts and this app's `INTEGRATION.md` §2 when that coupling is added).
+- **Referenced by:** `backups.BackupRun.requested_by` (FK, `on_delete=SET_NULL`, no reverse accessor; added 2026-12-09): the superadmin who asked for a database backup. Accounts are blocked rather than deleted, so the reference normally stays set. Other apps' FKs to `User` for ownership and attribution are recorded in their own contracts.
 
 ## Soft Delete
 

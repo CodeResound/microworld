@@ -116,9 +116,9 @@ VAT_RATE = Decimal("0.13")
 CART_ITEM_MAX_QUANTITY = 20
 
 # A shopper may request a return only within this many days after the order
-# was marked delivered (owner decision 2026-09-27). Staff may still record a
-# return request later (a phoned-in exception).
-RETURN_WINDOW_DAYS = 7
+# was marked delivered (owner decision 2026-09-27; 3 days since 2026-12-08,
+# was 7). Staff may still record a return request later (a phoned-in exception).
+RETURN_WINDOW_DAYS = 3
 ORDER_NUMBER_PREFIX = "MW"
 
 # DRF throttle scope (rate in settings DEFAULT_THROTTLE_RATES). Checkout is the

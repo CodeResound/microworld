@@ -27,9 +27,11 @@ log entries). axes.AccessAttempt/AccessLog/AccessFailureLog have no FK to User
 (tracked by username/IP string), so they would not be cleaned up by cascading
 from User deletion and must be cleared explicitly.
 
-Known gap: deletion is not dependency-ordered, and on_delete=PROTECT
-relationships do exist outside policy_engine (ROADMAP.md §3.13, item 6), so a
---force run on a populated database can stop partway with ProtectedError.
+on_delete=PROTECT relationships exist outside policy_engine (a product
+protects its brand, category and type; a review protects its product), so the
+deletion runs in passes inside one transaction: a model whose rows are still
+protected waits for the next pass. A pass that clears nothing rolls the whole
+run back, so the database is never left half-wiped (ROADMAP.md §3.13, item 6).
 
 Refuses to run unless the loaded settings are development settings
 (settings.DEBUG is True) — the same guard every seed_demo_* command uses
@@ -46,7 +48,8 @@ Usage:
 
 from django.apps import apps
 from django.core.management.base import BaseCommand, CommandError
-from django.db.models import QuerySet
+from django.db import transaction
+from django.db.models import ProtectedError, QuerySet
 
 from core.demo_seed import require_development
 
@@ -110,8 +113,7 @@ class Command(BaseCommand):
         if dry_run:
             return
 
-        for model in deletable:
-            model.objects.all().delete()
+        self._delete_in_passes(deletable)
 
         self.stdout.write(self.style.SUCCESS(f"Deleted {total} row(s) across {len(deletable)} model(s)."))
         self.stdout.write(
@@ -120,6 +122,24 @@ class Command(BaseCommand):
                 "Run `python manage.py bootstrap_superadmin` to restore platform access."
             )
         )
+
+    @transaction.atomic
+    def _delete_in_passes(self, models: list) -> None:
+        """Delete every model's rows, retrying those still held by a PROTECT
+        reference once the referencing rows are gone."""
+        remaining = list(models)
+        while remaining:
+            blocked = []
+            for model in remaining:
+                try:
+                    with transaction.atomic():
+                        model.objects.all().delete()
+                except ProtectedError:
+                    blocked.append(model)
+            if len(blocked) == len(remaining):
+                names = ", ".join(f"{m._meta.app_label}.{m.__name__}" for m in blocked)
+                raise CommandError(f"Nothing could be deleted; still protected: {names}. Rolled back.")
+            remaining = blocked
 
     def _partition_target_models(self) -> tuple[list, list]:
         deletable = []

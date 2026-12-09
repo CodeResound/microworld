@@ -364,7 +364,13 @@ def claim_due(limit: int) -> list[Any]:
     exactly-once: a row still ``sending`` after ``STUCK_AFTER`` (a crashed or
     very slow worker) is requeued by ``requeue_stuck`` and can be claimed and
     sent again. Delivery is at-least-once.
+
+    With ``EMAIL_DELIVERY_ENABLED`` off (no ``EMAIL_HOST`` in staging or
+    production) nothing is claimed: every row stays ``queued`` until SMTP is
+    configured.
     """
+    if not settings.EMAIL_DELIVERY_ENABLED:
+        return []
     now = timezone.now()
     with transaction.atomic():
         ids = list(

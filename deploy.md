@@ -1,4 +1,4 @@
-# Microworld API — Deployment Contract (v0.3.0, 2026-12-08)
+# Microworld API — Deployment Contract (v0.4.0, 2026-12-09)
 
 This document takes a fresh Ubuntu server to a running Microworld API, and covers keeping it running: upgrades, backups, rollback and daily operations. Microworld is the backend of a single-vendor tech store. One API serves two browser apps, the public storefront and the staff admin portal. Those two frontends are built and hosted separately and are **not** covered here. You need only this file, the `deploy/` directory and the release.
 
@@ -20,11 +20,11 @@ Decide or obtain these before starting. The first column is the placeholder used
 | `<API_HOST>` | The API's public host name | `api.microworld.com.np` | Your choice; must share a registrable domain with the storefront (§4) |
 | `<STOREFRONT_ORIGIN>` | Storefront origin, scheme included | `https://microworld.com.np` | From the storefront's host |
 | `<ADMIN_ORIGIN>` | Admin portal origin | `https://admin.microworld.com.np` | From the admin portal's host |
-| `<VERSION>` | The release to deploy | `0.3.0` | A `vN.M.P` tag: the latest GitHub release, or the one the repository owner names |
+| `<VERSION>` | The release to deploy | `0.4.0` | A `vN.M.P` tag: the latest GitHub release, or the one the repository owner names |
 | `<DEPLOY_KEY_FILE>` | A read-only SSH deploy key for `github.com:CodeResound/microworld` | `/root/microworld_deploy` (private key file) | From the repository owner |
 | `<DB_PASSWORD>` | Database password | 32+ random characters | `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'` |
 | — | `SECRET_KEY` and `MFA_BACKUP_CODE_KEY` (two different values) | 64+ random characters each | `python3 -c 'import secrets; print(secrets.token_urlsafe(64))'`, run twice |
-| — | SMTP relay host, port and user | `smtp.provider.example`, `587` | Your mail provider. Needed now: every process requires the host |
+| — | SMTP relay host, port and user (optional) | `smtp.provider.example`, `587` | Your mail provider. Leave the host blank to run without email: messages stay queued and nothing is sent (§7) |
 | — | SMTP password | — | Your mail provider, only **after** the §4 step 1 rotation |
 | — | Sender address | `Microworld <no-reply@mail.microworld.com.np>` | A domain whose SPF, DKIM and DMARC you control (§4) |
 | — | Reply-to address (optional) | `support@microworld.com.np` | The shop's support inbox |
@@ -66,14 +66,14 @@ Decide or obtain these before starting. The first column is the placeholder used
 |---|---|---|
 | OS | Ubuntu 24.04 LTS (x86_64 or arm64) | Anything with Python 3.12, PostgreSQL 16, nginx ≥ 1.24, systemd ≥ 239 and certbot ≥ 2.3 works; commands here are for Ubuntu |
 | Python | 3.12 | Ubuntu 24.04's default `python3` |
-| PostgreSQL | 16 | The `pg_trgm` extension, which ships with the server package; the application creates it |
+| PostgreSQL | 16 | The `pg_trgm` extension, which ships with the server package; the application creates it. Its client `pg_dump` (installed with the server package) takes the on-demand backups (§17) |
 | nginx | 1.24 or newer | |
 | certbot | 2.3 or newer | Ubuntu 24.04 ships 2.9; §11 uses `certbot reconfigure` |
 | systemd | 239 or newer | Timers use time zones in `OnCalendar` |
 
 Every Python dependency installs from a prebuilt binary wheel on x86_64 and arm64 for Python 3.12. If `pip` ever starts compiling (it prints `Building wheel for …`), install `build-essential python3.12-dev libpq-dev` and retry.
 
-Minimum size: 2 vCPU, 4 GB RAM, 40 GB disk. The default of 3 gunicorn workers needs about 150 MB each. Uploads are at most 5 MB per product image and 2 MB per logo. Backups keep 14 nights of database and media on this disk until they are copied off (§17).
+Minimum size: 2 vCPU, 4 GB RAM, 40 GB disk. The default of 3 gunicorn workers needs about 150 MB each. Uploads are at most 5 MB per product image and 2 MB per logo. Backups keep 14 nights of database and media, plus the 14 newest on-demand database dumps, on this disk until they are copied off (§17).
 
 No Redis, message broker, container runtime or cloud service is needed. The rate-limit cache is a table in PostgreSQL.
 
@@ -123,6 +123,7 @@ id microworld-mail
 # Directories
 install -d -m 755 -o root -g root /srv/microworld /etc/microworld /var/www/certbot
 install -d -m 750 -o microworld -g microworld /var/lib/microworld /var/lib/microworld/media
+install -d -m 700 -o microworld -g microworld /var/lib/microworld/backups
 install -d -m 700 -o root -g root /var/backups/microworld
 
 # Database role and database. The application creates pg_trgm itself during migrate,
@@ -247,25 +248,27 @@ Values are read from **`/srv/microworld/.env.production`**, the repository root 
 | `STOREFRONT_BASE_URL` | yes, `https://` | — | `<STOREFRONT_ORIGIN>`; emailed links open `/verify-email`, `/reset-password`, `/revert-email`, `/unsubscribe`, `/account/orders/<id>` there | |
 | `ADMIN_PORTAL_BASE_URL` | yes, `https://` | — | `<ADMIN_ORIGIN>`; staff emailed links open there | |
 | `PUBLIC_API_BASE_URL` | yes, `https://` | — | `https://<API_HOST>`; the one-click unsubscribe header points here | |
-| `EMAIL_HOST` | yes | — | SMTP relay host | |
+| `EMAIL_HOST` | no | empty | SMTP relay host. Blank or unset: email delivery is off, messages stay `queued` in the outbox and nothing is sent (the MVP runs this way, §22) | No email reaches anyone |
 | `EMAIL_PORT` | no | `587` | | |
 | `EMAIL_HOST_USER` | no | empty | SMTP user | Relay rejects: mail ends `failed` |
 | `EMAIL_USE_TLS` / `EMAIL_USE_SSL` | no | `true` / `false` | STARTTLS on 587; for implicit TLS on 465 set them the other way round | |
 | `EMAIL_TIMEOUT` | no | `10` | SMTP timeout, seconds | |
-| `DEFAULT_FROM_EMAIL` | yes | — | Sender on the §4 sending domain | Mail lands in spam or is rejected |
+| `DEFAULT_FROM_EMAIL` | yes when `EMAIL_HOST` is set | — | Sender on the §4 sending domain | Refuses to start when `EMAIL_HOST` is set and this is blank; a wrong domain lands in spam or is rejected |
 | `EMAIL_REPLY_TO` | no | empty | Reply-to header | |
 | `EMAIL_SEND_RATE_PER_MINUTE` | no | `60` | Messages per minute per worker process | Relay throttles or blocks |
 | `MFA_BACKUP_CODE_KEY` | yes | — | Keys staff MFA backup-code hashes | Changing it voids every backup code (§19) |
 | `MFA_BACKUP_CODE_KEY_ID` | no | `1` | Bump with the key | |
 | `OTP_TOTP_ISSUER` | no | `Microworld` | Name in authenticator apps | |
 | `MEDIA_ROOT` | yes in practice | inside the code tree | `/var/lib/microworld/media`. Keep this path: `deploy/backup.sh` and §17 use it | Uploads land in the code tree |
+| `BACKUP_DIR` | yes in practice | inside the code tree | `/var/lib/microworld/backups`, the on-demand dumps (§17). Never under `MEDIA_ROOT` | Dumps land in the code tree |
+| `BACKUP_KEEP` | no | `14` | Successful on-demand dumps kept; older ones are deleted. `0` or less refuses to start | |
 | `AXES_FAILURE_LIMIT` / `AXES_COOLOFF_MINUTES` | no | `5` / `15` | Staff login lockout, counted per (username, client IP) pair and per client IP; never per username alone | |
 | `AUTH_SESSION_IDLE_HOURS` / `AUTH_SESSION_ABSOLUTE_DAYS` | no | `12` / `7` | Staff session lifetimes | |
 | `AUTH_MAX_ACTIVE_DEVICES` / `CUSTOMER_MAX_ACTIVE_DEVICES` | no | `3` / `5` | Concurrent sessions | |
 | `AUTH_SESSION_LAST_USED_MINUTES` | no | `5` | How often a session's last-used time is written | |
 | `JWT_ISSUER` / `JWT_AUDIENCE` | no | `microworld` / `microworld-api` | Token claims | Changing either invalidates every token |
 
-`EMAIL_BACKEND` is ignored in production; the SMTP backend is fixed.
+`EMAIL_BACKEND` is ignored in production: with `EMAIL_HOST` set the SMTP backend is fixed, and without it delivery is off.
 
 ## 8. Reverse proxy contract
 
@@ -290,6 +293,7 @@ nginx must:
 - **Send an allowed `Host`.**
   - On 443, pass the request's host (`$host`).
   - On the probe locations, always send `<API_HOST>`, so a load balancer probing by IP address is not rejected by `ALLOWED_HOSTS`. The port-80 server is the `default_server` for that reason.
+  - **Refuse every other host name on 443 at the TLS handshake** (a `default_server` with `ssl_reject_handshake on`, nginx ≥ 1.19.4). A scanner hitting the bare IP, or a stray DNS name, then never reaches Django, which would log each one as an ERROR with a traceback. Probe the API over plain HTTP on port 80, never by IP over HTTPS.
 - **Allow request bodies up to 6 MB** (`client_max_body_size 6m`). The largest upload is a 5 MB image.
 - **Serve `/static/`** from `/srv/microworld/backend/staticfiles/` with a short cache (`expires 1h`). Only Django admin (`/admin/`) uses it, and its file names are not content-hashed.
 - **Never serve `/var/lib/microworld/media`.** Every image reaches clients through API endpoints that check the product, brand or curated collection is public. The sample answers 404 on `/media/`.
@@ -319,6 +323,7 @@ Then `nginx -t && systemctl reload nginx`. `NUM_PROXIES` stays `1`: nginx still 
 | `/srv/microworld/.env.production` | root:microworld 640 | §7 file | **copy it to the encrypted off-host store after every change**; not in the nightly backup | never |
 | `/etc/microworld/worker.env` | root:root 600 | `EMAIL_HOST_PASSWORD` | as above | never |
 | `/var/lib/microworld/media` | microworld:microworld 750 | Uploaded product, brand, store and collection images | yes (§17) | never directly |
+| `/var/lib/microworld/backups` | microworld:microworld 700, files 600 | On-demand database dumps `db-<STAMP>-<ID8>.dump`, the newest `BACKUP_KEEP` (§17); created by the job if missing | copy off-host with the nightly ones | never |
 | `/srv/microworld/backend/staticfiles` | root:root 755 | `collectstatic` output | no (regenerated) | `/static/` |
 | `/srv/microworld/logs` | microworld:microworld 755 | Must exist; unused in production | no | no |
 | `/var/www/certbot` | root:root 755 | Certificate renewal challenges | no | `/.well-known/acme-challenge/` on port 80 |
@@ -381,7 +386,7 @@ cd /srv/microworld
 
 ```bash
 # 4. Gate: no required value left blank
-! grep -nE '^(SECRET_KEY|ALLOWED_HOSTS|DB_PASSWORD|CORS_ALLOWED_ORIGINS|CSRF_TRUSTED_ORIGINS|STOREFRONT_BASE_URL|ADMIN_PORTAL_BASE_URL|PUBLIC_API_BASE_URL|EMAIL_HOST|DEFAULT_FROM_EMAIL|MFA_BACKUP_CODE_KEY)=$' .env.production
+! grep -nE '^(SECRET_KEY|ALLOWED_HOSTS|DB_PASSWORD|CORS_ALLOWED_ORIGINS|CSRF_TRUSTED_ORIGINS|STOREFRONT_BASE_URL|ADMIN_PORTAL_BASE_URL|PUBLIC_API_BASE_URL|MFA_BACKUP_CODE_KEY)=$' .env.production
 
 # 5. Settings check
 deploy/manage.sh check --deploy --fail-level WARNING
@@ -458,6 +463,7 @@ All times are Nepal time (`Asia/Kathmandu`, UTC+05:45). The timers name the zone
 | `microworld-send-stock-alerts` | `send_stock_alerts` | every 30 min (:05, :35) | Queues one email per pending back-in-stock alert whose item is on sale and in stock again, and marks it sent. **Enabled only with the email worker** (§11 step 11) | `Queued <N> back-in-stock alert(s).` | Caught up at next boot; a late run only delays the emails |
 | `microworld-snapshot-stock-at-risk` | `snapshot_stock_at_risk` | 23:55 daily | Stores the day's closing count of low-stock variants; the admin report shows it as "yesterday" | `Stock at risk on <date>: <N>.` | That day shows `null` in the report. **Not** caught up after midnight: a late run would store the wrong day |
 | `microworld-backup` | `deploy/backup.sh` | 02:30 daily | §17 | `backup <STAMP> complete: /var/backups/microworld` | Caught up at next boot |
+| `microworld-run-backups` | `run_backups` | every minute | Runs the on-demand database backup a superadmin queued from the admin portal, then keeps the newest `BACKUP_KEEP` dumps (§17). Exits at once when nothing is queued; exits 1 (unit failed) when the run fails | `Backup <ID> written: db-<STAMP>-<ID8>.dump (<N> bytes).` | The queued run waits for the next minute |
 
 - **Running by hand.** Each job is safe to run by hand: `systemctl start microworld-job@<command>.service`, which returns when the job finishes, or `/srv/microworld/deploy/manage.sh <command>`.
 - **The snapshot.** Run `snapshot_stock_at_risk` by hand only before midnight Nepal time. A second run the same day overwrites that day's figure.
@@ -526,6 +532,8 @@ fi
 
 Then run §16. **When every line passes, the upgrade is finished:** `rm /var/backups/microworld/upgrade_state /var/backups/microworld/upgrade_env`. If any step fails, stop and go to §18. The state file tells §18 where to return.
 
+**Upgrading from 0.3.0 to 0.4.0.** At step 4, add `BACKUP_DIR=/var/lib/microworld/backups` and `BACKUP_KEEP=14` to `.env.production` (§7); without `BACKUP_DIR` the on-demand dumps land in the code tree. `EMAIL_HOST` and `DEFAULT_FROM_EMAIL` may now be left blank: if you set `EMAIL_HOST=localhost` only to satisfy 0.3.0, blank both, so the worker stops trying a relay that does not exist (§22). Step 5 applies four new migrations (`content` 0003–0004, `backups` 0001, `inventory` 0007, `customers` 0008; the last two only add indexes). Step 6 installs the new `microworld-run-backups` timer, and step 7 enables it.
+
 ## 15. Health endpoints
 
 Both are public and exempt from the API's rate limits. nginx caps each address at 5 per second, burst 20. Both answer over plain HTTP and HTTPS without a redirect, and ignore the `Host` a load balancer sends.
@@ -586,8 +594,12 @@ After a first deploy, also complete §12 step 3, the test email.
 - It records the stamp in `latest` and keeps 14 days; change that with a drop-in (§10).
 - A failed run leaves no partial files.
 
+**On-demand database backups.** A superadmin can press "Back up now" in the admin portal (`POST /api/v1/backups/admin/runs/`). The `microworld-run-backups` timer (§13) picks the request up within a minute and, as the `microworld` user, writes `db-<STAMP>-<ID8>.dump` to `/var/lib/microworld/backups/` (`BACKUP_DIR`): a custom-format `pg_dump` of the database only, mode 600. The portal shows each run's outcome, file name, size and SHA-256; it never offers the file. The newest 14 (`BACKUP_KEEP`) successful dumps are kept. They do not replace the nightly backup, and the upgrade sequence (§14) still takes its own.
+- Check a copied file against the portal: `sha256sum /var/lib/microworld/backups/db-<STAMP>-<ID8>.dump`.
+- Restore one exactly like a nightly dump below, feeding it on stdin: `... pg_restore --no-owner --role=microworld --dbname=microworld < /var/lib/microworld/backups/db-<STAMP>-<ID8>.dump`. It holds no media; leave the media directory as it is, or restore the nightly media tarball nearest in time.
+
 **Off-host copies:**
-- Copy `/var/backups/microworld` off the host daily, **encrypted** (restic, borg, or gpg): the dumps hold customer details and password hashes.
+- Copy `/var/backups/microworld` and `/var/lib/microworld/backups` off the host daily, **encrypted** (restic, borg, or gpg): the dumps hold customer details and password hashes.
 - Copy the two environment files, the drop-ins and the local nginx files there after every change.
 
 **Not backed up:** the checkout and virtual environment (re-fetch the release), and the unit and nginx files the scripts install (they are in `deploy/`).
@@ -734,6 +746,8 @@ Run §16, then `rm /var/backups/microworld/upgrade_state /var/backups/microworld
 | Emails in spam | SPF, DKIM or DMARC missing or failing | §4 step 3; read the test email's headers |
 | Report shows yesterday's stock at risk as null | The 23:55 snapshot did not run | `systemctl status microworld-snapshot-stock-at-risk.timer` |
 | `pg_restore: error: could not open input file` | The dump was passed as a path to a `postgres` process | Feed it on stdin, as in §17 |
+| An on-demand backup stays `queued` in the portal | `microworld-run-backups.timer` is not enabled | `systemctl enable --now microworld-run-backups.timer` |
+| An on-demand backup ends `failed` with "see the server log" | `pg_dump` could not connect or write | `journalctl -u microworld-job@run_backups --since today` shows pg_dump's message |
 
 ## 20. Security posture
 
@@ -752,7 +766,7 @@ Run §16, then `rm /var/backups/microworld/upgrade_state /var/backups/microworld
   - Passwords are hashed with Argon2.
   - Email links and codes are stored only as hashes and are created at send time, so the database never holds a usable link.
   - Tokens and codes are kept out of the logs (§10). The database password never appears in the process list or shell history (§5).
-- **Least privilege.** Services run as unprivileged users with `NoNewPrivileges`. Only the backup runs as root, sandboxed. Static files are root-owned, so the web process cannot change what nginx serves. Uploaded files are content-checked and never served directly.
+- **Least privilege.** Services run as unprivileged users with `NoNewPrivileges`. Only the nightly backup runs as root, sandboxed; the on-demand backup runs as `microworld`, with its database role. Its dumps are never served: the API can queue one and read its checksum, never download it. Static files are root-owned, so the web process cannot change what nginx serves. Uploaded files are content-checked and never served directly.
 - **Audit.** Staff changes are written to an append-only audit log, which is never deleted.
 - **Accepted risks:**
   - the worker uses the same database role as the API;
@@ -788,7 +802,7 @@ Run §16, then `rm /var/backups/microworld/upgrade_state /var/backups/microworld
 - **Backups stay on the host** until you copy them off (§17). The environment files, drop-ins and local nginx files are not in them.
 - **The frontends are out of scope.** The storefront and admin portal deploy separately; this document fixes only their origins (§1) and the shared-domain requirement (§4). First boot (§12) needs the admin portal; there is no API-only procedure here.
 - **Rotating `SECRET_KEY` signs everyone out.** Tokens are signed with the current key only; the fallbacks cover unsubscribe links, not sessions.
-- **The MVP sends no email, but the settings still expect a relay.** The owner sells over WhatsApp, and the storefront offers no shopper accounts (2026-12-08). `EMAIL_HOST` and `DEFAULT_FROM_EMAIL` are nonetheless mandatory (§7). Until that changes, set both (for example `EMAIL_HOST=localhost`), and skip §11 step 11 and §12 steps 3–4; the email verification in §12 step 2 is skipped with them. Queued emails wait in the outbox and are never sent. Without a verified address, a staff member cannot reset their own password by email: a superadmin resets it from the admin portal (`POST /api/v1/auth/users/<id>/reset-password/`). This is recorded in `CHANGELOG.md` → `### Deferred`.
+- **The MVP sends no email.** The owner sells over WhatsApp, and the storefront offers no shopper accounts (2026-12-08). Leave `EMAIL_HOST` and `DEFAULT_FROM_EMAIL` blank (§7, optional since 2026-12-09), and skip §11 step 11 and §12 steps 3–4; the email verification in §12 step 2 is skipped with them. Queued emails wait in the outbox and are never sent, even if the worker is started: it logs `Email delivery is off` and claims nothing. Setting `EMAIL_HOST` later sends what is still queued, so cancel stale mail from the admin portal's delivery log first if it should not go out. Without a verified address, a staff member cannot reset their own password by email: a superadmin resets it from the admin portal (`POST /api/v1/auth/users/<id>/reset-password/`). This follows from the owner's no-email decision (ROADMAP.md §21.1).
 - **The audit log is never pruned.** Its retention is an owner decision not yet taken; it grows slowly.
 - **The application needs a `logs/` directory** in the checkout at start-up, even though production writes nothing there (§6).
 - **What has been exercised, and what has not.**

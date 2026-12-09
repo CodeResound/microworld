@@ -108,22 +108,24 @@ browser call.
 Email is sent by a separate long-running process, `python manage.py run_email_worker`, never by the
 web process. Only the worker needs the SMTP credentials. Development defaults to the console
 backend (mail is printed, not sent); the test runner swaps every mailer to Django's in-memory
-backend. Staging and production force Django's SMTP backend and **refuse to start** without
-`EMAIL_HOST`, `DEFAULT_FROM_EMAIL`, `STOREFRONT_BASE_URL`, `ADMIN_PORTAL_BASE_URL` and
-`PUBLIC_API_BASE_URL`, or when any of those base URLs is not `https://`.
+backend. Staging and production use Django's SMTP backend when `EMAIL_HOST` is set, and then
+**refuse to start** without `DEFAULT_FROM_EMAIL`. With `EMAIL_HOST` blank or unset, email delivery
+is off: messages stay queued in the outbox and the worker sends nothing (the WhatsApp MVP runs this
+way, owner decision 2026-12-09). Both always **refuse to start** without `STOREFRONT_BASE_URL`,
+`ADMIN_PORTAL_BASE_URL` and `PUBLIC_API_BASE_URL`, or when any of them is not `https://`.
 
 **Before any live credential is configured, rotate the SMTP password leaked in the legacy
 repository (`LEGACY_ANALYSIS.md` §1).**
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `EMAIL_BACKEND` | console (development) | Development only; staging and production always use SMTP |
-| `EMAIL_HOST` | `localhost` | SMTP relay host. **Required** in staging/production |
+| `EMAIL_BACKEND` | console (development) | Development only; staging and production use SMTP when `EMAIL_HOST` is set |
+| `EMAIL_HOST` | `localhost` (development), empty (staging/production) | SMTP relay host. Blank in staging/production turns delivery off |
 | `EMAIL_PORT` | `587` | |
 | `EMAIL_HOST_USER` / `EMAIL_HOST_PASSWORD` | empty | Relay credentials — secrets, never committed |
 | `EMAIL_USE_TLS` / `EMAIL_USE_SSL` | `True` / `False` | STARTTLS on 587, or implicit TLS on 465; not both |
 | `EMAIL_TIMEOUT` | `10` | Seconds per SMTP connection |
-| `DEFAULT_FROM_EMAIL` | `Microworld <no-reply@localhost>` | Sender. **Required** in staging/production; its domain needs SPF, DKIM and DMARC |
+| `DEFAULT_FROM_EMAIL` | `Microworld <no-reply@localhost>` | Sender. **Required** in staging/production when `EMAIL_HOST` is set; its domain needs SPF, DKIM and DMARC |
 | `EMAIL_REPLY_TO` | empty | Optional Reply-To address |
 | `EMAIL_SEND_RATE_PER_MINUTE` | `60` | Worker-wide send cap, to stay inside the relay's quota |
 | `STOREFRONT_BASE_URL` | `http://localhost:3000` | Every customer link in an email is built from this, never from a request's Host. **Required, https** in staging/production |
@@ -193,3 +195,4 @@ python manage.py seed_demo_data          # optional, development only: the full 
 | `rebuild_stock_cache` | `inventory` | Recomputes every variant's `stock_cached` and every ledger row's `balance_after` from the `StockMovement` quantities (the source of truth; see `inventory/docs/DATA_CONTRACT.md` "Derived / cached values"). For disaster recovery and post-import correction; the service layer maintains both in normal operation. Each variant is repaired under its stock row lock, so it is safe to run while the store is trading. Idempotent; only drifted values are written. No flags. |
 | `build_image_derivatives` | `inventory` | Writes the 320/640/1024-pixel WebP copies of product images that the image stream serves for `?w=` (`inventory/docs/API.md` §13.1), for every image missing them. New uploads get theirs automatically; run it once after upgrading to the release that introduced them, and after restoring media. Images over the 40-megapixel upload limit are skipped and counted, not failed. Safe to repeat; exits 1 if any image failed. Not part of fresh-init. Flag: `--force` (rewrite existing copies). |
 | `snapshot_stock_at_risk` | `inventory` | Stores today's (Nepal time) closing count of active, published variants at or below their low-stock threshold; the trading report reads it back as yesterday's stock at risk. Schedule it once a day around 23:55 NPT. A re-run on the same day overwrites that day's figure; a missed day shows as `null` in the report. Not part of fresh-init. No flags. Scheduled daily at 23:55 NPT by `deploy/systemd/microworld-snapshot-stock-at-risk.timer`. |
+| `run_backups` | `backups` | Runs the on-demand database backup a superadmin queued (`POST /api/v1/backups/admin/runs/`): fails runs left `running` by a killed job, claims the oldest queued run with `SKIP LOCKED`, has `pg_dump --format=custom --no-owner` write `db-<stamp>-<id8>.dump` (mode 600) into `BACKUP_DIR`, records size and SHA-256, then keeps the newest `BACKUP_KEEP` (default 14) dumps. Exits at once when nothing is queued; exits 1 when the run fails. Needs the PostgreSQL client `pg_dump` on `PATH`. Not part of fresh-init. No flags. Scheduled every minute by `deploy/systemd/microworld-run-backups.timer`. |

@@ -1,10 +1,10 @@
 # Data Contract — Content
 
 **Owner app:** `content`
-**Version:** 1.1.0
+**Version:** 1.3.0
 **Status:** Active
 **Created:** 2026-12-08
-**Purpose:** Owns the storefront's editorial data (`concepts/content.txt`). It holds standing policy and help pages (return policy, warranty, terms) as Markdown without HTML, and curated collections of hand-picked products. It does not own products, which collections only reference.
+**Purpose:** Owns the storefront's editorial data (`concepts/content.txt`). It holds standing policy and help pages (return policy, warranty, terms) as Markdown without HTML, and curated collections of hand-picked products, the storefront FAQ, blog posts, and the home hero slides. It does not own products, which collections only reference.
 
 ---
 
@@ -14,6 +14,9 @@
 |---------|------|--------|---------|
 | 1.1.0 | 2026-12-08 | AI (Claude Opus 5.5) | `Collection` and `CollectionItem` (ROADMAP.md §20 Phase 4, storefront CON-1), migration `0002_collections`; the collection provider inventory's listing calls |
 | 1.0.0 | 2026-12-08 | AI (Claude Opus 5.5) | Initial contract (ROADMAP.md §20 Phase 3, storefront CON-2): `Page`, migration `0001_initial` |
+| 1.1.1 | 2026-12-08 | AI (Claude Opus 5.5) | Image validation and re-encoding come from `core.media` (moved from inventory, ROADMAP.md §11.1). No schema change |
+| 1.2.0 | 2026-12-09 | AI (Claude Opus 5.5) | `FaqItem` (§4) and `BlogPost` (§5) (ROADMAP.md §21 Phase 5), migration `0003_faq_and_blog` |
+| 1.3.0 | 2026-12-09 | AI (Claude Opus 5.5) | `HeroSlide` (§6) (ROADMAP.md §21 Phase 6, part of storefront CON-3), migration `0004_hero_slides` |
 
 ---
 
@@ -95,7 +98,7 @@ N/A — a page is deleted outright by staff (audited). Nothing references a page
 | page_title | CharField(150) | Yes | No | No | The collection page's heading; not blank; normalized |
 | tagline | CharField(200), blank | No | No | No | Normalized; plain text |
 | description | TextField(2000), blank | No | No | No | Normalized; plain text (rendered as text, never HTML) |
-| header_image | ImageField, `content/collections/` | No | Yes | No | Page header. JPEG/PNG/WEBP, ≤ 5 MB, ≤ 40 MP (`inventory.validators.validate_image_upload`), stored re-encoded without metadata under a UUID name (`inventory.validators.sanitized_image_upload`); not resized. Streamed, never URL-served |
+| header_image | ImageField, `content/collections/` | No | Yes | No | Page header. JPEG/PNG/WEBP, ≤ 5 MB, ≤ 40 MP (`core.media.validate_image_upload`), stored re-encoded without metadata under a UUID name (`core.media.sanitized_image_upload`); not resized. Streamed, never URL-served |
 | card_image | ImageField, `content/collections/` | No | Yes | No | Home card image; same checks |
 | text_color | CharField(7), blank | No | No | No | `#RRGGBB`, stored upper-case, or `""` |
 | action_color | CharField(7), blank | No | No | No | `#RRGGBB`, stored upper-case, or `""` |
@@ -151,7 +154,7 @@ N/A — a collection is deleted outright by staff (audited), with its items and 
 ### Cross-App Dependencies
 
 - `audit` (service call): `collection_created`, `collection_updated`, `collection_deleted`.
-- `inventory` (service call): `inventory.validators.validate_image_upload` and `inventory.constants.IMAGE_MAX_BYTES` check the images and `inventory.validators.sanitized_image_upload` re-encodes them; `inventory.selectors.publicly_visible_q` decides the visible counts.
+- `inventory` (service call): `inventory.selectors.publicly_visible_q` decides the visible counts. The images are checked and re-encoded by `core.media` (`validate_image_upload`, `IMAGE_MAX_BYTES`, `sanitized_image_upload`), a shared utility.
 - `inventory` (inbound, provider): `content.selectors.live_collection_product_ids` is registered with `inventory.selectors.register_collection_provider` in `ContentConfig.ready()`. Inventory's listing calls it for `?collection=<slug>`; inventory never imports content.
 
 ---
@@ -194,3 +197,182 @@ N/A — an item is removed outright (audited on the collection). Deleting its pr
 
 - `inventory` (FK): `product` → `inventory.Product`, CASCADE — recorded in `inventory/docs/DATA_CONTRACT.md` as an inbound reference. Deleting a product removes it from every collection.
 - `audit` (service call): `collection_item_added`, `collection_item_removed`, `collection_items_reordered`.
+
+---
+
+## 4. FaqItem
+
+**Purpose:** One storefront FAQ entry, public while published, in display order.
+**Table:** `content_faqitem`
+
+| Field | Type | Required | Nullable | Generated | Description |
+|-------|------|----------|----------|-----------|--------------|
+| id | UUID | — | No | Yes | Primary key |
+| question | CharField(300) | Yes | No | No | Not blank; normalized (§39.2) |
+| answer | TextField | Yes | No | No | Markdown, not blank, at most 10,000 characters; normalized. The same safety rule as a page body (§1) |
+| topic | CharField(60), blank | No | No | No | An optional grouping label ("Orders", "Warranty"); normalized. Free text, not an enum |
+| position | PositiveIntegerField | No | No | Yes | 0 to 1,000,000. Omitted on create: one past the highest position (last) |
+| is_published | BooleanField | No | No | No | Default `false`. Only published items are public |
+| created_at | DateTimeField | — | No | Yes | `auto_now_add` |
+| updated_at | DateTimeField | — | No | Yes | `auto_now` |
+
+### Validation Rules
+
+- `answer`: `content.validators.body_safety_problems` must return nothing, else `CONTENT_FAQ_ANSWER_UNSAFE` (400) with the reasons in `details.answer`.
+- At most `FAQ_ITEMS_MAX` = 200 items in total, published or not; a create past it is `CONTENT_FAQ_FULL` (400). The count is read without a lock, so two simultaneous creates at 199 can both land; the bound exists to keep the one public read small, not as an invariant.
+- Positions need not be unique or contiguous; ties fall back to creation order.
+- Normalization runs in the serializer and again in the service.
+
+### Indexes
+
+- `idx_faq_published_pos` (`is_published`, `position`): the public FAQ read, published items in display order.
+
+### Soft Delete
+
+N/A — an item is deleted outright by staff (audited). Nothing references it.
+
+### Example payload
+
+```json
+{
+  "id": "0d6c2b1a-3e4f-4a5b-9c8d-7e6f5a4b3c2d",
+  "question": "Do you deliver outside Kathmandu valley?",
+  "answer": "Yes, anywhere in Nepal. [Message us on WhatsApp](https://wa.me/9779800000000) for a quote.",
+  "topic": "Delivery",
+  "position": 3,
+  "is_published": true,
+  "created_at": "2026-12-09T04:00:00Z",
+  "updated_at": "2026-12-09T04:00:00Z"
+}
+```
+
+### Cross-App Dependencies
+
+- `audit` (service call): every staff write records one event (`faq_item_created`, `faq_item_updated`, `faq_item_deleted`).
+- No model references another app, and no other app references `FaqItem`.
+
+---
+
+## 5. BlogPost
+
+**Purpose:** A blog article, public at its slug while published.
+**Table:** `content_blogpost`
+
+| Field | Type | Required | Nullable | Generated | Description |
+|-------|------|----------|----------|-----------|--------------|
+| id | UUID | — | No | Yes | Primary key |
+| slug | SlugField(120), unique | Yes | No | No | ASCII (§39.7), the page-slug rule (§1), stored lower-case. The storefront's `/blog/<slug>` |
+| title | CharField(200) | Yes | No | No | Not blank; normalized |
+| excerpt | CharField(300), blank | No | No | No | The list summary; normalized |
+| body | TextField | Yes | No | No | Markdown, not blank, at most 100,000 characters; normalized; the page-body safety rule (§1) |
+| cover_image | ImageField, `content/blog/` | No | Yes | No | JPEG/PNG/WEBP, ≤ 5 MB, ≤ 40 MP (`core.media.validate_image_upload`), stored re-encoded without metadata under a UUID name (`core.media.sanitized_image_upload`); not resized. Streamed, never URL-served |
+| author_name | CharField(100), blank | No | No | No | A byline as plain text (not a staff account); normalized |
+| seo_title | CharField(70), blank | No | No | No | Normalized |
+| seo_description | CharField(160), blank | No | No | No | Normalized |
+| is_published | BooleanField | No | No | No | Default `false`. Only published posts are public |
+| published_at | DateTimeField | — | Yes | Yes | Set the first time the post is published (on create or update) and never moved after, so unpublishing and republishing keep the date. Null until first published |
+| created_at | DateTimeField | — | No | Yes | `auto_now_add` |
+| updated_at | DateTimeField | — | No | Yes | `auto_now`; versions the cover URL |
+
+### Validation Rules
+
+- `slug` unique across posts; a taken slug is `CONTENT_BLOG_SLUG_TAKEN` (409), also when a concurrent create wins the unique index.
+- `body`: `body_safety_problems` must return nothing, else `CONTENT_BLOG_BODY_UNSAFE` (400) with the reasons in `details.body`.
+- `cover_image`: one file per request (`DATA_UPLOAD_MAX_NUMBER_FILES = 1`); `null` (JSON) or `""` (multipart) clears it. A replaced or cleared file is deleted after commit.
+- Normalization runs in the serializer and again in the service.
+
+### Indexes
+
+- `idx_blog_published_at` (`is_published`, `-published_at`): the public blog list, published posts newest first.
+- The unique index on `slug` serves the public read by slug.
+
+### Soft Delete
+
+N/A — a post is deleted outright by staff (audited), and its cover file is deleted after commit. Nothing references a post.
+
+### Example payload
+
+```json
+{
+  "id": "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
+  "slug": "choosing-a-laptop",
+  "title": "Choosing a laptop for college",
+  "excerpt": "Start with what you run, then pick the screen.",
+  "body": "# Choosing a laptop\n\nStart with **what you run**.",
+  "cover_image": "content/blog/1f0e2d3c-4b5a-4968-8776-655443322110.webp",
+  "author_name": "Microworld team",
+  "seo_title": "How to choose a laptop",
+  "seo_description": "A short buying guide for students.",
+  "is_published": true,
+  "published_at": "2026-12-09T05:30:00Z",
+  "created_at": "2026-12-09T05:00:00Z",
+  "updated_at": "2026-12-09T05:30:00Z"
+}
+```
+
+### Cross-App Dependencies
+
+- `audit` (service call): every staff write records one event (`blog_post_created`, `blog_post_updated`, `blog_post_deleted`).
+- `core.media` (shared utility, §2): cover validation, re-encoding and the versioned URL.
+- No model references another app, and no other app references `BlogPost`.
+
+---
+
+## 6. HeroSlide
+
+**Purpose:** One rotating home hero slide: a product, a YouTube video and a quote, with an optional display-only alternate price.
+**Table:** `content_heroslide`
+
+| Field | Type | Required | Nullable | Generated | Description |
+|-------|------|----------|----------|-----------|--------------|
+| id | UUID | — | No | Yes | Primary key |
+| product | FK → `inventory.Product`, CASCADE | Yes | No | No | Any status; the public hero leaves the slide out while the storefront does not show the product. Deleting the product deletes its slides |
+| youtube_url | URLField(200) | Yes | No | No | An https YouTube link: `youtube.com`/`www.`/`m.` `/watch?v=<id>`, `/shorts/<id>`, `/embed/<id>`, `/live/<id>`, `youtu.be/<id>`, or `youtube-nocookie.com/embed/<id>`, where `<id>` is 11 characters of `[A-Za-z0-9_-]`. Stored as entered (trimmed); the video id is derived on read |
+| quote | CharField(300) | Yes | No | No | Not blank; normalized (§39.2). Plain text |
+| display_price | DecimalField(12,2) | No | Yes | No | Display only: shown beside the product's real price, never charged, not a deal, never read by checkout. Above zero when set |
+| is_published | BooleanField | No | No | No | Default `false` |
+| shows_from | DateTimeField | No | Yes | No | Live from (inclusive). Sent without an offset, read as Nepal time |
+| shows_until | DateTimeField | No | Yes | No | Live until (exclusive); later than `shows_from` when both are set |
+| position | PositiveIntegerField | No | No | Yes | 0 to 1,000,000. Omitted on create: highest + 1 (0 for the first) |
+| created_at | DateTimeField | — | No | Yes | `auto_now_add` |
+| updated_at | DateTimeField | — | No | Yes | `auto_now` |
+
+### Validation Rules
+
+- `product` must exist (`inventory.selectors.get_product_by_id`), else `CONTENT_HERO_PRODUCT_INVALID` (400).
+- `shows_until` later than `shows_from` when both are set (checked on the merged values), else `CONTENT_HERO_WINDOW_INVALID` (400); also the `chk_hero_window_order` constraint.
+- `display_price` ≥ 0.01, 12 digits with 2 decimal places; also the `chk_hero_display_price_positive` constraint.
+- At most `HERO_SLIDES_MAX` = 20 slides, live or not; a create past it is `CONTENT_HERO_FULL` (400). Read without a lock, like the FAQ cap (§4).
+- Live: `is_published`, and `shows_from` ≤ now < `shows_until` where set (the collection rule, `selectors.live_collection_q`). Shown publicly only while the product passes `inventory.selectors.publicly_visible_q`.
+
+### Indexes
+
+- `idx_hero_published_pos` (`is_published`, `position`): the public hero, published slides in display order.
+
+### Soft Delete
+
+N/A — a slide is deleted outright by staff (audited), or with its product. Nothing references a slide.
+
+### Example payload
+
+```json
+{
+  "id": "3e2d1c0b-9a8f-4e7d-b6c5-a4b3c2d1e0f9",
+  "product": "a3c1e2f4-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+  "youtube_url": "https://youtu.be/dQw4w9WgXcQ",
+  "quote": "The laptop that keeps up with you.",
+  "display_price": "199999.00",
+  "is_published": true,
+  "shows_from": "2026-12-10T03:15:00Z",
+  "shows_until": null,
+  "position": 0,
+  "created_at": "2026-12-09T05:00:00Z",
+  "updated_at": "2026-12-09T05:00:00Z"
+}
+```
+
+### Cross-App Dependencies
+
+- `inventory` (FK): `HeroSlide.product` → `inventory.Product`, CASCADE. Recorded in inventory's `INTEGRATION.md` §2 inbound note.
+- `inventory` (selector and service call): `get_product_by_id` checks the product on write; `publicly_visible_q` filters the public read; `services.published_product_cards` renders the public ProductCards (§4: never inventory's serializers).
+- `audit` (service call): every staff write records one event (`hero_slide_created`, `hero_slide_updated`, `hero_slide_deleted`).

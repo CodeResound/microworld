@@ -13,20 +13,18 @@ from __future__ import annotations
 from collections.abc import Iterable
 from datetime import timedelta
 from decimal import ROUND_HALF_UP, Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from audit.services import record_event
 from core.nepal.calendar import nepal_today
 from customers.constants import ActivityEventType
-from customers.models import Address, Customer
 from customers.selectors import lock_customer_for_update
 from customers.services import log_activity
 from django.db import transaction
 from django.utils import timezone
 from inventory.exceptions import StockError
-from inventory.models import ProductVariant
 from inventory.selectors import LiveDeal, effective_price, is_product_publicly_visible, live_deals
-from inventory.services import consume_stock_for_sale, published_product_cards, restore_stock
+from inventory.services import consume_stock_for_sale, lock_variant_for_sale, published_product_cards, restore_stock
 from promotions.services import CouponLine, CouponQuote, evaluate_coupon, record_redemption, reverse_redemption
 
 from orders import mail as order_mail
@@ -49,6 +47,11 @@ from orders.constants import (
 )
 from orders.exceptions import CartError, CartItemGoneError, CheckoutError, TransitionError
 from orders.models import Cart, CartItem, Order, OrderCounter, OrderItem, OrderStatusLog, PaymentRecord
+
+# Annotations only: another app's model is never used at runtime here (§4).
+if TYPE_CHECKING:
+    from customers.models import Address, Customer
+    from inventory.models import ProductVariant
 
 _TWO_PLACES = Decimal("0.01")
 
@@ -357,6 +360,10 @@ def _allocate_order_number() -> str:
     The year is the Gregorian year **in Nepal time** (§39.5). With the UTC
     clock, an order placed between 00:00 and 05:45 NPT on 1 January carried
     the previous year's number.
+
+    The lock is held until the placement commits, and every placement in the
+    year shares the row, so call this only once every contended lock is
+    already held (``_create_order`` locks the variants first; ROADMAP.md §3.5).
     """
     year = nepal_today().year
     counter, _created = OrderCounter.objects.get_or_create(year=year)
@@ -410,6 +417,13 @@ def _build_order(
     shares = coupon.allocations if coupon is not None and discount > 0 else {}
     taxable = subtotal - discount
     vat_amount = (taxable * VAT_RATE / (1 + VAT_RATE)).quantize(_TWO_PLACES, rounding=ROUND_HALF_UP)
+    # Stable lock order prevents deadlock with concurrent placements and restocks.
+    locking_order = sorted(lines, key=lambda pair: variant_lock_key(pair[0].id))
+    # Every variant row first, the year's order counter last: a placement that
+    # waits for a busy stock row must not hold the counter every other
+    # placement needs (ROADMAP.md §3.5). From here to commit is only inserts.
+    for variant, _quantity in locking_order:
+        lock_variant_for_sale(variant=variant)
     order = Order.objects.create(
         order_number=_allocate_order_number(),
         customer=customer,
@@ -424,8 +438,7 @@ def _build_order(
         customer_note=customer_note,
         placed_by=placed_by,
     )
-    # Stable lock order prevents deadlock with concurrent placements and restocks.
-    for variant, quantity in sorted(lines, key=lambda pair: variant_lock_key(pair[0].id)):
+    for variant, quantity in locking_order:
         try:
             consume_stock_for_sale(variant=variant, quantity=quantity, order_reference=order.order_number)
         except StockError as exc:
@@ -729,17 +742,19 @@ def set_delivery_fee(*, actor: Any, order: Order, delivery_fee: Decimal, note: s
     order.grand_total = (order.subtotal - order.discount_amount + order.delivery_fee).quantize(_TWO_PLACES)
     order.save(update_fields=["delivery_fee", "grand_total", "updated_at"])
     _derive_payment_status(order)
-    log = _log(
+    # A fee change is not a status transition, so it writes no timeline row
+    # (owner decision 2026-12-09, ROADMAP.md §3.13 item 3); the audit event is
+    # its record, and the shopper hears of it by email.
+    note = note or f"Delivery fee set to {order.delivery_fee}."
+    _staff_audit(
+        actor,
+        "order_fee_set",
         order,
-        from_status=order.status,
-        to_status=order.status,
-        actor_type=LogActorType.STAFF,
-        actor_label=getattr(actor, "username", ""),
-        note=note or f"Delivery fee set to {order.delivery_fee}.",
+        f"{order.order_number}: delivery fee {order.delivery_fee}.",
+        changes={"delivery_fee": {"from": str(previous_fee), "to": str(order.delivery_fee)}, "note": note},
     )
-    _staff_audit(actor, "order_fee_set", order, f"{order.order_number}: delivery fee {order.delivery_fee}.")
     if order.delivery_fee != previous_fee:
-        order_mail.delivery_fee_set(order, log_id=log.id, note=log.note)
+        order_mail.delivery_fee_set(order, change_id=order.updated_at.isoformat(), note=note)
     return order
 
 

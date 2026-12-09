@@ -244,10 +244,10 @@
 | Field | Value |
 |-------|-------|
 | **Name** | Pillow |
-| **Purpose** | Image handling for the catalogue: Django `ImageField` hard-requires it, and `inventory.validators.validate_image_upload` decodes uploads with it to validate content (never filename extension — the legacy system's extension-only check accepted PDFs on ImageFields, LEGACY_ANALYSIS.md §1.7). |
+| **Purpose** | Image handling for the catalogue: Django `ImageField` hard-requires it, and `core.media.validate_image_upload` (moved from `inventory.validators` 2026-12-08; shared by inventory, content and company) decodes uploads with it to validate content (never filename extension — the legacy system's extension-only check accepted PDFs on ImageFields, LEGACY_ANALYSIS.md §1.7). |
 | **Package** | `Pillow==13.0.0` (12.3.0 → 13.0.0 on 2026-12-08, release 0.2.0: `pip-audit` reported 42 decoder advisories — out-of-bounds reads/writes, use-after-free, decompression-bomb bypasses — all fixed in 13.0.0. A major version; the full suite, including upload validation, re-encoding and WebP derivatives, passed on it unchanged) |
 | **Docs** | https://pillow.readthedocs.io/ |
-| **Files used** | `inventory/validators.py`, `inventory/models.py` (ImageFields) |
+| **Files used** | `core/media.py` (validation and the metadata-stripping re-encode), `inventory/services.py` (WebP derivatives), `inventory/models.py`, `content/models.py`, `company/models.py` (ImageFields) |
 | **Alternatives considered** | None viable — Django ImageField requires Pillow specifically; `python-magic` (MIME sniffing only, no decode verification, adds a libmagic system dependency) |
 | **Redundancy check** | No existing imaging library in the project |
 | **Security concerns** | Image parsers are a classic attack surface; mitigated by pinning a current release, a 5 MB size cap before decode, and `Image.verify()` restricted to JPEG/PNG/WEBP. No network calls. |

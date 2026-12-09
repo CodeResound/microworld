@@ -5,11 +5,12 @@ from __future__ import annotations
 
 from typing import Any
 
+from core.permissions import IsStaff
 from core.responses import PublicCacheMixin, error_response, success_response
 from django.http import FileResponse
 from rest_framework import status
-from rest_framework.exceptions import NotAuthenticated, NotFound, PermissionDenied
-from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.exceptions import NotFound
+from rest_framework.permissions import AllowAny
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
@@ -25,14 +26,6 @@ from company.serializers import (
     CompanyAdminSerializer,
     CompanyPublicSerializer,
 )
-
-
-def _require_staff(request: Request) -> None:
-    """Interim access check (§9): company writes are staff-only."""
-    if not request.user.is_authenticated:
-        raise NotAuthenticated("Authentication required.")
-    if not request.user.is_staff:
-        raise PermissionDenied("Staff access required.")
 
 
 class CompanyPublicView(PublicCacheMixin, APIView):
@@ -67,14 +60,12 @@ def _admin_payload(company: Company) -> dict[str, Any]:
 
 
 class CompanyAdminView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request) -> Response:
-        _require_staff(request)
         return success_response(_admin_payload(services.get_or_create_company()))
 
     def patch(self, request: Request) -> Response:
-        _require_staff(request)
         serializer = CompanyAdminSerializer(services.get_or_create_company(), data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         company = services.update_company(actor=request.user, **serializer.validated_data)
@@ -82,10 +73,9 @@ class CompanyAdminView(APIView):
 
 
 class BusinessHoursAdminView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def put(self, request: Request) -> Response:
-        _require_staff(request)
         serializer = BusinessHourWriteSerializer(data=request.data, many=True)
         serializer.is_valid(raise_exception=True)
         try:

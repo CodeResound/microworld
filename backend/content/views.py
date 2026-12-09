@@ -1,6 +1,6 @@
-"""Thin views for the content app (§6): staff page and collection management,
-the public page and collection reads, and the collection image stream. Access
-is the interim §9.3 staff check."""
+"""Thin views for the content app (§6): staff management of pages, collections,
+FAQ items, blog posts and home hero slides; their public reads; and the collection and blog image
+streams. Access is the interim §9.3 staff check."""
 
 from __future__ import annotations
 
@@ -9,11 +9,12 @@ from typing import Any
 
 from authenticate.authentication import OptionalStaffJWTAuthentication
 from core.pagination import StandardPagination
+from core.permissions import IsStaff
 from core.responses import PublicCacheMixin, error_response, success_response
 from django.http import FileResponse
 from rest_framework import status
-from rest_framework.exceptions import NotAuthenticated, NotFound, PermissionDenied
-from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.exceptions import NotFound
+from rest_framework.permissions import AllowAny
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
@@ -21,8 +22,14 @@ from rest_framework.views import APIView
 
 from content import selectors, services
 from content.exceptions import ContentError
-from content.models import Collection, Page
+from content.models import BlogPost, Collection, FaqItem, HeroSlide, Page
 from content.serializers import (
+    BlogAdminRowSerializer,
+    BlogAdminSerializer,
+    BlogCardPublicSerializer,
+    BlogListQuerySerializer,
+    BlogPostPublicSerializer,
+    BlogWriteSerializer,
     CollectionAdminSerializer,
     CollectionCardPublicSerializer,
     CollectionItemCreateSerializer,
@@ -31,6 +38,12 @@ from content.serializers import (
     CollectionListQuerySerializer,
     CollectionPublicSerializer,
     CollectionWriteSerializer,
+    FaqAdminSerializer,
+    FaqListQuerySerializer,
+    FaqPublicSerializer,
+    FaqWriteSerializer,
+    HeroSlideAdminSerializer,
+    HeroSlideWriteSerializer,
     PageAdminRowSerializer,
     PageAdminSerializer,
     PageLinkPublicSerializer,
@@ -38,14 +51,6 @@ from content.serializers import (
     PagePublicSerializer,
     PageWriteSerializer,
 )
-
-
-def _require_staff(request: Request) -> None:
-    """Interim access check (§9.3): content management is staff-only."""
-    if not request.user.is_authenticated:
-        raise NotAuthenticated("Authentication required.")
-    if not request.user.is_staff:
-        raise PermissionDenied("Staff access required.")
 
 
 def _domain_error(exc: ContentError) -> Response:
@@ -67,10 +72,9 @@ def _page_or_404(pk: Any) -> Page:
 
 
 class PageAdminView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request) -> Response:
-        _require_staff(request)
         query = PageListQuerySerializer(data=request.query_params)
         query.is_valid(raise_exception=True)
         paginator = StandardPagination()
@@ -80,7 +84,6 @@ class PageAdminView(APIView):
         return paginator.get_paginated_response(PageAdminRowSerializer(page, many=True).data)
 
     def post(self, request: Request) -> Response:
-        _require_staff(request)
         serializer = PageWriteSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
@@ -91,14 +94,12 @@ class PageAdminView(APIView):
 
 
 class PageAdminDetailView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         return success_response(PageAdminSerializer(_page_or_404(pk)).data)
 
     def patch(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         page = _page_or_404(pk)
         serializer = PageWriteSerializer(page, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
@@ -109,7 +110,6 @@ class PageAdminDetailView(APIView):
         return success_response(PageAdminSerializer(page).data)
 
     def delete(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         services.delete_page(actor=request.user, page=_page_or_404(pk))
         return success_response(message="Deleted.")
 
@@ -157,10 +157,9 @@ def _collection_response(collection: Collection, *, http_status: int = status.HT
 
 
 class CollectionAdminView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request) -> Response:
-        _require_staff(request)
         query = CollectionListQuerySerializer(data=request.query_params)
         query.is_valid(raise_exception=True)
         paginator = StandardPagination()
@@ -170,7 +169,6 @@ class CollectionAdminView(APIView):
         return paginator.get_paginated_response(CollectionAdminSerializer(page, many=True).data)
 
     def post(self, request: Request) -> Response:
-        _require_staff(request)
         serializer = CollectionWriteSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
@@ -181,14 +179,12 @@ class CollectionAdminView(APIView):
 
 
 class CollectionAdminDetailView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         return success_response(CollectionAdminSerializer(_collection_or_404(pk)).data)
 
     def patch(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         collection = _collection_or_404(pk)
         serializer = CollectionWriteSerializer(collection, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
@@ -201,22 +197,19 @@ class CollectionAdminDetailView(APIView):
         return _collection_response(collection)
 
     def delete(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         services.delete_collection(actor=request.user, collection=_collection_or_404(pk))
         return success_response(message="Deleted.")
 
 
 class CollectionItemsAdminView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         collection = _collection_or_404(pk)
         items = selectors.list_collection_items(collection.pk)
         return success_response(CollectionItemSerializer(items, many=True).data)
 
     def post(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         collection = _collection_or_404(pk)
         serializer = CollectionItemCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -231,10 +224,9 @@ class CollectionItemsAdminView(APIView):
 
 
 class CollectionItemsOrderAdminView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def put(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         collection = _collection_or_404(pk)
         serializer = CollectionItemOrderSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -249,10 +241,9 @@ class CollectionItemsOrderAdminView(APIView):
 
 
 class CollectionItemAdminDetailView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def delete(self, request: Request, pk: str, item_id: str) -> Response:
-        _require_staff(request)
         collection = _collection_or_404(pk)
         try:
             services.remove_collection_item(actor=request.user, collection=collection, item_id=_uuid_or_404(item_id))
@@ -304,3 +295,227 @@ class CollectionImageFileView(APIView):
         response = FileResponse(stored.open("rb"))
         response["Cache-Control"] = PUBLIC_MEDIA_CACHE_CONTROL if is_public else PREVIEW_MEDIA_CACHE_CONTROL
         return response
+
+
+# ---------------------------------------------------------------------------
+# FAQ
+# ---------------------------------------------------------------------------
+
+
+def _faq_item_or_404(pk: Any) -> FaqItem:
+    item = selectors.get_faq_item(_uuid_or_404(pk))
+    if item is None:
+        raise NotFound
+    return item
+
+
+class FaqAdminView(APIView):
+    permission_classes = [IsStaff]
+
+    def get(self, request: Request) -> Response:
+        query = FaqListQuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
+        paginator = StandardPagination()
+        page = paginator.paginate_queryset(selectors.list_faq_admin(query=query.validated_data.get("q", "")), request)
+        return paginator.get_paginated_response(FaqAdminSerializer(page, many=True).data)
+
+    def post(self, request: Request) -> Response:
+        serializer = FaqWriteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            item = services.create_faq_item(actor=request.user, **serializer.validated_data)
+        except ContentError as exc:
+            return _domain_error(exc)
+        return success_response(FaqAdminSerializer(item).data, http_status=status.HTTP_201_CREATED)
+
+
+class FaqAdminDetailView(APIView):
+    permission_classes = [IsStaff]
+
+    def get(self, request: Request, pk: str) -> Response:
+        return success_response(FaqAdminSerializer(_faq_item_or_404(pk)).data)
+
+    def patch(self, request: Request, pk: str) -> Response:
+        item = _faq_item_or_404(pk)
+        serializer = FaqWriteSerializer(item, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        try:
+            item = services.update_faq_item(actor=request.user, item=item, **serializer.validated_data)
+        except ContentError as exc:
+            return _domain_error(exc)
+        return success_response(FaqAdminSerializer(item).data)
+
+    def delete(self, request: Request, pk: str) -> Response:
+        services.delete_faq_item(actor=request.user, item=_faq_item_or_404(pk))
+        return success_response(message="Deleted.")
+
+
+class FaqPublicView(_PublicView):
+    """Every published FAQ item in display order, unpaginated (at most
+    ``FAQ_ITEMS_MAX``)."""
+
+    def get(self, request: Request) -> Response:
+        return success_response(FaqPublicSerializer(selectors.list_published_faq(), many=True).data)
+
+
+# ---------------------------------------------------------------------------
+# Blog
+# ---------------------------------------------------------------------------
+
+
+def _blog_post_or_404(pk: Any) -> BlogPost:
+    post = selectors.get_blog_post_admin(_uuid_or_404(pk))
+    if post is None:
+        raise NotFound
+    return post
+
+
+class BlogAdminView(APIView):
+    permission_classes = [IsStaff]
+
+    def get(self, request: Request) -> Response:
+        query = BlogListQuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
+        paginator = StandardPagination()
+        page = paginator.paginate_queryset(
+            selectors.list_blog_posts_admin(query=query.validated_data.get("q", "")), request
+        )
+        return paginator.get_paginated_response(BlogAdminRowSerializer(page, many=True).data)
+
+    def post(self, request: Request) -> Response:
+        serializer = BlogWriteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            post = services.create_blog_post(actor=request.user, **serializer.validated_data)
+        except ContentError as exc:
+            return _domain_error(exc)
+        return success_response(BlogAdminSerializer(post).data, http_status=status.HTTP_201_CREATED)
+
+
+class BlogAdminDetailView(APIView):
+    permission_classes = [IsStaff]
+
+    def get(self, request: Request, pk: str) -> Response:
+        return success_response(BlogAdminSerializer(_blog_post_or_404(pk)).data)
+
+    def patch(self, request: Request, pk: str) -> Response:
+        post = _blog_post_or_404(pk)
+        serializer = BlogWriteSerializer(post, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        try:
+            post = services.update_blog_post(actor=request.user, post=post, **serializer.validated_data)
+        except ContentError as exc:
+            return _domain_error(exc)
+        return success_response(BlogAdminSerializer(post).data)
+
+    def delete(self, request: Request, pk: str) -> Response:
+        services.delete_blog_post(actor=request.user, post=_blog_post_or_404(pk))
+        return success_response(message="Deleted.")
+
+
+class BlogListPublicView(_PublicView):
+    """Published posts, newest first, paginated, without bodies."""
+
+    def get(self, request: Request) -> Response:
+        paginator = StandardPagination()
+        page = paginator.paginate_queryset(selectors.list_published_blog_posts(), request)
+        return paginator.get_paginated_response(BlogCardPublicSerializer(page, many=True).data)
+
+
+class BlogPostPublicView(_PublicView):
+    def get(self, request: Request, slug: str) -> Response:
+        post = selectors.get_published_blog_post(slug.lower())
+        if post is None:
+            raise NotFound
+        return success_response(BlogPostPublicSerializer(post).data)
+
+
+class BlogCoverFileView(APIView):
+    """Streams a post's cover image. Public while the post is published; a staff
+    session may preview it otherwise. Any other token is ignored."""
+
+    authentication_classes = [OptionalStaffJWTAuthentication]
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "storefront_media"
+
+    def get(self, request: Request, pk: str) -> FileResponse:
+        post = selectors.get_blog_post_admin(_uuid_or_404(pk))
+        if post is None or not post.cover_image:
+            raise NotFound
+        is_staff = bool(request.user.is_authenticated and request.user.is_staff)
+        if not post.is_published and not is_staff:
+            raise NotFound
+        response = FileResponse(post.cover_image.open("rb"))
+        response["Cache-Control"] = PUBLIC_MEDIA_CACHE_CONTROL if post.is_published else PREVIEW_MEDIA_CACHE_CONTROL
+        return response
+
+
+# ---------------------------------------------------------------------------
+# Home hero
+# ---------------------------------------------------------------------------
+
+
+def _hero_slide_or_404(pk: Any) -> HeroSlide:
+    slide = selectors.get_hero_slide_admin(_uuid_or_404(pk))
+    if slide is None:
+        raise NotFound
+    return slide
+
+
+def _hero_response(slide: HeroSlide, *, http_status: int = status.HTTP_200_OK) -> Response:
+    """The HeroSlideAdmin of ``slide``, re-read with its product and visibility."""
+    return success_response(
+        HeroSlideAdminSerializer(selectors.get_hero_slide_admin(slide.pk)).data, http_status=http_status
+    )
+
+
+class HeroSlideAdminView(APIView):
+    permission_classes = [IsStaff]
+
+    def get(self, request: Request) -> Response:
+        paginator = StandardPagination()
+        page = paginator.paginate_queryset(selectors.list_hero_slides_admin(), request)
+        return paginator.get_paginated_response(HeroSlideAdminSerializer(page, many=True).data)
+
+    def post(self, request: Request) -> Response:
+        serializer = HeroSlideWriteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = dict(serializer.validated_data)
+        try:
+            slide = services.create_hero_slide(actor=request.user, product_id=data.pop("product"), **data)
+        except ContentError as exc:
+            return _domain_error(exc)
+        return _hero_response(slide, http_status=status.HTTP_201_CREATED)
+
+
+class HeroSlideAdminDetailView(APIView):
+    permission_classes = [IsStaff]
+
+    def get(self, request: Request, pk: str) -> Response:
+        return success_response(HeroSlideAdminSerializer(_hero_slide_or_404(pk)).data)
+
+    def patch(self, request: Request, pk: str) -> Response:
+        slide = _hero_slide_or_404(pk)
+        serializer = HeroSlideWriteSerializer(slide, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        data = dict(serializer.validated_data)
+        try:
+            slide = services.update_hero_slide(
+                actor=request.user, slide=slide, product_id=data.pop("product", None), **data
+            )
+        except ContentError as exc:
+            return _domain_error(exc)
+        return _hero_response(slide)
+
+    def delete(self, request: Request, pk: str) -> Response:
+        services.delete_hero_slide(actor=request.user, slide=_hero_slide_or_404(pk))
+        return success_response(message="Deleted.")
+
+
+class HeroPublicView(_PublicView):
+    """The live home hero slides with their product cards, unpaginated (at most
+    ``HERO_SLIDES_MAX``)."""
+
+    def get(self, request: Request) -> Response:
+        return success_response(services.public_hero_slides())

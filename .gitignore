@@ -30,6 +30,7 @@ db.sqlite3
 db.sqlite3-journal
 staticfiles/
 mediafiles/
+backupfiles/
 
 # Environment files (never shared to remote — no secrets, no env, not even examples)
 .env

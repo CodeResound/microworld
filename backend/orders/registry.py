@@ -817,3 +817,13 @@ for _rev_entry in POLICY_ENDPOINTS:
     if _rev_entry["permission_key"] in _PROMO2_REVISIONS:
         _version, _summary = _PROMO2_REVISIONS[_rev_entry["permission_key"]]
         _rev_entry.update(version=_version, change_summary=_summary, change_reason=_PROMO2_REASON)
+
+# WhatsApp MVP, Phase 1 (ROADMAP.md §21): the return window shrinks.
+_WA1_REASON = "Owner decision 2026-12-08 (ROADMAP.md §21.1): a shopper may request a return only within 3 days of delivery (was 7). No shape change."
+_WA1_REVISIONS: dict[str, tuple[str, str]] = {
+    "orders.order.request_return": ("1.6.0", "Only within 3 days of delivery (ORDERS_RETURN_WINDOW_CLOSED); was 7."),
+}
+for _rev_entry in POLICY_ENDPOINTS:
+    if _rev_entry["permission_key"] in _WA1_REVISIONS:
+        _version, _summary = _WA1_REVISIONS[_rev_entry["permission_key"]]
+        _rev_entry.update(version=_version, change_summary=_summary, change_reason=_WA1_REASON)

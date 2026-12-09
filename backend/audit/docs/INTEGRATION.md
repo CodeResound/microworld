@@ -1,7 +1,7 @@
 # Integration — Audit
 
 **Owner app:** `audit`
-**Version:** 1.2.1
+**Version:** 1.2.2
 **Status:** Active
 **Created:** 2026-07-22
 
@@ -15,6 +15,7 @@
 | 1.1.0 | 2026-07-24 | AI (Claude Opus 4.8) | Added `?search=`, `?date_from=`, `?date_to=`, `?order=`, the filter-values endpoint, `created_at_bs`, and the shared `AuditEventHistoryEntry` shape; corrected the `changes` key names and the emitter inventory |
 | 1.2.0 | 2026-09-26 | AI (Claude Opus 5.5) | `source` is now set on every new event: the dotted path of the function that emitted it. Emitter inventory brought up to date (six apps); stale `staff`-tier notes removed; §9 audit retention stated as an owner decision |
 | 1.2.1 | 2026-09-27 | AI (Claude Opus 5.5) | §3 `?fiscal_year=`: the suffix must be the following year (`2082/99` → 400 `VALIDATION_ERROR`) |
+| 1.2.2 | 2026-12-09 | AI (Claude Opus 5.5) | §2 emitter inventory brought up to date: `promotions`, `content` and the new `backups` (ROADMAP.md §21 Phase 7). No endpoint change |
 
 ---
 
@@ -33,7 +34,7 @@
 
 **Note for consumers:** `audit` has NO write API and does not import any other app's models. Actors and affected records are stored as type + UUID values passed in by the emitting app, so audit stays decoupled.
 
-**Populated by (inbound, service call — not a dependency of this app):** `authenticate`, `company`, `customers`, `inventory`, `notifications` and `orders`. Each emitter calls the audit `record_event` service after an important action. Those apps depend on `audit`; `audit` does not depend on them.
+**Populated by (inbound, service call — not a dependency of this app):** `authenticate`, `backups`, `company`, `content`, `customers`, `inventory`, `notifications`, `orders` and `promotions`. Each emitter calls the audit `record_event` service after an important action. Those apps depend on `audit`; `audit` does not depend on them.
 
 ## 3. Conventions
 

@@ -9,7 +9,7 @@ from unittest import mock
 from company.services import get_or_create_company
 from django.core import mail
 from django.core.management import call_command
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.utils import timezone
 
 from notifications import handlers, services
@@ -139,6 +139,35 @@ class DeliveryTests(TestCase):
         _queue()
         call_command("run_email_worker", "--once", stdout=StringIO(), stderr=StringIO())
         self.assertEqual(len(mail.outbox), 1)
+
+
+@override_settings(EMAIL_DELIVERY_ENABLED=False)
+class DeliveryOffTests(TestCase):
+    """No EMAIL_HOST in staging or production: mail is kept, never sent (owner decision 2026-12-09)."""
+
+    def test_nothing_is_claimed_and_the_message_stays_queued(self) -> None:
+        email = _queue()
+        self.assertEqual(services.claim_due(10), [])
+        email.refresh_from_db()
+        self.assertEqual((email.status, email.attempts), (EmailStatus.QUEUED, 0))
+
+    def test_worker_sends_nothing_and_says_why(self) -> None:
+        email = _queue()
+        with self.assertLogs("notifications.management.commands.run_email_worker", level="WARNING") as logs:
+            call_command("run_email_worker", "--once", stdout=StringIO(), stderr=StringIO())
+        self.assertIn("Email delivery is off", logs.output[0])
+        self.assertEqual(len(mail.outbox), 0)
+        email.refresh_from_db()
+        self.assertEqual(email.status, EmailStatus.QUEUED)
+        self.assertFalse(DeliveryAttempt.objects.exists())
+
+    def test_turning_delivery_on_sends_what_waited(self) -> None:
+        email = _queue()
+        self.assertEqual(services.claim_due(10), [])
+        with self.settings(EMAIL_DELIVERY_ENABLED=True):
+            _deliver_all()
+        email.refresh_from_db()
+        self.assertEqual(email.status, EmailStatus.SENT)
 
 
 class SecurityDeliveryTests(TestCase):

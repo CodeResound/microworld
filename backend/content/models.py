@@ -4,6 +4,9 @@ See ``content/docs/DATA_CONTRACT.md``. A Page is a standing storefront page
 (return policy, warranty, terms) whose body is Markdown without HTML
 (``concepts/content.txt``). A Collection is a hand-picked, ordered set of
 products with the texts, colours and images of its storefront page and card.
+An FaqItem is one question and answer; a BlogPost is an article with an
+optional cover image. A HeroSlide is one rotating home hero slide: a product,
+a YouTube video and a quote.
 """
 
 from __future__ import annotations
@@ -13,18 +16,34 @@ from django.db import models
 from django.db.models import F, Q
 
 from content.constants import (
+    BLOG_AUTHOR_MAX_LENGTH,
+    BLOG_EXCERPT_MAX_LENGTH,
+    BLOG_SLUG_MAX_LENGTH,
+    BLOG_TITLE_MAX_LENGTH,
     COLLECTION_CARD_TITLE_MAX_LENGTH,
     COLLECTION_DESCRIPTION_MAX_LENGTH,
     COLLECTION_LABEL_MAX_LENGTH,
     COLLECTION_PAGE_TITLE_MAX_LENGTH,
     COLLECTION_SLUG_MAX_LENGTH,
     COLLECTION_TAGLINE_MAX_LENGTH,
+    FAQ_QUESTION_MAX_LENGTH,
+    FAQ_TOPIC_MAX_LENGTH,
+    HERO_DISPLAY_PRICE_DECIMAL_PLACES,
+    HERO_DISPLAY_PRICE_MAX_DIGITS,
+    HERO_QUOTE_MAX_LENGTH,
+    HERO_YOUTUBE_URL_MAX_LENGTH,
     PAGE_SEO_DESCRIPTION_MAX_LENGTH,
     PAGE_SEO_TITLE_MAX_LENGTH,
     PAGE_SLUG_MAX_LENGTH,
     PAGE_TITLE_MAX_LENGTH,
 )
-from content.validators import validate_collection_slug, validate_hex_color, validate_page_slug
+from content.validators import (
+    validate_blog_slug,
+    validate_collection_slug,
+    validate_hex_color,
+    validate_page_slug,
+    validate_youtube_url,
+)
 
 
 class Page(BaseModel):
@@ -110,3 +129,96 @@ class CollectionItem(BaseModel):
 
     def __str__(self) -> str:
         return f"{self.collection_id} #{self.position}: {self.product_id}"
+
+
+class FaqItem(BaseModel):
+    """One storefront FAQ entry. The answer is Markdown without HTML, like a
+    page body. Public while published, in ``position`` order."""
+
+    question = models.CharField(max_length=FAQ_QUESTION_MAX_LENGTH)
+    answer = models.TextField()
+    topic = models.CharField(max_length=FAQ_TOPIC_MAX_LENGTH, blank=True)
+    position = models.PositiveIntegerField(default=0)
+    is_published = models.BooleanField(default=False)
+
+    class Meta:
+        ordering = ["position", "created_at"]
+        indexes = [
+            # The storefront's one-call FAQ read.
+            models.Index(fields=["is_published", "position"], name="idx_faq_published_pos"),
+        ]
+
+    def __str__(self) -> str:
+        return self.question
+
+
+class BlogPost(BaseModel):
+    """A blog article, public at its slug while published. ``published_at`` is
+    set the first time it is published and never moves after."""
+
+    slug = models.SlugField(max_length=BLOG_SLUG_MAX_LENGTH, unique=True, validators=[validate_blog_slug])
+    title = models.CharField(max_length=BLOG_TITLE_MAX_LENGTH)
+    excerpt = models.CharField(max_length=BLOG_EXCERPT_MAX_LENGTH, blank=True)
+    body = models.TextField()
+    cover_image = models.ImageField(upload_to="content/blog/", null=True, blank=True)
+    author_name = models.CharField(max_length=BLOG_AUTHOR_MAX_LENGTH, blank=True)
+    seo_title = models.CharField(max_length=PAGE_SEO_TITLE_MAX_LENGTH, blank=True)
+    seo_description = models.CharField(max_length=PAGE_SEO_DESCRIPTION_MAX_LENGTH, blank=True)
+    is_published = models.BooleanField(default=False)
+    published_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-published_at", "-created_at"]
+        indexes = [
+            # The storefront's blog list: published posts, newest first.
+            models.Index(fields=["is_published", "-published_at"], name="idx_blog_published_at"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.title} ({self.slug})"
+
+
+class HeroSlide(BaseModel):
+    """One rotating home hero slide: a product, a YouTube video and a quote,
+    with an optional display-only alternate price (never charged).
+
+    Live while published and, where set, from ``shows_from`` up to (not
+    including) ``shows_until``; shown only while its product is.
+    """
+
+    # Inventory never references content: deleting a product removes its slides.
+    product = models.ForeignKey("inventory.Product", on_delete=models.CASCADE, related_name="+")
+    youtube_url = models.URLField(max_length=HERO_YOUTUBE_URL_MAX_LENGTH, validators=[validate_youtube_url])
+    quote = models.CharField(max_length=HERO_QUOTE_MAX_LENGTH)
+    display_price = models.DecimalField(
+        max_digits=HERO_DISPLAY_PRICE_MAX_DIGITS,
+        decimal_places=HERO_DISPLAY_PRICE_DECIMAL_PLACES,
+        null=True,
+        blank=True,
+    )
+    is_published = models.BooleanField(default=False)
+    shows_from = models.DateTimeField(null=True, blank=True)
+    shows_until = models.DateTimeField(null=True, blank=True)
+    position = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ["position", "created_at"]
+        indexes = [
+            # The storefront's live slides in display order.
+            models.Index(fields=["is_published", "position"], name="idx_hero_published_pos"),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(shows_from__isnull=True)
+                | Q(shows_until__isnull=True)
+                | Q(shows_until__gt=F("shows_from")),
+                name="chk_hero_window_order",
+            ),
+            models.CheckConstraint(
+                condition=Q(display_price__isnull=True) | Q(display_price__gt=0),
+                name="chk_hero_display_price_positive",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"Hero slide #{self.position}: {self.product_id}"

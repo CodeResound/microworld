@@ -63,6 +63,7 @@ INSTALLED_APPS = [
     "notifications",
     "promotions",
     "content",
+    "backups",
 ]
 
 # Switch off every app's signal side effects for this process (§11). Set it for
@@ -173,7 +174,7 @@ if DB_STATEMENT_TIMEOUT_MS:
 # The default stays local: §37 makes local-first the posture, and a single-process
 # deployment is correct for it. A multi-worker deployment must point CACHE_URL at
 # a shared backend (Redis/Valkey — a derived, rebuildable store per §37) or its
-# rate limits are decorative. Guarded by core/tests/test_throttle_backend.py.
+# rate limits are decorative. Guarded by core/tests/test_production_throttle_cache.py.
 # ---------------------------------------------------------------------------
 CACHES = {
     "default": {
@@ -285,6 +286,20 @@ MEDIA_ROOT = Path(config("MEDIA_ROOT", default=str(BASE_DIR / "mediafiles")))
 # Files land on disk readable by the owner and the group only. Django's default
 # (0o644) would make every applicant document world-readable to any account on
 # the host.
+# ---------------------------------------------------------------------------
+# On-demand database backups (backups app; deploy.md §17 (Backup and restore)).
+#
+# BACKUP_DIR is where the run_backups job writes pg_dump files: a private
+# directory on the host, never under MEDIA_ROOT and never served. The default
+# lands in backend/backupfiles/, which .gitignore covers; production sets
+# /var/lib/microworld/backups. BACKUP_KEEP is how many successful dumps stay on
+# disk (owner decision 2026-12-08: the last 14).
+# ---------------------------------------------------------------------------
+BACKUP_DIR = Path(config("BACKUP_DIR", default=str(BASE_DIR / "backupfiles")))
+BACKUP_KEEP = config("BACKUP_KEEP", default=14, cast=int)
+if BACKUP_KEEP < 1:
+    raise ImproperlyConfigured("BACKUP_KEEP must be 1 or more.")
+
 FILE_UPLOAD_PERMISSIONS = 0o640
 FILE_UPLOAD_DIRECTORY_PERMISSIONS = 0o750
 
@@ -428,7 +443,9 @@ AUTH_SESSION_LAST_USED_RESOLUTION = timedelta(minutes=config("AUTH_SESSION_LAST_
 # Outbound email (notifications app; ROADMAP.md §17). Every message goes through
 # the notifications outbox and is sent by the `run_email_worker` process, never
 # inline in a request. Development prints to the console. Staging and
-# production require real SMTP settings and refuse to boot without them.
+# production send through SMTP when EMAIL_HOST is set; without it, delivery is
+# off and messages stay queued (EMAIL_DELIVERY_ENABLED, owner decision
+# 2026-12-09).
 # Credentials are read only here, and only the worker ever opens a connection.
 # ---------------------------------------------------------------------------
 # Django 6.1 replaces the EMAIL_BACKEND/EMAIL_HOST/... settings with MAILERS
@@ -451,6 +468,8 @@ MAILERS = {
     }
 }
 DEFAULT_FROM_EMAIL = config("DEFAULT_FROM_EMAIL", default="Microworld <no-reply@localhost>")
+# False leaves every outbox message queued: the worker claims nothing.
+EMAIL_DELIVERY_ENABLED = True
 EMAIL_REPLY_TO = config("EMAIL_REPLY_TO", default="")
 # Links in emails are built only from these, never from the request's Host.
 STOREFRONT_BASE_URL = config("STOREFRONT_BASE_URL", default="http://localhost:3000").rstrip("/")

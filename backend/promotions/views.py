@@ -7,12 +7,13 @@ import uuid
 from typing import Any
 
 from core.pagination import StandardPagination
+from core.permissions import IsStaff
 from core.responses import PublicCacheMixin, error_response, success_response
 from django.utils import timezone
 from inventory.services import published_product_cards
 from rest_framework import status
-from rest_framework.exceptions import NotAuthenticated, NotFound, PermissionDenied
-from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.exceptions import NotFound
+from rest_framework.permissions import AllowAny
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
@@ -34,14 +35,6 @@ from promotions.serializers import (
     CouponRedemptionSerializer,
     CouponWriteSerializer,
 )
-
-
-def _require_staff(request: Request) -> None:
-    """Interim access check (§9.3): promotions management is staff-only."""
-    if not request.user.is_authenticated:
-        raise NotAuthenticated("Authentication required.")
-    if not request.user.is_staff:
-        raise PermissionDenied("Staff access required.")
 
 
 def _domain_error(exc: PromotionsError) -> Response:
@@ -75,10 +68,9 @@ def _campaign_payload(pk: Any) -> dict[str, Any]:
 
 
 class CampaignAdminView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request) -> Response:
-        _require_staff(request)
         query = CampaignListQuerySerializer(data=request.query_params)
         query.is_valid(raise_exception=True)
         rows = selectors.list_campaigns_admin(
@@ -91,7 +83,6 @@ class CampaignAdminView(APIView):
         return paginator.get_paginated_response(CampaignAdminSerializer(page, many=True).data)
 
     def post(self, request: Request) -> Response:
-        _require_staff(request)
         serializer = CampaignWriteSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
@@ -102,14 +93,12 @@ class CampaignAdminView(APIView):
 
 
 class CampaignAdminDetailView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         return success_response(CampaignAdminSerializer(_campaign_or_404(pk)).data)
 
     def patch(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         campaign = _campaign_or_404(pk)
         serializer = CampaignWriteSerializer(campaign, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
@@ -120,7 +109,6 @@ class CampaignAdminDetailView(APIView):
         return success_response(_campaign_payload(campaign.pk))
 
     def delete(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         campaign = _campaign_or_404(pk)
         try:
             services.delete_campaign(actor=request.user, campaign=campaign)
@@ -130,17 +118,15 @@ class CampaignAdminDetailView(APIView):
 
 
 class CampaignItemAdminView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         campaign = _campaign_or_404(pk)
         paginator = StandardPagination()
         page = paginator.paginate_queryset(selectors.list_campaign_items(campaign), request)
         return paginator.get_paginated_response(CampaignItemSerializer(page, many=True).data)
 
     def post(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         campaign = _campaign_or_404(pk)
         serializer = CampaignItemCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -160,10 +146,9 @@ class CampaignItemAdminView(APIView):
 
 
 class CampaignItemAdminDetailView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def patch(self, request: Request, pk: str, item_pk: str) -> Response:
-        _require_staff(request)
         campaign = _campaign_or_404(pk)
         item = _item_or_404(campaign, item_pk)
         serializer = CampaignItemUpdateSerializer(data=request.data)
@@ -177,7 +162,6 @@ class CampaignItemAdminDetailView(APIView):
         return success_response(CampaignItemSerializer(selectors.get_campaign_item(campaign, item.pk)).data)
 
     def delete(self, request: Request, pk: str, item_pk: str) -> Response:
-        _require_staff(request)
         campaign = _campaign_or_404(pk)
         item = _item_or_404(campaign, item_pk)
         try:
@@ -232,10 +216,9 @@ def _coupon_payload(pk: Any) -> dict[str, Any]:
 
 
 class CouponAdminView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request) -> Response:
-        _require_staff(request)
         query = CouponListQuerySerializer(data=request.query_params)
         query.is_valid(raise_exception=True)
         rows = selectors.list_coupons_admin(
@@ -248,7 +231,6 @@ class CouponAdminView(APIView):
         return paginator.get_paginated_response(CouponAdminSerializer(page, many=True).data)
 
     def post(self, request: Request) -> Response:
-        _require_staff(request)
         serializer = CouponWriteSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
@@ -259,14 +241,12 @@ class CouponAdminView(APIView):
 
 
 class CouponAdminDetailView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         return success_response(CouponAdminSerializer(_coupon_or_404(pk)).data)
 
     def patch(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         coupon = _coupon_or_404(pk)
         serializer = CouponWriteSerializer(coupon, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
@@ -277,7 +257,6 @@ class CouponAdminDetailView(APIView):
         return success_response(_coupon_payload(coupon.pk))
 
     def delete(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         coupon = _coupon_or_404(pk)
         try:
             services.delete_coupon(actor=request.user, coupon=coupon)
@@ -287,10 +266,9 @@ class CouponAdminDetailView(APIView):
 
 
 class CouponRedemptionAdminView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaff]
 
     def get(self, request: Request, pk: str) -> Response:
-        _require_staff(request)
         coupon = _coupon_or_404(pk)
         paginator = StandardPagination()
         page = paginator.paginate_queryset(selectors.list_coupon_redemptions(coupon), request)

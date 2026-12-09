@@ -1,7 +1,7 @@
 # API Documentation — Customers
 
 **Owner app:** `customers`
-**Version:** 3.0.1
+**Version:** 3.0.2
 **Status:** Active
 **Created:** 2026-08-18
 **Base prefix:** `/api/v1/customers/`
@@ -27,6 +27,7 @@
 | 2.6.0 | 2026-09-27 | AI (Claude Opus 5.5) | Auth hardening (`DEBUG_HISTORY.md` 2026-09-27, owner-approved): §1.2 an email with no account locks exactly like a real one (5 failures → 429 `CUSTOMERS_ACCOUNT_LOCKED` with `details.locked_until`) and costs the same single hash check; §1.6 a code is resent at most 3 times and each resend spends one of the 5 codes an hour (new 429 `CUSTOMERS_OTP_RATE_LIMITED` on resend); §2.3, §11.2, §11.5 throttled per customer (`customer_password_check`, and `customer_email_change` on §11.2). No shape change and no new error code |
 | 3.0.0 | 2026-09-27 | AI (Claude Opus 5.5) | Remaining-audit batch (`DEBUG_HISTORY.md` 2026-09-27, owner-approved; migration `0007_session_expired_reason_purge_indexes`). **Breaking:** §9.2 requires `expected_updated_at` (the review's `updated_at` from §9.1) and refuses a review edited since with new 409 `CUSTOMERS_REVIEW_CHANGED`; §1.2/§1.5 accept JSON bodies only (`UNSUPPORTED_MEDIA_TYPE` 415) and, with cookie transport, an allow-listed `Origin` (`CUSTOMERS_ORIGIN_NOT_ALLOWED` 403). **Additive:** §9.1 rows carry `updated_at`; new 409 `CUSTOMERS_SESSION_CONFLICT` (§1.2, §1.3, §1.5); §8.4 `reason` validated (≤ 255, normalized). **Fixes:** §10.4 a revert link stops working once the new address is verified and the password changed after the email change (owner decision); §1.3 only a rotated token counts as reuse (a signed-out, evicted or expired one is `CUSTOMERS_REFRESH_INVALID`), expired sessions are recorded as `expired`; §4.2, §5.2 and §6.1 use the storefront's visibility rule, not `status` alone; §4.2, §5.2, §8.4, §12.1 answer a non-object body with `VALIDATION_ERROR` (was a 500); §8.1 `?status=blocked` leaves deleted accounts out; §2.2 writes only the changed fields; §3.2/§3.3 and §11.5 run under the customer row lock |
 | 3.0.1 | 2026-09-27 | AI (Claude Opus 5.5) | §1.2 business rules: the trusted-device secret is hashed by the shared `core.security.hash_opaque_token` (was this app's `services.sha256_hex`; same SHA-256 hex digest). No behaviour change |
+| 3.0.2 | 2026-12-08 | AI (Claude Opus 5.5) | Customer search's email and phone legs gain trigram indexes (ROADMAP.md §3.12). No contract change |
 
 ---
 
@@ -316,7 +317,7 @@ All §8 endpoints require a **staff** Bearer token (`is_staff` — interim §9 g
 **Request:** `?q=<term>` — case-insensitive substring over `name` (trigram-backed), `email`, or `phone`; `?status=active` (only unblocked) | `?status=blocked` (only accounts staff blocked — a deleted account is inactive too but is not listed here, since 2026-09-27) — omitted means all; any other value is `VALIDATION_ERROR` with `details.status`.
 **Response:** paginated `data` = CustomerAdminList rows: `id`, `email`, `email_verified`, `name`, `phone`, `is_active`, `deleted_at`, `last_login_at`, `created_at`. A deleted account appears anonymized (`Former customer`, `deleted-<hex>@invalid`).
 **Error codes:** `VALIDATION_ERROR` (400 — bad `?status=`); auth codes.
-**Query access pattern:** `selectors.search_customers(q, status=)` — `icontains` OR across name/email/phone, and the status filter; the name leg rides the `idx_customer_name_trgm` GIN index (§39.6).
+**Query access pattern:** `selectors.search_customers(q, status=)` — `icontains` OR across name/email/phone, and the status filter; each leg rides its trigram GIN index (`idx_customer_name_trgm`, `idx_customer_email_trgm`, `idx_customer_phone_trgm`; §39.6).
 
 ### 8.2 View customer — `GET /api/v1/customers/admin/<pk>/`
 

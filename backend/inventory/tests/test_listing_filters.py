@@ -12,16 +12,21 @@ from decimal import Decimal
 
 from authenticate.constants import AuthorityType
 from core.nepal.calendar import nepal_today
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from rest_framework import status
 from rest_framework.test import APITestCase
 
 from inventory import services
 from inventory.models import (
+    Attribute,
+    AttributeValue,
     Brand,
     Category,
     Department,
     Product,
+    ProductAttributeValue,
     ProductImage,
     ProductType,
     ProductVariant,
@@ -116,6 +121,17 @@ class NewSortTests(ListingFilterBase):
         ProductViewDaily.objects.create(product=self.lenovo, day=today - timedelta(days=1), count=8)
         self.assertEqual(self._slugs(ordering="popular"), ["zephyrus-g14", "thinkpad-x1"])  # 10 vs 8
 
+    def test_every_accepted_ordering_is_implemented(self) -> None:
+        """The view's vocabulary and the selector's branches cannot drift
+        (ROADMAP.md §11.6): an accepted value with no branch raises."""
+        from inventory.constants import CURATED_ORDERING, PUBLIC_ORDERINGS
+
+        for ordering in PUBLIC_ORDERINGS:
+            if ordering == CURATED_ORDERING:
+                continue  # needs ?collection=, covered by the collection tests
+            with self.subTest(ordering=ordering):
+                self.assertEqual(self._list(ordering=ordering).status_code, status.HTTP_200_OK)
+
     def test_unknown_ordering_lists_the_accepted_ones(self) -> None:
         response = self._list(ordering="cheapest")
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
@@ -152,6 +168,36 @@ class DisjunctiveFacetTests(ListingFilterBase):
     def test_price_bounds_ignore_the_price_filter(self) -> None:
         facets = self._facets(category="laptops", price_min="200000")
         self.assertEqual(facets["price"], {"min": "180000.00", "max": "250000.00"})
+
+    def test_facet_queries_do_not_grow_with_filterable_attributes(self) -> None:
+        """One grouped query counts every attribute the request does not filter
+        on; only a filtered attribute adds its own (ROADMAP.md §3.6)."""
+
+        def facet_queries(**params: str) -> int:
+            with CaptureQueriesContext(connection) as captured:
+                self._facets(category="laptops", **params)
+            return len(captured)
+
+        ram_filter = {"values": str(self.taxonomy["ram_16"].id)}
+        before = facet_queries()
+        filtered_before = facet_queries(**ram_filter)
+        ram = self.taxonomy["ram_16"].attribute
+        for index in range(6):
+            extra = Attribute.objects.create(
+                product_type=ram.product_type,
+                name=f"Extra {index}",
+                code=f"extra_{index}",
+                value_type=ram.value_type,
+                is_filterable=True,
+                display_order=10 + index,
+            )
+            value = AttributeValue.objects.create(attribute=extra, value_text="1", value_number=Decimal("1"))
+            ProductAttributeValue.objects.create(product=self.asus, attribute=extra, attribute_value=value)
+        self.assertEqual(facet_queries(), before)
+        facets = self._facets(category="laptops")
+        self.assertEqual(len([row for row in facets["attributes"] if row["code"].startswith("extra_")]), 6)
+        # A filtered attribute costs its own query, whatever else the type has.
+        self.assertEqual(facet_queries(**ram_filter), filtered_before)
 
     def test_a_search_gets_attribute_facets_when_results_share_a_type(self) -> None:
         facets = self._facets(q="i")  # Zephyrus and ThinkPad, both Laptop

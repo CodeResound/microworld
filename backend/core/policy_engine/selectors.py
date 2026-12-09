@@ -2,6 +2,7 @@ from typing import Any
 
 from django.db.models import QuerySet
 
+from core.policy_engine.constants import DependencyDirection, RiskLevel
 from core.policy_engine.exceptions import (
     PolicyApplicationNotFoundError,
     PolicyCategoryNotFoundError,
@@ -137,7 +138,7 @@ def get_ui_permission_tree(app_key: str | None = None, include_inactive: bool = 
     forward_deps_by_endpoint: dict[Any, list[str]] = {}
     for source_id, target_key in PolicyDependency.objects.filter(
         source_endpoint__application_id__in=app_ids,
-        direction__in=["forward", "bidirectional"],
+        direction__in=[DependencyDirection.FORWARD, DependencyDirection.BIDIRECTIONAL],
         is_active=True,
     ).values_list("source_endpoint_id", "target_endpoint__permission_key"):
         forward_deps_by_endpoint.setdefault(source_id, []).append(target_key)
@@ -185,7 +186,11 @@ def get_endpoint_dependencies(permission_key: str) -> dict:
     endpoint = get_endpoint_by_permission_key(permission_key)
     forward = list(
         PolicyDependency.objects.select_related("target_endpoint")
-        .filter(source_endpoint=endpoint, direction__in=["forward", "bidirectional"], is_active=True)
+        .filter(
+            source_endpoint=endpoint,
+            direction__in=[DependencyDirection.FORWARD, DependencyDirection.BIDIRECTIONAL],
+            is_active=True,
+        )
         .values(
             "target_endpoint__permission_key",
             "dependency_type",
@@ -210,7 +215,7 @@ def get_forward_dependencies(permission_key: str) -> QuerySet[PolicyDependency]:
     endpoint = get_endpoint_by_permission_key(permission_key)
     return PolicyDependency.objects.select_related("source_endpoint", "target_endpoint").filter(
         source_endpoint=endpoint,
-        direction__in=["forward", "bidirectional"],
+        direction__in=[DependencyDirection.FORWARD, DependencyDirection.BIDIRECTIONAL],
         is_active=True,
     )
 
@@ -246,7 +251,7 @@ def get_endpoints_missing_categories() -> list[str]:
 
 def get_endpoints_missing_dependencies(risk_levels: list[str] | None = None) -> list[str]:
     if risk_levels is None:
-        risk_levels = ["high", "critical"]
+        risk_levels = [RiskLevel.HIGH, RiskLevel.CRITICAL]
     endpoints_with_deps = PolicyDependency.objects.values_list("source_endpoint_id", flat=True)
     missing = PolicyEndpoint.objects.filter(
         is_active=True,
@@ -297,7 +302,7 @@ def get_forward_edge_ids(source_ids: list[Any], **extra_filters: Any) -> list[tu
     return list(
         PolicyDependency.objects.filter(
             source_endpoint_id__in=source_ids,
-            direction__in=["forward", "bidirectional"],
+            direction__in=[DependencyDirection.FORWARD, DependencyDirection.BIDIRECTIONAL],
             is_active=True,
             **extra_filters,
         )

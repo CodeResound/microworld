@@ -8,20 +8,27 @@ is Unicode-normalized on write (§39.2). Public serializers never expose
 
 from __future__ import annotations
 
+import re
+import uuid
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from core.media import versioned_media_url
 from core.nepal.calendar import to_bs
-from core.nepal.text import normalize_unicode
+from core.nepal.text import NormalizedTextMixin, normalize_unicode
 from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 
 from inventory.constants import (
     CARD_SWATCHES_MAX,
     CATEGORY_IMAGE_MAX_BYTES,
+    CURATED_ORDERING,
     IMAGE_MAX_BYTES,
     LOGO_MAX_BYTES,
+    PUBLIC_ORDERINGS,
+    PUBLIC_QUERY_MAX_LENGTH,
+    PUBLIC_RELEASE_YEARS_MAX,
+    PUBLIC_VALUES_MAX,
     TAG_MAX_LENGTH,
     TAGS_MAX_COUNT,
     AttributeDisplay,
@@ -44,17 +51,24 @@ from inventory.models import (
 )
 from inventory.selectors import (
     LiveDeal,
+    collection_product_ids,
     effective_price,
     get_attribute_values_by_ids,
+    get_category_by_slug_public,
+    get_department_by_slug_public,
+    get_numeric_filter_attribute_ids,
+    group_attribute_value_ids,
     image_file_url,
     live_deals,
     primary_image_ref,
 )
-from inventory.validators import parse_uuid, sanitized_image_upload, validate_image_upload
-
-
-def _normalize(value: str | None) -> str | None:
-    return normalize_unicode(value) if value else value
+from inventory.validators import (
+    parse_decimal_bound,
+    parse_uuid,
+    sanitized_image_upload,
+    validate_image_upload,
+    validate_query_text,
+)
 
 
 def _clean_image_upload(value: Any, *, max_bytes: int) -> Any:
@@ -111,18 +125,6 @@ def variant_availability(variant: ProductVariant) -> str:
     if variant.stock_cached <= variant.low_stock_threshold:
         return Availability.LOW_STOCK
     return Availability.IN_STOCK
-
-
-class NormalizedTextMixin:
-    """Normalizes the fields named in ``normalized_fields`` on validation (§39.2)."""
-
-    normalized_fields: tuple[str, ...] = ()
-
-    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
-        for field in self.normalized_fields:
-            if field in attrs and isinstance(attrs[field], str):
-                attrs[field] = _normalize(attrs[field])
-        return super().validate(attrs)
 
 
 # ---------------------------------------------------------------------------
@@ -315,7 +317,7 @@ class ProductWriteSerializer(NormalizedTextMixin, serializers.ModelSerializer):
                 raise serializers.ValidationError(
                     f"Each tag must be a non-empty string of at most {TAG_MAX_LENGTH} characters."
                 )
-            cleaned.append(_normalize(tag.strip().lower()))
+            cleaned.append(normalize_unicode(tag.strip().lower()))
         return cleaned
 
     def validate_release_year(self, value: int | None) -> int | None:
@@ -1008,3 +1010,180 @@ class ListingFacetsSerializer(serializers.Serializer):
     price = FacetPriceSerializer()
     release_years = FacetReleaseYearSerializer(many=True)
     attributes = AttributeFacetSerializer(many=True)
+
+
+# ---------------------------------------------------------------------------
+# Storefront listing — query-parameter validation
+# ---------------------------------------------------------------------------
+
+
+def parse_bool(raw: str | None) -> bool | None:
+    """``true``/``1`` → True, ``false``/``0`` → False, absent → None; anything else raises ValueError."""
+    if raw is None or raw == "":
+        return None
+    lowered = raw.lower()
+    if lowered in ("true", "1"):
+        return True
+    if lowered in ("false", "0"):
+        return False
+    raise ValueError(raw)
+
+
+def checked_text(params: Any, key: str, errors: dict[str, list[str]], *, max_length: int | None = None) -> str:
+    """A text query parameter run through ``validate_query_text``; on failure the
+    message goes to ``errors[key]`` and an empty string comes back."""
+    try:
+        return validate_query_text(params.get(key, ""), max_length=max_length)
+    except DjangoValidationError as exc:
+        errors[key] = exc.messages
+        return ""
+
+
+def checked_flag(params: Any, key: str, errors: dict[str, list[str]]) -> bool | None:
+    """A boolean query parameter through ``parse_bool``, the one parser every list uses;
+    an unrecognised value goes to ``errors[key]`` (a 400) instead of silently meaning false."""
+    try:
+        return parse_bool(params.get(key))
+    except ValueError:
+        errors[key] = ["Must be 'true' or 'false' (or '1' / '0')."]
+        return None
+
+
+def parse_public_listing_params(params: Any) -> tuple[dict[str, Any], str | None, dict[str, list[str]]]:
+    """Validate the storefront listing's query params; returns (filters,
+    ordering, field errors). Request validation belongs to the serializer
+    layer (§6); moved here from the view (ROADMAP.md §11.6)."""
+    kwargs: dict[str, Any] = {}
+    errors: dict[str, list[str]] = {}
+    category = None
+    # Text reaches a query only after validate_query_text: a NUL byte is a
+    # PostgreSQL DataError (500) otherwise (DEBUG_HISTORY.md 2026-09-27).
+    category_slug = checked_text(params, "category", errors)
+    if category_slug:
+        category = get_category_by_slug_public(category_slug)
+        if category is None:
+            errors["category"] = ["Unknown category."]
+    kwargs["category"] = category
+    department_slug = checked_text(params, "department", errors)
+    if department_slug:
+        kwargs["department"] = get_department_by_slug_public(department_slug)
+        if kwargs["department"] is None:
+            errors["department"] = ["Unknown department."]
+    for key in ("release_year", "release_year_min"):
+        raw = params.get(key)
+        if raw:
+            if raw.isdigit() and 1900 <= int(raw) <= 2999:
+                kwargs[key] = int(raw)
+            else:
+                errors[key] = ["Must be a four-digit year."]
+    raw_years = params.get("release_years", "")
+    if raw_years:
+        chunks = [chunk.strip() for chunk in raw_years.split(",") if chunk.strip()]
+        if not all(chunk.isdigit() and 1900 <= int(chunk) <= 2999 for chunk in chunks):
+            errors["release_years"] = ["Must be a comma-separated list of four-digit years."]
+        elif len(set(chunks)) > PUBLIC_RELEASE_YEARS_MAX:
+            errors["release_years"] = [f"At most {PUBLIC_RELEASE_YEARS_MAX} years."]
+        elif chunks:
+            kwargs["release_years"] = sorted({int(chunk) for chunk in chunks})
+    brands = checked_text(params, "brands", errors)
+    if brands:
+        kwargs["brand_slugs"] = [slug.strip() for slug in brands.split(",") if slug.strip()]
+    price_field = ProductVariant._meta.get_field("price")
+    for bound in ("price_min", "price_max"):
+        raw = params.get(bound)
+        if raw:
+            try:
+                kwargs[bound] = parse_decimal_bound(
+                    raw, max_digits=price_field.max_digits, decimal_places=price_field.decimal_places
+                )
+            except DjangoValidationError as exc:
+                errors[bound] = exc.messages
+    kwargs["in_stock_only"] = bool(checked_flag(params, "in_stock", errors))
+    kwargs["featured_only"] = bool(checked_flag(params, "featured", errors))
+    kwargs["on_sale_only"] = bool(checked_flag(params, "on_sale", errors))
+    checked_flag(params, "include_facets", errors)  # read by the view; validated with the rest
+    kwargs["query"] = checked_text(params, "q", errors, max_length=PUBLIC_QUERY_MAX_LENGTH).strip()
+    ordering = params.get("ordering") or None  # absent: newest, or relevance for a typo-tolerant match
+    if ordering is not None and ordering not in PUBLIC_ORDERINGS:
+        errors["ordering"] = [f"Must be one of: {', '.join(PUBLIC_ORDERINGS)}."]
+    # ?collection= scopes the listing to a live collection's products (the
+    # content app provides them; collection_product_ids). Its own order is the
+    # default there, and only there.
+    collection_slug = checked_text(params, "collection", errors)
+    if collection_slug:
+        product_ids = collection_product_ids(collection_slug.strip().lower())
+        if product_ids is None:
+            errors["collection"] = ["Unknown collection."]
+        else:
+            kwargs["product_ids"] = product_ids
+            if ordering is None:
+                ordering = CURATED_ORDERING
+    if ordering == CURATED_ORDERING and not collection_slug:
+        errors["ordering"] = ["'curated' needs ?collection=."]
+    raw_values = params.get("values", "")
+    if raw_values:
+        value_ids: list[str] = []
+        for chunk in raw_values.split(","):
+            chunk = chunk.strip()
+            if not chunk:
+                continue
+            try:
+                uuid.UUID(chunk)
+                value_ids.append(chunk)
+            except ValueError:
+                errors["values"] = ["Must be a comma-separated list of attribute value ids."]
+                break
+        if "values" not in errors and len(value_ids) > PUBLIC_VALUES_MAX:
+            errors["values"] = [f"At most {PUBLIC_VALUES_MAX} attribute value ids."]
+        if "values" not in errors and value_ids:
+            kwargs["attribute_filters"] = group_attribute_value_ids(value_ids)
+    ranges = _parse_attribute_ranges(params, category, errors)
+    if ranges:
+        kwargs["attribute_ranges"] = ranges
+    return kwargs, ordering, errors
+
+
+_ATTR_RANGE_PARAM = re.compile(r"^attr\.([a-z][a-z0-9_]*)_(min|max)$")
+
+
+_ATTR_RANGE_LIMIT = 10
+
+
+def _parse_attribute_ranges(
+    params: Any, category: Any, errors: dict[str, list[str]]
+) -> list[tuple[list[Any], Decimal | None, Decimal | None]]:
+    """``?attr.<code>_min=`` / ``?attr.<code>_max=`` on numeric attributes (inclusive bounds)."""
+    bounds: dict[str, dict[str, Decimal]] = {}
+    number_field = AttributeValue._meta.get_field("value_number")
+    for key in params:
+        match = _ATTR_RANGE_PARAM.match(key)
+        if match is None:
+            continue
+        code, side = match.groups()
+        try:
+            value = parse_decimal_bound(
+                params[key],
+                max_digits=number_field.max_digits,
+                decimal_places=number_field.decimal_places,
+                allow_negative=True,
+            )
+        except DjangoValidationError as exc:
+            errors[key] = exc.messages
+            continue
+        bounds.setdefault(code, {})[side] = value
+    if len(bounds) > _ATTR_RANGE_LIMIT:
+        errors["attr"] = [f"At most {_ATTR_RANGE_LIMIT} attribute ranges."]
+        return []
+    product_type_id = getattr(category, "product_type_id", None)
+    ranges: list[tuple[list[Any], Decimal | None, Decimal | None]] = []
+    for code, sides in bounds.items():
+        low, high = sides.get("min"), sides.get("max")
+        if low is not None and high is not None and low > high:
+            errors[f"attr.{code}_min"] = ["Must not be greater than the maximum."]
+            continue
+        attribute_ids = get_numeric_filter_attribute_ids(code, product_type_id=product_type_id)
+        if not attribute_ids:
+            errors[f"attr.{code}"] = ["Unknown numeric attribute."]
+            continue
+        ranges.append((attribute_ids, low, high))
+    return ranges

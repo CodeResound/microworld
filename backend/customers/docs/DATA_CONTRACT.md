@@ -1,7 +1,7 @@
 # Data Contract — Customers
 
 **Owner app:** `customers`
-**Version:** 2.5.2
+**Version:** 2.6.0
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** Owns the shopper: the public-portal identity (`Customer`, `CustomerSession` — deliberately separate from the staff `authenticate.User`), the address book (`Address`), wishlist (`WishlistItem`), product reviews with moderation (`Review`), and the append-only behaviour/preference log (`ActivityEvent`). It does NOT own products (`inventory`), orders (`orders`, future — orders will reference `Customer` and snapshot `Address` rows into its own tables), or staff identity (`authenticate`).
@@ -23,6 +23,7 @@
 | 2.5.0 | 2026-09-27 | AI (Claude Opus 5.5) | Remaining-audit batch, migration `0007_session_expired_reason_purge_indexes` (additive, reversible): §2 `revoked_reason` gains `expired`, sessions are purged 90 days after their absolute expiry (Soft Delete rewritten), indexes `idx_csession_family`, `idx_csession_expires`; §7 `idx_ctoken_expires`, and the revert token's lapse rule (owner decision D-a); §6 `idx_activity_time`; §1 the `lock_customer_for_update` row lock (a documented coupling point for orders' checkout) and the purge's guard-based keep rule; §5 moderation compares the review's `updated_at` under a row lock |
 | 2.5.2 | 2026-12-08 | AI (Claude Opus 5.5) | §1 Customer Cross-App Dependencies: inbound `promotions.CouponRedemption.customer` (PROTECT), the coupon-use ledger (ROADMAP.md §20 Phase 2). No schema change here |
 | 2.5.1 | 2026-09-27 | AI (Claude Opus 5.5) | §1 Customer Cross-App Dependencies: the newsletter audience provider this app registers with notifications (replaces notifications importing the customers selectors and consent service). No schema change |
+| 2.6.0 | 2026-12-08 | AI (Claude Opus 5.5) | Migration `0008_customer_contact_search_indexes`: trigram GIN indexes on `Customer.email` and `Customer.phone` (ROADMAP.md §3.12) |
 
 ---
 
@@ -76,7 +77,7 @@ Deviations from the legacy `customers` models (`LEGACY_ANALYSIS.md` §6), all de
 - Lockout: 5 consecutive failures → `lockout_until = now + 15 min`; counter resets only when a session is issued. (Same numbers as the staff surface; enforced in `services.login_customer`.) Ten wrong emailed codes in an hour set the same lockout (`services._record_code_failure`, under `select_for_update`). An email with **no** account locks after the same 5 failures for the same 15 minutes, counted in the cache instead of on a row (§11).
 - `email_verified_at`, `pending_email`, `always_require_otp`, `deleted_at` and the lock fields change only through services (read-only in the Django admin).
 
-**Indexes:** `email` (unique), trigram GIN on `name` (§39.6 — admin customer search).
+**Indexes:** `email` (unique), trigram GIN on `name` (§39.6 — admin customer search), trigram GIN on `email` and on `phone` (`idx_customer_email_trgm`, `idx_customer_phone_trgm`, migration `0008`) — the same search and the admin order search match them with `icontains` (ROADMAP.md §3.12).
 
 **Soft Delete:** Two deactivations. `is_active=False` alone is a staff block (sessions revoked). **Account deletion** (the customer's own, `services.confirm_account_deletion`) anonymizes the row instead of removing it — orders reference it (PROTECT): `email` → `deleted-<hex>@invalid`, `name` → `Former customer`, phone, birth date and consents cleared, password unusable, `is_active=False`, `deleted_at` set; addresses, wishlist items, activity events, tokens, challenges and trusted devices are deleted. The only hard delete is `purge_expired_tokens`, which removes accounts never verified, never signed in to and older than 7 days (squatted addresses) — skipping any account a registered deletion guard names an open obligation for, and any account another module still references through a protected foreign key (an order: the delete is refused and the row kept). The purge never names orders (it filtered on `orders__isnull` until 2026-09-27, which failed without the orders app).
 

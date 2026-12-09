@@ -77,7 +77,9 @@ Decisions (owner, 2026-09-26)
   mails everyone.
 - The delivery log is kept 12 months.
 - SMS is out of scope. SMTP credentials are supplied by the owner at
-  deployment. The leaked legacy SMTP password (LEGACY_ANALYSIS.md §1) must be
+  deployment, and are optional: the WhatsApp MVP runs without a relay
+  (REVISION 2026-12-09), so messages are written to the outbox and stay
+  queued until SMTP is configured. The leaked legacy SMTP password (LEGACY_ANALYSIS.md §1) must be
   rotated before any live credentials are configured.
 
 

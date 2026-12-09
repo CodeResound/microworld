@@ -360,3 +360,321 @@ POLICY_ENDPOINTS += [
         risk_level="low",
     ),
 ]
+
+
+_FAQ_BLOG_REASON = (
+    "Content FAQ and blog (ROADMAP.md §21 Phase 5): built on the owner's decision of 2026-12-08, shapes per "
+    "concepts/content.txt revision 2026-12-09. New endpoints, no prior consumers, no compatibility impact (§22)."
+)
+_FAQS = "/api/v1/content/admin/faq/"
+_FAQ = "/api/v1/content/admin/faq/<pk>/"
+_FAQ_FIELDS = {
+    "model_key": "faq_item",
+    "model_display_name": "FAQ Item",
+    "category": _CATEGORY,
+    "change_reason": _FAQ_BLOG_REASON,
+}
+_POSTS = "/api/v1/content/admin/blog/"
+_POST = "/api/v1/content/admin/blog/<pk>/"
+_POST_FIELDS = {
+    "model_key": "blog_post",
+    "model_display_name": "Blog Post",
+    "category": _CATEGORY,
+    "change_reason": _FAQ_BLOG_REASON,
+}
+_PUBLIC_FAQ_BLOG = {**_PUBLIC, "change_reason": _FAQ_BLOG_REASON}
+
+POLICY_ENDPOINTS += [
+    _entry(
+        **_FAQ_FIELDS,
+        endpoint_key="admin-faq-list",
+        action="list",
+        operation_type="list",
+        display_name="List FAQ Items",
+        description="Every FAQ item, published or not, in display order; ?q= matches question or topic (staff).",
+        http_method="GET",
+        route_pattern=_FAQS,
+        view="FaqAdminView",
+        risk_level="low",
+    ),
+    _entry(
+        **_FAQ_FIELDS,
+        endpoint_key="admin-faq-create",
+        action="create",
+        operation_type="create",
+        display_name="Create FAQ Item",
+        description=(
+            "Add a question with a Markdown answer (HTML tags and unsafe link schemes refused), an optional "
+            "topic, a position (last when omitted) and a published flag. At most 200 items (staff)."
+        ),
+        http_method="POST",
+        route_pattern=_FAQS,
+        view="FaqAdminView",
+        risk_level="medium",
+        requires="content.faq_item.list",
+    ),
+    _entry(
+        **_FAQ_FIELDS,
+        endpoint_key="admin-faq-read",
+        action="read",
+        operation_type="read",
+        display_name="Read FAQ Item",
+        description="One FAQ item, published or not (staff).",
+        http_method="GET",
+        route_pattern=_FAQ,
+        view="FaqAdminDetailView",
+        risk_level="low",
+        requires="content.faq_item.list",
+    ),
+    _entry(
+        **_FAQ_FIELDS,
+        endpoint_key="admin-faq-update",
+        action="update",
+        operation_type="update",
+        display_name="Update FAQ Item",
+        description="Partial update, including position, publishing and unpublishing (staff).",
+        http_method="PATCH",
+        route_pattern=_FAQ,
+        view="FaqAdminDetailView",
+        risk_level="medium",
+        requires="content.faq_item.read",
+    ),
+    _entry(
+        **_FAQ_FIELDS,
+        endpoint_key="admin-faq-delete",
+        action="delete",
+        operation_type="delete",
+        display_name="Delete FAQ Item",
+        description="Delete an FAQ item; a published one leaves the storefront FAQ at once (staff).",
+        http_method="DELETE",
+        route_pattern=_FAQ,
+        view="FaqAdminDetailView",
+        risk_level="medium",
+        requires="content.faq_item.read",
+    ),
+    _entry(
+        **_PUBLIC_FAQ_BLOG,
+        endpoint_key="public-faq",
+        action="faq",
+        operation_type="list",
+        display_name="Storefront FAQ",
+        description="PUBLIC. Every published FAQ item in display order, unpaginated (at most 200).",
+        http_method="GET",
+        route_pattern="/api/v1/content/public/faq/",
+        view="FaqPublicView",
+        risk_level="low",
+    ),
+    _entry(
+        **_POST_FIELDS,
+        endpoint_key="admin-blog-list",
+        action="list",
+        operation_type="list",
+        display_name="List Blog Posts",
+        description=(
+            "Every post, published or not, without its body: drafts never published first, then newest "
+            "published; ?q= matches title or slug (staff)."
+        ),
+        http_method="GET",
+        route_pattern=_POSTS,
+        view="BlogAdminView",
+        risk_level="low",
+    ),
+    _entry(
+        **_POST_FIELDS,
+        endpoint_key="admin-blog-create",
+        action="create",
+        operation_type="create",
+        display_name="Create Blog Post",
+        description=(
+            "Create a post: slug, title, excerpt, Markdown body (HTML tags and unsafe link schemes refused), "
+            "optional cover image (multipart), byline, SEO fields, published flag. Publishing sets "
+            "published_at once (staff)."
+        ),
+        http_method="POST",
+        route_pattern=_POSTS,
+        view="BlogAdminView",
+        risk_level="medium",
+        requires="content.blog_post.list",
+    ),
+    _entry(
+        **_POST_FIELDS,
+        endpoint_key="admin-blog-read",
+        action="read",
+        operation_type="read",
+        display_name="Read Blog Post",
+        description="One post with its body, published or not: the editor and its preview (staff).",
+        http_method="GET",
+        route_pattern=_POST,
+        view="BlogAdminDetailView",
+        risk_level="low",
+        requires="content.blog_post.list",
+    ),
+    _entry(
+        **_POST_FIELDS,
+        endpoint_key="admin-blog-update",
+        action="update",
+        operation_type="update",
+        display_name="Update Blog Post",
+        description=(
+            "Partial update, including publishing, unpublishing and the cover (null clears it). The first "
+            "publish sets published_at; it never moves after (staff)."
+        ),
+        http_method="PATCH",
+        route_pattern=_POST,
+        view="BlogAdminDetailView",
+        risk_level="medium",
+        requires="content.blog_post.read",
+    ),
+    _entry(
+        **_POST_FIELDS,
+        endpoint_key="admin-blog-delete",
+        action="delete",
+        operation_type="delete",
+        display_name="Delete Blog Post",
+        description="Delete a post and its cover; a published one leaves the storefront at once (staff).",
+        http_method="DELETE",
+        route_pattern=_POST,
+        view="BlogAdminDetailView",
+        risk_level="medium",
+        requires="content.blog_post.read",
+    ),
+    _entry(
+        **_PUBLIC_FAQ_BLOG,
+        endpoint_key="public-blog-list",
+        action="blog_posts",
+        operation_type="list",
+        display_name="Published Blog Posts",
+        description="PUBLIC. Published posts, newest first, paginated, without bodies: the blog index.",
+        http_method="GET",
+        route_pattern="/api/v1/content/public/blog/",
+        view="BlogListPublicView",
+        risk_level="low",
+    ),
+    _entry(
+        **_PUBLIC_FAQ_BLOG,
+        endpoint_key="public-blog-read",
+        action="blog_post",
+        operation_type="read",
+        display_name="Published Blog Post",
+        description="PUBLIC. One published post by slug, with its Markdown body and SEO fields. 404 unless published.",
+        http_method="GET",
+        route_pattern="/api/v1/content/public/blog/<slug>/",
+        view="BlogPostPublicView",
+        risk_level="low",
+    ),
+    _entry(
+        **_PUBLIC_FAQ_BLOG,
+        endpoint_key="blog-cover-file",
+        action="blog_cover",
+        operation_type="read",
+        display_name="Blog Cover Image",
+        description=(
+            "PUBLIC. Streams a post's cover image while the post is published; a staff session may preview otherwise."
+        ),
+        http_method="GET",
+        route_pattern="/api/v1/content/blog/<pk>/cover/",
+        view="BlogCoverFileView",
+        risk_level="low",
+    ),
+]
+
+
+_HERO_REASON = (
+    "Content home hero (ROADMAP.md §21 Phase 6; part of storefront request CON-3): rotating slides on the "
+    "owner's decision of 2026-12-08, shapes per concepts/content.txt revision 2026-12-09. New endpoints, no "
+    "prior consumers, no compatibility impact (§22)."
+)
+_SLIDES = "/api/v1/content/admin/hero/"
+_SLIDE = "/api/v1/content/admin/hero/<pk>/"
+_HERO_FIELDS = {
+    "model_key": "hero_slide",
+    "model_display_name": "Hero Slide",
+    "category": _CATEGORY,
+    "change_reason": _HERO_REASON,
+}
+
+POLICY_ENDPOINTS += [
+    _entry(
+        **_HERO_FIELDS,
+        endpoint_key="admin-hero-list",
+        action="list",
+        operation_type="list",
+        display_name="List Hero Slides",
+        description="Every home hero slide, live or not, in display order, with its product and is_visible (staff).",
+        http_method="GET",
+        route_pattern=_SLIDES,
+        view="HeroSlideAdminView",
+        risk_level="low",
+    ),
+    _entry(
+        **_HERO_FIELDS,
+        endpoint_key="admin-hero-create",
+        action="create",
+        operation_type="create",
+        display_name="Create Hero Slide",
+        description=(
+            "Add a slide: a product, a YouTube video URL, a quote, an optional display-only price (never "
+            "charged), an optional Nepal-time window, a position. At most 20 slides (staff)."
+        ),
+        http_method="POST",
+        route_pattern=_SLIDES,
+        view="HeroSlideAdminView",
+        risk_level="medium",
+        requires="content.hero_slide.list",
+    ),
+    _entry(
+        **_HERO_FIELDS,
+        endpoint_key="admin-hero-read",
+        action="read",
+        operation_type="read",
+        display_name="Read Hero Slide",
+        description="One slide, live or not, with is_live and is_visible (staff).",
+        http_method="GET",
+        route_pattern=_SLIDE,
+        view="HeroSlideAdminDetailView",
+        risk_level="low",
+        requires="content.hero_slide.list",
+    ),
+    _entry(
+        **_HERO_FIELDS,
+        endpoint_key="admin-hero-update",
+        action="update",
+        operation_type="update",
+        display_name="Update Hero Slide",
+        description="Partial update, including the product, publishing, the window and the position (staff).",
+        http_method="PATCH",
+        route_pattern=_SLIDE,
+        view="HeroSlideAdminDetailView",
+        risk_level="medium",
+        requires="content.hero_slide.read",
+    ),
+    _entry(
+        **_HERO_FIELDS,
+        endpoint_key="admin-hero-delete",
+        action="delete",
+        operation_type="delete",
+        display_name="Delete Hero Slide",
+        description="Delete a slide; a live one leaves the storefront hero at once (staff).",
+        http_method="DELETE",
+        route_pattern=_SLIDE,
+        view="HeroSlideAdminDetailView",
+        risk_level="medium",
+        requires="content.hero_slide.read",
+    ),
+    _entry(
+        **_PUBLIC,
+        change_reason=_HERO_REASON,
+        endpoint_key="public-hero",
+        action="hero",
+        operation_type="list",
+        display_name="Home Hero",
+        description=(
+            "PUBLIC. The live home hero slides whose product the storefront shows, in display order, "
+            "unpaginated, each with the product's ProductCard."
+        ),
+        http_method="GET",
+        route_pattern="/api/v1/content/public/hero/",
+        view="HeroPublicView",
+        risk_level="low",
+    ),
+]

@@ -28,6 +28,9 @@ Background-task spec (§15):
   10-minute stuck window; that is accepted (at-least-once delivery).
 - Timeout: EMAIL_TIMEOUT per SMTP connection; the loop sleeps between empty
   polls.
+- Delivery off: with no EMAIL_HOST (EMAIL_DELIVERY_ENABLED false) the worker
+  still resolves recovery requests and expands announcements, but claims and
+  sends nothing; every message stays queued until SMTP is configured.
 - Related app: notifications.
 """
 
@@ -64,6 +67,8 @@ class Command(BaseCommand):
         if not options["once"]:
             signal.signal(signal.SIGTERM, self._stop)
             signal.signal(signal.SIGINT, self._stop)
+        if not settings.EMAIL_DELIVERY_ENABLED:
+            logger.warning("Email delivery is off (EMAIL_HOST is not set): messages stay queued and none is sent.")
         per_minute = max(1, settings.EMAIL_SEND_RATE_PER_MINUTE)
         sent_times: list[float] = []
         while not self._stopping:

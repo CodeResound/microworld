@@ -1,7 +1,7 @@
 # Roadmap — Microworld V2
 
 **Owner app:** `core`
-**Version:** 1.14.1
+**Version:** 1.16.1
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -11,6 +11,9 @@
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
+| 1.16.1 | 2026-12-09 | AI (Claude Opus 5.5) | §21.2: release `0.4.0` cut; Phase 8 done (PR #67) |
+| 1.16.0 | 2026-12-09 | AI (Claude Opus 5.5) | Owner decisions of 2026-12-09: SMTP optional in staging and production; §3.13 item 3 done (fee changes off the timeline); §3.13 item 4 decided (`to_status` a ChoiceField after the v0.4.0 release, no payment cap); release v0.4.0 approved |
+| 1.15.0 | 2026-12-09 | AI (Claude Opus 5.5) | §21.2: Phases 1–7 done (PRs #60–#66); Track 15 complete. §1.1: the superadmin backup trigger shipped (app `backups`) |
 | 1.14.1 | 2026-12-08 | AI (Claude Opus 5.5) | §21.2: Phase 0 done (PR #57); release `0.3.0` cut |
 | 1.14.0 | 2026-12-08 | AI (Claude Opus 5.5) | Housekeeping and the owner's WhatsApp-MVP decisions. §20.2: Phase 4 done (PR #56), track complete. New §21 (Track 15): sales over WhatsApp, so no payments, no cart or shopper accounts in the MVP storefront, no SMTP; 3-day returns; home hero, blog, FAQ and database backups to build; all listed tech debt to fix. §3.8–3.11 marked done (fixed in the 2026-09-27 audit, verified against the code); §3.12 partly; §1.1, §6, §9, §10, §11, §12, §14 statuses brought up to date |
 | 1.13.4 | 2026-12-08 | AI (Claude Opus 5.5) | §20.2: Phase 3 done (PR #55), Phase 4 in progress |
@@ -92,7 +95,7 @@ its concept file (§36).
 | `audit.ActorType.STAFF` is **retained**, marked historical-only — nothing writes it, but the append-only log stays able to decode it | §20 |
 | ✅ **Shipped 2026-08-18** — Admin does everything except: admin-account CRUD, the 8 **structural** inventory deletes (department, category, brand, product_type, attribute, attribute_value, product, variant), and triggering a database backup. Image delete and related-product unlink stay with admin as routine upkeep | §28 item 5 |
 | Audit logs stay **undeletable by everyone**, superadmin included — the log's value is that the most powerful account cannot edit it | §20 |
-| ⏳ **Not built** — the database backup is a **trigger-only** endpoint: the dump is written server-side and is never downloadable over HTTP, so one leaked superadmin token cannot exfiltrate every password hash in a single request | §28 items 10, 15 |
+| ✅ **Shipped 2026-12-09** (§21 Phase 7, app `backups`) — the database backup is a **trigger-only** endpoint: the dump is written server-side and is never downloadable over HTTP, so one leaked superadmin token cannot exfiltrate every password hash in a single request | §28 items 10, 15 |
 
 ---
 
@@ -169,7 +172,9 @@ and the helper it fails against reports "Staff access required."
 Two meanings of `is_staff` have collided: Django's ("may open the admin site") and this project's
 interim §9 access gate. Both are load-bearing, so this is not a one-line fix — see §4.
 
-### 3.5 P1 — Every checkout in the system serializes on one row — **scheduled, §21 Phase 2**
+### 3.5 P1 — Every checkout in the system serializes on one row — **DONE 2026-12-08**
+
+> Placement now locks its variants first and allocates the order number last (§21 Phase 2; orders `DEBUG_HISTORY.md` 2026-12-08). Original description retained below.
 
 `orders/services.py:164-165` calls `_allocate_order_number()` as the first argument to
 `Order.objects.create()`. That takes `select_for_update()` on the `OrderCounter` row
@@ -178,7 +183,9 @@ consumption, item creation, the status log and the activity row.
 
 **Fix:** allocate the number last, or move to a PostgreSQL sequence.
 
-### 3.6 P1 — Public facet computation is a request-amplification surface — **scheduled, §21 Phase 2**
+### 3.6 P1 — Public facet computation is a request-amplification surface — **DONE 2026-12-08**
+
+> Every attribute the request does not filter on is counted in one grouped query; only filtered attributes cost their own (§21 Phase 2; inventory `DEBUG_HISTORY.md` 2026-12-08). This unblocks INV-6, which is not scheduled. Original description retained below.
 
 `inventory/selectors.py:271-293` issues one aggregate per filterable attribute inside a loop, and
 re-executes the full filtered listing subquery for the brand facet, the price bounds, and each
@@ -255,9 +262,9 @@ multi-table service functions that currently write without one in `atomic()` —
 `link_related`/`unlink_related`), `orders/services.py:107-115`, `customers/services.py:369,429`,
 `company/services.py:34-39`.
 
-### 3.12 P1 — Missing indexes on fields filtered at scale — **partly done; the rest scheduled, §21 Phase 2**
+### 3.12 P1 — Missing indexes on fields filtered at scale — **DONE 2026-12-08**
 
-> `Order.payment_status` is indexed (`idx_order_payment_time`). `Product.published_at` and the `icontains` search on `Customer.email` / `phone` are still unindexed (checked 2026-12-08).
+> `Order.payment_status` is indexed (`idx_order_payment_time`, 2026-09-27). §21 Phase 2 added `idx_product_status_published` (inventory `0007`) and trigram GIN indexes on `Customer.email` and `phone` (customers `0008`).
 
 | Field | Query site | Status |
 |---|---|---|
@@ -275,22 +282,33 @@ multi-table service functions that currently write without one in `atomic()` —
    (`orders/views.py:82`). **DONE 2026-09-26** (§18 Phase 1, PR #32: `"0.00"`).
 3. `set_delivery_fee` writes an `OrderStatusLog` row with `from_status == to_status`
    (`orders/services.py:369`). A fee change is not a transition and should not appear in the
-   customer-facing timeline.
+   customer-facing timeline. **DONE 2026-12-09** (owner decision: keep it off the timeline): the row
+   is no longer written; the audit event carries the old and new fee and the note.
 4. `to_status` is a bare `CharField` (`orders/serializers.py:239`) where every other status parameter
    in the project is a `ChoiceField`; `PaymentCreateSerializer.amount` has no upper bound
-   (`orders/serializers.py:255`), so a mistyped figure is accepted.
+   (`orders/serializers.py:255`), so a mistyped figure is accepted. **Decided 2026-12-09:** `to_status`
+   becomes a `ChoiceField`; no payment cap (the owner gave no figure). The `to_status` change turns an
+   unknown status from `ORDERS_ORDER_TRANSITION_INVALID` into `VALIDATION_ERROR`, a changed error
+   code (§29, a MAJOR under `CLAUDE.md` §41.1), so it lands on `dev` after the `v0.4.0` release, in its
+   own pull request.
 5. `edit_review` takes a `customer` argument it never references (`customers/services.py:416`) —
-   it reads as ownership enforcement that is not there. Either assert it or drop it.
+   it reads as ownership enforcement that is not there. Either assert it or drop it. **DONE
+   2026-12-08** (§21 Phase 4): dropped. Ownership is the view's scoped `get_own_review` lookup.
 6. `reset_dev_data`'s docstring claims no `PROTECT` relationships exist outside `policy_engine`
    (`core/management/commands/reset_dev_data.py:34`). There are 16, so the command raises
    `ProtectedError` partway and leaves the database half-wiped. The same docstring references an
    `organization` app that does not exist in this repository — text carried over from the template.
+   **DONE 2026-12-08** (§21 Phase 4): the docstring was corrected on 2026-09-27; the command now
+   deletes in passes inside one transaction, so it clears a populated database or rolls back whole
+   (`core/docs/DEBUG_HISTORY.md` 2026-12-08).
 7. Duplicate registration returns a **case-dependent** error code: DRF's `UniqueValidator` runs on the
    raw value before `validate_email` lowercases it (`customers/serializers.py:46-59`), so a
    differently-cased duplicate yields `CUSTOMERS_EMAIL_TAKEN` and a same-cased one yields
-   `VALIDATION_ERROR`.
+   `VALIDATION_ERROR`. **Resolved earlier** (re-checked 2026-12-08): registration no longer reveals a
+   taken address at all (customers `SECURITY.md` §2, 2026-09-26). The email field is declared
+   without a uniqueness validator, so case cannot change the answer.
 8. `core/settings/base.py:129` cites a guard test `core/tests/test_throttle_backend.py`; the file is
-   `core/tests/test_production_throttle_cache.py`.
+   `core/tests/test_production_throttle_cache.py`. **DONE 2026-12-08** (§21 Phase 4).
 
 ---
 
@@ -313,7 +331,7 @@ Items 1–3 are retained below as the design to revisit only if per-endpoint aut
    each target key's strict `requires` dependencies at grant time.~~ (deferred — see above)
 2. ~~Add a `RequiresPermission` DRF permission class; each view declares its `permission_key`.~~ (deferred)
 3. ~~Redefine access: `is_staff` reverts to meaning *Django-admin access only*.~~ (achieved by §3.4's removal instead)
-4. **Still required — scheduled, §21 Phase 3 (owner go-ahead 2026-12-08).** Replace the six byte-identical `_require_staff` copies (`inventory/views.py:67`,
+4. **DONE 2026-12-08 (§21 Phase 3).** `core.permissions.IsStaff` / `IsCustomer` are declared on every staff and customer view; `core/tests/test_access_gates.py` fails on any routed view that is public or merely signed-in without being listed. Original text: replace the six byte-identical `_require_staff` copies (`inventory/views.py:67`,
    `customers/views.py:67`, `orders/views.py:51`, `company/views.py:27`, `audit/views.py:30`,
    `core/policy_engine/views.py:30`) and the two `_require_customer` copies (`customers/views.py:61`,
    `orders/views.py:45`) with `IsStaff` / `IsCustomer` classes.
@@ -485,7 +503,25 @@ No new app required; high storefront visibility.
 
 ## 11. Track 8 — Engineering hygiene
 
-> **2026-12-08:** the 2026-09-27 audit (Batch D) removed part of this list, but it has not been re-checked item by item. §21 Phase 4 re-checks every item below and fixes what remains; §4 item 4 is §21 Phase 3.
+> **Re-checked item by item 2026-12-08 (§21 Phase 4).** The original text below is kept as the record; the outcome of each item is here.
+>
+> | Item | Outcome |
+> |---|---|
+> | §11.1 `_require_staff` / `_require_customer` | Done in §21 Phase 3: `core.permissions.IsStaff` / `IsCustomer` |
+> | §11.1 `_normalize` helpers, `NormalizedTextMixin` | Done: one `normalize_unicode` (empty values pass through) and one `NormalizedTextMixin`, both in `core.nepal.text`; the per-app copies are gone |
+> | §11.1 `validate_image_upload` and the image limits | Done: moved to `core.media` (`validate_image_upload`, `sanitized_image_upload`, the size, format and pixel limits). `company` and `content` import them from `core`, so `company` no longer depends on `inventory` |
+> | §11.1 `_domain_error` (5) and the audit-emitter wrappers (6) | **Kept, deliberately.** Each maps its own app's exception or audit vocabulary onto the shared helper (`core.responses.error_response`, `audit.services.record_event`) in a few lines; one shared version would need every app's error types or a registry, which is more coupling than the repetition costs |
+> | §11.2 `core/querying.py` | Resolved earlier: `parse_date_window` is used by audit, inventory, notifications and orders |
+> | §11.2 `core/validators.py` | Done: `validate_fiscal_year_label` is used (through `parse_date_window`). The unused `validate_contact_number` and `validate_currency_code` were removed rather than wired: wiring the phone rule would tighten validation on five apps' phone fields, a contract change nobody has asked for. Phone validation stays an open product question |
+> | §11.3 `models.py` imports | Done: every remaining cross-app model import is for type annotations only, under `TYPE_CHECKING`. `customers` importing inventory's `ProductCardSerializer` is **kept, deliberately**: the wishlist and recently-viewed cards are meant to be the catalogue's card, and the dependency is recorded in customers `INTEGRATION.md` §2 |
+> | §11.4 | Resolved 2026-09-26 (below) |
+> | §11.5 tests | The named untested paths all have tests; the last, `unlink_related`, was added in this phase. The concurrency defects §3.5, §3.7, §3.8 and §3.11 have PostgreSQL-only tests in each app's `test_transaction_safety.py` |
+> | §11.6 enum literals | Done: the remaining literals in `core/policy_engine/selectors.py` use `DependencyDirection` and `RiskLevel`; the others were fixed earlier |
+> | §11.6 listing parameters in the view | Done: `parse_public_listing_params` and its helpers moved to `inventory/serializers.py`. The cart total uses `cart_payload` (fixed earlier) |
+> | §11.6 ordering vocabulary defined twice | Done: `PUBLIC_ORDERINGS` is the one list; the selector raises on an ordering it does not implement instead of falling back, and a test walks every accepted value |
+> | §11.6 `get_duplicate_permission_keys()` | **Kept, deliberately**: it is one of `validate_policy_engine`'s rules and guards the registry should a migration ever relax the unique constraint; it costs one grouped query |
+> | §11.6 throttling | Resolved earlier: staff password change has `auth_password_check`, checkout `orders_checkout`, media `storefront_media`. Staff endpoints use the default user rate, accepted for a small known staff |
+> | §11.6 documentation debt | Done: `DEBUG_HISTORY.md` exists for `audit`, `customers` and `inventory`; `orders/docs/SECURITY.md` written in this phase |
 
 ### 11.1 Duplication to consolidate into `core/`
 
@@ -1035,11 +1071,14 @@ WhatsApp conversation. That settles most of the open questions left by §6–§1
 |---|---|---|
 | 0 — housekeeping | This section; stale statuses in §3, §6–§14 | done (PR #57) |
 | Release `0.3.0` | Promotions and content (§20) on `main` | done (`v0.3.0`) |
-| 1 — returns | `RETURN_WINDOW_DAYS` = 3, docs and tests | pending |
-| 2 — performance | §3.5 order number allocated last; §3.6 grouped facet aggregate; §3.12 the two missing indexes | pending |
-| 3 — access checks and small debts | §4 item 4 (`IsStaff` / `IsCustomer`); company uploads stripped of metadata; the unknown-host log noise (CHANGELOG `### Deferred`) | pending |
-| 4 — hygiene re-check | §11, item by item | pending |
-| 5 — FAQ and blog | `content`: FAQ items and blog posts, staff CRUD, public reads | pending |
-| 6 — home hero | `content`: hero slides, staff CRUD, public list | pending |
-| 7 — database backups | A superadmin-only backup trigger and history, a scheduled runner, retention of 14 | pending |
+| 1 — returns | `RETURN_WINDOW_DAYS` = 3, docs and tests | done |
+| 2 — performance | §3.5 order number allocated last; §3.6 grouped facet aggregate; §3.12 the two missing indexes | done |
+| 3 — access checks and small debts | §4 item 4 (`IsStaff` / `IsCustomer`); company uploads stripped of metadata; the unknown-host log noise (CHANGELOG `### Deferred`) | done |
+| 4 — hygiene re-check | §11, item by item; §3.13 items 5, 6 and 8 | done |
+| 5 — FAQ and blog | `content`: FAQ items and blog posts, staff CRUD, public reads | done |
+| 6 — home hero | `content`: hero slides, staff CRUD, public list | done |
+| 7 — database backups | A superadmin-only backup trigger and history, a scheduled runner, retention of 14 | done (new app `backups`) |
+| 8 — owner follow-ups | SMTP optional in staging and production; §3.13 item 3 (fee changes off the timeline) | done |
+| Release `0.4.0` | Phases 1–8 on `main` | done (`v0.4.0`) |
+| 9 — `to_status` choices | §3.13 item 4: `to_status` a `ChoiceField` (a changed error code, so after `0.4.0`) | to do |
 

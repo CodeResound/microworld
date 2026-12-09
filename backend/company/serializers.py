@@ -5,18 +5,18 @@ from __future__ import annotations
 
 from typing import Any
 
-from core.media import versioned_media_url
+from core.media import (
+    IMAGE_MAX_BYTES,
+    LOGO_MAX_BYTES,
+    sanitized_image_upload,
+    validate_image_upload,
+    versioned_media_url,
+)
 from core.nepal.text import normalize_unicode
-from inventory.constants import IMAGE_MAX_BYTES, LOGO_MAX_BYTES
-from inventory.validators import validate_image_upload
 from rest_framework import serializers
 
 from company.constants import MEDIA_FIELDS, WHATSAPP_NUMBER_PATTERN
 from company.models import BusinessHour, Company
-
-
-def _normalize(value: str | None) -> str | None:
-    return normalize_unicode(value) if value else value
 
 
 def _media_urls(company: Company) -> dict[str, str | None]:
@@ -145,12 +145,15 @@ class CompanyAdminSerializer(serializers.ModelSerializer):
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
         for field in ("name", "tagline", "description", "address", "traffic_note"):
             if field in attrs and isinstance(attrs[field], str):
-                attrs[field] = _normalize(attrs[field])
+                attrs[field] = normalize_unicode(attrs[field])
         for field, cap in (
             ("logo_light", LOGO_MAX_BYTES),
             ("logo_dark", LOGO_MAX_BYTES),
             ("hero_image", IMAGE_MAX_BYTES),
         ):
             if attrs.get(field) is not None:
-                validate_image_upload(attrs[field], max_bytes=cap)
+                image_format = validate_image_upload(attrs[field], max_bytes=cap)
+                # Stored re-encoded without metadata (EXIF GPS, camera serial)
+                # under a server-generated name, like the catalogue's images (§14).
+                attrs[field] = sanitized_image_upload(attrs[field], image_format)
         return attrs

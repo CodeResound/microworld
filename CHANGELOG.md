@@ -24,18 +24,24 @@ deferred, and the suggested bump type. A later release either ships the item,
 leaves it, or retires it with a reason. Silent deletion is forbidden.
 -->
 
-- **Unknown-host requests log an ERROR traceback** (found by the 0.2.0 smoke
-  boot). The nginx sample's HTTPS server is the only one on 443, so a request
-  for any other host name (an internet scanner hitting the IP) reaches Django,
-  which answers the documented 400 `BAD_REQUEST` envelope but logs
-  `django.security.DisallowedHost` at ERROR with a traceback. Noise, not a
-  hole: the client never sees it. Fix with a `default_server` on 443 that
-  returns 444, or by sending that logger to WARNING without a traceback; until
-  then an operator can ignore it in the journal. Deferred: operational, no
-  contract impact. **(PATCH)** Reviewed at 0.3.0: stays deferred; scheduled
-  as ROADMAP.md §21 Phase 3.
-- **Production and staging still require SMTP settings, though the MVP sends
-  no email** (found by the 0.3.0 audit). The owner decided on 2026-12-08 that
+- ~~Unknown-host requests log an ERROR traceback~~ — **retired 2026-12-08:**
+  fixed in the nginx sample (ROADMAP.md §21 Phase 3; see `### Fixed`).
+- **Three runtime dependencies are behind upstream, with no known
+  vulnerability** (found by the 0.4.0 audit; `pip-audit` over
+  `requirements/base.txt` and `requirements/production.txt` reports none):
+  `psycopg` 3.3.4 → 3.3.10, `django-otp` 1.7.0 → 1.8.0 and `django-axes`
+  8.3.1 → 9.1.0 (a major release, whose lockout settings need checking
+  against `AXES_LOCKOUT_PARAMETERS`). Deferred: nothing is fixed by them that
+  this project relies on, and each upgrade needs its own test pass. **(PATCH)**
+- **`to_status` as a choice list** (ROADMAP.md §3.13 item 4, approved by the
+  owner 2026-12-09, with no payment amount cap). An unknown status in
+  `POST /api/v1/orders/admin/<id>/transition/` would answer `VALIDATION_ERROR`
+  instead of `ORDERS_ORDER_TRANSITION_INVALID`: a changed error code, so it
+  was kept out of 0.4.0 and lands on `dev` afterwards (ROADMAP.md §21.2
+  Phase 9). **(MAJOR under `CLAUDE.md` §41.1)**
+- ~~**Production and staging still require SMTP settings, though the MVP sends
+  no email**~~ — **retired 2026-12-09:** SMTP is optional (owner approval
+  2026-12-09; see `[0.4.0]` → `### Changed`). Original text (found by the 0.3.0 audit): The owner decided on 2026-12-08 that
   the MVP sells over WhatsApp and sends no email (ROADMAP.md §21.1), but
   `EMAIL_HOST` and `DEFAULT_FROM_EMAIL` are still mandatory, and `deploy.md`
   §11 step 11 and §12 steps 2–4 assume a working relay. Nothing breaks: the
@@ -78,6 +84,88 @@ leaves it, or retires it with a reason. Silent deletion is forbidden.
   token flows stay per app: their rules differ (deleted accounts, revert
   lifetime, verified-email requirement). No behaviour change.
 - ~~2026-09-27 code audit, other open items and owner decisions~~ — **retired 2026-09-27:** shipped with the owner's decisions (7-day return window, revert link lapses after verification and a password change, `expected_total` required, refunds capped); see `### Changed` and `### Fixed`. The concurrent-refresh reuse rule was kept as designed.
+
+## [0.4.0] - 2026-12-09
+
+### Added
+
+- **FAQ and blog** in `content` (owner decision 2026-12-08, ROADMAP.md §21
+  Phase 5). Staff write FAQ items (a question, a Markdown answer, an optional
+  topic, a position) and blog posts (a Markdown body, an excerpt, an optional
+  cover image, a byline); the storefront reads the published FAQ in one call
+  and the blog as a paginated list plus one post by slug, with the cover
+  streamed like collection images. Migration `content.0003` adds two tables.
+- **Home hero slides** in `content` (ROADMAP.md §21 Phase 6). Each slide is a
+  product, a YouTube video, a quote, an optional display-only price (never
+  charged) and an optional Nepal-time window; the storefront reads the live
+  slides with their product cards in one call. Migration `content.0004` adds
+  one table.
+- **On-demand database backups**, a new `backups` app (ROADMAP.md §21 Phase 7).
+  The superadmin queues a backup from the admin portal; the new
+  `microworld-run-backups` timer runs `run_backups` every minute, which takes a
+  `pg_dump` into `BACKUP_DIR` as the service user and records the run's file
+  name, size and SHA-256; the newest `BACKUP_KEEP` (14) dumps are kept. The API
+  never downloads, locates or restores a dump. New environment variables
+  `BACKUP_DIR` (set it to `/var/lib/microworld/backups`) and `BACKUP_KEEP`
+  (default 14); new timer; migration `backups.0001` adds one table. Operators:
+  run `deploy/install-units.sh` and enable the new timer (deploy.md §14 step 7
+  does both).
+
+### Changed
+
+- **Returns: 3 days.** A shopper may request a return only within 3 days of
+  delivery, not 7 (owner decision 2026-12-08, ROADMAP.md §21).
+  `ORDERS_RETURN_WINDOW_CLOSED` now answers after 3 days; staff can still
+  record a later request. No shape change.
+- Staff and customer access checks are declared once per view as the
+  `IsStaff` / `IsCustomer` permission classes instead of a hand-written first
+  line in every handler (ROADMAP.md §4 item 4). Responses are unchanged; an
+  anonymous call to a customer endpoint is now refused before it counts
+  against the endpoint's rate limit.
+- Internal clean-up from the engineering-hygiene re-check (ROADMAP.md §11),
+  with no API change: Unicode normalization and the image-upload checks each
+  live once in `core`, so the store profile no longer depends on the catalogue
+  app. The storefront listing's query parameters are validated in the
+  serializer layer, and an ordering the listing accepts but does not implement
+  now fails loudly in tests instead of silently sorting by newest. Unused
+  validators were removed. New `orders/docs/SECURITY.md`.
+
+- **SMTP is optional in staging and production** (owner decision 2026-12-09,
+  §28 items 9 and 11). With `EMAIL_HOST` blank or unset, email delivery is
+  off: messages are still written to the outbox but stay `queued`, and the
+  worker claims and sends nothing (it logs `Email delivery is off`).
+  `DEFAULT_FROM_EMAIL` is required only when `EMAIL_HOST` is set. Operators
+  running the WhatsApp MVP leave both blank (deploy.md §7, §22).
+- **A delivery-fee change no longer appears on the order timeline**
+  (ROADMAP.md §3.13 item 3, owner decision 2026-12-09). It wrote a status-log
+  row whose `from_status` equalled `to_status`; now every timeline row is a
+  status change. The fee change is recorded in the audit log (old and new fee,
+  note) and the shopper is still emailed. No shape change.
+
+### Fixed
+
+- **Checkout no longer queues behind an unrelated order.** Placement locked
+  the year's order counter before the stock rows, so one checkout waiting for
+  a busy item held up every other checkout. It now locks the items first and
+  numbers the order last (ROADMAP.md §3.5).
+- **Storefront facets cost a bounded number of queries.** Attribute facets
+  ran one aggregate per filterable attribute; every attribute the request
+  does not filter on is now counted in one grouped query (ROADMAP.md §3.6).
+- **Indexes** for the storefront's default `newest` order
+  (`inventory.0007`) and for the staff search over customer email and phone
+  (`customers.0008`, trigram) (ROADMAP.md §3.12). Both migrations only add
+  indexes.
+- **Requests for an unknown host name no longer log an ERROR traceback.**
+  The nginx sample gains a `default_server` on 443 that refuses the TLS
+  handshake for any name but the API host, so scanners hitting the bare IP
+  never reach Django (`deploy.md` §8). Reinstall it with
+  `deploy/install-nginx.sh` on upgrade, as usual.
+- Store-profile images (logos, hero) are stored without their metadata
+  (EXIF GPS position, camera serial) under a server-generated name, like the
+  catalogue's and the collections' images.
+- Development only: `reset_dev_data --force` clears a populated database
+  completely or rolls back whole. It used to stop at the first protected
+  reference and leave the database half-wiped (ROADMAP.md §3.13 item 6).
 
 ## [0.3.0] - 2026-12-08
 
@@ -700,6 +788,7 @@ The first release. Everything built since the remake (2026-08-18).
   - A login code can be resent at most 3 times, and resends count against the
     5 codes an hour.
 
-[Unreleased]: https://github.com/CodeResound/microworld/compare/v0.3.0...dev
+[Unreleased]: https://github.com/CodeResound/microworld/compare/v0.4.0...dev
+[0.4.0]: https://github.com/CodeResound/microworld/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/CodeResound/microworld/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/CodeResound/microworld/releases/tag/v0.2.0

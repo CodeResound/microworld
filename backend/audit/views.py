@@ -10,11 +10,11 @@ import uuid
 from typing import Any
 
 from core.pagination import StandardPagination
+from core.permissions import IsStaff
 from core.querying import parse_date_window
 from core.responses import error_response, success_response
 from rest_framework import status
-from rest_framework.exceptions import NotAuthenticated, PermissionDenied, ValidationError
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.exceptions import ValidationError
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -24,12 +24,10 @@ from audit.selectors import get_event_by_id, get_event_facets, get_events
 from audit.serializers import AuditEventSerializer, AuditFacetsSerializer
 
 
-def _require_staff(request: Request) -> None:
+class _AuditStaff(IsStaff):
     """Interim access check (§9): audit read is Admin/Superadmin only."""
-    if not request.user.is_authenticated:
-        raise NotAuthenticated("Authentication required.")
-    if not request.user.is_staff:
-        raise PermissionDenied("Audit access is restricted to administrators.")
+
+    message = "Audit access is restricted to administrators."
 
 
 def _clean_filters(params: Any) -> dict[str, Any]:
@@ -99,10 +97,9 @@ def _clean_filters(params: Any) -> dict[str, Any]:
 class AuditEventListView(APIView):
     """GET /api/v1/audit/events/ — list/filter audit events (paginated)."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [_AuditStaff]
 
     def get(self, request: Request) -> Response:
-        _require_staff(request)
         filters = _clean_filters(request.query_params)
         events = get_events(filters)
         paginator = StandardPagination()
@@ -116,10 +113,9 @@ class AuditEventListView(APIView):
 class AuditEventFacetsView(APIView):
     """GET /api/v1/audit/events/facets/ — distinct filter values for the log UI."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [_AuditStaff]
 
     def get(self, request: Request) -> Response:
-        _require_staff(request)
         serializer = AuditFacetsSerializer(get_event_facets())
         return success_response(data=serializer.data, message="Audit filter values retrieved.")
 
@@ -127,10 +123,9 @@ class AuditEventFacetsView(APIView):
 class AuditEventDetailView(APIView):
     """GET /api/v1/audit/events/<id>/ — one audit event."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [_AuditStaff]
 
     def get(self, request: Request, event_id: str) -> Response:
-        _require_staff(request)
         event = get_event_by_id(event_id)
         if event is None:
             return error_response(

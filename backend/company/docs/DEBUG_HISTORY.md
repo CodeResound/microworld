@@ -1,5 +1,18 @@
 # Debug History — Company
 
+## 2026-12-08 — Store-profile images kept their metadata and the uploader's file name
+
+**Endpoint/module:** `PATCH /api/v1/company/admin/profile/` (`company.serializers` image validation)
+**Problem:** Logos and the hero image were validated, then stored as uploaded: EXIF (a phone photo's GPS position, the camera serial) went to disk and out through the public media stream, and the client's file name became the storage name. Inventory and content images have been re-encoded without metadata since 2026-09-27 and 2026-12-08.
+**Root cause:** The company serializer called `validate_image_upload` but never `sanitized_image_upload`, which the other apps' serializers call next.
+**Changed files:** `company/serializers.py`, `company/tests/test_company.py`
+**Fix summary:** The serializer replaces each accepted image with `sanitized_image_upload(file, format)`: re-encoded without metadata, named `<uuid4 hex>.<extension>`.
+**Contract impact:** None; the stored bytes and name differ. `API.md` §1.2 upload block updated.
+**Tests added/updated:** `test_company.py::CompanyImageClearingTests::test_an_upload_is_stored_without_metadata_under_a_generated_name` (failed before the fix).
+**Notes for future AI:** Every image upload goes validate → sanitize. A new upload field that skips the second step publishes the uploader's metadata.
+
+---
+
 ## 2026-09-27 — The one-row profile could become two, and concurrent writes lost data or failed
 
 **Endpoint/module:** `GET`/`PATCH /api/v1/company/admin/profile/`, `PUT /api/v1/company/admin/hours/` (`company.services.get_or_create_company`, `update_company`, `set_business_hours`)

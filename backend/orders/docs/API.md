@@ -1,7 +1,7 @@
 # API Documentation — Orders
 
 **Owner app:** `orders`
-**Version:** 1.12.0
+**Version:** 1.14.0
 **Status:** Active
 **Created:** 2026-08-18
 **Base prefix:** `/api/v1/orders/`
@@ -37,6 +37,9 @@
 - new §4.7 lookup by order number and §4.8 staff note
 - two error codes |
 | 1.1.1 | 2026-09-26 | AI (Claude Opus 5.5) | Docs caught up with code (no behavior change): `closed_at`/`closed_at_bs` listed on OrderDetail and in the BS-twins note; the staff-only `return_requested → delivered` (return rejected) edge added to the status-machine table |
+| 1.13.0 | 2026-12-08 | AI (Claude Opus 5.5) | Return window is 3 days, not 7 (owner decision 2026-12-08, ROADMAP.md §21): §2 machine table, §4.4 errors and business rules, the error-code table. No shape change |
+| 1.13.1 | 2026-12-08 | AI (Claude Opus 5.5) | §2.1 placement locks the variants before allocating the order number (ROADMAP.md §3.5, `DEBUG_HISTORY.md` 2026-12-08). No contract change |
+| 1.14.0 | 2026-12-09 | AI (Claude Opus 5.5) | §4.4 a delivery-fee change writes no timeline row; its audit event carries the old and new fee and the note; the fee email is keyed on the order's `updated_at` (owner decision, ROADMAP.md §3.13 item 3). No shape change |
 
 ---
 
@@ -86,7 +89,7 @@
 | `processing` | `shipped` | staff only | — |
 | `processing` | `cancelled` | staff only | stock restored; `closed_at` set; `payment_status` re-derived |
 | `shipped` | `delivered` | staff only | `delivered_at` set |
-| `delivered` | `return_requested` | customer (within 7 days of `delivered_at`) or staff (any time) | — |
+| `delivered` | `return_requested` | customer (within 3 days of `delivered_at`) or staff (any time) | — |
 | `return_requested` | `returned` | staff only | stock restored; `closed_at` set; `payment_status` re-derived |
 | `return_requested` | `delivered` | staff only | — (the return request is rejected; the order stands and `delivered_at` is unchanged) |
 
@@ -125,7 +128,7 @@ Placement and delivery times are user-facing, so they carry Bikram Sambat twins:
 | → `return_requested` | `return_requested` | `order:<id>:return_requested:<log id>` |
 | → `returned` | `return_approved` | `order:<id>:return_approved:<log id>` |
 | `return_requested` → `delivered` | `return_rejected` | `order:<id>:return_rejected:<log id>` |
-| `set_delivery_fee` that changes the amount | `delivery_fee_set` | `order:<id>:delivery_fee_set:<log id>` |
+| `set_delivery_fee` that changes the amount | `delivery_fee_set` | `order:<id>:delivery_fee_set:<order updated_at>` |
 | `record_payment`, amount > 0 / < 0 | `payment_received` / `refund_issued` | `order:<id>:<event>:<payment id>` |
 
 `→ processing` sends nothing. Mail goes only to a customer with `email_verified_at` set and `deleted_at` null; walk-in sales without a customer send nothing. The customer's name (cut to 40 characters, autoescaped) and the timeline note (cut to 300) are the only user-entered text; subjects are fixed per event. `order_mail.suppressed()` turns queueing off inside a block — used only by the development demo seed.
@@ -194,7 +197,7 @@ Placement and delivery times are user-facing, so they carry Bikram Sambat twins:
 **Error codes:** `ORDERS_PLACE_CUSTOMER_INACTIVE` (400 — the account was blocked or deleted after the request authenticated; read from the customer row locked first, the lock account deletion takes); `ORDERS_CHECKOUT_EMAIL_UNVERIFIED` (**403** — `customer.email_verified_at` is null; checked before the cart is locked); `ORDERS_CART_EMPTY` (400); `ORDERS_CHECKOUT_ADDRESS_INVALID` (400 — address not in the caller's book, or not a valid choice); `ORDERS_CART_ITEM_UNAVAILABLE` (400 — a line's variant was withdrawn or its product left the storefront; `details.sku` names it); `ORDERS_CHECKOUT_STOCK_INSUFFICIENT` (**409** — oversell; `details.sku` names the losing line); `ORDERS_CHECKOUT_PRICE_CHANGED` (**409** — see below; `details.current_total` carries the live total); `VALIDATION_ERROR` (400); global auth failures.
 **Business rules:**
 - **The `expected_total` price-drift guard:** the client sends the cart total it last showed the shopper. If any live price drifted — a regular price edit, a deal starting or ending, or the cart's coupon ceasing to apply (or its discount changing) — so the totals no longer match (compared at 2 decimal places), placement is refused with 409 `ORDERS_CHECKOUT_PRICE_CHANGED` and the current total in `details.current_total` — the client re-renders the cart and the shopper re-confirms. The guard always runs: `expected_total` is required (before 2026-09-27 omitting it skipped the guard).
-- One transaction: allocate the order number (row-locked counter) → snapshot prices (each line at its live deal price when one applies, with the regular price and the campaign name and code beside it — the deals are read once and serve both the drift guard and the snapshot) and the chosen address into the order (`shipping_address` JSON; `billing_address` is a snapshot of the billing address when one different from the shipping address was sent, else null = same as shipping) → apply the cart's coupon, evaluated with the coupon row locked before the drift guard (the order records `coupon_code` and `discount_amount`, each line its share; VAT follows the discounted amount) → consume stock per line via `inventory.services.consume_stock_for_sale` with the order number as ledger reference (lines processed in ascending variant-id order — `services.variant_lock_key`, shared with the cancel/return restock — to prevent deadlock between concurrent placements and restocks; **any** insufficient line aborts everything, 409) → create order items + the opening timeline row (`"" → pending`, actor customer) → log the `order_placed` activity event → queue the `placed` email (§ "Order email") → record the coupon's redemption in the promotions ledger and clear the code from the cart (only when a discount was charged) → **remove the ordered lines from the cart** (by id: nothing else in the cart is touched). Lock order: customer → cart → coupon → variants; the cancel path takes no coupon lock, so the two cannot deadlock.
+- One transaction: lock every ordered variant row (ascending variant-id order, through `inventory.services.lock_variant_for_sale`), then allocate the order number (row-locked counter, held to commit; taken last so a checkout waiting for a busy stock row never holds it) → snapshot prices (each line at its live deal price when one applies, with the regular price and the campaign name and code beside it — the deals are read once and serve both the drift guard and the snapshot) and the chosen address into the order (`shipping_address` JSON; `billing_address` is a snapshot of the billing address when one different from the shipping address was sent, else null = same as shipping) → apply the cart's coupon, evaluated with the coupon row locked before the drift guard (the order records `coupon_code` and `discount_amount`, each line its share; VAT follows the discounted amount) → consume stock per line via `inventory.services.consume_stock_for_sale` with the order number as ledger reference (lines processed in ascending variant-id order — `services.variant_lock_key`, shared with the cancel/return restock — to prevent deadlock between concurrent placements and restocks; **any** insufficient line aborts everything, 409) → create order items + the opening timeline row (`"" → pending`, actor customer) → log the `order_placed` activity event → queue the `placed` email (§ "Order email") → record the coupon's redemption in the promotions ledger and clear the code from the cart (only when a discount was charged) → **remove the ordered lines from the cart** (by id: nothing else in the cart is touched). Lock order: customer → cart → coupon → variants → order counter; the cancel path takes no coupon lock, so the two cannot deadlock.
 - **Duplicate submissions are refused, not duplicated.** The cart row is held under `SELECT … FOR UPDATE` for the whole placement, so two concurrent checkouts of the same cart serialize: the first places the order, the second wakes to an emptied cart and gets 400 `ORDERS_CART_EMPTY`. A client that double-submits therefore sees one `201` and one `400`, never two orders. Clients should still disable the button on submit — the guarantee here is correctness, not a substitute for UI state.
 - Channel is `online`; `placed_by` stays null. VAT, totals, and the order number behave per "The order model" above.
 **Query access pattern:** the customer row is locked first (`customers.selectors.lock_customer_for_update`, the lock account deletion takes), then the cart; the lines are read under the cart lock by `selectors.get_cart_lines_for_checkout` (one query, `product_on_sale` annotated); the response re-reads through `selectors.get_own_order` (order + items + timeline + payments prefetched, `amount_paid` annotated).
@@ -252,8 +255,8 @@ Placement and delivery times are user-facing, so they carry Bikram Sambat twins:
 **Policy key(s):** `orders.order.request_return` (risk: medium)
 **Request:** `{ "reason": "Dead pixels" }` — optional, max 255 (over-length is rejected, not truncated).
 **Response:** the updated OrderDetail (§3.2) with `status: "return_requested"`.
-**Error codes:** `ORDERS_ORDER_TRANSITION_INVALID` (400 — the order is not `delivered`); `ORDERS_RETURN_WINDOW_CLOSED` (400 — more than 7 days have passed since `delivered_at`); `NOT_FOUND` (404); global auth failures.
-**Business rules:** only a `delivered` order can enter `return_requested`, and a customer may ask only within `RETURN_WINDOW_DAYS` (7) days of `delivered_at` (owner decision 2026-09-27). `delivered_at` is stamped by the first `delivered` transition and kept when a rejected return re-enters `delivered`, so the window never restarts. Staff may still record a later request (§4.5); nothing moves yet — stock restores and `payment_status` flips to `refunded` only when staff complete the return (§4.5, `returned` + a negative payment fact §4.6). The whole order returns; per-item returns do not exist.
+**Error codes:** `ORDERS_ORDER_TRANSITION_INVALID` (400 — the order is not `delivered`); `ORDERS_RETURN_WINDOW_CLOSED` (400 — more than 3 days have passed since `delivered_at`); `NOT_FOUND` (404); global auth failures.
+**Business rules:** only a `delivered` order can enter `return_requested`, and a customer may ask only within `RETURN_WINDOW_DAYS` (3) days of `delivered_at` (owner decision 2026-09-27; 3 days since 2026-12-08, was 7). `delivered_at` is stamped by the first `delivered` transition and kept when a rejected return re-enters `delivered`, so the window never restarts. Staff may still record a later request (§4.5); nothing moves yet — stock restores and `payment_status` flips to `refunded` only when staff complete the return (§4.5, `returned` + a negative payment fact §4.6). The whole order returns; per-item returns do not exist.
 
 ---
 
@@ -318,7 +321,7 @@ All §4 endpoints require a **staff** Bearer token (`is_staff` — interim §9 g
 **Request:** `{ "delivery_fee": "300.00", "note": "Outside ring road" }` — fee ≥ 0 required; `note` (≤ 255, normalized) optional.
 **Response:** the updated OrderAdminDetail (§4.3) with the recomputed `grand_total`.
 **Error codes:** `ORDERS_ORDER_FEE_LOCKED` (400 — the order has left `pending`/`confirmed`); `VALIDATION_ERROR` (400 — negative or malformed fee); `NOT_FOUND` (404); auth codes.
-**Business rules:** settable (and re-settable) only while `pending`/`confirmed` — the fee locks once processing starts. Recomputes `grand_total = subtotal − discount_amount + delivery_fee` and **re-derives `payment_status`** (a fee change can flip `paid` ↔ `partial`). Writes a customer-visible timeline row (same from/to status, note defaults to `"Delivery fee set to <amount>."`) and emits an `order_fee_set` audit event. When the amount actually changes it also queues the `delivery_fee_set` email with the new totals (§ "Order email"); re-saving the same amount sends nothing. There is no delivery-fee zone table — the amount is staff judgment (V1, `concepts/orders.txt`).
+**Business rules:** settable (and re-settable) only while `pending`/`confirmed` — the fee locks once processing starts. Recomputes `grand_total = subtotal − discount_amount + delivery_fee` and **re-derives `payment_status`** (a fee change can flip `paid` ↔ `partial`). Writes **no** timeline row: a fee change is not a status transition (owner decision 2026-12-09, ROADMAP.md §3.13 item 3; until then it wrote a row with the same from/to status). It emits an `order_fee_set` audit event whose `changes` carry `delivery_fee {from, to}` and the `note` (default `"Delivery fee set to <amount>."`); the note also goes into the email. When the amount actually changes it also queues the `delivery_fee_set` email with the new totals (§ "Order email"); re-saving the same amount sends nothing. There is no delivery-fee zone table — the amount is staff judgment (V1, `concepts/orders.txt`).
 
 ### 4.5 Transition — `POST /api/v1/orders/admin/<pk>/transition/`
 
@@ -370,7 +373,7 @@ An unlinked negative amount remains a valid general refund or correction, **up t
 
 ## 5. Sales reports (staff)
 
-All seven are staff-only (`_require_staff`), read-only, unpaginated, and use the project default throttles. The figures follow one rule (owner decision, `ROADMAP.md` §16.1):
+All seven are staff-only (`IsStaff`), read-only, unpaginated, and use the project default throttles. The figures follow one rule (owner decision, `ROADMAP.md` §16.1):
 - **A sale** is an `OrderItem` whose order's status is not in `STOCK_RESTORING_STATUSES` (`cancelled`, `returned`).
 - **Revenue** = `Σ (line_total − discount_amount)`: net of coupons (owner decision 2026-12-08), VAT-inclusive, delivery fee excluded. A deal needs no adjustment — its line total is already the deal price. **Units** = `Σ quantity`.
 - **Discount** (trading report only) = `Σ discount_amount`: what coupons took off.
@@ -465,7 +468,7 @@ All `ORDERS_*` codes are defined in `orders/constants.py` (`ErrorCode`). Domain 
 | `ORDERS_ORDER_FEE_LOCKED` | 400 | Delivery fee change after the order left `pending`/`confirmed` |
 | `ORDERS_PAYMENT_AMOUNT_INVALID` | 400 | Payment fact with amount 0; an unlinked refund larger than the net paid; a positive amount on a `cancelled`/`returned` order (`details.amount` on the last two) |
 | `ORDERS_PLACE_CUSTOMER_INACTIVE` | 400 | Staff placement for a blocked or deleted customer (`details.customer`) |
-| `ORDERS_RETURN_WINDOW_CLOSED` | 400 | A customer return request more than 7 days after `delivered_at` |
+| `ORDERS_RETURN_WINDOW_CLOSED` | 400 | A customer return request more than 3 days after `delivered_at` |
 | `ORDERS_PLACE_ITEMS_INVALID` | 400 | Staff placement with no items, or a nonexistent variant id (`details.variant`) |
 | `ORDERS_PLACE_CUSTOMER_REQUIRED` | 400 | Service-level guard: a non-walk-in placement without a customer. Over HTTP the serializer answers first with `VALIDATION_ERROR` (`details.customer`), so a client normally never sees this code |
 | `ORDERS_PAYMENT_REVERSAL_INVALID` | 400 | A linked reversal that is not negative, targets a refund or another order's payment, changes method, or exceeds what is left of the original |

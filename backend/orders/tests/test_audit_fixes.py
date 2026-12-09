@@ -51,7 +51,7 @@ def _staff_walk(order: Order, staff, *steps: str) -> Order:
 
 
 class ReturnWindowTests(ConsoleBase):
-    """A shopper may ask for a return only within 7 days of delivery."""
+    """A shopper may ask for a return only within 3 days of delivery."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -64,13 +64,13 @@ class ReturnWindowTests(ConsoleBase):
         Order.objects.filter(pk=self.order.pk).update(delivered_at=timezone.now() - timedelta(days=days))
 
     def test_a_return_inside_the_window_is_accepted(self) -> None:
-        self._delivered_days_ago(6.9)
+        self._delivered_days_ago(2.9)
         response = self.client_c.post(self.url, {"reason": "Wrong colour"}, format="json")
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
         self.assertEqual(response.data["data"]["status"], OrderStatus.RETURN_REQUESTED)
 
     def test_a_return_after_the_window_is_refused(self) -> None:
-        self._delivered_days_ago(7.1)
+        self._delivered_days_ago(3.1)
         response = self.client_c.post(self.url, {"reason": "Wrong colour"}, format="json")
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(response.data["error"]["code"], ErrorCode.RETURN_WINDOW_CLOSED)

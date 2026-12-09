@@ -299,6 +299,25 @@ class StatusMachineTests(OrdersBase):
         )
         self.assertEqual(response.data["error"]["code"], ErrorCode.ORDER_FEE_LOCKED)
 
+    def test_a_fee_change_is_audited_but_not_on_the_timeline(self) -> None:
+        """ROADMAP.md §3.13 item 3: a fee change is not a transition (owner decision 2026-12-09)."""
+        from audit.models import AuditEvent
+
+        rows_before = Order.objects.get(pk=self.order_id).status_logs.count()
+        response = self.client_s.patch(
+            reverse("v1:orders:admin-detail", args=[self.order_id]),
+            {"delivery_fee": "300.00", "note": "Valley delivery."},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data["data"]["timeline"]), rows_before)
+        self.assertEqual(Order.objects.get(pk=self.order_id).status_logs.count(), rows_before)
+        mine = self.client_c.get(reverse("v1:orders:my-order-detail", args=[self.order_id]))
+        self.assertEqual(len(mine.data["data"]["timeline"]), rows_before)
+        event = AuditEvent.objects.get(action="order_fee_set", entity_id=str(self.order_id))
+        self.assertEqual(event.changes["delivery_fee"], {"from": "0.00", "to": "300.00"})
+        self.assertEqual(event.changes["note"], "Valley delivery.")
+
 
 class PaymentTests(OrdersBase):
     def setUp(self) -> None:

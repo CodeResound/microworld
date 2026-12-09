@@ -1,7 +1,7 @@
 # Security — Notifications
 
 **Owner app:** `notifications`
-**Version:** 1.3.0
+**Version:** 1.4.0
 **Status:** Active
 **Created:** 2026-09-26
 
@@ -11,6 +11,7 @@ This document is required per project rulebook §19 because `notifications` make
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
+| 1.4.0 | 2026-12-09 | AI (Claude Opus 5.5) | §5 SMTP is optional: without `EMAIL_HOST` delivery is off and nothing is claimed (owner decision 2026-12-09) |
 | 1.3.0 | 2026-09-27 | AI (Claude Opus 5.5) | §7 a worker records its outcome only under its own claim (`claimed_at`); §6 a refused address is not repeated in the error message |
 | 1.2.0 | 2026-09-27 | AI (Claude Opus 5.5) | §7 delivery guarantees corrected (SKIP LOCKED prevents simultaneous claims, not every duplicate send); security mail is claimed first; a cancel during a send stands; a stopping worker releases its claims |
 | 1.1.0 | 2026-09-26 | AI (Claude Opus 5.5) | §8 marketing mail and one-click unsubscribe (ROADMAP.md §17 Phase 5) |
@@ -49,7 +50,7 @@ The worker sends at most 5 security messages per recipient account per rolling h
 ## §5 Credentials and transport
 
 - SMTP credentials are read from the environment into `MAILERS['default']`. Only the worker process sends mail, so only its environment needs them; the web process can run without the password.
-- Staging and production force Django's SMTP backend and fail closed on a missing `EMAIL_HOST` or `DEFAULT_FROM_EMAIL`. `EMAIL_USE_TLS` defaults to on.
+- Staging and production use Django's SMTP backend when `EMAIL_HOST` is set, and then fail closed on a missing `DEFAULT_FROM_EMAIL`. Without `EMAIL_HOST` delivery is off (owner decision 2026-12-09): the mailer is Django's dummy backend and `claim_due` claims nothing, so mail is never printed to a log, never marked `sent`, and never handed to a default relay. `EMAIL_USE_TLS` defaults to on.
 - The legacy SMTP password leaked in the old repository (`LEGACY_ANALYSIS.md` §1) must be rotated before any live credential is configured.
 - The superadmin test email goes through the outbox, only to the caller's own account address.
 
