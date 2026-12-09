@@ -19,8 +19,8 @@ Two portals consume this API:
 
 > The pre-remake codebase (MySQL, hand-rolled JWT, no permission layer) is preserved in git history
 > on `main` prior to the platform port. `LEGACY_ANALYSIS.md` records the full review that motivated
-> the rebuild. The rebuild ships seven apps, 181 registered endpoints, and 800+ tests; every endpoint
-> is policy-registered, contract-documented, and CI-gated.
+> the rebuild. As of v0.4.0 the rebuild ships ten apps, 254 registered endpoints, and 1,400+ tests;
+> every endpoint is policy-registered, contract-documented, and CI-gated.
 
 ## Layout
 
@@ -39,6 +39,9 @@ backend/
                          staff fulfilment, payment facts (no gateway)
   company/               singleton store profile + business hours (public read)
   notifications/         outbound email: DB outbox, worker, delivery log, announcements
+  promotions/            deal campaigns (hand-picked variant prices) and coupons
+  content/               policy pages, curated collections, FAQ, blog, home hero slides
+  backups/               superadmin-queued pg_dump backups, run by a server job
 deploy/                  deployer configs: env example, systemd units + timers, nginx, scripts
 deploy.md                the deployer contract (provision, deploy, upgrade, back up, operate)
 concepts/                per-app concept + flow docs (the frontend handoff, with each

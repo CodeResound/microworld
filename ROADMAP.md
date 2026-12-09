@@ -1,7 +1,7 @@
 # Roadmap — Microworld V2
 
 **Owner app:** `core`
-**Version:** 1.16.0
+**Version:** 1.16.1
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -11,6 +11,7 @@
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
+| 1.16.1 | 2026-12-09 | AI (Claude Opus 5.5) | §21.2: release `0.4.0` cut; Phase 8 done (PR #67) |
 | 1.16.0 | 2026-12-09 | AI (Claude Opus 5.5) | Owner decisions of 2026-12-09: SMTP optional in staging and production; §3.13 item 3 done (fee changes off the timeline); §3.13 item 4 decided (`to_status` a ChoiceField after the v0.4.0 release, no payment cap); release v0.4.0 approved |
 | 1.15.0 | 2026-12-09 | AI (Claude Opus 5.5) | §21.2: Phases 1–7 done (PRs #60–#66); Track 15 complete. §1.1: the superadmin backup trigger shipped (app `backups`) |
 | 1.14.1 | 2026-12-08 | AI (Claude Opus 5.5) | §21.2: Phase 0 done (PR #57); release `0.3.0` cut |
@@ -1078,6 +1079,6 @@ WhatsApp conversation. That settles most of the open questions left by §6–§1
 | 6 — home hero | `content`: hero slides, staff CRUD, public list | done |
 | 7 — database backups | A superadmin-only backup trigger and history, a scheduled runner, retention of 14 | done (new app `backups`) |
 | 8 — owner follow-ups | SMTP optional in staging and production; §3.13 item 3 (fee changes off the timeline) | done |
-| Release `0.4.0` | Phases 1–8 on `main` | approved 2026-12-09 |
+| Release `0.4.0` | Phases 1–8 on `main` | done (`v0.4.0`) |
 | 9 — `to_status` choices | §3.13 item 4: `to_status` a `ChoiceField` (a changed error code, so after `0.4.0`) | to do |
 

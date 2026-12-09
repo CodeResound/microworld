@@ -1,4 +1,4 @@
-# Microworld API — Deployment Contract (v0.3.0, 2026-12-08)
+# Microworld API — Deployment Contract (v0.4.0, 2026-12-09)
 
 This document takes a fresh Ubuntu server to a running Microworld API, and covers keeping it running: upgrades, backups, rollback and daily operations. Microworld is the backend of a single-vendor tech store. One API serves two browser apps, the public storefront and the staff admin portal. Those two frontends are built and hosted separately and are **not** covered here. You need only this file, the `deploy/` directory and the release.
 
@@ -20,7 +20,7 @@ Decide or obtain these before starting. The first column is the placeholder used
 | `<API_HOST>` | The API's public host name | `api.microworld.com.np` | Your choice; must share a registrable domain with the storefront (§4) |
 | `<STOREFRONT_ORIGIN>` | Storefront origin, scheme included | `https://microworld.com.np` | From the storefront's host |
 | `<ADMIN_ORIGIN>` | Admin portal origin | `https://admin.microworld.com.np` | From the admin portal's host |
-| `<VERSION>` | The release to deploy | `0.3.0` | A `vN.M.P` tag: the latest GitHub release, or the one the repository owner names |
+| `<VERSION>` | The release to deploy | `0.4.0` | A `vN.M.P` tag: the latest GitHub release, or the one the repository owner names |
 | `<DEPLOY_KEY_FILE>` | A read-only SSH deploy key for `github.com:CodeResound/microworld` | `/root/microworld_deploy` (private key file) | From the repository owner |
 | `<DB_PASSWORD>` | Database password | 32+ random characters | `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'` |
 | — | `SECRET_KEY` and `MFA_BACKUP_CODE_KEY` (two different values) | 64+ random characters each | `python3 -c 'import secrets; print(secrets.token_urlsafe(64))'`, run twice |
@@ -532,6 +532,8 @@ fi
 
 Then run §16. **When every line passes, the upgrade is finished:** `rm /var/backups/microworld/upgrade_state /var/backups/microworld/upgrade_env`. If any step fails, stop and go to §18. The state file tells §18 where to return.
 
+**Upgrading from 0.3.0 to 0.4.0.** At step 4, add `BACKUP_DIR=/var/lib/microworld/backups` and `BACKUP_KEEP=14` to `.env.production` (§7); without `BACKUP_DIR` the on-demand dumps land in the code tree. `EMAIL_HOST` and `DEFAULT_FROM_EMAIL` may now be left blank: if you set `EMAIL_HOST=localhost` only to satisfy 0.3.0, blank both, so the worker stops trying a relay that does not exist (§22). Step 5 applies four new migrations (`content` 0003–0004, `backups` 0001, `inventory` 0007, `customers` 0008; the last two only add indexes). Step 6 installs the new `microworld-run-backups` timer, and step 7 enables it.
+
 ## 15. Health endpoints
 
 Both are public and exempt from the API's rate limits. nginx caps each address at 5 per second, burst 20. Both answer over plain HTTP and HTTPS without a redirect, and ignore the `Host` a load balancer sends.
@@ -800,7 +802,7 @@ Run §16, then `rm /var/backups/microworld/upgrade_state /var/backups/microworld
 - **Backups stay on the host** until you copy them off (§17). The environment files, drop-ins and local nginx files are not in them.
 - **The frontends are out of scope.** The storefront and admin portal deploy separately; this document fixes only their origins (§1) and the shared-domain requirement (§4). First boot (§12) needs the admin portal; there is no API-only procedure here.
 - **Rotating `SECRET_KEY` signs everyone out.** Tokens are signed with the current key only; the fallbacks cover unsubscribe links, not sessions.
-- **The MVP sends no email.** The owner sells over WhatsApp, and the storefront offers no shopper accounts (2026-12-08). Leave `EMAIL_HOST` and `DEFAULT_FROM_EMAIL` blank (§7, optional since 2026-12-09), and skip §11 step 11 and §12 steps 3–4; the email verification in §12 step 2 is skipped with them. Queued emails wait in the outbox and are never sent, even if the worker is started: it logs `Email delivery is off` and claims nothing. Setting `EMAIL_HOST` later sends what is still queued, so cancel stale mail from the admin portal's delivery log first if it should not go out. Without a verified address, a staff member cannot reset their own password by email: a superadmin resets it from the admin portal (`POST /api/v1/auth/users/<id>/reset-password/`). This is recorded in `CHANGELOG.md` → `### Deferred`.
+- **The MVP sends no email.** The owner sells over WhatsApp, and the storefront offers no shopper accounts (2026-12-08). Leave `EMAIL_HOST` and `DEFAULT_FROM_EMAIL` blank (§7, optional since 2026-12-09), and skip §11 step 11 and §12 steps 3–4; the email verification in §12 step 2 is skipped with them. Queued emails wait in the outbox and are never sent, even if the worker is started: it logs `Email delivery is off` and claims nothing. Setting `EMAIL_HOST` later sends what is still queued, so cancel stale mail from the admin portal's delivery log first if it should not go out. Without a verified address, a staff member cannot reset their own password by email: a superadmin resets it from the admin portal (`POST /api/v1/auth/users/<id>/reset-password/`). This follows from the owner's no-email decision (ROADMAP.md §21.1).
 - **The audit log is never pruned.** Its retention is an owner decision not yet taken; it grows slowly.
 - **The application needs a `logs/` directory** in the checkout at start-up, even though production writes nothing there (§6).
 - **What has been exercised, and what has not.**
