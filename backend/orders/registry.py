@@ -827,3 +827,27 @@ for _rev_entry in POLICY_ENDPOINTS:
     if _rev_entry["permission_key"] in _WA1_REVISIONS:
         _version, _summary = _WA1_REVISIONS[_rev_entry["permission_key"]]
         _rev_entry.update(version=_version, change_summary=_summary, change_reason=_WA1_REASON)
+
+# WhatsApp MVP follow-ups (ROADMAP.md §3.13 items 3 and 4, owner decisions 2026-12-09).
+_WA9_REASON = (
+    "Owner decisions 2026-12-09 (ROADMAP.md §3.13). set_fee: a fee change is not a status transition, so it "
+    "leaves the customer timeline (shipped in v0.4.0; this revision records it). transition: to_status is a "
+    "choice list like every other status parameter."
+)
+_WA9_REVISIONS: dict[str, tuple[str, str]] = {
+    "orders.order.set_fee": (
+        "1.4.0",
+        "Writes no timeline row (was a row whose from_status equalled to_status); the order_fee_set audit event "
+        "carries the old and new fee and the note. No shape change.",
+    ),
+    "orders.order.transition": (
+        "2.0.0",
+        "to_status is a ChoiceField: an unknown status answers 400 VALIDATION_ERROR with details.to_status "
+        "(was ORDERS_ORDER_TRANSITION_INVALID). A real status that is not an edge from the current one is still "
+        "ORDERS_ORDER_TRANSITION_INVALID. Breaking: a changed error code (CLAUDE.md §29).",
+    ),
+}
+for _rev_entry in POLICY_ENDPOINTS:
+    if _rev_entry["permission_key"] in _WA9_REVISIONS:
+        _version, _summary = _WA9_REVISIONS[_rev_entry["permission_key"]]
+        _rev_entry.update(version=_version, change_summary=_summary, change_reason=_WA9_REASON)

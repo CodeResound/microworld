@@ -1,7 +1,7 @@
 # API Documentation — Orders
 
 **Owner app:** `orders`
-**Version:** 1.14.0
+**Version:** 2.0.0
 **Status:** Active
 **Created:** 2026-08-18
 **Base prefix:** `/api/v1/orders/`
@@ -40,6 +40,7 @@
 | 1.13.0 | 2026-12-08 | AI (Claude Opus 5.5) | Return window is 3 days, not 7 (owner decision 2026-12-08, ROADMAP.md §21): §2 machine table, §4.4 errors and business rules, the error-code table. No shape change |
 | 1.13.1 | 2026-12-08 | AI (Claude Opus 5.5) | §2.1 placement locks the variants before allocating the order number (ROADMAP.md §3.5, `DEBUG_HISTORY.md` 2026-12-08). No contract change |
 | 1.14.0 | 2026-12-09 | AI (Claude Opus 5.5) | §4.4 a delivery-fee change writes no timeline row; its audit event carries the old and new fee and the note; the fee email is keyed on the order's `updated_at` (owner decision, ROADMAP.md §3.13 item 3). No shape change |
+| 2.0.0 | 2026-12-09 | AI (Claude Opus 5.5) | **Breaking** (§29, a changed error code): §4.5 `to_status` is a choice list; an unknown value answers `VALIDATION_ERROR` (`details.to_status`), not `ORDERS_ORDER_TRANSITION_INVALID` (ROADMAP.md §3.13 item 4). Registry: `orders.order.transition` 2.0.0, `orders.order.set_fee` 1.4.0 (records the 1.14.0 timeline change) |
 
 ---
 
@@ -326,9 +327,9 @@ All §4 endpoints require a **staff** Bearer token (`is_staff` — interim §9 g
 ### 4.5 Transition — `POST /api/v1/orders/admin/<pk>/transition/`
 
 **Policy key(s):** `orders.order.transition` (risk: high)
-**Request:** `{ "to_status": "confirmed", "note": "" }` — `to_status` required (validated against the machine, not the serializer); `note` (≤ 255, normalized) optional, lands in the customer-visible timeline.
+**Request:** `{ "to_status": "confirmed", "note": "" }` — `to_status` required, one of the eight `OrderStatus` values (a `ChoiceField` since 2026-12-09); whether the edge is allowed is then checked against the machine; `note` (≤ 255, normalized) optional, lands in the customer-visible timeline.
 **Response:** the updated OrderAdminDetail (§4.3).
-**Error codes:** `ORDERS_ORDER_TRANSITION_INVALID` (400 — the edge is not in the whitelist from the order's current status, including unknown `to_status` values); `VALIDATION_ERROR` (400 — missing `to_status`); `NOT_FOUND` (404); auth codes.
+**Error codes:** `ORDERS_ORDER_TRANSITION_INVALID` (400 — `to_status` is a real status but the edge is not in the whitelist from the order's current status); `VALIDATION_ERROR` (400 — `to_status` missing or not one of the eight statuses, under `details.to_status`; until 2026-12-09 an unknown value answered `ORDERS_ORDER_TRANSITION_INVALID`); `NOT_FOUND` (404); auth codes.
 **Business rules:** drives every staff edge of the status machine (§ "Status machine") — confirm, process, ship, deliver, cancel, and completing a return (`return_requested → returned`). Staff may also drive the customer edges (cancel while cancellable, `delivered → return_requested` on a phone request). Side effects per the machine table: `delivered` stamps `delivered_at`; `cancelled`/`returned` restore stock line-by-line (ledger reference = order number), stamp `closed_at`, and re-derive `payment_status`. Every transition writes one timeline row and one `order_transitioned` audit event (the note as reason), and queues the customer email for that edge, if any (§ "Order email"). `ORDERS_ORDER_TRANSITION_FORBIDDEN` cannot occur on this endpoint (the actor is always staff); it belongs to §3.3/§3.4.
 **Coupons:** moving to `cancelled` writes the reversing redemption (the coupon use is given back); `returned` keeps the redemption — the coupon was used.
 **AI debugging notes:** the order row is `select_for_update`-locked and its status re-read inside the transaction — a stale queue screen posting an already-applied transition gets `ORDERS_ORDER_TRANSITION_INVALID`, not a double apply.

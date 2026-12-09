@@ -408,7 +408,10 @@ class OrderAdminDetailSerializer(OrderDetailSerializer):
 
 
 class TransitionSerializer(serializers.Serializer):
-    to_status = serializers.CharField(max_length=20)
+    # A choice field like every other status parameter (ROADMAP.md §3.13 item 4): an unknown
+    # value is a VALIDATION_ERROR; a real status that is not an edge from here stays
+    # ORDERS_ORDER_TRANSITION_INVALID (the service's status machine).
+    to_status = serializers.ChoiceField(choices=OrderStatus.choices)
     note = serializers.CharField(max_length=255, required=False, allow_blank=True, default="")
 
     def validate_note(self, value: str) -> str:
