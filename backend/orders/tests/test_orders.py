@@ -206,6 +206,17 @@ class StatusMachineTests(OrdersBase):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(response.data["error"]["code"], ErrorCode.ORDER_TRANSITION_INVALID)
 
+    def test_unknown_status_is_a_validation_error(self) -> None:
+        """ROADMAP.md §3.13 item 4: `to_status` is a choice list (was ORDERS_ORDER_TRANSITION_INVALID)."""
+        for value in ("banana", "Confirmed", ""):
+            with self.subTest(value=value):
+                response = self._transition(value)
+                self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+                self.assertFalse(response.data["success"])
+                self.assertEqual(response.data["error"]["code"], "VALIDATION_ERROR")
+                self.assertIn("to_status", response.data["error"]["details"])
+        self.assertEqual(Order.objects.get(pk=self.order_id).status, OrderStatus.PENDING)
+
     def test_customer_cancel_restores_stock(self) -> None:
         response = self.client_c.post(
             reverse("v1:orders:my-order-cancel", args=[self.order_id]),

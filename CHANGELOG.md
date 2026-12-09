@@ -15,6 +15,24 @@ tag (§41.2).
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking — an unknown `to_status` is a validation error.**
+  `POST /api/v1/orders/admin/<id>/transition/` takes `to_status` as a choice
+  of the eight order statuses (ROADMAP.md §3.13 item 4, owner decision
+  2026-12-09). A value that is not a status now answers 400
+  `VALIDATION_ERROR` with `error.details.to_status`; until v0.4.0 it answered
+  `ORDERS_ORDER_TRANSITION_INVALID`. A real status on an edge the order
+  cannot take still answers `ORDERS_ORDER_TRANSITION_INVALID`. A changed
+  error code is a MAJOR change under `CLAUDE.md` §41.1, so the next release
+  carrying it is the owner's call to version.
+
+### Fixed
+
+- The policy registry now records the v0.4.0 change to
+  `orders.order.set_fee` (a fee change writes no timeline row) as revision
+  1.4.0; the v0.4.0 registry export still shows 1.3.0.
+
 ### Deferred
 
 <!--
@@ -33,7 +51,9 @@ leaves it, or retires it with a reason. Silent deletion is forbidden.
   8.3.1 → 9.1.0 (a major release, whose lockout settings need checking
   against `AXES_LOCKOUT_PARAMETERS`). Deferred: nothing is fixed by them that
   this project relies on, and each upgrade needs its own test pass. **(PATCH)**
-- **`to_status` as a choice list** (ROADMAP.md §3.13 item 4, approved by the
+- ~~**`to_status` as a choice list**~~ — **retired 2026-12-09:** built on
+  `dev` after the v0.4.0 release; see `### Changed` above. Original text
+  (ROADMAP.md §3.13 item 4, approved by the
   owner 2026-12-09, with no payment amount cap). An unknown status in
   `POST /api/v1/orders/admin/<id>/transition/` would answer `VALIDATION_ERROR`
   instead of `ORDERS_ORDER_TRANSITION_INVALID`: a changed error code, so it
