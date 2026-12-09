@@ -27,6 +27,14 @@ tag (§41.2).
   error code is a MAJOR change under `CLAUDE.md` §41.1, so the next release
   carrying it is the owner's call to version.
 
+- **Dependencies updated** (owner request 2026-12-09): `django-axes` 8.3.1 →
+  9.1.0, `django-otp` 1.7.0 → 1.8.0, `psycopg[binary]` 3.3.4 → 3.3.10; dev
+  tooling `ruff` 0.16.3 → 0.17.6 and `pytest` 9.1.1 → 9.2.0. No known
+  vulnerability prompted them (`pip-audit` was clean before and after). The
+  axes 9 breaking changes do not apply here: Python 3.12 and Django 6.1 meet
+  its minimums and it adds no migration. Operators: `pip install -r
+  requirements/production.txt` as usual (deploy.md §14 step 5).
+
 ### Fixed
 
 - The policy registry now records the v0.4.0 change to
@@ -44,8 +52,9 @@ leaves it, or retires it with a reason. Silent deletion is forbidden.
 
 - ~~Unknown-host requests log an ERROR traceback~~ — **retired 2026-12-08:**
   fixed in the nginx sample (ROADMAP.md §21 Phase 3; see `### Fixed`).
-- **Three runtime dependencies are behind upstream, with no known
-  vulnerability** (found by the 0.4.0 audit; `pip-audit` over
+- ~~**Three runtime dependencies are behind upstream, with no known
+  vulnerability**~~ — **retired 2026-12-09:** updated at the owner's request;
+  see `### Changed` above. Original text (found by the 0.4.0 audit; `pip-audit` over
   `requirements/base.txt` and `requirements/production.txt` reports none):
   `psycopg` 3.3.4 → 3.3.10, `django-otp` 1.7.0 → 1.8.0 and `django-axes`
   8.3.1 → 9.1.0 (a major release, whose lockout settings need checking

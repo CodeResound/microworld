@@ -2,9 +2,9 @@ Django==6.1.4
 djangorestframework==3.18.3
 djangorestframework-simplejwt==5.5.1
 argon2-cffi==25.1.0
-django-axes==8.3.1
-django-otp==1.7.0
-psycopg[binary]==3.3.4
+django-axes==9.1.0
+django-otp==1.8.0
+psycopg[binary]==3.3.10
 python-decouple==3.8
 django-cors-headers==4.9.0
 nepali==1.2.0
