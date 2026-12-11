@@ -288,7 +288,7 @@ class CollectionImageFileView(APIView):
         stored = getattr(collection, field, None) if collection is not None else None
         if not stored:
             raise NotFound
-        is_public = selectors.is_collection_live(collection)
+        is_public = bool(collection.is_live)
         is_staff = bool(request.user.is_authenticated and request.user.is_staff)
         if not is_public and not is_staff:
             raise NotFound

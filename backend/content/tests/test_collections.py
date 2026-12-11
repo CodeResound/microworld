@@ -10,6 +10,8 @@ from audit.models import AuditEvent
 from authenticate.constants import AuthorityType
 from customers.tests.factories import customer_client, make_customer
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 from inventory import services as inventory_services
@@ -405,6 +407,27 @@ class CollectionPublicTests(CollectionBase):
             with self.subTest(kind=kind):
                 absent = self.client_s.get(reverse("v1:content:collection-image", args=[collection.id, kind]))
                 self.assertEqual(absent.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_image_stream_reads_the_collection_and_its_gate_in_one_query(self) -> None:
+        collection = self._collection(header_image=uploaded_png("h.png"))
+        url = reverse("v1:content:collection-image", args=[collection.id, "header"])
+        with CaptureQueriesContext(connection) as captured:
+            response = APIClient().get(url)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(captured), 1, [query["sql"] for query in captured])
+
+    def test_image_stream_follows_the_collections_window(self) -> None:
+        collection = self._collection(header_image=uploaded_png("h.png"))
+        url = reverse("v1:content:collection-image", args=[collection.id, "header"])
+        now = timezone.now()
+        for window, expected in (
+            ({"shows_from": now + timedelta(hours=1), "shows_until": None}, status.HTTP_404_NOT_FOUND),
+            ({"shows_from": None, "shows_until": now - timedelta(hours=1)}, status.HTTP_404_NOT_FOUND),
+            ({"shows_from": now - timedelta(hours=1), "shows_until": now + timedelta(hours=1)}, status.HTTP_200_OK),
+        ):
+            with self.subTest(window=window):
+                Collection.objects.filter(pk=collection.pk).update(**window)
+                self.assertEqual(APIClient().get(url).status_code, expected)
 
 
 class CollectionListingTests(CollectionBase):

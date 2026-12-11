@@ -280,7 +280,7 @@ class MyOrderReorderView(APIView):
 
     def post(self, request: Request, pk: str) -> Response:
         customer = request.user
-        order = selectors.get_own_order(customer, pk)
+        order = selectors.get_own_order_ref(customer, pk)
         if order is None:
             raise NotFound
         skipped = services.reorder(customer=customer, order=order)
@@ -295,7 +295,7 @@ class MyOrderCancelView(APIView):
 
     def post(self, request: Request, pk: str) -> Response:
         customer = request.user
-        order = selectors.get_own_order(customer, pk)
+        order = selectors.get_own_order_ref(customer, pk)
         if order is None:
             raise NotFound
         reason_serializer = ReasonSerializer(data=request.data)
@@ -320,7 +320,7 @@ class MyOrderReturnView(APIView):
 
     def post(self, request: Request, pk: str) -> Response:
         customer = request.user
-        order = selectors.get_own_order(customer, pk)
+        order = selectors.get_own_order_ref(customer, pk)
         if order is None:
             raise NotFound
         reason_serializer = ReasonSerializer(data=request.data)
@@ -410,7 +410,7 @@ class OrderAdminDetailView(APIView):
 
     def patch(self, request: Request, pk: str) -> Response:
         """Set the delivery fee while pending/confirmed (recomputes grand_total)."""
-        order = selectors.get_order_admin(pk)
+        order = selectors.get_order_ref_admin(pk)
         if order is None:
             raise NotFound
         serializer = DeliveryFeeSerializer(data=request.data)
@@ -445,7 +445,7 @@ class OrderStaffNoteView(APIView):
     permission_classes = [IsStaff]
 
     def patch(self, request: Request, pk: str) -> Response:
-        order = selectors.get_order_admin(pk)
+        order = selectors.get_order_ref_admin(pk)
         if order is None:
             raise NotFound
         serializer = StaffNoteSerializer(data=request.data)
@@ -458,7 +458,7 @@ class OrderTransitionView(APIView):
     permission_classes = [IsStaff]
 
     def post(self, request: Request, pk: str) -> Response:
-        order = selectors.get_order_admin(pk)
+        order = selectors.get_order_ref_admin(pk)
         if order is None:
             raise NotFound
         serializer = TransitionSerializer(data=request.data)
@@ -481,7 +481,7 @@ class OrderPaymentsView(APIView):
     permission_classes = [IsStaff]
 
     def post(self, request: Request, pk: str) -> Response:
-        order = selectors.get_order_admin(pk)
+        order = selectors.get_order_ref_admin(pk)
         if order is None:
             raise NotFound
         serializer = PaymentCreateSerializer(data=request.data)

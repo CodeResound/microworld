@@ -105,6 +105,17 @@ class TradingReportTests(ReportBase):
         StockRiskSnapshot.objects.create(day=date(2026, 9, 18), count=9)
         self.assertEqual(self._get("report-trading", days=7).data["data"]["yesterday"]["stock_at_risk"], 4)
 
+    def test_today_and_yesterday_agree_inside_and_outside_the_window(self) -> None:
+        """Inside the window the two days reuse the series rows; with ``days=1``
+        yesterday lies outside it and is aggregated on its own. Both paths must
+        give the same figures (2026-12-11 performance pass)."""
+        one_day = self._get("report-trading", days=1).data["data"]
+        two_weeks = self._get("report-trading", days=14).data["data"]
+        self.assertEqual(one_day["today"], two_weeks["today"])
+        self.assertEqual(one_day["yesterday"], two_weeks["yesterday"])
+        self.assertEqual((one_day["yesterday"]["revenue"], one_day["yesterday"]["orders"]), ("1000.00", 1))
+        self.assertEqual([point["date"] for point in one_day["series"]], ["2026-09-20"])
+
     def test_by_channel_lists_every_channel(self) -> None:
         rows = {r["channel"]: r for r in self._get("report-trading").data["data"]["by_channel"]}
         self.assertEqual(set(rows), {"online", "phone", "walk_in"})

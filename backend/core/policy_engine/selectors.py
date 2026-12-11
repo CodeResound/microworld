@@ -1,6 +1,6 @@
 from typing import Any
 
-from django.db.models import QuerySet
+from django.db.models import Prefetch, QuerySet
 
 from core.policy_engine.constants import DependencyDirection, RiskLevel
 from core.policy_engine.exceptions import (
@@ -32,6 +32,19 @@ def get_all_apps() -> QuerySet[PolicyApplication]:
 def get_application_by_key(app_key: str) -> PolicyApplication:
     try:
         return PolicyApplication.objects.get(key=app_key)
+    except PolicyApplication.DoesNotExist as exc:
+        raise PolicyApplicationNotFoundError(f"PolicyApplication '{app_key}' not found.") from exc
+
+
+def get_application_detail(app_key: str) -> PolicyApplication:
+    """``get_application_by_key`` with the detail view's nested rows preloaded:
+    its models and its endpoints, each endpoint with its model, so the response
+    costs a fixed number of queries however many endpoints the app has."""
+    try:
+        return PolicyApplication.objects.prefetch_related(
+            "policy_models",
+            Prefetch("endpoints", queryset=PolicyEndpoint.objects.select_related("policy_model")),
+        ).get(key=app_key)
     except PolicyApplication.DoesNotExist as exc:
         raise PolicyApplicationNotFoundError(f"PolicyApplication '{app_key}' not found.") from exc
 
@@ -236,7 +249,7 @@ def get_endpoint_versions(permission_key: str) -> QuerySet[PolicyEndpointVersion
 
 def get_endpoint_changelog(permission_key: str) -> QuerySet[PolicyChangeLog]:
     endpoint = get_endpoint_by_permission_key(permission_key)
-    return PolicyChangeLog.objects.filter(endpoint=endpoint).order_by("-created_at")
+    return PolicyChangeLog.objects.filter(endpoint=endpoint).select_related("application").order_by("-created_at")
 
 
 def get_all_active_endpoints() -> QuerySet[PolicyEndpoint]:

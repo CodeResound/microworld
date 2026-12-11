@@ -333,19 +333,35 @@ def reorder(*, customer: Customer, order: Order) -> list[dict[str, Any]]:
     """
     cart = _lock_cart(customer)
     skipped: list[dict[str, Any]] = []
+    wanted: dict[Any, int] = {}  # variant id → ordered quantity, in lock order
     for line in selectors.get_order_lines_for_reorder(order):
         variant = line.variant
         reason = unorderable_reason(variant, product_on_sale=line.product_on_sale)
         if reason is not None:
             skipped.append({"variant": str(variant.id), "product_name": line.product_name, "reason": reason})
             continue
-        item, created = CartItem.objects.get_or_create(
-            cart=cart, variant=variant, defaults={"quantity": min(line.quantity, CART_ITEM_MAX_QUANTITY)}
-        )
-        if not created:
-            item = CartItem.objects.select_for_update().get(pk=item.pk)
-            item.quantity = min(item.quantity + line.quantity, CART_ITEM_MAX_QUANTITY)
-            item.save(update_fields=["quantity", "updated_at"])
+        wanted[variant.id] = wanted.get(variant.id, 0) + line.quantity
+    if not wanted:
+        return skipped
+    # Set-based under the cart lock, which every cart write takes first, so no
+    # other writer can add or change these lines meanwhile: one read of the
+    # lines already carted, one insert, one update.
+    carted = {item.variant_id: item for item in selectors.get_cart_items_for_update(cart, list(wanted))}
+    now = timezone.now()
+    new_items: list[CartItem] = []
+    changed: list[CartItem] = []
+    for variant_id, quantity in wanted.items():
+        item = carted.get(variant_id)
+        if item is None:
+            new_items.append(
+                CartItem(cart=cart, variant_id=variant_id, quantity=min(quantity, CART_ITEM_MAX_QUANTITY))
+            )
+        else:
+            item.quantity = min(item.quantity + quantity, CART_ITEM_MAX_QUANTITY)
+            item.updated_at = now  # bulk_update does not apply auto_now
+            changed.append(item)
+    CartItem.objects.bulk_create(new_items)
+    CartItem.objects.bulk_update(changed, ["quantity", "updated_at"])
     return skipped
 
 

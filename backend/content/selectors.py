@@ -181,11 +181,13 @@ def get_live_collection(slug: str) -> Collection | None:
 
 
 def get_collection_for_media(pk: uuid.UUID) -> Collection | None:
-    return Collection.objects.filter(pk=pk).first()
-
-
-def is_collection_live(collection: Collection) -> bool:
-    return Collection.objects.filter(live_collection_q(), pk=collection.pk).exists()
+    """The collection annotated ``is_live`` (``live_collection_q`` now), so its
+    image stream reads the row and its gate in one query instead of two."""
+    return (
+        Collection.objects.annotate(is_live=ExpressionWrapper(live_collection_q(), output_field=BooleanField()))
+        .filter(pk=pk)
+        .first()
+    )
 
 
 def live_collection_product_ids(slug: str) -> list[Any] | None:
