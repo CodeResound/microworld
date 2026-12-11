@@ -70,3 +70,5 @@ COUPON_DESCRIPTION_MAX_LENGTH = 500
 # compare_at_price is for (concepts/promotions.txt).
 CAMPAIGN_MAX_DAYS = 90
 CAMPAIGN_CODE_MAX_LENGTH = 40
+# A campaign's shopper-facing description (plain text).
+CAMPAIGN_DESCRIPTION_MAX_LENGTH = 2000

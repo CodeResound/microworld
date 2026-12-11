@@ -20,6 +20,7 @@ urlpatterns = [
         views.CouponRedemptionAdminView.as_view(),
         name="admin-coupon-redemptions",
     ),
+    path("campaigns/<str:pk>/image/", views.CampaignImageFileView.as_view(), name="campaign-image"),
     path("public/campaigns/", views.LiveCampaignListPublicView.as_view(), name="public-campaigns"),
     path(
         "public/campaigns/<str:code>/products/",

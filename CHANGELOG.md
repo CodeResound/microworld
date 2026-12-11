@@ -17,6 +17,17 @@ tag (§41.2).
 
 ### Added
 
+- **Campaign description and image** (owner request 2026-12-12). A promotions
+  campaign gains a plain-text `description` (at most 2000 characters) and an
+  optional banner `image` (JPEG, PNG or WEBP, at most 5 MB, sent as multipart
+  on create or PATCH; `null` clears it, and a replaced or cleared file is
+  deleted). Both appear on the admin and public campaign shapes, the image as
+  `image_url`. New public stream `GET /api/v1/promotions/campaigns/<id>/image/`
+  (`storefront_media` throttle): public while the campaign is live, staff
+  preview otherwise. Five campaign endpoints move to version 1.1.0 and one is
+  new in the policy registry; migration `promotions 0004` adds two columns
+  (reversible). Operators: `migrate` and `sync_policy_registry`; campaign
+  images are written under `MEDIA_ROOT/promotions/campaigns/`.
 - **Home Browse sections** (owner request 2026-12-11). Staff pin categories
   to the storefront home's Browse section (`/api/v1/content/admin/home-sections/`:
   a category, an optional heading, a position, publishing; one per category,

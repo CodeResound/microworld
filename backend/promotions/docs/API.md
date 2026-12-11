@@ -1,7 +1,7 @@
 # API Documentation — Promotions
 
 **Owner app:** `promotions`
-**Version:** 1.1.1
+**Version:** 1.2.0
 **Status:** Active
 **Created:** 2026-12-08
 **Base prefix:** `/api/v1/promotions/`
@@ -18,6 +18,7 @@
 | 1.0.0 | 2026-12-08 | AI (Claude Opus 5.5) | Initial API (ROADMAP.md §20 Phase 1, PRO-1): staff campaigns and campaign items, public live campaigns and their products |
 | 1.1.0 | 2026-12-08 | AI (Claude Opus 5.5) | ROADMAP.md §20 Phase 2, PRO-2: §4 coupons (staff CRUD and the redemption ledger) and §5 the coupon services the orders app calls; the `PROMOTIONS_COUPON_*` codes |
 | 1.1.1 | 2026-12-08 | AI (Claude Opus 5.5) | Deletes answer `data: {}` (the envelope's empty object), not `data: null` as written in §1.2, §2.2 and §4.2. Docs only |
+| 1.2.0 | 2026-12-12 | AI (Claude Opus 5.5) | Campaign description and image (owner request 2026-12-12): §1 writes accept `description` and `image` (multipart), reads carry `description` and `image_url`; §3.1 the public list carries both; new §3.3 image stream |
 
 ---
 
@@ -51,9 +52,10 @@ Paginated lists (§1.1, §2.1, §3.2, §4.1, §4.3) use `core.pagination.Standar
 **Request (GET):** `?state=draft|scheduled|live|ended`, `?q=` (substring of name or code, ≤ 100 characters), `?page=`, `?page_size=`.
 **Request (POST):**
 ```json
-{ "name": "Weekend deals", "code": "weekend-deals", "headline": "Five deals, live until Sunday", "starts_at": "2026-12-11T00:00:00", "ends_at": "2026-12-13T23:59:00", "is_published": false }
+{ "name": "Weekend deals", "code": "weekend-deals", "headline": "Five deals, live until Sunday", "description": "Five laptops and two phones at their lowest price this year.", "starts_at": "2026-12-11T00:00:00", "ends_at": "2026-12-13T23:59:00", "is_published": false }
 ```
-**Response:** CampaignAdmin (`INTEGRATION.md` §4): the `DATA_CONTRACT.md` §1 fields plus `state`, `item_count`, `starts_at_bs`, `ends_at_bs`. POST answers 201.
+JSON as above, or `multipart/form-data` with the same fields plus `image` (one file). `description` and `image` are optional.
+**Response:** CampaignAdmin (`INTEGRATION.md` §4): the `DATA_CONTRACT.md` §1 fields (with `image` as `image_url`, the versioned stream path of §3.3, or null) plus `state`, `item_count`, `starts_at_bs`, `ends_at_bs`. POST answers 201.
 **Validation Rules:** `DATA_CONTRACT.md` §1.
 **Error codes:** `VALIDATION_ERROR` (400), `PROMOTIONS_CAMPAIGN_WINDOW_INVALID` (400), `PROMOTIONS_CAMPAIGN_CODE_TAKEN` (409).
 **Business rules:** a campaign may be created published; it has no items yet, so nothing can overlap. `first_published_at` is set then.
@@ -63,10 +65,10 @@ Paginated lists (§1.1, §2.1, §3.2, §4.1, §4.3) use `core.pagination.Standar
 
 **Policy key(s):** `promotions.campaign.read` (low), `promotions.campaign.update` (high), `promotions.campaign.delete` (medium)
 **Access:** staff.
-**Request (PATCH):** any subset of the §1.1 POST fields.
+**Request (PATCH):** any subset of the §1.1 POST fields, as JSON or multipart. `image: null` (JSON) or an empty multipart value clears the image.
 **Response:** CampaignAdmin; DELETE answers `data: {}`, `message: "Deleted."`.
 **Error codes:** `VALIDATION_ERROR` (400), `PROMOTIONS_CAMPAIGN_WINDOW_INVALID` (400), `PROMOTIONS_CAMPAIGN_CODE_TAKEN` (409), `PROMOTIONS_CAMPAIGN_CODE_LOCKED` (409), `PROMOTIONS_CAMPAIGN_OVERLAP` (409, `details.overlaps`), `PROMOTIONS_CAMPAIGN_DELETE_BLOCKED` (409), `NOT_FOUND` (404).
-**Business rules:** the update runs on the locked row and saves only changed fields. Publishing, or moving a published window, runs the overlap check over every item. The first publish sets `first_published_at`. Delete only while `first_published_at` is null; items go with it (CASCADE). Risk is high because publishing and the window decide what checkout charges.
+**Business rules:** the update runs on the locked row and saves only changed fields. Publishing, or moving a published window, runs the overlap check over every item. The first publish sets `first_published_at`. Delete only while `first_published_at` is null; items go with it (CASCADE). A replaced or cleared image, and a deleted campaign's image, are removed from storage after commit. Risk is high because publishing and the window decide what checkout charges.
 
 ---
 
@@ -101,7 +103,7 @@ Paginated lists (§1.1, §2.1, §3.2, §4.1, §4.3) use `core.pagination.Standar
 
 **Policy key(s):** `promotions.storefront.campaigns` (low)
 **Access:** public. A 200 carries `Cache-Control: public, max-age=60`.
-**Response:** a bare array of CampaignPublic (`INTEGRATION.md` §4), soonest-ending first.
+**Response:** a bare array of CampaignPublic (`INTEGRATION.md` §4), soonest-ending first; each carries `description` and `image_url` (null without an image).
 **Error codes:** `RATE_LIMIT_EXCEEDED` (429) only.
 **Business rules:** live (`live_q`) and at least one product the storefront shows (`inventory.selectors.publicly_visible_q` on the item's product, active variant).
 **Query access pattern:** `selectors.list_live_campaigns` — one grouped query, `Count(distinct product, filter=visible)`.
@@ -114,6 +116,16 @@ Paginated lists (§1.1, §2.1, §3.2, §4.1, §4.3) use `core.pagination.Standar
 **Error codes:** `NOT_FOUND` (404 — unknown code or not live), `RATE_LIMIT_EXCEEDED` (429).
 **Business rules:** visible products only, filtered before paging, ordered by the first time one of their variants was added.
 **Query access pattern:** `selectors.live_campaign_product_ids` (one grouped query), then one page of cards: `published_product_cards` prefetches the card data in a fixed number of queries and reads the live deals once.
+
+---
+
+### 3.3 Campaign image — `GET /api/v1/promotions/campaigns/<pk>/image/`
+
+**Policy key(s):** `promotions.storefront.campaign_image` (low)
+**Access:** public while the campaign is live; a staff token may preview it in any state. Any other token is ignored. Throttle scope `storefront_media`.
+**Response:** the image bytes (JPEG, PNG or WEBP as stored). `Cache-Control: public, max-age=86400` while live (the URL in `image_url` is versioned by `updated_at`, so a replaced image gets a new URL); `private, no-store` for a staff preview.
+**Error codes:** `NOT_FOUND` (404 — unknown or malformed id, no image, or not live for a non-staff caller), `RATE_LIMIT_EXCEEDED` (429).
+**Query access pattern:** `selectors.get_campaign` — one query by primary key.
 
 ---
 

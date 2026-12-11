@@ -95,6 +95,11 @@ def get_campaign_admin(pk: Any) -> Campaign | None:
     return Campaign.objects.annotate(item_count=Count("items")).filter(pk=pk).first()
 
 
+def get_campaign(pk: Any) -> Campaign | None:
+    """One campaign by id, without annotations (the image stream)."""
+    return Campaign.objects.filter(pk=pk).first()
+
+
 def lock_campaign(pk: Any) -> Campaign | None:
     """The campaign row, locked for the rest of the transaction."""
     return Campaign.objects.select_for_update().filter(pk=pk).first()
