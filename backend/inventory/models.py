@@ -61,8 +61,12 @@ class ProductType(BaseModel):
 class Category(BaseModel):
     """Browsable tree beneath a department; leaves bind to a ProductType."""
 
-    department = models.ForeignKey(Department, on_delete=models.PROTECT, related_name="categories")
-    parent = models.ForeignKey("self", on_delete=models.PROTECT, related_name="children", null=True, blank=True)
+    # Indexed as the leading column of idx_category_tree (department, parent, display_order).
+    department = models.ForeignKey(Department, on_delete=models.PROTECT, related_name="categories", db_index=False)
+    # Indexed as the leading column of uniq_category_name_per_parent (parent, name).
+    parent = models.ForeignKey(
+        "self", on_delete=models.PROTECT, related_name="children", null=True, blank=True, db_index=False
+    )
     product_type = models.ForeignKey(
         ProductType, on_delete=models.PROTECT, related_name="categories", null=True, blank=True
     )
@@ -115,7 +119,8 @@ class Brand(BaseModel):
 class Attribute(BaseModel):
     """One typed axis of a product type (RAM, Colour). Drives facets and variant axes."""
 
-    product_type = models.ForeignKey(ProductType, on_delete=models.PROTECT, related_name="attributes")
+    # Indexed as the leading column of uniq_attribute_code_per_type (product_type, code).
+    product_type = models.ForeignKey(ProductType, on_delete=models.PROTECT, related_name="attributes", db_index=False)
     name = models.CharField(max_length=100)
     code = models.CharField(max_length=50, validators=[validate_attribute_code])
     value_type = models.CharField(max_length=10, choices=AttributeValueType.choices)
@@ -142,7 +147,8 @@ class Attribute(BaseModel):
 class AttributeValue(BaseModel):
     """One allowed value of an attribute; numeric twin column powers range filters in SQL."""
 
-    attribute = models.ForeignKey(Attribute, on_delete=models.PROTECT, related_name="values")
+    # Indexed as the leading column of uniq_value_per_attribute (attribute, value_text).
+    attribute = models.ForeignKey(Attribute, on_delete=models.PROTECT, related_name="values", db_index=False)
     value_text = models.CharField(max_length=100)
     # Set by the service from value_text for integer/decimal attributes; null otherwise.
     value_number = models.DecimalField(max_digits=12, decimal_places=3, null=True, blank=True)
@@ -170,8 +176,10 @@ class Product(BaseModel):
 
     name = models.CharField(max_length=255, unique=True)
     slug = models.SlugField(max_length=280, unique=True, validators=[validate_slug_format])
-    brand = models.ForeignKey(Brand, on_delete=models.PROTECT, related_name="products")
-    category = models.ForeignKey(Category, on_delete=models.PROTECT, related_name="products")
+    # Indexed as the leading column of idx_product_brand_status (brand, status).
+    brand = models.ForeignKey(Brand, on_delete=models.PROTECT, related_name="products", db_index=False)
+    # Indexed as the leading column of idx_product_category_status (category, status).
+    category = models.ForeignKey(Category, on_delete=models.PROTECT, related_name="products", db_index=False)
     # Copied from category.product_type by the service and kept equal (query-path denormalization).
     product_type = models.ForeignKey(ProductType, on_delete=models.PROTECT, related_name="products")
     short_description = models.CharField(max_length=500, blank=True)
@@ -221,7 +229,8 @@ class Product(BaseModel):
 class ProductVariant(BaseModel):
     """The SKU-bearing purchasable unit; owns price and stock."""
 
-    product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name="variants")
+    # Indexed as the leading column of uniq_variant_coordinates_per_product (product, coordinates_key).
+    product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name="variants", db_index=False)
     sku = models.CharField(max_length=50, unique=True, validators=[validate_sku_format])
     name_suffix = models.CharField(max_length=150, blank=True)
     price = models.DecimalField(max_digits=12, decimal_places=2)
@@ -270,7 +279,8 @@ class ProductVariant(BaseModel):
 class VariantAttributeValue(BaseModel):
     """A variant's coordinate on one variant axis (through table)."""
 
-    variant = models.ForeignKey(ProductVariant, on_delete=models.CASCADE, related_name="coordinates")
+    # Indexed as the leading column of uniq_axis_per_variant (variant, attribute).
+    variant = models.ForeignKey(ProductVariant, on_delete=models.CASCADE, related_name="coordinates", db_index=False)
     # Denormalized from attribute_value.attribute for the one-value-per-axis rule.
     attribute = models.ForeignKey(Attribute, on_delete=models.PROTECT, related_name="+")
     attribute_value = models.ForeignKey(AttributeValue, on_delete=models.PROTECT, related_name="variant_links")
@@ -293,10 +303,14 @@ class ProductAttributeValue(BaseModel):
     variant's coordinates.
     """
 
-    product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name="attribute_links")
+    # Indexed as the leading column of uniq_product_attribute_value (product, attribute_value).
+    product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name="attribute_links", db_index=False)
     # Denormalized from attribute_value.attribute for the uniqueness rule.
     attribute = models.ForeignKey(Attribute, on_delete=models.PROTECT, related_name="+")
-    attribute_value = models.ForeignKey(AttributeValue, on_delete=models.PROTECT, related_name="product_links")
+    # Indexed as the leading column of idx_pav_value_product (attribute_value, product).
+    attribute_value = models.ForeignKey(
+        AttributeValue, on_delete=models.PROTECT, related_name="product_links", db_index=False
+    )
 
     class Meta:
         constraints = [
@@ -313,7 +327,8 @@ class ProductAttributeValue(BaseModel):
 class ProductSpecification(BaseModel):
     """One structured spec-sheet row (group / label / value), ordered. Plain text only."""
 
-    product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name="specifications")
+    # Indexed as the leading column of uniq_spec_row_per_product (product, group, label).
+    product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name="specifications", db_index=False)
     group = models.CharField(max_length=100)
     label = models.CharField(max_length=150)
     value = models.CharField(max_length=500)
@@ -342,7 +357,8 @@ def product_image_path(instance: ProductImage, filename: str) -> str:
 class ProductImage(BaseModel):
     """Positioned gallery entry; one primary per product; optional variant binding."""
 
-    product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name="images")
+    # Indexed as the leading column of idx_image_order (product, display_order).
+    product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name="images", db_index=False)
     variant = models.ForeignKey(ProductVariant, on_delete=models.CASCADE, related_name="images", null=True, blank=True)
     image = models.ImageField(upload_to=product_image_path)
     alt_text = models.CharField(max_length=255)
@@ -369,7 +385,10 @@ class ProductImage(BaseModel):
 class StockMovement(BaseModel):
     """Append-only stock ledger row. Stock on hand = sum of a variant's movements."""
 
-    variant = models.ForeignKey(ProductVariant, on_delete=models.PROTECT, related_name="stock_movements")
+    # Indexed as the leading column of idx_movement_variant_time (variant, created_at).
+    variant = models.ForeignKey(
+        ProductVariant, on_delete=models.PROTECT, related_name="stock_movements", db_index=False
+    )
     quantity = models.IntegerField()
     # Stock on hand right after this row. Written under the variant's row lock by
     # services.record_stock_movement, so it is exact for every row written since
@@ -406,7 +425,8 @@ class StockMovement(BaseModel):
 class RelatedProduct(BaseModel):
     """Manual cross-sell link, one-directional."""
 
-    from_product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name="related_links")
+    # Indexed as the leading column of uniq_related_pair (from_product, to_product).
+    from_product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name="related_links", db_index=False)
     to_product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name="+")
     relation = models.CharField(
         max_length=10, choices=RelatedProductRelation.choices, default=RelatedProductRelation.SIMILAR
@@ -449,7 +469,8 @@ class ProductViewDaily(BaseModel):
     device is recorded, only the product, the day and the total.
     """
 
-    product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name="daily_views")
+    # Indexed as the leading column of uniq_product_view_day (product, day).
+    product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name="daily_views", db_index=False)
     day = models.DateField()
     count = models.PositiveIntegerField(default=0)
 

@@ -115,7 +115,8 @@ class Collection(BaseModel):
 class CollectionItem(BaseModel):
     """One hand-picked product in a collection, at a position (0 first)."""
 
-    collection = models.ForeignKey(Collection, on_delete=models.CASCADE, related_name="items")
+    # Indexed as the leading column of uniq_collection_item_product (collection, product).
+    collection = models.ForeignKey(Collection, on_delete=models.CASCADE, related_name="items", db_index=False)
     # Inventory never references content (concepts/content.txt): deleting a
     # product removes it from every collection.
     product = models.ForeignKey("inventory.Product", on_delete=models.CASCADE, related_name="+")
