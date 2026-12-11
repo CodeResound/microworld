@@ -5,12 +5,12 @@ owning app's own ``seed_demo_*`` command, through that app's services, so the
 seeded data obeys the same rules as API-created data. This command only fixes
 the dependency order:
 
-    seed:   staff → company → catalogue → customers → orders
-    remove: orders → customers → catalogue → company → staff
+    seed:   staff → company → catalogue → content → customers → orders
+    remove: orders → customers → content → catalogue → company → staff
 
 Both directions are idempotent, and removal touches only demo rows (the demo
 admin usernames, the demo shopper email domain, the seeded catalogue slugs,
-seeded store-profile values) — hand-made data, the bootstrapped superadmin,
+seeded store-profile values, the seeded FAQ questions and blog slugs) — hand-made data, the bootstrapped superadmin,
 and the append-only auth/audit logs are left alone. Development-only.
 """
 
@@ -29,6 +29,7 @@ SEED_ORDER = (
     "seed_demo_staff",
     "seed_demo_company",
     "seed_demo_catalogue",
+    "seed_demo_content",
     "seed_demo_customers",
     "seed_demo_orders",
 )
@@ -37,9 +38,9 @@ SEED_ORDER = (
 class Command(BaseCommand):
     help = (
         "Seed the full demo dataset — 3 admins, the store profile with logo/hero images and hours, a "
-        "16-product catalogue with generated images and stock history, 10 shoppers with addresses, "
-        "wishlists and reviews, and 13 orders across every status plus open carts. --remove deletes "
-        "exactly that data; --reset removes then re-seeds. Development-only; idempotent."
+        "16-product catalogue with generated images and stock history, 13 FAQ items and 4 blog posts, "
+        "10 shoppers with addresses, wishlists and reviews, and 13 orders across every status plus open "
+        "carts. --remove deletes exactly that data; --reset removes then re-seeds. Development-only; idempotent."
     )
 
     def add_arguments(self, parser: Any) -> None:
