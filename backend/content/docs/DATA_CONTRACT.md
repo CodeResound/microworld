@@ -1,7 +1,7 @@
 # Data Contract — Content
 
 **Owner app:** `content`
-**Version:** 1.3.0
+**Version:** 1.3.1
 **Status:** Active
 **Created:** 2026-12-08
 **Purpose:** Owns the storefront's editorial data (`concepts/content.txt`). It holds standing policy and help pages (return policy, warranty, terms) as Markdown without HTML, and curated collections of hand-picked products, the storefront FAQ, blog posts, and the home hero slides. It does not own products, which collections only reference.
@@ -17,6 +17,7 @@
 | 1.1.1 | 2026-12-08 | AI (Claude Opus 5.5) | Image validation and re-encoding come from `core.media` (moved from inventory, ROADMAP.md §11.1). No schema change |
 | 1.2.0 | 2026-12-09 | AI (Claude Opus 5.5) | `FaqItem` (§4) and `BlogPost` (§5) (ROADMAP.md §21 Phase 5), migration `0003_faq_and_blog` |
 | 1.3.0 | 2026-12-09 | AI (Claude Opus 5.5) | `HeroSlide` (§6) (ROADMAP.md §21 Phase 6, part of storefront CON-3), migration `0004_hero_slides` |
+| 1.3.1 | 2026-12-11 | AI (Claude Opus 5.5) | Migration `0005_tidy_fk_indexes` (index-only, reversible): drops the single-column index on 1 foreign key that already leads a composite or unique index (§Foreign-Key Indexes). No field, payload or API change. |
 
 ---
 
@@ -376,3 +377,13 @@ N/A — a slide is deleted outright by staff (audited), or with its product. Not
 - `inventory` (FK): `HeroSlide.product` → `inventory.Product`, CASCADE. Recorded in inventory's `INTEGRATION.md` §2 inbound note.
 - `inventory` (selector and service call): `get_product_by_id` checks the product on write; `publicly_visible_q` filters the public read; `services.published_product_cards` renders the public ProductCards (§4: never inventory's serializers).
 - `audit` (service call): every staff write records one event (`hero_slide_created`, `hero_slide_updated`, `hero_slide_deleted`).
+
+## Foreign-Key Indexes
+
+These foreign keys have no single-column index of their own (`db_index=False`). Each is the leading column of a full B-tree index on the same table, and that index serves every lookup, join and `ON DELETE` check on the column. Migration `0005_tidy_fk_indexes` dropped the redundant single-column indexes. `core/tests/test_schema_indexes.py` fails if any of these foreign keys stops leading an index.
+
+| Foreign key | Covering index | Main query served |
+|---|---|---|
+| `CollectionItem.collection` | `uniq_collection_item_product` (`collection`, `product`) | the per-collection item reads |
+
+**Migration & rollback (0005):** index-only. Each `AlterField` changes Django's state only; the database drops exactly one index per row (`DROP INDEX IF EXISTS`), so no foreign-key constraint is re-validated and no other index is touched. No data change. Reversing recreates each single-column index.

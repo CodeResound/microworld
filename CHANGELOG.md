@@ -48,6 +48,18 @@ tag (§41.2).
   the store's "open now" each cost fewer queries; image streams cost one
   query. Every response is unchanged; new tests pin the query counts.
 
+- **Fewer, better-aimed database indexes; no API change.** 32 single-column
+  indexes are dropped: 31 on foreign keys that already lead a composite or
+  unique index, and `AuthEvent.subject`, which a new (`subject`,
+  `created_at`) index replaces. Two indexes are added for the expiry purges:
+  `UserToken.expires_at` and `EmailChallenge.expires_at`. Migrations
+  `authenticate 0008`, `content 0005`, `customers 0009`, `inventory 0008`,
+  `orders 0007` and `promotions 0003` only drop and create indexes, by name.
+  They change no constraint and no data, and every one is reversible.
+  Operators: run `migrate` as usual (deploy.md §14). Each drop takes a brief
+  lock on its table, so run the migrations outside peak hours on a large
+  database.
+
 ### Fixed
 
 - The policy registry now records the v0.4.0 change to

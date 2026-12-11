@@ -100,7 +100,8 @@ class Customer(BaseModel):
 class CustomerSession(BaseModel):
     """Server-side revocable refresh session (mirror of authenticate.AuthSession's design)."""
 
-    customer = models.ForeignKey(Customer, on_delete=models.CASCADE, related_name="sessions")
+    # Indexed as the leading column of idx_csession_customer_active (customer, is_active).
+    customer = models.ForeignKey(Customer, on_delete=models.CASCADE, related_name="sessions", db_index=False)
     device_id = models.CharField(max_length=100)
     device_name = models.CharField(max_length=150, blank=True)
     refresh_token_hash = models.CharField(max_length=128, unique=True)
@@ -147,7 +148,8 @@ class CustomerToken(BaseModel):
     kills them; consumed by a conditional update, so each works once.
     """
 
-    customer = models.ForeignKey(Customer, on_delete=models.CASCADE, related_name="tokens")
+    # Indexed as the leading column of idx_ctoken_customer_purpose (customer, purpose).
+    customer = models.ForeignKey(Customer, on_delete=models.CASCADE, related_name="tokens", db_index=False)
     purpose = models.CharField(max_length=20, choices=TokenPurpose.choices)
     token_hash = models.CharField(max_length=64, unique=True)
     target_email = models.EmailField(max_length=254)
@@ -174,7 +176,8 @@ class EmailChallenge(BaseModel):
     ``id`` is the ``challenge_id`` the client sends back with the code.
     """
 
-    customer = models.ForeignKey(Customer, on_delete=models.CASCADE, related_name="challenges")
+    # Indexed as the leading column of idx_challenge_customer_time (customer, created_at).
+    customer = models.ForeignKey(Customer, on_delete=models.CASCADE, related_name="challenges", db_index=False)
     purpose = models.CharField(max_length=20, choices=ChallengePurpose.choices)
     device_id = models.CharField(max_length=100, blank=True)
     device_name = models.CharField(max_length=150, blank=True)
@@ -188,7 +191,11 @@ class EmailChallenge(BaseModel):
     consumed_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
-        indexes = [models.Index(fields=["customer", "created_at"], name="idx_challenge_customer_time")]
+        indexes = [
+            models.Index(fields=["customer", "created_at"], name="idx_challenge_customer_time"),
+            # The expired-challenge purge (services.purge_expired_security_records).
+            models.Index(fields=["expires_at"], name="idx_challenge_expires"),
+        ]
 
     def __str__(self) -> str:
         return f"{self.purpose}<{self.customer_id}>"
@@ -201,7 +208,8 @@ class TrustedDevice(BaseModel):
     is only an identifier the client makes up, so on its own it proves nothing.
     """
 
-    customer = models.ForeignKey(Customer, on_delete=models.CASCADE, related_name="trusted_devices")
+    # Indexed as the leading column of uniq_trusted_device_per_customer (customer, device_id).
+    customer = models.ForeignKey(Customer, on_delete=models.CASCADE, related_name="trusted_devices", db_index=False)
     device_id = models.CharField(max_length=100)
     device_name = models.CharField(max_length=150, blank=True)
     secret_hash = models.CharField(max_length=64, unique=True)
@@ -287,8 +295,10 @@ class WishlistItem(BaseModel):
 class Review(BaseModel):
     """One customer's review of one product, with a moderation lifecycle."""
 
-    customer = models.ForeignKey(Customer, on_delete=models.CASCADE, related_name="reviews")
-    product = models.ForeignKey("inventory.Product", on_delete=models.PROTECT, related_name="reviews")
+    # Indexed as the leading column of uniq_review_per_customer_product (customer, product).
+    customer = models.ForeignKey(Customer, on_delete=models.CASCADE, related_name="reviews", db_index=False)
+    # Indexed as the leading column of idx_review_product_status (product, status).
+    product = models.ForeignKey("inventory.Product", on_delete=models.PROTECT, related_name="reviews", db_index=False)
     rating = models.PositiveSmallIntegerField(validators=[MinValueValidator(1), MaxValueValidator(5)])
     title = models.CharField(max_length=100, blank=True)
     body = models.CharField(max_length=2000)
@@ -329,7 +339,8 @@ class Review(BaseModel):
 class ActivityEvent(BaseModel):
     """Append-only customer behaviour/preference log (12-month retention)."""
 
-    customer = models.ForeignKey(Customer, on_delete=models.CASCADE, related_name="activity_events")
+    # Indexed as the leading column of idx_activity_customer_time (customer, created_at).
+    customer = models.ForeignKey(Customer, on_delete=models.CASCADE, related_name="activity_events", db_index=False)
     event_type = models.CharField(max_length=20, choices=ActivityEventType.choices)
     product = models.ForeignKey(
         "inventory.Product",

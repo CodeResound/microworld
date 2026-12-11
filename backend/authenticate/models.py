@@ -115,7 +115,8 @@ class AuthSession(BaseModel):
     ``id`` is carried as the ``sid`` claim in every access JWT.
     """
 
-    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="sessions")
+    # Indexed as the leading column of the (user, is_active) index in Meta.indexes.
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="sessions", db_index=False)
     device_id = models.CharField(max_length=255, db_index=True)
     device_name = models.CharField(max_length=255, blank=True)
 
@@ -172,7 +173,8 @@ class UserToken(BaseModel):
     works once even under a race.
     """
 
-    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="email_tokens")
+    # Indexed as the leading column of idx_usertoken_user_purpose (user, purpose).
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="email_tokens", db_index=False)
     purpose = models.CharField(max_length=20, choices=TokenPurpose.choices)
     token_hash = models.CharField(max_length=64, unique=True)
     target_email = models.EmailField()
@@ -184,7 +186,11 @@ class UserToken(BaseModel):
         db_table = "authenticate_usertoken"
         verbose_name = "User Token"
         verbose_name_plural = "User Tokens"
-        indexes = [models.Index(fields=["user", "purpose"], name="idx_usertoken_user_purpose")]
+        indexes = [
+            models.Index(fields=["user", "purpose"], name="idx_usertoken_user_purpose"),
+            # The expired-token purge (services.purge_expired_tokens).
+            models.Index(fields=["expires_at"], name="idx_usertoken_expires"),
+        ]
 
     def __str__(self) -> str:
         return f"{self.purpose}<{self.user.username}>"
@@ -222,12 +228,14 @@ class AuthEvent(BaseModel):
         blank=True,
         related_name="auth_events_performed",
     )
+    # Indexed as the leading column of idx_authevent_subject_time (subject, created_at).
     subject = models.ForeignKey(
         User,
         on_delete=models.SET_NULL,
         null=True,
         blank=True,
         related_name="auth_events_about",
+        db_index=False,
     )
     subject_username = models.CharField(max_length=150, blank=True, db_index=True)
     success = models.BooleanField(default=True)
@@ -244,6 +252,8 @@ class AuthEvent(BaseModel):
         verbose_name = "Auth Event"
         verbose_name_plural = "Auth Events"
         ordering = ["-created_at"]
+        # An account's own event history, newest first (selectors.get_events_for_user).
+        indexes = [models.Index(fields=["subject", "created_at"], name="idx_authevent_subject_time")]
 
     def __str__(self) -> str:
         outcome = "ok" if self.success else "fail"

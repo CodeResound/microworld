@@ -1,7 +1,7 @@
 # Data Contract — Authenticate
 
 **Owner app:** `authenticate`
-**Version:** 1.5.3
+**Version:** 1.6.0
 **Status:** Active
 **Created:** 2026-07-22
 **Purpose:** Owns platform identity: the login account (`User`), its non-identity security state (`UserSecurityState`), revocable device-bound refresh sessions (`AuthSession`), and an append-only authentication audit log (`AuthEvent`). It establishes *who* is calling and *which authority level* applies. It does NOT own authorization decisions (which products/orders/customer records a user may touch — those stay with operational apps), the failed-login counter (owned by `django-axes`), or MFA device secrets (owned by `django-otp`, MFA phase).
@@ -21,6 +21,7 @@
 | 1.5.1 | 2026-09-27 | AI (Claude Opus 5.5) | AuthSession validation rules: the device cap counts live sessions only; `expires_at` wording. No schema change |
 | 1.5.2 | 2026-09-27 | AI (Claude Opus 5.5) | No schema change. UserSecurityState: its row lock is the per-user mutex of the second-factor limit and of session issuance. AuthEvent: `session_revoked` from self-service carries `reason=self_revoked` and `metadata.count`/`scope`. `uniq_user_email_ci`: the lookup form that the index serves |
 | 1.5.3 | 2026-12-09 | AI (Claude Opus 5.5) | Cross-App Dependencies: `User` is referenced by `backups.BackupRun.requested_by` (FK, SET_NULL). No schema change in this app |
+| 1.6.0 | 2026-12-11 | AI (Claude Opus 5.5) | Migration `0008_tidy_fk_indexes` (index-only, reversible): drops the single-column index on 3 foreign keys that already lead a composite or unique index (§Foreign-Key Indexes). Adds `idx_authevent_subject_time` (`subject`, `created_at`) in place of the `subject` FK index, and `idx_usertoken_expires` (`expires_at`). No field, payload or API change. |
 
 ---
 
@@ -216,7 +217,7 @@ A third value, `staff`, existed until 2026-08-18 and was removed: the store owne
 - `metadata`, `reason`, `subject_username` must never contain passwords, hashes, tokens, backup codes, or MFA secrets (§17).
 - `password_reset_requested` has a blank `subject_username` and carries only `metadata.identifier_hmac` (HMAC-SHA256 of the normalized identifier under `SECRET_KEY`), identical in shape for known and unknown identifiers. `backup_code_used` carries `metadata.remaining`. `session_revoked` carries `metadata.count` and `metadata.scope` (`one` / `all` for the superadmin's action, `reason=admin_revoked`; `one` / `others` / `all` for the user's own, `reason=self_revoked`).
 
-**Indexes:** `event_type`; `subject_username`; `created_at`.
+**Indexes:** `event_type`; `subject_username`; `created_at`; `idx_authevent_subject_time` (`subject`, `created_at`) — a user's event history, newest first (`selectors.get_events_for_user`); it replaces the single-column `subject` FK index (migration `0008`).
 
 **Soft Delete:** N/A — append-only; rows are never deleted or soft-deleted. `reset_dev_data` detects the blocked bulk-`delete()` and preserves the table.
 
@@ -273,7 +274,7 @@ A third value, `staff`, existed until 2026-08-18 and was removed: the store owne
 - Consumed by `UPDATE … SET used_at WHERE used_at IS NULL` — works once under a race.
 - Minting a reset or verify token deletes the unused one of the same purpose. Credential events (password change or reset, admin reset, email change, block, MFA change) delete every reset and verify token; revert tokens survive them and die only on use, expiry, or a revert.
 
-**Indexes:** `token_hash` (unique); `idx_usertoken_user_purpose` (`user`, `purpose`) for the replace-on-mint and wipe deletes.
+**Indexes:** `token_hash` (unique); `idx_usertoken_user_purpose` (`user`, `purpose`) for the replace-on-mint and wipe deletes; `idx_usertoken_expires` (`expires_at`) — `services.purge_expired_tokens`' `expires_at < now` delete across every user (migration `0008`).
 
 **Soft Delete:** N/A — rows are deleted when superseded or wiped; used and expired rows are inert. The events that created and used them are in `AuthEvent`.
 
@@ -367,3 +368,15 @@ A third value, `staff`, existed until 2026-08-18 and was removed: the store owne
 ## Soft Delete
 
 `User` and `UserSecurityState`: N/A (never deleted; blocking via `is_active`). `AuthSession`: revocation (`is_active=False` + `revoked_*`) is the retention-preserving soft delete. `AuthEvent`: N/A — append-only, immutable.
+
+## Foreign-Key Indexes
+
+These foreign keys have no single-column index of their own (`db_index=False`). Each is the leading column of a full B-tree index on the same table, and that index serves every lookup, join and `ON DELETE` check on the column. Migration `0008_tidy_fk_indexes` dropped the redundant single-column indexes. `core/tests/test_schema_indexes.py` fails if any of these foreign keys stops leading an index.
+
+| Foreign key | Covering index | Main query served |
+|---|---|---|
+| `AuthSession.user` | the `(user, is_active)` index | the user's active-session list and revoke-all |
+| `UserToken.user` | `idx_usertoken_user_purpose` (`user`, `purpose`) | replace-on-mint and wipe deletes |
+| `AuthEvent.subject` | `idx_authevent_subject_time` (`subject`, `created_at`) — new in this migration | a user's event history, newest first (`selectors.get_events_for_user`) |
+
+**Migration & rollback (0008):** index-only. Each `AlterField` changes Django's state only; the database drops exactly one index per row (`DROP INDEX IF EXISTS`), so no foreign-key constraint is re-validated and no other index is touched. No data change. Reversing recreates each single-column index.

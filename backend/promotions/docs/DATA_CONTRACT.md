@@ -1,7 +1,7 @@
 # Data Contract — Promotions
 
 **Owner app:** `promotions`
-**Version:** 1.1.1
+**Version:** 1.2.0
 **Status:** Active
 **Created:** 2026-12-08
 **Purpose:** Owns time-boxed sales: a `Campaign` and its `CampaignItem`s, each a hand-picked inventory variant at a deal price (owner decision 2026-12-08, `concepts/promotions.txt`). It does NOT own the price — inventory's `ProductVariant.price` stays the regular price and this app never writes to it — nor order lines, which snapshot the deal themselves (orders `DATA_CONTRACT.md`). It also owns coupons — `Coupon` and its append-only `CouponRedemption` ledger (§4, §5) — which the orders app applies through this app's services.
@@ -15,6 +15,7 @@
 | 1.0.0 | 2026-12-08 | AI (Claude Opus 5.5) | Initial contract (ROADMAP.md §20 Phase 1): `Campaign`, `CampaignItem`; the live-deal provider registered with inventory |
 | 1.1.0 | 2026-12-08 | AI (Claude Opus 5.5) | Migration `0002_coupons` (ROADMAP.md §20 Phase 2): `Coupon`, `CouponRedemption` (append-only); the computed `CouponQuote` the orders app reads |
 | 1.1.1 | 2026-12-08 | AI (Claude Opus 5.5) | Purpose names the coupon models (it still called coupons a later phase). Docs only |
+| 1.2.0 | 2026-12-11 | AI (Claude Opus 5.5) | Migration `0003_tidy_fk_indexes` (index-only, reversible): drops the single-column index on 2 foreign keys that already lead a composite or unique index (§Foreign-Key Indexes). No field, payload or API change. |
 
 ---
 
@@ -184,3 +185,13 @@ The 2026-08-18 concept draft is narrowed by the owner's 2026-12-08 decisions:
 
 **Soft Delete:** N/A — not stored.
 
+## Foreign-Key Indexes
+
+These foreign keys have no single-column index of their own (`db_index=False`). Each is the leading column of a full B-tree index on the same table, and that index serves every lookup, join and `ON DELETE` check on the column. Migration `0003_tidy_fk_indexes` dropped the redundant single-column indexes. `core/tests/test_schema_indexes.py` fails if any of these foreign keys stops leading an index.
+
+| Foreign key | Covering index | Main query served |
+|---|---|---|
+| `CampaignItem.campaign` | `uniq_campaign_item_variant` (`campaign`, `variant`) | a campaign's items |
+| `CouponRedemption.coupon` | `idx_redemption_coupon` (`coupon`, `kind`) | the net-use counts |
+
+**Migration & rollback (0003):** index-only. Each `AlterField` changes Django's state only; the database drops exactly one index per row (`DROP INDEX IF EXISTS`), so no foreign-key constraint is re-validated and no other index is touched. No data change. Reversing recreates each single-column index.

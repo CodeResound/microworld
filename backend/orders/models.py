@@ -37,7 +37,8 @@ class Cart(BaseModel):
 class CartItem(BaseModel):
     """One variant in the cart. Prices are not locked here — they lock at placement."""
 
-    cart = models.ForeignKey(Cart, on_delete=models.CASCADE, related_name="items")
+    # Indexed as the leading column of uniq_cart_variant (cart, variant).
+    cart = models.ForeignKey(Cart, on_delete=models.CASCADE, related_name="items", db_index=False)
     variant = models.ForeignKey("inventory.ProductVariant", on_delete=models.CASCADE, related_name="+")
     quantity = models.PositiveSmallIntegerField()
 
@@ -58,8 +59,9 @@ class Order(BaseModel):
     order_number = models.CharField(max_length=20, unique=True)
     # Null only for a walk-in counter sale with no customer record
     # (chk_order_customer_or_walk_in); every other channel names a customer.
+    # Indexed as the leading column of idx_order_customer_time (customer, created_at).
     customer = models.ForeignKey(
-        "customers.Customer", on_delete=models.PROTECT, related_name="orders", null=True, blank=True
+        "customers.Customer", on_delete=models.PROTECT, related_name="orders", null=True, blank=True, db_index=False
     )
     status = models.CharField(max_length=20, choices=OrderStatus.choices, default=OrderStatus.PENDING)
     payment_status = models.CharField(max_length=10, choices=PaymentStatus.choices, default=PaymentStatus.UNPAID)
@@ -147,7 +149,8 @@ class OrderItem(BaseModel):
 class OrderStatusLog(BaseModel):
     """Append-only transition log — the customer's tracking timeline."""
 
-    order = models.ForeignKey(Order, on_delete=models.CASCADE, related_name="status_logs")
+    # Indexed as the leading column of idx_statuslog_order_time (order, created_at).
+    order = models.ForeignKey(Order, on_delete=models.CASCADE, related_name="status_logs", db_index=False)
     from_status = models.CharField(max_length=20, blank=True)
     to_status = models.CharField(max_length=20)
     actor_type = models.CharField(max_length=10, choices=LogActorType.choices)
@@ -167,7 +170,8 @@ class OrderStatusLog(BaseModel):
 class PaymentRecord(BaseModel):
     """One staff-entered payment fact; negative amounts record refunds. Append-only."""
 
-    order = models.ForeignKey(Order, on_delete=models.CASCADE, related_name="payments")
+    # Indexed as the leading column of idx_payment_order_time (order, created_at).
+    order = models.ForeignKey(Order, on_delete=models.CASCADE, related_name="payments", db_index=False)
     amount = models.DecimalField(max_digits=12, decimal_places=2)
     method = models.CharField(max_length=15, choices=PaymentMethod.choices)
     reference = models.CharField(max_length=100, blank=True)

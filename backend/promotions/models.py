@@ -51,7 +51,8 @@ class Campaign(BaseModel):
 class CampaignItem(BaseModel):
     """One variant in a campaign, at its hand-picked deal price."""
 
-    campaign = models.ForeignKey(Campaign, on_delete=models.CASCADE, related_name="items")
+    # Indexed as the leading column of uniq_campaign_item_variant (campaign, variant).
+    campaign = models.ForeignKey(Campaign, on_delete=models.CASCADE, related_name="items", db_index=False)
     variant = models.ForeignKey("inventory.ProductVariant", on_delete=models.CASCADE, related_name="+")
     deal_price = models.DecimalField(max_digits=12, decimal_places=2)
 
@@ -121,7 +122,8 @@ class CouponRedemption(BaseModel):
     """One use of a coupon on one order, or its reversal. Append-only: rows are
     never edited or deleted. Net uses = redemptions minus reversals."""
 
-    coupon = models.ForeignKey(Coupon, on_delete=models.PROTECT, related_name="redemptions")
+    # Indexed as the leading column of idx_redemption_coupon (coupon, kind).
+    coupon = models.ForeignKey(Coupon, on_delete=models.PROTECT, related_name="redemptions", db_index=False)
     customer = models.ForeignKey("customers.Customer", on_delete=models.PROTECT, related_name="+")
     # The order is referenced by id and number, not by foreign key: the orders
     # app calls this one, and a key back would make the two depend on each other.
