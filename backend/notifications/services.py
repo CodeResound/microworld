@@ -155,11 +155,45 @@ def queue_email(
     as the one-click ``list_unsubscribe`` URL of a marketing message.
     ``base_context`` is passed to ``render_email`` (see there).
     """
+    return _insert_once(
+        **_rendered_email_fields(
+            template_key=template_key,
+            category=category,
+            to_email=to_email,
+            context=context,
+            idempotency_key=idempotency_key,
+            account_type=account_type,
+            account_id=account_id,
+            entity_type=entity_type,
+            entity_id=entity_id,
+            delivery=delivery,
+            base_context=base_context,
+        )
+    )
+
+
+def _rendered_email_fields(
+    *,
+    template_key: str,
+    category: str,
+    to_email: str,
+    context: dict[str, Any],
+    idempotency_key: str,
+    account_type: str,
+    account_id: str,
+    entity_type: str,
+    entity_id: str,
+    delivery: dict[str, Any] | None,
+    base_context: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """The outbox row ``queue_email`` inserts, rendered: raises
+    ``UndeliverableAddressError`` for a bad address and ``ValueError`` for
+    security mail, before anything is written."""
     if category == EmailCategory.SECURITY:
         raise ValueError("Security mail stores no body; use queue_security_email.")
     _check_address(to_email)
     rendered = render_email(template_key, to_email, context, base_context=base_context)
-    return _insert_once(
+    return dict(
         category=category,
         template_key=template_key,
         to_email=to_email,
@@ -687,14 +721,20 @@ def _announcement_context(announcement: Announcement, token: str) -> dict[str, A
     }
 
 
-def _queue_announcement_email(announcement: Announcement, customer: Any, base_context: dict[str, Any]) -> bool:
+def _announcement_idempotency_key(announcement: Announcement, customer: Any) -> str:
+    return f"announce:{announcement.id}:{customer.pk}"
+
+
+def _announcement_row_fields(
+    announcement: Announcement, customer: Any, base_context: dict[str, Any]
+) -> dict[str, Any]:
     token = unsubscribe_token(customer.pk)
-    row = queue_email(
+    return _rendered_email_fields(
         template_key=ANNOUNCEMENT_TEMPLATE,
         category=EmailCategory.MARKETING,
         to_email=customer.email,
         context=_announcement_context(announcement, token),
-        idempotency_key=f"announce:{announcement.id}:{customer.pk}",
+        idempotency_key=_announcement_idempotency_key(announcement, customer),
         account_type="customer",
         account_id=str(customer.pk),
         entity_type=_ANNOUNCEMENT,
@@ -702,29 +742,38 @@ def _queue_announcement_email(announcement: Announcement, customer: Any, base_co
         delivery={"list_unsubscribe": f"{settings.PUBLIC_API_BASE_URL}/api/v1/notifications/unsubscribe/{token}/"},
         base_context=base_context,
     )
-    return row is not None
 
 
 def _queue_announcement_chunk(announcement: Announcement, recipients: list[Any]) -> int:
     """Queue one email per recipient; a recipient whose address is not deliverable is skipped.
 
-    Each recipient gets its own savepoint, so one bad address costs that
-    recipient only, not the chunk (which would otherwise roll back and fail the
-    same way every cycle). The address is never logged, only the customer id.
+    Set-based: one query finds the recipients already queued (a chunk repeated
+    after a crash), the rest are rendered in Python and written in one insert.
+    An undeliverable address is caught before anything is written, so it costs
+    that recipient only, not the chunk, and the address is never logged, only
+    the customer id. The caller holds the announcement's row lock and every key
+    names the announcement, so no other writer can insert these keys meanwhile;
+    ``ignore_conflicts`` is a backstop, not the dedupe.
     """
+    keys = {customer.pk: _announcement_idempotency_key(announcement, customer) for customer in recipients}
+    already = set(
+        OutboundEmail.objects.filter(idempotency_key__in=keys.values()).values_list("idempotency_key", flat=True)
+    )
     base_context = _base_context()
-    added = 0
+    rows = []
     for customer in recipients:
+        if keys[customer.pk] in already:
+            continue
         try:
-            with transaction.atomic():
-                added += _queue_announcement_email(announcement, customer, base_context)
+            rows.append(OutboundEmail(**_announcement_row_fields(announcement, customer, base_context)))
         except UndeliverableAddressError:
             logger.warning(
                 "notifications: announcement %s skipped customer %s: address is not deliverable",
                 announcement.id,
                 customer.pk,
             )
-    return added
+    OutboundEmail.objects.bulk_create(rows, ignore_conflicts=True)
+    return len(rows)
 
 
 def expand_announcements(*, chunk: int = ANNOUNCEMENT_CHUNK) -> int:

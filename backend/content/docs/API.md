@@ -1,7 +1,7 @@
 # API Documentation — Content
 
 **Owner app:** `content`
-**Version:** 1.3.0
+**Version:** 1.3.1
 **Status:** Active
 **Created:** 2026-12-08
 **Base prefix:** `/api/v1/content/`
@@ -20,6 +20,7 @@
 | 1.1.1 | 2026-12-08 | AI (Claude Opus 5.5) | Image validation is `core.media.validate_image_upload` (moved from inventory). No contract change |
 | 1.2.0 | 2026-12-09 | AI (Claude Opus 5.5) | FAQ and blog (ROADMAP.md §21 Phase 5): staff FAQ (§6), public FAQ (§7), staff blog (§8), public blog and cover stream (§9); new codes in §5 |
 | 1.3.0 | 2026-12-09 | AI (Claude Opus 5.5) | Home hero (ROADMAP.md §21 Phase 6): staff slides (§10), the public hero (§11); new codes in §5 |
+| 1.3.1 | 2026-12-11 | AI (Claude Opus 5.5) | No HTTP contract change. §4.3: the collection image stream reads its live gate with the row (one query) |
 
 ---
 
@@ -165,6 +166,8 @@ The staff lists (§1.1, §3.1, §6.1, §8.1, §10.1) and the public blog list (�
 **Response:** the raw file (`FileResponse`), content type from the file name.
 **Error codes:** `NOT_FOUND` (404), `RATE_LIMIT_EXCEEDED` (429, `storefront_media`).
 **Business rules:** `kind` is `header` or `card`. URLs are built by `serializers.collection_image_url` with `core.media.versioned_media_url(path, updated_at)`.
+
+**Query access pattern:** `selectors.get_collection_for_media` — the collection with `is_live` (`live_collection_q`) annotated, so the stream reads the row and its gate in one query.
 
 ### 4.4 The collection grid (inventory)
 

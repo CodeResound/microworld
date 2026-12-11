@@ -987,11 +987,11 @@ class ProductReviewsPublicView(PublicCacheMixin, APIView):
         verified = services.verified_buyer_ids(product_id, [review.customer_id for review in page])
         data = ReviewPublicSerializer(page, many=True, context={"verified_customer_ids": verified}).data
         response = paginator.get_paginated_response(data)
-        average, count = selectors.get_rating_aggregate(product_id)
+        average, count, breakdown = selectors.get_rating_meta(product_id)
         response.data["meta"]["rating"] = {
             "average": display_rating(average),
             "count": count,
-            "breakdown": selectors.get_rating_breakdown(product_id),
+            "breakdown": breakdown,
         }
         return response
 

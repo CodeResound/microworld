@@ -47,8 +47,9 @@ class CompanyPublicView(PublicCacheMixin, APIView):
             data["is_open_now"] = None
             return success_response(data)
         data = CompanyPublicSerializer(company).data
-        data["hours"] = BusinessHourSerializer(selectors.get_business_hours(), many=True).data
-        data["is_open_now"] = selectors.is_open_now()
+        hours = list(selectors.get_business_hours())
+        data["hours"] = BusinessHourSerializer(hours, many=True).data
+        data["is_open_now"] = selectors.is_open_now(hours)
         return success_response(data)
 
 

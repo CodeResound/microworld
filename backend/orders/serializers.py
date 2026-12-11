@@ -299,7 +299,9 @@ class OrderRowSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
     def get_item_count(self, obj: Order) -> int:
-        return len(obj.items.all())
+        # List selectors annotate the count; the detail view prefetches its lines.
+        count = getattr(obj, "item_count", None)
+        return count if count is not None else len(obj.items.all())
 
     def get_placed_at_bs(self, obj: Order) -> dict[str, Any] | None:
         return _bs(obj.created_at)
