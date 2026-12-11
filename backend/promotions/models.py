@@ -15,7 +15,7 @@ from core.models import BaseModel
 from django.db import models
 from django.db.models import F, Q
 
-from promotions.constants import CouponKind, RedemptionKind
+from promotions.constants import CAMPAIGN_DESCRIPTION_MAX_LENGTH, CouponKind, RedemptionKind
 
 
 class Campaign(BaseModel):
@@ -26,6 +26,10 @@ class Campaign(BaseModel):
     # snapshotted on order lines; frozen once the campaign is first published.
     code = models.CharField(max_length=40, unique=True)
     headline = models.CharField(max_length=200, blank=True)
+    description = models.TextField(max_length=CAMPAIGN_DESCRIPTION_MAX_LENGTH, blank=True)
+    # The campaign's banner. Served only through the image stream (never a raw
+    # MEDIA path): public while the campaign is live, staff preview otherwise.
+    image = models.ImageField(upload_to="promotions/campaigns/", null=True, blank=True)
     starts_at = models.DateTimeField()
     ends_at = models.DateTimeField()
     is_published = models.BooleanField(default=False)

@@ -129,7 +129,7 @@
       "display_name": "Public Storefront"
     }
   ],
-  "endpoint_count": 260,
+  "endpoint_count": 261,
   "endpoints": [
     {
       "permission_key": "audit.event.facets",
@@ -5753,7 +5753,7 @@
       "route_pattern": "/api/v1/promotions/admin/campaigns/",
       "operation_type": "create",
       "risk_level": "medium",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "promotions",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -5803,7 +5803,7 @@
       "route_pattern": "/api/v1/promotions/admin/campaigns/",
       "operation_type": "list",
       "risk_level": "low",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "promotions",
       "is_dependency_root": true,
       "requires_superadmin": false,
@@ -5820,7 +5820,7 @@
       "route_pattern": "/api/v1/promotions/admin/campaigns/<pk>/",
       "operation_type": "read",
       "risk_level": "low",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "promotions",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -5845,7 +5845,7 @@
       "route_pattern": "/api/v1/promotions/admin/campaigns/<pk>/",
       "operation_type": "update",
       "risk_level": "high",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "promotions",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -6102,6 +6102,23 @@
       ]
     },
     {
+      "permission_key": "promotions.storefront.campaign_image",
+      "app_key": "promotions",
+      "model_key": "storefront",
+      "endpoint_key": "campaign-image",
+      "display_name": "Campaign Image",
+      "description": "PUBLIC while the campaign is live; a staff token may preview it otherwise. Streams the campaign's image (versioned URL in image_url, cacheable for a day).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/promotions/campaigns/<pk>/image/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "storefront",
+      "is_dependency_root": true,
+      "requires_superadmin": false,
+      "dependencies": []
+    },
+    {
       "permission_key": "promotions.storefront.campaign_products",
       "app_key": "promotions",
       "model_key": "storefront",
@@ -6129,7 +6146,7 @@
       "route_pattern": "/api/v1/promotions/public/campaigns/",
       "operation_type": "list",
       "risk_level": "low",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "storefront",
       "is_dependency_root": true,
       "requires_superadmin": false,

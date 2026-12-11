@@ -8,6 +8,9 @@ combine with deals, and how reports count discounts. The owner reviewed and
 approved building it on 2026-12-08 (§36). The earlier draft's rule builder,
 bundles, priorities and counter coupons are not in this cut; see "Constraints
 / Out of scope".
+REVISION 2026-12-12 (owner request): a campaign also carries a plain-text
+description and one banner image for the deals strip. The image shows to the
+public only while the campaign is live; staff can preview it before.
 
 
 Purpose
@@ -44,7 +47,8 @@ Core entities
 -------------
 - Campaign: a named, time-boxed sale. It has a display name, an ASCII code
   (§39.7, e.g. WEEKEND-DEALS) that the storefront shows as the offer code, a
-  short headline for the strip ("Five deals, live until Sunday"), a start and
+  short headline for the strip ("Five deals, live until Sunday"), an optional
+  plain-text description and banner image (2026-12-12), a start and
   an end (entered in Nepal time, stored in UTC, §39.5), and a published flag.
   Its state follows from those: draft (unpublished), scheduled (published,
   not started), live, or ended. A campaign is never deleted once it has been

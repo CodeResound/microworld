@@ -12318,6 +12318,59 @@
         ]
       }
     },
+    "/api/v1/promotions/campaigns/{pk}/image/": {
+      "get": {
+        "operationId": "promotions.storefront.campaign_image",
+        "summary": "Campaign Image",
+        "description": "PUBLIC while the campaign is live; a staff token may preview it otherwise. Streams the campaign's image (versioned URL in image_url, cacheable for a day).\n\nRequest/response field schemas: see the owning app's `docs/DATA_CONTRACT.md`.",
+        "tags": [
+          "promotions"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-permission-key": "promotions.storefront.campaign_image",
+        "x-risk-level": "low",
+        "x-requires-superadmin": false,
+        "x-operation-type": "read",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "parameters": [
+          {
+            "name": "pk",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
     "/api/v1/promotions/public/campaigns/": {
       "get": {
         "operationId": "promotions.storefront.campaigns",

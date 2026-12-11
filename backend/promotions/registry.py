@@ -365,3 +365,47 @@ POLICY_ENDPOINTS += [
         change_reason=_COUPON_REASON,
     ),
 ]
+
+_MEDIA_REASON = (
+    "Campaign description and image (owner request 2026-12-12): the storefront's promotion surfaces need a "
+    "picture and a longer text. Additive: two optional fields on writes and two new response fields; one new "
+    "public image stream (§22)."
+)
+POLICY_ENDPOINTS += [
+    _entry(
+        model_key="storefront",
+        model_display_name="Storefront",
+        endpoint_key="campaign-image",
+        action="campaign_image",
+        operation_type="read",
+        display_name="Campaign Image",
+        description=(
+            "PUBLIC while the campaign is live; a staff token may preview it otherwise. Streams the campaign's "
+            "image (versioned URL in image_url, cacheable for a day)."
+        ),
+        http_method="GET",
+        route_pattern="/api/v1/promotions/campaigns/<pk>/image/",
+        view="CampaignImageFileView",
+        risk_level="low",
+        category=_STOREFRONT,
+        change_reason=_MEDIA_REASON,
+    ),
+]
+_MEDIA_REVISIONS: dict[str, tuple[str, str]] = {
+    "promotions.campaign.list": ("1.1.0", "Each row carries description and image_url."),
+    "promotions.campaign.read": ("1.1.0", "Carries description and image_url."),
+    "promotions.campaign.create": (
+        "1.1.0",
+        "Accepts description (plain text, up to 2000 characters) and image (JPEG, PNG or WEBP up to 5 MB, as "
+        "multipart/form-data); answers with description and image_url.",
+    ),
+    "promotions.campaign.update": (
+        "1.1.0",
+        "Accepts description and image; image null clears it. A replaced or cleared file is deleted after commit.",
+    ),
+    "promotions.storefront.campaigns": ("1.1.0", "Each live campaign carries description and image_url."),
+}
+for _decl in POLICY_ENDPOINTS:
+    if _decl["permission_key"] in _MEDIA_REVISIONS:
+        _version, _summary = _MEDIA_REVISIONS[_decl["permission_key"]]
+        _decl.update(version=_version, change_summary=_summary, change_reason=_MEDIA_REASON)

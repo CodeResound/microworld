@@ -65,6 +65,7 @@ PUBLIC_VIEWS = {
     "inventory.views.StorefrontNavView",
     "notifications.views.UnsubscribeView",
     "orders.views.BestsellersPublicView",
+    "promotions.views.CampaignImageFileView",
     "promotions.views.LiveCampaignListPublicView",
     "promotions.views.LiveCampaignProductsPublicView",
 }

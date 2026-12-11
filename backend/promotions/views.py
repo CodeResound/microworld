@@ -6,9 +6,11 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
+from authenticate.authentication import OptionalStaffJWTAuthentication
 from core.pagination import StandardPagination
 from core.permissions import IsStaff
 from core.responses import PublicCacheMixin, error_response, success_response
+from django.http import FileResponse
 from django.utils import timezone
 from inventory.services import published_product_cards
 from rest_framework import status
@@ -20,6 +22,7 @@ from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
 from promotions import selectors, services
+from promotions.constants import CampaignState
 from promotions.exceptions import PromotionsError
 from promotions.models import Campaign, CampaignItem, Coupon
 from promotions.serializers import (
@@ -273,3 +276,35 @@ class CouponRedemptionAdminView(APIView):
         paginator = StandardPagination()
         page = paginator.paginate_queryset(selectors.list_coupon_redemptions(coupon), request)
         return paginator.get_paginated_response(CouponRedemptionSerializer(page, many=True).data)
+
+
+# ---------------------------------------------------------------------------
+# Campaign image stream
+# ---------------------------------------------------------------------------
+
+# Matches the other storefront image streams (content, inventory): a public
+# image is cacheable for a day (its URL is versioned); a staff preview is not.
+PUBLIC_MEDIA_CACHE_CONTROL = "public, max-age=86400"
+PREVIEW_MEDIA_CACHE_CONTROL = "private, no-store"
+
+
+class CampaignImageFileView(APIView):
+    """Streams a campaign's image. Public while the campaign is live; a staff
+    session may preview it otherwise. Any other token is ignored."""
+
+    authentication_classes = [OptionalStaffJWTAuthentication]
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "storefront_media"
+
+    def get(self, request: Request, pk: str) -> FileResponse:
+        campaign = selectors.get_campaign(_uuid_or_404(pk))
+        if campaign is None or not campaign.image:
+            raise NotFound
+        is_live = selectors.campaign_state(campaign, timezone.now()) == CampaignState.LIVE
+        is_staff = bool(request.user.is_authenticated and request.user.is_staff)
+        if not is_live and not is_staff:
+            raise NotFound
+        response = FileResponse(campaign.image.open("rb"))
+        response["Cache-Control"] = PUBLIC_MEDIA_CACHE_CONTROL if is_live else PREVIEW_MEDIA_CACHE_CONTROL
+        return response

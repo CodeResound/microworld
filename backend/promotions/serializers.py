@@ -12,12 +12,14 @@ from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from core.media import IMAGE_MAX_BYTES, sanitized_image_upload, validate_image_upload, versioned_media_url
 from core.nepal.calendar import to_bs
 from core.nepal.text import normalize_unicode
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.utils import timezone
 from rest_framework import serializers
 
-from promotions.constants import CouponState
+from promotions.constants import CAMPAIGN_DESCRIPTION_MAX_LENGTH, CouponState
 from promotions.models import Campaign, CampaignItem, Coupon, CouponRedemption
 from promotions.selectors import campaign_state, coupon_state
 from promotions.validators import validate_promo_code
@@ -29,13 +31,25 @@ def _bs(value: Any) -> dict[str, Any] | None:
     return to_bs(value).to_dict() if value else None
 
 
+def campaign_image_url(campaign: Campaign) -> str | None:
+    """The streaming path of a campaign's image, versioned so a replaced image
+    gets a new URL (``core.media``); None when there is no image."""
+    if not campaign.image:
+        return None
+    return versioned_media_url(f"/api/v1/promotions/campaigns/{campaign.id}/image/", campaign.updated_at)
+
+
 class CampaignWriteSerializer(serializers.ModelSerializer):
     starts_at = serializers.DateTimeField(default_timezone=_NPT)
     ends_at = serializers.DateTimeField(default_timezone=_NPT)
+    description = serializers.CharField(
+        max_length=CAMPAIGN_DESCRIPTION_MAX_LENGTH, required=False, allow_blank=True, trim_whitespace=False
+    )
+    image = serializers.ImageField(required=False, allow_null=True)
 
     class Meta:
         model = Campaign
-        fields = ["name", "code", "headline", "starts_at", "ends_at", "is_published"]
+        fields = ["name", "code", "headline", "description", "image", "starts_at", "ends_at", "is_published"]
         extra_kwargs = {"code": {"validators": []}}  # uniqueness is the service's (a 409, not a 400)
 
     def validate_name(self, value: str) -> str:
@@ -47,6 +61,21 @@ class CampaignWriteSerializer(serializers.ModelSerializer):
     def validate_headline(self, value: str) -> str:
         return normalize_unicode(value).strip() if value else ""
 
+    def validate_description(self, value: str) -> str:
+        if "\x00" in value:
+            raise serializers.ValidationError("Null characters are not allowed.")
+        return normalize_unicode(value).strip() if value else ""
+
+    def validate_image(self, value: Any) -> Any:
+        if value is None:
+            return None
+        try:
+            image_format = validate_image_upload(value, max_bytes=IMAGE_MAX_BYTES)
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(exc.messages) from exc
+        # Stored re-encoded without metadata under a server-generated name (§14).
+        return sanitized_image_upload(value, image_format)
+
     def validate_code(self, value: str) -> str:
         value = value.strip().upper()
         validate_promo_code(value)
@@ -54,6 +83,7 @@ class CampaignWriteSerializer(serializers.ModelSerializer):
 
 
 class CampaignAdminSerializer(serializers.ModelSerializer):
+    image_url = serializers.SerializerMethodField()
     state = serializers.SerializerMethodField()
     item_count = serializers.IntegerField(read_only=True)
     starts_at_bs = serializers.SerializerMethodField()
@@ -66,6 +96,8 @@ class CampaignAdminSerializer(serializers.ModelSerializer):
             "name",
             "code",
             "headline",
+            "description",
+            "image_url",
             "starts_at",
             "starts_at_bs",
             "ends_at",
@@ -78,6 +110,9 @@ class CampaignAdminSerializer(serializers.ModelSerializer):
             "updated_at",
         ]
         read_only_fields = fields
+
+    def get_image_url(self, obj: Campaign) -> str | None:
+        return campaign_image_url(obj)
 
     def get_state(self, obj: Campaign) -> str:
         return campaign_state(obj, timezone.now())
@@ -138,11 +173,25 @@ class CampaignItemSerializer(serializers.ModelSerializer):
 class CampaignPublicSerializer(serializers.ModelSerializer):
     product_count = serializers.IntegerField(read_only=True)
     ends_at_bs = serializers.SerializerMethodField()
+    image_url = serializers.SerializerMethodField()
 
     class Meta:
         model = Campaign
-        fields = ["name", "code", "headline", "starts_at", "ends_at", "ends_at_bs", "product_count"]
+        fields = [
+            "name",
+            "code",
+            "headline",
+            "description",
+            "image_url",
+            "starts_at",
+            "ends_at",
+            "ends_at_bs",
+            "product_count",
+        ]
         read_only_fields = fields
+
+    def get_image_url(self, obj: Campaign) -> str | None:
+        return campaign_image_url(obj)
 
     def get_ends_at_bs(self, obj: Campaign) -> dict[str, Any] | None:
         return _bs(obj.ends_at)

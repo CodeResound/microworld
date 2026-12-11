@@ -1,7 +1,7 @@
 # Integration — Promotions
 
 **Owner app:** `promotions`
-**Version:** 1.1.1
+**Version:** 1.2.0
 **Status:** Active
 **Created:** 2026-12-08
 
@@ -14,6 +14,7 @@
 | 1.0.0 | 2026-12-08 | AI (Claude Opus 5.5) | Initial contract (ROADMAP.md §20 Phase 1, storefront request PRO-1): campaigns with hand-picked deal prices — 9 staff endpoints and 2 public reads. The deal itself appears on inventory's cards and variants and on orders' cart lines. §19.5 consumer review applied before first publication: window boundaries and end-of-day guidance, code length and case, filter validation, list ordering, the deal code is not a coupon, cross-module field names, overlap and item rules, four new gaps |
 | 1.1.0 | 2026-12-08 | AI (Claude Opus 5.5) | ROADMAP.md §20 Phase 2 (storefront PRO-2): coupons. Staff CRUD under `admin/coupons/` and the redemption ledger (6 endpoints); new **CouponAdmin** and **CouponRedemption** models and the `CouponAdmin.state`, `CouponAdmin.kind`, `CouponRedemption.kind` enums. Shoppers apply a code through the orders module's cart; the refusal codes `PROMOTIONS_COUPON_*` are defined here. §2 gains `customers` (FK) and the orders inbound calls. A §19.5 consumer review then fixed §3 (pagination, IDs, list params and Times cover coupons), a stale "not built yet" line, the example order number's year, and stated the minimum-spend base, null meanings, what an update may change, the redemption `amount` sign and `customer_email`, and why the ledger and the orders report differ; two gaps added |
 | 1.1.1 | 2026-12-08 | AI (Claude Opus 5.5) | §3: a delete answers `data: {}` (the project envelope's empty object), not `data: null` as written since 1.0.0. Docs only |
+| 1.2.0 | 2026-12-12 | AI (Claude Opus 5.5) | Campaign description and image (owner request 2026-12-12): CampaignAdmin and CampaignPublic carry `description` and `image_url`; campaign create/update take both (image as multipart); new public campaign image stream |
 
 ---
 
@@ -21,7 +22,7 @@
 
 - **Name:** Promotions — time-boxed sales ("campaigns") in which staff hand-pick variants and give each a deal price. While a campaign is live, every surface that shows or charges a price uses its deal price: product cards and variants show it as `deal` (inventory module), and the cart, checkout and staff-placed orders charge it (orders module). This module owns *why* a price is lower and *for how long*; the price itself stays with the inventory module. It also owns **coupons**: codes a shopper types at checkout that take a percentage or a fixed amount off the lines that are **not** on a deal. A shopper applies one through the orders module's cart; this module decides whether it applies and records each use.
 - **Base path:** `/api/v1/promotions/`
-- **Auth:** the two `public/…` endpoints need no auth, and a Bearer token sent to them is ignored, never refused. The `admin/…` endpoints need a Bearer **staff** access token with administrator authority (`is_staff`), issued by the authenticate module.
+- **Auth:** the two `public/…` endpoints need no auth, and a Bearer token sent to them is ignored, never refused. The campaign image stream (`campaigns/<id>/image/`) is public too while the campaign is live; it also reads a staff token, so a valid staff session may preview the image of a campaign in any state. Every other token is ignored there. The `admin/…` endpoints need a Bearer **staff** access token with administrator authority (`is_staff`), issued by the authenticate module.
 - **Status:** active
 
 ## 2. Requires
@@ -41,7 +42,7 @@
 - **Response:** project envelope `{ success: true, message, data, meta }`. Deletes answer an empty object, `data: {}`, with a `message`.
 
 ```json
-{ "success": true, "message": "", "data": { "name": "Weekend deals", "code": "WEEKEND-DEALS", "headline": "Five deals, live until Sunday", "starts_at": "2026-12-10T18:15:00Z", "ends_at": "2026-12-13T18:14:00Z", "ends_at_bs": { "year": 2083, "month": 8, "day": 27, "month_name": "Mangsir", "display": "2083 Mangsir 27" }, "product_count": 5 }, "meta": {} }
+{ "success": true, "message": "", "data": { "name": "Weekend deals", "code": "WEEKEND-DEALS", "headline": "Five deals, live until Sunday", "description": "Five laptops and two phones at their lowest price this year.", "image_url": "/api/v1/promotions/campaigns/7c1e2a9f-5b3d-4e61-a0c2-9d8f7e6b5a41/image/?v=1796792400000000", "starts_at": "2026-12-10T18:15:00Z", "ends_at": "2026-12-13T18:14:00Z", "ends_at_bs": { "year": 2083, "month": 8, "day": 27, "month_name": "Mangsir", "display": "2083 Mangsir 27" }, "product_count": 5 }, "meta": {} }
 ```
 
 - **Error:** `{ success: false, error: { code, message, details }, meta }`; `details` holds per-field messages on a `VALIDATION_ERROR` and the clashing variants on `PROMOTIONS_CAMPAIGN_OVERLAP`.
@@ -52,9 +53,10 @@
 
 - **Auth failures** (admin endpoints only): `AUTHENTICATION_REQUIRED` (401) with no token; `AUTHENTICATION_FAILED` (401) for a bad, expired or revoked token or a shopper's token (`error.details.reason` says which); `PERMISSION_DENIED` (403) for a signed-in account without `is_staff`.
 - **Pagination:** five endpoints paginate — the staff campaign list, a campaign's items, a live campaign's products, the staff coupon list and a coupon's redemptions: `?page=` / `?page_size=` (default 20, max 100). Paginated `data` is a **bare array**, with `meta` carrying `count`, `page`, `page_size`, `next`, `previous` (absolute URLs or null). `public/campaigns/` returns a bare, unpaginated array (live campaigns are few).
-- **Throttling:** the public endpoints use the per-IP `storefront_read` scope (120/minute, shared with the inventory storefront's reads). Staff endpoints use the project default (1000/hour). A trip returns `RATE_LIMIT_EXCEEDED` (429) with `Retry-After`.
+- **Throttling:** the public endpoints use the per-IP `storefront_read` scope (120/minute, shared with the inventory storefront's reads); the image stream uses `storefront_media`, shared with the other image streams. Staff endpoints use the project default (1000/hour). A trip returns `RATE_LIMIT_EXCEEDED` (429) with `Retry-After`.
 - **Caching:** a successful public response carries `Cache-Control: public, max-age=60`, so a campaign can appear or end up to a minute late on a cached page. Prices charged at checkout are never cached.
 - **Write statuses:** creates answer 201; updates and deletes 200.
+- **Uploads:** a campaign's `image` is sent as `multipart/form-data` on create or PATCH (the other fields go in the same form). JPEG, PNG or WEBP, checked by decoding, not by file name; at most 5 MB and 40 megapixels; anything else is a `VALIDATION_ERROR` on `image`. Send `image` as JSON `null` (or an empty multipart value) to clear it. The file is stored re-encoded without its metadata under a server-generated name; a replaced or cleared file is deleted. Images are never returned as raw paths: read `image_url`.
 - **IDs:** UUID strings for campaigns, items, coupons and redemptions. A campaign and a coupon each also have a `code` (two separate sets, one format): 3–40 characters in total, capital letters and digits in hyphen-separated groups (e.g. `WEEKEND-DEALS`). It may be sent in any case and is stored upper-case, so uniqueness ignores case. The public products endpoint is addressed by a campaign's code, case-insensitively; a shopper's coupon code is matched case-insensitively too.
 - **Times:** ISO 8601. Responses are UTC (`…Z`). On writes, a datetime **without** an offset is read as **Nepal time** (UTC+05:45); one with an offset is taken as given. `starts_at_bs` / `ends_at_bs` are the Bikram Sambat date in Nepal time: `{ year, month, day, month_name, display }`. A campaign is live from `starts_at` (inclusive) to `ends_at` (exclusive): to end a sale at Nepali midnight on Sunday, send Monday `00:00` (e.g. `2026-12-14T00:00:00+05:45`), not Sunday `23:59`. Send a full date-time. `starts_at` may be in the past; a published campaign is then live at once. The 90-day limit is measured exactly: `ends_at` at most 90 × 24 hours after `starts_at`. A PATCH that sends only one end of the window is checked against the stored other end. The server has no clock endpoint: a countdown runs on the client's clock, and only the cart and checkout decide whether a deal still applies. A coupon's window follows the same rules (offset-less writes are Nepal time; `starts_at` inclusive, `ends_at` exclusive) except that either end may be null (no start, no end) and there is no 90-day limit.
 - **Money:** decimal strings with two places, in NPR (`"229000.00"`).
@@ -62,16 +64,18 @@
 
 ## 4. Models
 
-**CampaignAdmin** — `{ id, name, code, headline, starts_at, starts_at_bs:json, ends_at, ends_at_bs:json, is_published, first_published_at?, state:[enum], item_count, created_at, updated_at }`
+**CampaignAdmin** — `{ id, name, code, headline, description, image_url?, starts_at, starts_at_bs:json, ends_at, ends_at_bs:json, is_published, first_published_at?, state:[enum], item_count, created_at, updated_at }`
 - `state` is derived when read: `draft` (unpublished), `scheduled` (published, not started), `live`, `ended`.
-- `headline` is `""` when not given (never null).
+- `headline` and `description` are `""` when not given (never null). `description` is plain text up to 2000 characters, with line breaks kept; render it as text, not Markdown or HTML.
+- `image_url` is a root-relative path to the image stream (`/api/v1/promotions/campaigns/<id>/image/?v=…`), or null without an image. The `?v=` part changes when the campaign is saved, so a replaced image never comes from a stale cache. The stream answers the public only while the campaign is `live`; on the admin screen send the staff token with the image request (for example fetch it and show a blob), or the preview of a draft or scheduled campaign is a 404.
 - `first_published_at` is set the first time the campaign is published and never cleared. Once it is set, the code is frozen and the campaign cannot be deleted.
 - `item_count` counts all of the campaign's variants, including inactive ones.
 
 **CampaignItem** — `{ id, variant, sku, variant_suffix, product, product_name, product_slug, regular_price, deal_price, is_variant_active, created_at }`
 - `variant` and `product` are UUIDs from the inventory module. `regular_price` is the variant's price now; `deal_price` applies only while it stays below `regular_price`.
 
-**CampaignPublic** — `{ name, code, headline, starts_at, ends_at, ends_at_bs:json, product_count }`
+**CampaignPublic** — `{ name, code, headline, description, image_url?, starts_at, ends_at, ends_at_bs:json, product_count }`
+- `description` and `image_url` as on CampaignAdmin; every listed campaign is live, so its `image_url` always loads without a token.
 - `product_count` counts the distinct products in the campaign that the storefront shows now (published product, active brand, category and department, active variant).
 
 **Deal** (shown by other modules) — `{ campaign, code, price, ends_at, ends_at_bs:json }`
@@ -105,6 +109,8 @@
   "name": "Weekend deals",
   "code": "WEEKEND-DEALS",
   "headline": "Five deals, live until Sunday",
+  "description": "Five laptops and two phones at their lowest price this year.",
+  "image_url": "/api/v1/promotions/campaigns/7c1e2a9f-5b3d-4e61-a0c2-9d8f7e6b5a41/image/?v=1796792400000000",
   "starts_at": "2026-12-10T18:15:00Z",
   "starts_at_bs": { "year": 2083, "month": 8, "day": 25, "month_name": "Mangsir", "display": "2083 Mangsir 25" },
   "ends_at": "2026-12-13T18:14:00Z",
@@ -209,20 +215,21 @@ A cart's **coupon** that stopped applying, as the orders module returns it:
 - `PATCH /api/v1/promotions/admin/campaigns/<id>/` — partial update, including `is_published` (permission: `promotions.campaign.update`, risk: high)
 - `DELETE /api/v1/promotions/admin/campaigns/<id>/` — delete a never-published campaign (permission: `promotions.campaign.delete`, risk: medium)
 **Send (create/update):**
-- create: `name` (required, at most 150), `code` (required), `starts_at` and `ends_at` (required), `headline` (optional, at most 200), `is_published` (optional, default `false`)
-- update: any subset of the same fields
+- create: `name` (required, at most 150), `code` (required), `starts_at` and `ends_at` (required), `headline` (optional, at most 200), `description` (optional, at most 2000, plain text), `image` (optional file; send the request as `multipart/form-data` to include it), `is_published` (optional, default `false`)
+- update: any subset of the same fields; `image: null` clears the image
 **Returns:** CampaignAdmin (list: list[CampaignAdmin]).
 **Requires state:** an administrator token. Update and delete need the campaign to exist.
 **Side effects:**
 - Every write records one audit event `(audit module)`.
 - Publishing, or changing the window of a published campaign, changes what shoppers see and pay from the moment the campaign is live: cards and variants show its deal and the cart and checkout charge it `(inventory module, orders module)`. Unpublishing, or ending it early, returns every variant to its regular price at once.
-- Delete removes the campaign's items with it.
+- Delete removes the campaign's items, and its image file, with it.
+- A replaced or cleared image file is deleted from storage; the new `image_url` differs from the old one.
 **Notes:**
 - `ends_at` must be after `starts_at` and at most 90 days later.
 - Publishing, or moving the window of a published campaign, re-checks every variant: none may be in another published campaign whose window overlaps.
 - The code can change only while `first_published_at` is null.
 **Errors:**
-- `VALIDATION_ERROR` (400) — a missing or malformed field, a code not matching the pattern, a blank name; per field in `error.details`.
+- `VALIDATION_ERROR` (400) — a missing or malformed field, a code not matching the pattern, a blank name, a `description` over 2000 characters, an `image` that is not a JPEG, PNG or WEBP within 5 MB; per field in `error.details`.
 - `PROMOTIONS_CAMPAIGN_WINDOW_INVALID` (400) — the end is not after the start, or the window is longer than 90 days.
 - `PROMOTIONS_CAMPAIGN_CODE_TAKEN` (409) — another campaign has this code.
 - `PROMOTIONS_CAMPAIGN_CODE_LOCKED` (409) — a code change on a campaign that has been published.
@@ -262,7 +269,7 @@ A cart's **coupon** that stopped applying, as the orders module returns it:
 
 ### Live campaigns — `/api/v1/promotions/public/campaigns/` — **PUBLIC**
 
-**Use it when:** the home deals strip's title, subtitle and countdown ("Five deals, live until Sunday"), and a deals page header.
+**Use it when:** the home deals strip's title, subtitle, banner, description and countdown ("Five deals, live until Sunday"), and a deals page header.
 **Methods:**
 - `GET /api/v1/promotions/public/campaigns/` — every live campaign, soonest-ending first (permission: `promotions.storefront.campaigns`, risk: low)
 **Send (create/update):** none.
@@ -288,6 +295,22 @@ A cart's **coupon** that stopped applying, as the orders module returns it:
 - A card's `deal` is null when the campaign holds only a variant other than the one the card shows; the product page then shows the deal on that variant.
 **Errors:**
 - `NOT_FOUND` (404) — no campaign with this code, or it is not live (draft, scheduled or ended).
+
+### Campaign image — `/api/v1/promotions/campaigns/<id>/image/` — **PUBLIC**
+
+**Use it when:** showing a campaign's banner: load it from the `image_url` a campaign response carries, never by building the path.
+**Methods:**
+- `GET /api/v1/promotions/campaigns/<id>/image/` — the image bytes (permission: `promotions.storefront.campaign_image`, risk: low)
+**Send (create/update):** none.
+**Returns:** the image file (JPEG, PNG or WEBP), not JSON.
+**Requires state:** the campaign has an image and is `live`; or the request carries a staff token, which may preview it in any state.
+**Side effects:** none.
+**Notes:**
+- A public response is cacheable for a day (`Cache-Control: public, max-age=86400`); the URL is versioned, so a replaced image arrives under a new URL. A staff preview is `private, no-store`.
+- Once the campaign ends the public gets a 404; drop the banner with the campaign.
+**Errors:**
+- `NOT_FOUND` (404) — no campaign with this id, a malformed id, no image, or the campaign is not live and the caller is not staff. Not JSON-wrapped differently from other 404s: the body is the standard error envelope.
+- `RATE_LIMIT_EXCEEDED` (429) — wait for `Retry-After`.
 
 ### Coupons — `/api/v1/promotions/admin/coupons/`
 
@@ -359,14 +382,16 @@ A cart's **coupon** that stopped applying, as the orders module returns it:
 **Run a weekend sale (staff)**
 1. `POST /api/v1/promotions/admin/campaigns/` with `name`, `code: "weekend-deals"`, `starts_at: "2026-12-11T00:00:00"`, `ends_at: "2026-12-13T23:59:00"` (Nepal time) → 201 CampaignAdmin, `state: "draft"`; keep `id`.
    - `PROMOTIONS_CAMPAIGN_CODE_TAKEN` → choose another code.
-2. For each variant: `POST /api/v1/promotions/admin/campaigns/<id>/items/` `{ variant, deal_price }` → 201 CampaignItem.
+2. Optional banner: `PATCH /api/v1/promotions/admin/campaigns/<id>/` multipart `image=<file>` → 200 with `image_url`.
+   - `VALIDATION_ERROR` on `image` → JPEG, PNG or WEBP up to 5 MB.
+3. For each variant: `POST /api/v1/promotions/admin/campaigns/<id>/items/` `{ variant, deal_price }` → 201 CampaignItem.
    - `PROMOTIONS_ITEM_PRICE_INVALID` → show the regular price beside the field.
-3. `PATCH /api/v1/promotions/admin/campaigns/<id>/` `{ is_published: true }` → 200, `state: "scheduled"` (or `"live"` if the start has passed).
+4. `PATCH /api/v1/promotions/admin/campaigns/<id>/` `{ is_published: true }` → 200, `state: "scheduled"` (or `"live"` if the start has passed).
    - `PROMOTIONS_CAMPAIGN_OVERLAP` → show `error.details.overlaps`; remove those variants or move the dates.
-4. At `starts_at` the deal prices show and are charged; at `ends_at` they stop, with no further call.
+5. At `starts_at` the deal prices show and are charged; at `ends_at` they stop, with no further call.
 
 **Show the deals strip (visitor)**
-1. `GET /api/v1/promotions/public/campaigns/` → list[CampaignPublic]; take the first: `headline` as the subtitle, `ends_at` for the countdown.
+1. `GET /api/v1/promotions/public/campaigns/` → list[CampaignPublic]; take the first: `headline` as the subtitle, `image_url` as the banner (when not null), `description` as the body text, `ends_at` for the countdown.
    - `[]` → hide the strip.
 2. `GET /api/v1/promotions/public/campaigns/<code>/products/?page_size=12` → ProductCards; show `deal.price` with `price` struck through.
    - `NOT_FOUND` → the campaign ended between the calls; reload step 1.
@@ -406,4 +431,5 @@ A cart's **coupon** that stopped applying, as the orders module returns it:
 - **Not-found is the generic `NOT_FOUND`.** This module declares no per-resource not-found code.
 - **Overlap details are text.** `error.details.overlaps` holds strings like `"ZEP-G14-16 is in DASHAIN-SALE"`, not structured pairs; highlight rows by matching the SKU at the start.
 - **Published campaigns are never deleted and there is no archive.** The staff list grows; filter with `?state=`.
+- **One image per campaign, no size guidance.** The server neither crops nor resizes and returns no width or height; the storefront's layout decides the proportions. There is no alt-text field (use `name` or `headline`).
 - **Success messages are not a contract.** Show them as given, or ignore them; do not branch on their text.
