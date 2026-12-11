@@ -1,7 +1,7 @@
 """Shared helpers for the per-app ``seed_demo_*`` management commands.
 
-A §2 shared utility: used by the authenticate, company, inventory, customers,
-and orders seed commands, orchestrated by ``core.seed_demo_data``. It holds no
+A §2 shared utility: used by the authenticate, company, content, inventory,
+customers, and orders seed commands, orchestrated by ``core.seed_demo_data``. It holds no
 business rules — only the development guard, the demo-identity markers every
 command uses to find (and later remove) its own rows, and a dependency-free
 image renderer (Pillow is already a runtime dependency) so seeded products,
@@ -279,10 +279,18 @@ def render_wordmark(*, dark_background: bool, name: str) -> ContentFile:
     return _to_file(image.resize((880, 240), Image.LANCZOS), f"{name}.png", fmt="PNG")
 
 
-def render_banner(*, headline: str, subline: str, devices: list[tuple[str, str, str]], name: str) -> ContentFile:
+def render_banner(
+    *,
+    headline: str,
+    subline: str,
+    devices: list[tuple[str, str, str]],
+    name: str,
+    button: str | None = "Shop now",
+) -> ContentFile:
     """A 1920x800 JPEG storefront hero: deep gradient, headline left, device cluster right.
 
     ``devices`` is a list of ``(kind, body_hex, accent_hex)`` drawn left to right.
+    ``button=None`` leaves out the call-to-action pill (a blog cover has none).
     """
     width, height = 1920, 800
     image = _gradient((width, height), hex_rgb("#0B1426"), hex_rgb("#1D3A7A"), horizontal=True).convert("RGBA")
@@ -296,6 +304,7 @@ def render_banner(*, headline: str, subline: str, devices: list[tuple[str, str, 
     draw = ImageDraw.Draw(image)
     draw.text((140, 300), headline, font=_font(92), fill=(255, 255, 255), anchor="ls")
     draw.text((140, 380), subline, font=_font(40), fill=(176, 196, 235), anchor="ls")
-    draw.rounded_rectangle((140, 450, 420, 530), radius=40, fill=(47, 107, 255))
-    draw.text((280, 490), "Shop now", font=_font(34), fill=(255, 255, 255), anchor="mm")
+    if button:
+        draw.rounded_rectangle((140, 450, 420, 530), radius=40, fill=(47, 107, 255))
+        draw.text((280, 490), button, font=_font(34), fill=(255, 255, 255), anchor="mm")
     return _to_file(image, f"{name}.jpg")
