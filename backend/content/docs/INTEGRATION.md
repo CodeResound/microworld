@@ -11,7 +11,7 @@
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
-| 1.4.0 | 2026-12-11 | AI (Claude Opus 5.5) | Home Browse sections (owner request 2026-12-11): staff pin categories to the home page (5 endpoints) and the public Browse read with each category's top 16 ProductCards; HomeSectionAdmin and HomeSectionPublic with a worked example; §2 inventory row gains the category rule and ranking; two flows |
+| 1.4.0 | 2026-12-11 | AI (Claude Opus 5.5) | Home Browse sections (owner request 2026-12-11): staff pin categories to the home page (5 endpoints) and the public Browse read with each category's top 16 ProductCards; HomeSectionAdmin and HomeSectionPublic with worked examples, checked by a §19.5 consumer review; §2 inventory row gains the category rule and ranking; two flows |
 | 1.3.0 | 2026-12-09 | AI (Claude Opus 5.5) | Home hero (ROADMAP.md §21 Phase 6): staff hero slides (5 endpoints) and the public hero with ProductCards; HeroSlideAdmin and HeroSlidePublic with worked examples; §2 inventory row gains the card service; two flows |
 | 1.2.0 | 2026-12-09 | AI (Claude Opus 5.5) | FAQ and blog (ROADMAP.md §21 Phase 5): staff FAQ items and blog posts (10 endpoints), the public FAQ, the public blog list and post, and the blog cover stream; FaqAdmin, FaqPublic, BlogAdmin, BlogAdminRow, BlogCard and BlogPostPublic; two flows. A §19.5 consumer review then pinned: an empty first page is `[]`, every order's tie-breaks, the default FAQ position, case-sensitive topics, ignored read-only fields and validation order on FAQ and blog writes, that a republished post keeps its place, re-encoding keeps the format, and new gaps (alt text, image size, concurrent edits, the preview 404); the collection examples' `?v=` now match their `updated_at` |
 | 1.1.1 | 2026-12-08 | AI (Claude Opus 5.5) | §19.5 consumer review of the collections: token handling on the image stream, multipart encoding, which fields `null` clears, colour roles, error keys and fixed strings, the grid's pointers into the inventory contract and its cache skew, the admin preview through an object URL, image cache and URL versioning, metadata stripped from uploaded images (code changed in the same commit), worked failure and CollectionPublic examples, new gaps |
@@ -46,13 +46,13 @@
 { "success": true, "message": "", "data": [ { "slug": "return-policy", "title": "Return policy" }, { "slug": "warranty", "title": "Warranty" } ], "meta": {} }
 ```
 
-- **Error:** `{ success: false, error: { code, message, details }, meta }`. On this module's own codes `details` maps a field name to a **list of strings**: per-field messages on a `VALIDATION_ERROR` (e.g. `details.q`, `details.slug`), `{ "slug": ["Already in use."] }` on `CONTENT_PAGE_SLUG_TAKEN` and `CONTENT_COLLECTION_SLUG_TAKEN`, the reasons on `CONTENT_PAGE_BODY_UNSAFE`, `details.shows_until` on `CONTENT_COLLECTION_WINDOW_INVALID`, `details.product` on the item codes, `details.items` on `CONTENT_COLLECTION_ORDER_INVALID`, `details.answer` on `CONTENT_FAQ_ANSWER_UNSAFE`, `details.question` on `CONTENT_FAQ_FULL`, `{ "slug": ["Already in use."] }` on `CONTENT_BLOG_SLUG_TAKEN`, the reasons in `details.body` on `CONTENT_BLOG_BODY_UNSAFE`, `details.product` on `CONTENT_HERO_PRODUCT_INVALID` and `CONTENT_HERO_FULL`, and `details.shows_until` on `CONTENT_HERO_WINDOW_INVALID`. Auth failures follow the core contract §3 (`details.reason`).
+- **Error:** `{ success: false, error: { code, message, details }, meta }`. On this module's own codes `details` maps a field name to a **list of strings**: per-field messages on a `VALIDATION_ERROR` (e.g. `details.q`, `details.slug`), `{ "slug": ["Already in use."] }` on `CONTENT_PAGE_SLUG_TAKEN` and `CONTENT_COLLECTION_SLUG_TAKEN`, the reasons on `CONTENT_PAGE_BODY_UNSAFE`, `details.shows_until` on `CONTENT_COLLECTION_WINDOW_INVALID`, `details.product` on the item codes, `details.items` on `CONTENT_COLLECTION_ORDER_INVALID`, `details.answer` on `CONTENT_FAQ_ANSWER_UNSAFE`, `details.question` on `CONTENT_FAQ_FULL`, `{ "slug": ["Already in use."] }` on `CONTENT_BLOG_SLUG_TAKEN`, the reasons in `details.body` on `CONTENT_BLOG_BODY_UNSAFE`, `details.product` on `CONTENT_HERO_PRODUCT_INVALID` and `CONTENT_HERO_FULL`, `details.shows_until` on `CONTENT_HERO_WINDOW_INVALID`, and `details.category` on `CONTENT_HOME_SECTION_CATEGORY_INVALID`, `CONTENT_HOME_SECTION_CATEGORY_TAKEN` and `CONTENT_HOME_SECTIONS_FULL`. Auth failures follow the core contract §3 (`details.reason`).
 
 ```json
 { "success": false, "error": { "code": "CONTENT_PAGE_BODY_UNSAFE", "message": "The page body contains HTML or an unsafe link.", "details": { "body": ["HTML tags are not allowed; use Markdown."] } }, "meta": {} }
 ```
 
-- **Auth failures** (admin endpoints only): `AUTHENTICATION_REQUIRED` (401) with no token; `AUTHENTICATION_FAILED` (401) for a bad, expired or revoked token or a shopper's token (`error.details.reason` says which; the core contract §3 lists the values); `PERMISSION_DENIED` (403) for a signed-in staff account whose `is_staff` flag has been turned off (normally every staff account has it). Both staff tiers, superadmin and admin, may manage pages, collections, the FAQ, the blog and the home hero.
+- **Auth failures** (admin endpoints only): `AUTHENTICATION_REQUIRED` (401) with no token; `AUTHENTICATION_FAILED` (401) for a bad, expired or revoked token or a shopper's token (`error.details.reason` says which; the core contract §3 lists the values); `PERMISSION_DENIED` (403) for a signed-in staff account whose `is_staff` flag has been turned off (normally every staff account has it). Both staff tiers, superadmin and admin, may manage pages, collections, the FAQ, the blog, the home hero and the home Browse sections.
 - **Pagination:** the staff page, collection, FAQ, blog, hero and Browse section lists and the public blog list paginate: `?page=` / `?page_size=` (default 20, max 100); a page number past the end is `NOT_FOUND` (404), but the first page of an empty list is a 200 with `data: []`. A `page_size` above 100 is capped at 100. Paginated `data` is a **bare array**, with `meta` carrying `count`, `page`, `page_size`, `next`, `previous` (absolute URLs or null). `public/pages/`, `public/collections/`, `public/faq/`, `public/hero/`, `public/home-sections/` and a collection's staff item list return bare, unpaginated arrays.
 - **Throttling:** the public reads use the per-IP `storefront_read` scope (120/minute, one budget shared with the other storefront reads); the two image streams use the per-IP `storefront_media` scope (600/minute, shared with the catalogue's image streams). Staff endpoints use the project default (1000/hour). A trip returns `RATE_LIMIT_EXCEEDED` (429) with `Retry-After`.
 - **Caching:** a successful public read carries `Cache-Control: public, max-age=60`, so a page or collection can appear, change or disappear up to a minute late on a cached copy. Errors carry no public cache header. A collection image served publicly carries `Cache-Control: public, max-age=86400`; its URL changes whenever the collection is edited (`?v=`), so a replaced image is never stale. A staff preview of a not-live collection's image carries `private, no-store`. A blog cover behaves the same way: public and cached for a day while the post is published (its URL changes on every edit of the post), `private, no-store` as a staff preview.
@@ -134,12 +134,12 @@
 
 **HomeSectionAdmin** — `{ id, category: { id, name, slug, is_active }, is_visible, heading, position, is_published, created_at, updated_at }`
 - One category pinned to the home Browse section. `heading` is the row title staff typed, `""` when blank (the storefront then shows the category's name), at most 80 characters, normalized and trimmed.
-- `is_visible` says whether the storefront shows the category now: the category is active and its department is active. A section is on `public/home-sections/` exactly when `is_published && is_visible` and the category (with its subcategories) has at least one product the storefront lists.
+- `is_visible` says whether the storefront shows the category now: the category is active and its department is active (the same rule the inventory listing applies to `?category=<slug>`; a parent category's state is not considered by either). It does not count products: a published, visible section whose category and subcategories have no listed product is still left out of the public read, and this shape does not say so; check the category's listing. A section is on `public/home-sections/` exactly when `is_published && is_visible` and the category (with its subcategories) has at least one product the storefront lists.
 - `position` a whole number 0–1,000,000; omitted on create, highest + 1 (0 for the first). Ties go by creation time. One section per category; at most 12 sections, published or not.
 
 **HomeSectionPublic** — `{ id, heading, category: { id, name, slug, image_url? }, products: list[ProductCard] }`
 - One Browse row. `heading` is never blank: staff's heading, or the category's `name` when they left it blank. `category` is the navigation's category header (`image_url` is a root-relative, versioned path, or null); link the row's "see all" to the category listing by `category.slug`.
-- `products` holds 1 to 16 inventory **ProductCard (public)** objects, exactly as the inventory listing returns them (same shape as HeroSlidePublic's `product`). Order: featured products first, then by product-page views over the last 30 Nepal-time days, then newest published. Products in the category's subcategories count. A product may appear in two rows when both its category and a parent are pinned.
+- `products` holds 1 to 16 inventory **ProductCard (public)** objects, exactly as the inventory listing returns them (same shape as HeroSlidePublic's `product`). Order: featured products first, then by product-page views over the last 30 Nepal-time days, then newest published, then newest created (a stable order between reads of unchanged data). Stock does not rank: an out-of-stock product stays in its place with its card's `availability`. Products in the category's subcategories count, exactly as the inventory listing's `?category=<slug>` counts them (it includes descendants), so "see all" lists every product the row draws from. A product may appear in two rows when both its category and a parent are pinned.
 
 ### Worked examples
 
@@ -384,6 +384,21 @@ The reorder (`PUT …/items/order/` with `{ "items": ["9e4b7a2c-…", "5d2a8c1e-
     ]
   }
 ]
+```
+
+`POST /api/v1/content/admin/home-sections/` `{ "category": "5d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a", "heading": "Laptops for every budget", "is_published": true }` → 201, **HomeSectionAdmin** (as `data`; `message` is `""`, as on every section read and write except a delete, which answers `"Deleted."`):
+
+```json
+{
+  "id": "7b1f0e2d-4c3a-4b5e-9d8f-1a2b3c4d5e6f",
+  "category": { "id": "5d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a", "name": "Laptops", "slug": "laptops", "is_active": true },
+  "is_visible": true,
+  "heading": "Laptops for every budget",
+  "position": 0,
+  "is_published": true,
+  "created_at": "2026-12-11T05:00:00Z",
+  "updated_at": "2026-12-11T05:00:00Z"
+}
 ```
 
 `POST /api/v1/content/admin/home-sections/` with a category that is already pinned → 409 (the other two codes have the same shape: `CONTENT_HOME_SECTION_CATEGORY_INVALID` 400 `"No such category."` with `details.category: ["Unknown category."]`, and `CONTENT_HOME_SECTIONS_FULL` 400 `"The home page holds at most 12 Browse sections."` with `details.category: ["At most 12 sections."]`):
@@ -785,7 +800,7 @@ The reorder (`PUT …/items/order/` with `{ "items": ["9e4b7a2c-…", "5d2a8c1e-
 - create: `category` (an inventory category id, required), `heading` (default `""`), `is_published` (default `false`), `position` (default: last)
 - update: any subset of the same fields
 **Returns:** HomeSectionAdmin (list: list[HomeSectionAdmin]; delete: `data: {}`).
-**Requires state:** an administrator token. Create needs fewer than 12 sections and an existing category (active or not) that no other section pins; read, update and delete need the section to exist.
+**Requires state:** an administrator token. Create needs fewer than 12 sections and an existing category (active or not) that no other section pins; read, update and delete need the section to exist. An update that changes `category` needs a category no other section pins (else `CONTENT_HOME_SECTION_CATEGORY_TAKEN`, 409).
 **Side effects:**
 - Every write records one audit event `(audit module)`.
 - A published section on a visible category with listed products appears in `public/home-sections/` at once; unpublishing or deleting removes it (cached copies may show it for up to a minute).
@@ -793,7 +808,7 @@ The reorder (`PUT …/items/order/` with `{ "items": ["9e4b7a2c-…", "5d2a8c1e-
 - Deleting the category in the inventory module deletes its section `(external module: inventory)`.
 **Notes:**
 - Pick the category from the inventory staff category list; a section may be staged for an inactive category and shows once the category (and its department) is active.
-- Reordering is one PATCH per moved section (`{ position }`).
+- Reordering is one PATCH per moved section (`{ position }`). Setting a position never shifts the other sections: two sections may share a position (ties go by creation time), so send each moved section its new number.
 - A PATCH that changes nothing saves nothing and records no audit event. Fields this module does not accept are ignored. Field validation runs first; the category and the 12-section cap are checked once the fields are valid.
 - Send JSON. `null` on `category`, `heading`, `is_published` or `position` is a `VALIDATION_ERROR`; send `""` to clear `heading`.
 - The list takes no `?q=` or other filter; unknown params are ignored. With at most 12 sections, `?page_size=12` returns them all.
@@ -923,6 +938,8 @@ The reorder (`PUT …/items/order/` with `{ "items": ["9e4b7a2c-…", "5d2a8c1e-
 - **No images inside a post body.** This module stores no inline images; a relative image path in the body resolves against the storefront's own origin.
 - **No public `updated_at` or post id.** A storefront cannot show "updated on"; public posts are addressed by `slug` only.
 - **No hand-picked products in a Browse row.** The row is ranked automatically (featured, then page views, then newest); to choose products by hand, use a collection. Staff steer a row by featuring products in the inventory module.
+- **No bulk reorder of Browse sections.** Positions are set one section at a time: a drag is several PATCHes, each audited, and a failure partway leaves a mixed order (re-read the list and retry).
+- **No signal for an empty row.** HomeSectionAdmin does not say whether the category has listed products; a published, visible section with none is silently absent from the public read.
 - **No per-row product count.** Every Browse row holds up to 16 cards; the storefront may show fewer.
 - **No Browse row image or colour.** A row carries the category's own image only.
 - **No concurrency control on edits.** Two editors saving the same item or post overwrite each other field by field; the last save wins.
