@@ -1,7 +1,7 @@
 # API Documentation — Customers
 
 **Owner app:** `customers`
-**Version:** 3.0.2
+**Version:** 3.0.3
 **Status:** Active
 **Created:** 2026-08-18
 **Base prefix:** `/api/v1/customers/`
@@ -28,6 +28,7 @@
 | 3.0.0 | 2026-09-27 | AI (Claude Opus 5.5) | Remaining-audit batch (`DEBUG_HISTORY.md` 2026-09-27, owner-approved; migration `0007_session_expired_reason_purge_indexes`). **Breaking:** §9.2 requires `expected_updated_at` (the review's `updated_at` from §9.1) and refuses a review edited since with new 409 `CUSTOMERS_REVIEW_CHANGED`; §1.2/§1.5 accept JSON bodies only (`UNSUPPORTED_MEDIA_TYPE` 415) and, with cookie transport, an allow-listed `Origin` (`CUSTOMERS_ORIGIN_NOT_ALLOWED` 403). **Additive:** §9.1 rows carry `updated_at`; new 409 `CUSTOMERS_SESSION_CONFLICT` (§1.2, §1.3, §1.5); §8.4 `reason` validated (≤ 255, normalized). **Fixes:** §10.4 a revert link stops working once the new address is verified and the password changed after the email change (owner decision); §1.3 only a rotated token counts as reuse (a signed-out, evicted or expired one is `CUSTOMERS_REFRESH_INVALID`), expired sessions are recorded as `expired`; §4.2, §5.2 and §6.1 use the storefront's visibility rule, not `status` alone; §4.2, §5.2, §8.4, §12.1 answer a non-object body with `VALIDATION_ERROR` (was a 500); §8.1 `?status=blocked` leaves deleted accounts out; §2.2 writes only the changed fields; §3.2/§3.3 and §11.5 run under the customer row lock |
 | 3.0.1 | 2026-09-27 | AI (Claude Opus 5.5) | §1.2 business rules: the trusted-device secret is hashed by the shared `core.security.hash_opaque_token` (was this app's `services.sha256_hex`; same SHA-256 hex digest). No behaviour change |
 | 3.0.2 | 2026-12-08 | AI (Claude Opus 5.5) | Customer search's email and phone legs gain trigram indexes (ROADMAP.md §3.12). No contract change |
+| 3.0.3 | 2026-12-11 | AI (Claude Opus 5.5) | No HTTP contract change. Public review list query access pattern: `meta.rating` comes from one grouped query instead of three |
 
 ---
 
@@ -302,7 +303,7 @@ The refresh credential is an **opaque** 48-byte token (never a JWT); only its SH
 `rating.average` is rounded to 1 decimal with halves rounding up (`inventory.serializers.display_rating`, the same rule as the product card's `rating_average`), `null` when there are no published reviews; `rating.count` counts **published** reviews (equals `meta.count` without `?rating=` — both cover published only); `rating.breakdown` counts them per star rating, every key present. The `meta.rating` summary never narrows with `?rating=`.
 **Error codes:** `VALIDATION_ERROR` (400 — `product` missing or not a UUID, an unknown `ordering`, or `rating` outside 1–5); `RATE_LIMIT_EXCEEDED` (429).
 **Business rules:** `published` reviews of a product whose own status is `published` — pending and rejected reviews, and every review of a product no longer published, are invisible here (the aggregate follows the same filter). An unknown product UUID returns an empty page with `rating: { "average": null, "count": 0 }`, not a 404 (no product-existence probing through this app). The aggregate is **derived at read time** from the reviews (`selectors.get_rating_aggregate`); the copy on the product that cards show is kept equal to it (`DATA_CONTRACT.md §5`).
-**Query access pattern:** `selectors.get_published_reviews_for_product` — `(product, status)` filter riding `idx_review_product_status`, customer `select_related` for the reviewer name; `selectors.get_rating_aggregate` — one `Avg`/`Count` aggregate over the same filter; `selectors.get_rating_breakdown` — one `GROUP BY rating`; `services.verified_buyer_ids` — one query into orders for the page's reviewers (`orders.selectors.customers_with_delivered_product`).
+**Query access pattern:** `selectors.get_published_reviews_for_product` — `(product, status)` filter riding `idx_review_product_status`, customer `select_related` for the reviewer name; `selectors.get_rating_meta` — one `GROUP BY rating` (the breakdown), from which the count and the exact average (rounded half up to two places, as the stored copy is) are computed; `services.verified_buyer_ids` — one query into orders for the page's reviewers (`orders.selectors.customers_with_delivered_product`).
 
 ---
 

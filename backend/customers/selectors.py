@@ -262,13 +262,22 @@ def get_rating_breakdown(product_id: Any) -> dict[str, int]:
     return {str(stars): counts.get(stars, 0) for stars in range(5, 0, -1)}
 
 
-def get_rating_aggregate(product_id: Any) -> tuple[Decimal | None, int]:
-    """(average to two places, count) over published reviews of a published
-    product, for the public review list's ``meta.rating``. The view rounds it
-    for display with inventory's ``display_rating``, like the product card."""
-    if not Review.objects.filter(product_id=product_id, product__status=ProductStatus.PUBLISHED).exists():
-        return None, 0
-    return get_rating_summary(product_id)
+def get_rating_meta(product_id: Any) -> tuple[Decimal | None, int, dict[str, int]]:
+    """(average to two places, count, breakdown) for the public review list's
+    ``meta.rating``, from the one grouped query of ``get_rating_breakdown``.
+
+    Published reviews of a published product only; ``(None, 0, all zero)``
+    otherwise. The average is exact (sum of stars over count) rounded half up
+    to two places, as ``get_rating_summary`` rounds the database average. The
+    view rounds it for display with inventory's ``display_rating``, like the
+    product card."""
+    breakdown = get_rating_breakdown(product_id)
+    count = sum(breakdown.values())
+    if not count:
+        return None, 0, breakdown
+    stars = sum(int(rating) * n for rating, n in breakdown.items())
+    average = (Decimal(stars) / Decimal(count)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return average, count, breakdown
 
 
 def get_review_by_id(review_id: Any) -> Review | None:

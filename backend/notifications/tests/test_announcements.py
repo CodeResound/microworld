@@ -14,7 +14,9 @@ from customers.tests.factories import customer_client, make_customer
 from django.core import mail
 from django.core.management import call_command
 from django.core.serializers.json import DjangoJSONEncoder
+from django.db import connection
 from django.test import override_settings
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 from inventory.constants import ProductStatus
@@ -261,3 +263,32 @@ class FanOutPacingTests(_Base):
         with mock.patch("company.selectors.get_company", wraps=get_company) as spy:
             self.assertEqual(services.expand_announcements(), 2)
         self.assertEqual(spy.call_count, 1)
+
+
+class FanOutQueryCostTests(_Base):
+    """The fan-out is set-based (2026-12-11): one read of the keys already
+    queued and one insert per chunk, not a savepoint, an existence check and an
+    insert per recipient (about six queries each)."""
+
+    def _expand_queries(self) -> int:
+        services.create_announcement(actor=self.staff, product_ids=[self.product.pk])
+        with CaptureQueriesContext(connection) as captured:
+            services.expand_announcements()
+        return len(captured)
+
+    def test_a_chunk_costs_the_same_queries_for_any_audience_size(self) -> None:
+        small = self._expand_queries()  # the two opted-in customers
+        for index in range(8):
+            make_customer(email=f"extra{index}@example.com", newsletter_opt_in=True)
+        self.assertEqual(self._expand_queries(), small)  # ten recipients
+        self.assertEqual(OutboundEmail.objects.filter(category=EmailCategory.MARKETING).count(), 12)
+
+    def test_a_repeated_chunk_queues_nothing_twice(self) -> None:
+        announcement = services.create_announcement(actor=self.staff, product_ids=[self.product.pk])
+        self.assertEqual(services.expand_announcements(), 2)
+        # A crash after the insert but before the cursor saved: the chunk runs again.
+        Announcement.objects.filter(pk=announcement.pk).update(status=AnnouncementStatus.QUEUED, cursor="")
+        self.assertEqual(services.expand_announcements(), 0)
+        announcement.refresh_from_db()
+        self.assertEqual((announcement.status, announcement.queued_count), (AnnouncementStatus.COMPLETED, 2))
+        self.assertEqual(OutboundEmail.objects.filter(category=EmailCategory.MARKETING).count(), 2)

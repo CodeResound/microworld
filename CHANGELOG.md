@@ -35,6 +35,19 @@ tag (§41.2).
   its minimums and it adds no migration. Operators: `pip install -r
   requirements/production.txt` as usual (deploy.md §14 step 5).
 
+- **Faster queries on busy paths, no API change** (owner request
+  2026-12-11). The storefront listing, its count and every product-card lookup
+  no longer aggregate variant prices over a join or de-duplicate with
+  `DISTINCT` (only the price orderings compute the lowest price, as a
+  subquery), and a faceted category listing no longer re-reads the category's
+  subtree per facet group. The email log drops an unused count and the message
+  bodies; an announcement chunk is one read and one insert instead of about
+  six queries per recipient; the policy app detail and changelog no longer
+  query per row; order write actions skip a full detail load before the write;
+  reorder, list item counts, the review rating summary, the trading report and
+  the store's "open now" each cost fewer queries; image streams cost one
+  query. Every response is unchanged; new tests pin the query counts.
+
 ### Fixed
 
 - The policy registry now records the v0.4.0 change to
@@ -50,6 +63,24 @@ deferred, and the suggested bump type. A later release either ships the item,
 leaves it, or retires it with a reason. Silent deletion is forbidden.
 -->
 
+- **Staff authentication loads the user twice per request** (performance
+  pass 2026-12-11). SimpleJWT's `get_user` reads the user, then the session
+  check reads it again through its join: one avoidable query on every staff
+  request. Deferred: taking the user from the session changes which error
+  code a few failed authentications answer (an auth behaviour change,
+  `CLAUDE.md` §28 item 4). **(PATCH; MAJOR under `CLAUDE.md` §41.1 if an error code changes)**
+- **The audit log counts the whole table on every page** (performance pass
+  2026-12-11). Offset pagination's `COUNT(*)` grows with the append-only log;
+  the facets' three `DISTINCT` reads do too. Deferred: cursor pagination
+  changes the `meta` shape (§29); cache the facets first if the log grows
+  slow. **(MAJOR for cursor pagination; PATCH for facet caching)**
+- **Product cards load every image when they show one** (performance pass
+  2026-12-11). A sliced prefetch (`[:1]`) would cut rows, but
+  `primary_image_ref` is shared with the orders app. **(PATCH)**
+- **A substring search runs its filter twice on PostgreSQL** (performance
+  pass 2026-12-11): `public_search_is_fuzzy`'s `EXISTS`, then the listing.
+  Deferred: the facets reuse the fuzzy decision, so it needs care for one
+  query. **(PATCH)**
 - ~~Unknown-host requests log an ERROR traceback~~ — **retired 2026-12-08:**
   fixed in the nginx sample (ROADMAP.md §21 Phase 3; see `### Fixed`).
 - ~~**Three runtime dependencies are behind upstream, with no known

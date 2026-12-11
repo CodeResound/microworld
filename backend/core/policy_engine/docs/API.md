@@ -1,7 +1,7 @@
 # API Documentation — Core Policy Engine
 
 **App:** `core.policy_engine`
-**Version:** 1.11.1
+**Version:** 1.11.2
 **Base prefix:** `/api/v1/policy/`
 **Auth:** All endpoints require `IsAuthenticated` + `is_staff` (interim pattern per CLAUDE.md §9)
 **Throttle:** Default DRF throttle classes apply (anon: 100/hour, user: 1000/hour)
@@ -24,6 +24,7 @@
 | 1.10.0 | 2026-07-14 | AI (Claude Opus 4.8) | §3.1 and §2.1 — the endpoint-detail response and each permission-tree node gain six retirement-lifecycle fields: `deprecated_at`, `disabled_at`, `sunset_at`, `replaced_by_permission_key`, `removal_ticket`, `removal_reason` (see `DATA_CONTRACT.md` §3). Non-breaking additive fields, `null`/empty for active endpoints. No route/method/permission_key change, so no endpoint version bump. Adds `validate_policy_engine` rule 15 (lifecycle boolean ↔ timestamp consistency) |
 | 1.11.0 | 2026-09-26 | AI (Claude Opus 5.5) | §3.1 endpoint detail (and the embedded `endpoints[]` of the application detail) and §2.1 permission-tree nodes gain `requires_superadmin`, already stored and exported but not served over HTTP until now. A portal can read the flag and hide actions an admin session cannot perform, instead of hardcoding the list. Non-breaking additive field; no route/method/permission_key change, so no endpoint version bump |
 | 1.11.1 | 2026-09-26 | AI (Claude Opus 5.5) | No HTTP contract change. `sync_policy_registry` retries, in a second pass, any dependency whose target was declared later, so one sync converges whatever the declaration order. A dependency on a nonexistent endpoint is still reported, once. The lifecycle summary gains `dependency_errors` |
+| 1.11.2 | 2026-12-11 | AI (Claude Opus 5.5) | No HTTP contract change. Query patterns: the app detail and the changelog read their nested rows in a fixed number of queries (one query per endpoint / per changelog row before) |
 
 ## 1. Policy Applications
 
@@ -334,12 +335,12 @@
 | View | Selector | Access pattern |
 |------|----------|---------------|
 | App list | `get_registered_apps()` | Filter active, order by key — O(n) |
-| App detail | `get_application_by_key()` + nested models/endpoints | FK traversal with select_related |
+| App detail | `get_application_detail()` | Models and endpoints prefetched, each endpoint with its model — a fixed query count |
 | Permission tree | `get_ui_permission_tree()` | Grouped join across EndpointCategoryMap + PolicyDependency |
 | Endpoint detail | `get_endpoint_by_permission_key()` | Indexed lookup on permission_key |
 | Dependencies | `get_endpoint_dependencies()` | Two indexed FK lookups |
 | Versions | `get_endpoint_versions()` | FK + ordered by created_at |
-| Changelog | `get_endpoint_changelog()` | FK + ordered by created_at, paginated |
+| Changelog | `get_endpoint_changelog()` | FK + ordered by created_at, `select_related("application")`, paginated |
 
 **N+1 prevention:** All selectors use `select_related` on FK traversals. The UI permission tree query joins EndpointCategoryMap with endpoints and categories in one query, then fetches forward dependencies per endpoint within the loop. For large datasets, consider a single bulk dependency fetch.
 

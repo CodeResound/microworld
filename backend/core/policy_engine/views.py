@@ -10,7 +10,7 @@ from core.policy_engine.exceptions import (
     PolicyEndpointNotFoundError,
 )
 from core.policy_engine.selectors import (
-    get_application_by_key,
+    get_application_detail,
     get_endpoint_by_permission_key,
     get_endpoint_changelog,
     get_endpoint_dependencies,
@@ -58,7 +58,7 @@ class PolicyApplicationDetailView(APIView):
 
     def get(self, request: Request, app_key: str) -> Response:
         try:
-            app = get_application_by_key(app_key)
+            app = get_application_detail(app_key)
         except PolicyApplicationNotFoundError as exc:
             raise NotFound(f"Application '{app_key}' not found.") from exc
         serializer = PolicyApplicationDetailSerializer(app)
