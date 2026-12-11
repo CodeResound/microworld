@@ -678,3 +678,106 @@ POLICY_ENDPOINTS += [
         risk_level="low",
     ),
 ]
+
+
+_HOME_SECTION_REASON = (
+    "Content home Browse sections (owner request 2026-12-11): staff pin categories to the storefront home; "
+    "each published section shows the category's top 16 products (featured, then popular, then newest; "
+    "subcategories included), read in one public call. New endpoints, no prior consumers, no "
+    "compatibility impact (§22)."
+)
+_HOME_SECTIONS = "/api/v1/content/admin/home-sections/"
+_HOME_SECTION = "/api/v1/content/admin/home-sections/<pk>/"
+_HOME_SECTION_FIELDS = {
+    "model_key": "home_section",
+    "model_display_name": "Home Browse Section",
+    "category": _CATEGORY,
+    "change_reason": _HOME_SECTION_REASON,
+}
+
+POLICY_ENDPOINTS += [
+    _entry(
+        **_HOME_SECTION_FIELDS,
+        endpoint_key="admin-home-section-list",
+        action="list",
+        operation_type="list",
+        display_name="List Home Browse Sections",
+        description="Every pinned category section, published or not, in display order, with is_visible (staff).",
+        http_method="GET",
+        route_pattern=_HOME_SECTIONS,
+        view="HomeSectionAdminView",
+        risk_level="low",
+    ),
+    _entry(
+        **_HOME_SECTION_FIELDS,
+        endpoint_key="admin-home-section-create",
+        action="create",
+        operation_type="create",
+        display_name="Pin Category to Home",
+        description=(
+            "Pin a category to the home Browse section: the category, an optional heading, a position, "
+            "publishing. One section per category; at most 12 sections (staff)."
+        ),
+        http_method="POST",
+        route_pattern=_HOME_SECTIONS,
+        view="HomeSectionAdminView",
+        risk_level="medium",
+        requires="content.home_section.list",
+    ),
+    _entry(
+        **_HOME_SECTION_FIELDS,
+        endpoint_key="admin-home-section-read",
+        action="read",
+        operation_type="read",
+        display_name="Read Home Browse Section",
+        description="One section, published or not, with its category and is_visible (staff).",
+        http_method="GET",
+        route_pattern=_HOME_SECTION,
+        view="HomeSectionAdminDetailView",
+        risk_level="low",
+        requires="content.home_section.list",
+    ),
+    _entry(
+        **_HOME_SECTION_FIELDS,
+        endpoint_key="admin-home-section-update",
+        action="update",
+        operation_type="update",
+        display_name="Update Home Browse Section",
+        description="Partial update: the category, the heading, the position, publishing (staff).",
+        http_method="PATCH",
+        route_pattern=_HOME_SECTION,
+        view="HomeSectionAdminDetailView",
+        risk_level="medium",
+        requires="content.home_section.read",
+    ),
+    _entry(
+        **_HOME_SECTION_FIELDS,
+        endpoint_key="admin-home-section-delete",
+        action="delete",
+        operation_type="delete",
+        display_name="Unpin Home Browse Section",
+        description="Delete a section; the category leaves the home Browse section at once (staff).",
+        http_method="DELETE",
+        route_pattern=_HOME_SECTION,
+        view="HomeSectionAdminDetailView",
+        risk_level="medium",
+        requires="content.home_section.read",
+    ),
+    _entry(
+        **_PUBLIC,
+        change_reason=_HOME_SECTION_REASON,
+        endpoint_key="public-home-sections",
+        action="home_sections",
+        operation_type="list",
+        display_name="Home Browse Sections",
+        description=(
+            "PUBLIC. The published Browse sections on categories the storefront shows, in display order, "
+            "unpaginated, each with its heading, category header and up to 16 ProductCards (featured, then "
+            "popular, then newest; subcategories included). Sections with no listed product are left out."
+        ),
+        http_method="GET",
+        route_pattern="/api/v1/content/public/home-sections/",
+        view="HomeSectionsPublicView",
+        risk_level="low",
+    ),
+]

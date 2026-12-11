@@ -1,7 +1,7 @@
 # API Documentation — Content
 
 **Owner app:** `content`
-**Version:** 1.3.1
+**Version:** 1.4.0
 **Status:** Active
 **Created:** 2026-12-08
 **Base prefix:** `/api/v1/content/`
@@ -21,6 +21,7 @@
 | 1.2.0 | 2026-12-09 | AI (Claude Opus 5.5) | FAQ and blog (ROADMAP.md §21 Phase 5): staff FAQ (§6), public FAQ (§7), staff blog (§8), public blog and cover stream (§9); new codes in §5 |
 | 1.3.0 | 2026-12-09 | AI (Claude Opus 5.5) | Home hero (ROADMAP.md §21 Phase 6): staff slides (§10), the public hero (§11); new codes in §5 |
 | 1.3.1 | 2026-12-11 | AI (Claude Opus 5.5) | No HTTP contract change. §4.3: the collection image stream reads its live gate with the row (one query) |
+| 1.4.0 | 2026-12-11 | AI (Claude Opus 5.5) | Home Browse sections (owner request 2026-12-11): staff sections (§12), the public Browse read (§13); new codes in §5 |
 
 ---
 
@@ -196,6 +197,9 @@ All `CONTENT_*` codes are defined in `content/constants.py` (`ErrorCode`).
 | `CONTENT_HERO_PRODUCT_INVALID` | 400 | No product with this id; `details.product` |
 | `CONTENT_HERO_WINDOW_INVALID` | 400 | `shows_until` is not later than `shows_from`; `details.shows_until` |
 | `CONTENT_HERO_FULL` | 400 | The hero already holds 20 slides; `details.product` |
+| `CONTENT_HOME_SECTION_CATEGORY_INVALID` | 400 | No category with this id; `details.category` |
+| `CONTENT_HOME_SECTION_CATEGORY_TAKEN` | 409 | Another section already pins this category; `details.category` |
+| `CONTENT_HOME_SECTIONS_FULL` | 400 | The home page already holds 12 Browse sections; `details.category` |
 
 ---
 
@@ -335,3 +339,45 @@ All `CONTENT_*` codes are defined in `content/constants.py` (`ErrorCode`).
 **Business rules:** live slides only (published, inside their window), and only while the product passes inventory's storefront visibility rule. `display_price` is a 2-decimal string or null; it is display-only. The card is inventory's ProductCard, so its own price and any live deal are the real ones.
 **Error codes:** `RATE_LIMIT_EXCEEDED` (429) only.
 **Query access pattern:** `services.public_hero_slides` — one query for the live, visible slides on `idx_hero_published_pos`, then one prefetched card read through `inventory.services.published_product_cards` for all their products: a fixed number of queries however many slides there are (tested).
+
+---
+
+## 12. Home Browse sections (staff)
+
+### 12.1 List and create — `GET` / `POST /api/v1/content/admin/home-sections/`
+
+**Policy key(s):** `content.home_section.list` (low), `content.home_section.create` (medium)
+**Access:** staff.
+**Request (GET):** `?page=`, `?page_size=`.
+**Request (POST):**
+```json
+{ "category": "5d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a", "heading": "Laptops for every budget", "is_published": true, "position": 0 }
+```
+**Response:** HomeSectionAdmin (`INTEGRATION.md` §4): the `DATA_CONTRACT.md` §7 fields with `category` as `{ id, name, slug, is_active }`, plus `is_visible`. POST answers 201. The list is in display order (position, then creation).
+**Validation Rules:** `DATA_CONTRACT.md` §7.
+**Error codes:** `VALIDATION_ERROR` (400), `CONTENT_HOME_SECTION_CATEGORY_INVALID` (400), `CONTENT_HOME_SECTION_CATEGORY_TAKEN` (409), `CONTENT_HOME_SECTIONS_FULL` (400).
+**Business rules:** the category may be inactive (a section may be staged). One section per category; at most 12 sections. Audited (`home_section_created`).
+**Query access pattern:** `selectors.list_home_sections_admin` — one query, `select_related("category")` plus an `is_visible` boolean built from inventory's `public_category_q("category__")`.
+
+### 12.2 Read, update, delete — `GET` / `PATCH` / `DELETE /api/v1/content/admin/home-sections/<pk>/`
+
+**Policy key(s):** `content.home_section.read` (low), `content.home_section.update` (medium), `content.home_section.delete` (medium)
+**Access:** staff.
+**Request (PATCH):** any subset of the §12.1 POST fields.
+**Response:** HomeSectionAdmin; DELETE answers `data: {}`, `message: "Deleted."`.
+**Error codes:** as §12.1 except `CONTENT_HOME_SECTIONS_FULL`, plus `NOT_FOUND` (404 — unknown or malformed id).
+**Business rules:** the update runs on the locked row and saves only changed fields; moving a section to a category another section pins is `CONTENT_HOME_SECTION_CATEGORY_TAKEN` (checked first, and a lost race on `uniq_home_section_category` answers the same). Audited (`home_section_updated`, `home_section_deleted`).
+
+---
+
+## 13. Public home Browse
+
+### 13.1 Browse sections — `GET /api/v1/content/public/home-sections/`
+
+**Policy key(s):** `content.storefront.home_sections` (low)
+**Access:** public, `Cache-Control: public, max-age=60`.
+**Response:** a bare array of HomeSectionPublic `{ id, heading, category: { id, name, slug, image_url }, products: [ProductCard] }`, in display order, unpaginated (at most 12 rows of at most 16 cards).
+**Business rules:** published sections on a category the storefront shows (active, under an active department), and only while the category or a subcategory has at least one listed product. `heading` falls back to the category name. Each row's products are ranked by inventory: featured first, then product-page views over the last 30 Nepal-time days, then newest published.
+**Error codes:** `RATE_LIMIT_EXCEEDED` (429) only.
+**Query access pattern:** `services.public_home_sections` — one query for the published, visible sections on `idx_home_section_pub_pos`; one ranking query per section through `inventory.selectors.top_public_product_ids` (the listing's category-subtree filter plus a correlated views sum, `LIMIT 16`); then one prefetched card read through `inventory.services.published_product_cards` for every product at once. The cost grows by one query per section (at most 12) and not at all per product (tested).
+

@@ -64,7 +64,7 @@ from inventory.models import (
     StockRiskSnapshot,
     VariantAttributeValue,
 )
-from inventory.serializers import ProductCardSerializer, deal_payload
+from inventory.serializers import ProductCardSerializer, category_image_url, deal_payload
 
 logger = logging.getLogger(__name__)
 
@@ -1090,6 +1090,18 @@ def published_product_cards(product_ids: list[Any]) -> list[dict[str, Any]]:
     """
     products = selectors.get_published_products_by_ids(product_ids)
     return [dict(card) for card in ProductCardSerializer(products, many=True).data]
+
+
+def public_category_summary(category: Category) -> dict[str, Any]:
+    """A category's public header, ``{id, name, slug, image_url}`` (the
+    navigation's names and image path), for another app's payload: content's
+    home Browse sections. Another app never imports this app's serializers (§4)."""
+    return {
+        "id": str(category.id),
+        "name": category.name,
+        "slug": category.slug,
+        "image_url": category_image_url(category),
+    }
 
 
 def public_deal(deal: Any) -> dict[str, Any] | None:

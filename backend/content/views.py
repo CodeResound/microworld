@@ -1,5 +1,5 @@
 """Thin views for the content app (§6): staff management of pages, collections,
-FAQ items, blog posts and home hero slides; their public reads; and the collection and blog image
+FAQ items, blog posts, home hero slides and home Browse sections; their public reads; and the collection and blog image
 streams. Access is the interim §9.3 staff check."""
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from rest_framework.views import APIView
 
 from content import selectors, services
 from content.exceptions import ContentError
-from content.models import BlogPost, Collection, FaqItem, HeroSlide, Page
+from content.models import BlogPost, Collection, FaqItem, HeroSlide, HomeCategorySection, Page
 from content.serializers import (
     BlogAdminRowSerializer,
     BlogAdminSerializer,
@@ -44,6 +44,8 @@ from content.serializers import (
     FaqWriteSerializer,
     HeroSlideAdminSerializer,
     HeroSlideWriteSerializer,
+    HomeSectionAdminSerializer,
+    HomeSectionWriteSerializer,
     PageAdminRowSerializer,
     PageAdminSerializer,
     PageLinkPublicSerializer,
@@ -519,3 +521,73 @@ class HeroPublicView(_PublicView):
 
     def get(self, request: Request) -> Response:
         return success_response(services.public_hero_slides())
+
+
+# ---------------------------------------------------------------------------
+# Home Browse sections
+# ---------------------------------------------------------------------------
+
+
+def _home_section_or_404(pk: Any) -> HomeCategorySection:
+    section = selectors.get_home_section_admin(_uuid_or_404(pk))
+    if section is None:
+        raise NotFound
+    return section
+
+
+def _home_section_response(section: HomeCategorySection, *, http_status: int = status.HTTP_200_OK) -> Response:
+    """The HomeSectionAdmin of ``section``, re-read with its category and visibility."""
+    return success_response(
+        HomeSectionAdminSerializer(selectors.get_home_section_admin(section.pk)).data, http_status=http_status
+    )
+
+
+class HomeSectionAdminView(APIView):
+    permission_classes = [IsStaff]
+
+    def get(self, request: Request) -> Response:
+        paginator = StandardPagination()
+        page = paginator.paginate_queryset(selectors.list_home_sections_admin(), request)
+        return paginator.get_paginated_response(HomeSectionAdminSerializer(page, many=True).data)
+
+    def post(self, request: Request) -> Response:
+        serializer = HomeSectionWriteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = dict(serializer.validated_data)
+        try:
+            section = services.create_home_section(actor=request.user, category_id=data.pop("category"), **data)
+        except ContentError as exc:
+            return _domain_error(exc)
+        return _home_section_response(section, http_status=status.HTTP_201_CREATED)
+
+
+class HomeSectionAdminDetailView(APIView):
+    permission_classes = [IsStaff]
+
+    def get(self, request: Request, pk: str) -> Response:
+        return success_response(HomeSectionAdminSerializer(_home_section_or_404(pk)).data)
+
+    def patch(self, request: Request, pk: str) -> Response:
+        section = _home_section_or_404(pk)
+        serializer = HomeSectionWriteSerializer(section, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        data = dict(serializer.validated_data)
+        try:
+            section = services.update_home_section(
+                actor=request.user, section=section, category_id=data.pop("category", None), **data
+            )
+        except ContentError as exc:
+            return _domain_error(exc)
+        return _home_section_response(section)
+
+    def delete(self, request: Request, pk: str) -> Response:
+        services.delete_home_section(actor=request.user, section=_home_section_or_404(pk))
+        return success_response(message="Deleted.")
+
+
+class HomeSectionsPublicView(_PublicView):
+    """The home Browse sections with their categories and top products,
+    unpaginated (at most ``HOME_SECTIONS_MAX``)."""
+
+    def get(self, request: Request) -> Response:
+        return success_response(services.public_home_sections())

@@ -44,4 +44,9 @@ urlpatterns = [
     path("admin/hero/", views.HeroSlideAdminView.as_view(), name="admin-hero"),
     path("admin/hero/<str:pk>/", views.HeroSlideAdminDetailView.as_view(), name="admin-hero-detail"),
     path("public/hero/", views.HeroPublicView.as_view(), name="public-hero"),
+    path("admin/home-sections/", views.HomeSectionAdminView.as_view(), name="admin-home-sections"),
+    path(
+        "admin/home-sections/<str:pk>/", views.HomeSectionAdminDetailView.as_view(), name="admin-home-section-detail"
+    ),
+    path("public/home-sections/", views.HomeSectionsPublicView.as_view(), name="public-home-sections"),
 ]

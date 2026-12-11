@@ -172,6 +172,19 @@ def category_subtree_ids(category: Category) -> QuerySet[Category]:
     return Category.objects.filter(Q(pk=category.pk) | Q(parent=category) | Q(parent__parent=category)).values("id")
 
 
+def get_category_by_id(category_id: Any) -> Category | None:
+    """Category by pk, active or not, with its department: for cross-app callers
+    (content's home Browse sections) that apply ``public_category_q`` themselves."""
+    return Category.objects.select_related("department").filter(pk=category_id).first()
+
+
+def public_category_q(prefix: str = "") -> Q:
+    """What the storefront shows of a category: active, under an active
+    department (the category half of ``publicly_visible_q``). ``prefix`` reaches
+    it through a relation, e.g. ``"category__"`` from another app's row."""
+    return Q(**{f"{prefix}is_active": True, f"{prefix}department__is_active": True})
+
+
 def get_product_by_id(product_id: Any) -> Product | None:
     """Product by pk, any status — for cross-app callers (customers wishlist/reviews)
     that apply their own published-status rules via ``Product.status``."""
@@ -673,6 +686,32 @@ def public_search_is_fuzzy(**filters: Any) -> bool:
     return not _filter_public_products(Product.objects.filter(publicly_visible_q()), **filters).exists()
 
 
+def _popularity() -> Coalesce:
+    """A product's page views over the last ``POPULARITY_WINDOW_DAYS`` Nepal-time
+    days, today included (0 without any), for ``annotate``."""
+    since = nepal_today() - timedelta(days=POPULARITY_WINDOW_DAYS - 1)
+    views = (
+        ProductViewDaily.objects.filter(product=OuterRef("pk"), day__gte=since)
+        .values("product")
+        .annotate(total=Sum("count"))
+        .values("total")
+    )
+    return Coalesce(Subquery(views, output_field=IntegerField()), 0)
+
+
+def top_public_product_ids(category: Category, *, limit: int) -> list[uuid.UUID]:
+    """The ids of the ``limit`` storefront products a home Browse section shows
+    for ``category``: the category and its subcategories (the listing's category
+    filter), featured first, then by page views over the popularity window,
+    then newest. One query."""
+    products = _filter_public_products(Product.objects.filter(publicly_visible_q()), category=category)
+    return list(
+        products.annotate(popularity=_popularity())
+        .order_by("-is_featured", "-popularity", "-published_at", "-created_at")
+        .values_list("id", flat=True)[:limit]
+    )
+
+
 def list_products_public(*, ordering: str | None = None, fuzzy: bool = False, **filters: Any) -> QuerySet[Product]:
     """The storefront listing engine: ``_filter_public_products`` over the
     card-ready public base, sorted.
@@ -709,16 +748,7 @@ def list_products_public(*, ordering: str | None = None, fuzzy: bool = False, **
             F("card_discount").desc(nulls_last=True), "-created_at"
         )
     if ordering == "popular":
-        since = nepal_today() - timedelta(days=POPULARITY_WINDOW_DAYS - 1)
-        views = (
-            ProductViewDaily.objects.filter(product=OuterRef("pk"), day__gte=since)
-            .values("product")
-            .annotate(total=Sum("count"))
-            .values("total")
-        )
-        return queryset.annotate(popularity=Coalesce(Subquery(views, output_field=IntegerField()), 0)).order_by(
-            "-popularity", "-created_at"
-        )
+        return queryset.annotate(popularity=_popularity()).order_by("-popularity", "-created_at")
     if ordering in ("price_asc", "price_desc"):
         queryset = queryset.annotate(display_price=_lowest_active_price())
     order_map = {

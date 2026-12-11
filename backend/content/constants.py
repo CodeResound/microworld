@@ -47,6 +47,13 @@ HERO_SLIDES_MAX = 20
 # A display-only figure: shown beside the product's real price, never charged.
 HERO_DISPLAY_PRICE_MAX_DIGITS = 12
 HERO_DISPLAY_PRICE_DECIMAL_PLACES = 2
+# Home Browse sections: pinned categories, each showing its top products.
+HOME_SECTION_HEADING_MAX_LENGTH = 80
+# The storefront reads every section, with its products, in one call; each
+# section costs one ranking query, so the cap bounds the request.
+HOME_SECTIONS_MAX = 12
+# Products shown per section (featured, then popular, then newest).
+HOME_SECTION_PRODUCTS = 16
 # YouTube hosts a slide's video URL may use (https only).
 YOUTUBE_HOSTS = frozenset(
     {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be", "www.youtube-nocookie.com", "youtube-nocookie.com"}
@@ -69,3 +76,6 @@ class ErrorCode:
     HERO_PRODUCT_INVALID = "CONTENT_HERO_PRODUCT_INVALID"
     HERO_WINDOW_INVALID = "CONTENT_HERO_WINDOW_INVALID"
     HERO_FULL = "CONTENT_HERO_FULL"
+    HOME_SECTION_CATEGORY_INVALID = "CONTENT_HOME_SECTION_CATEGORY_INVALID"
+    HOME_SECTION_CATEGORY_TAKEN = "CONTENT_HOME_SECTION_CATEGORY_TAKEN"
+    HOME_SECTIONS_FULL = "CONTENT_HOME_SECTIONS_FULL"

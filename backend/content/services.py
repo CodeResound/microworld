@@ -9,13 +9,21 @@ from core.constants import ErrorCode as CoreErrorCode
 from core.nepal.text import normalize_unicode
 from django.db import IntegrityError, transaction
 from django.utils import timezone
-from inventory.services import published_product_cards
+from inventory.services import public_category_summary, published_product_cards
 from rest_framework import status
 
 from content import selectors
-from content.constants import COLLECTION_IMAGE_FIELDS, COLLECTION_ITEMS_MAX, FAQ_ITEMS_MAX, HERO_SLIDES_MAX, ErrorCode
+from content.constants import (
+    COLLECTION_IMAGE_FIELDS,
+    COLLECTION_ITEMS_MAX,
+    FAQ_ITEMS_MAX,
+    HERO_SLIDES_MAX,
+    HOME_SECTION_PRODUCTS,
+    HOME_SECTIONS_MAX,
+    ErrorCode,
+)
 from content.exceptions import ContentError
-from content.models import BlogPost, Collection, CollectionItem, FaqItem, HeroSlide, Page
+from content.models import BlogPost, Collection, CollectionItem, FaqItem, HeroSlide, HomeCategorySection, Page
 from content.validators import body_safety_problems, youtube_video_id
 
 _PAGE_FIELDS = ("slug", "title", "body", "seo_title", "seo_description", "is_published")
@@ -30,10 +38,16 @@ _ENTITY_TYPES: dict[type, str] = {
     FaqItem: "faq_item",
     BlogPost: "blog_post",
     HeroSlide: "hero_slide",
+    HomeCategorySection: "home_section",
 }
 
 
-def _audit(actor: Any, action: str, record: Page | Collection | FaqItem | BlogPost | HeroSlide, summary: str) -> None:
+def _audit(
+    actor: Any,
+    action: str,
+    record: Page | Collection | FaqItem | BlogPost | HeroSlide | HomeCategorySection,
+    summary: str,
+) -> None:
     record_event(
         app_label="content",
         action=action,
@@ -660,6 +674,138 @@ def public_hero_slides() -> list[dict[str, Any]]:
                 "quote": slide.quote,
                 "display_price": None if slide.display_price is None else f"{slide.display_price:.2f}",
                 "product": card,
+            }
+        )
+    return payload
+
+
+# ---------------------------------------------------------------------------
+# Home Browse sections
+# ---------------------------------------------------------------------------
+
+_HOME_SECTION_FIELDS = ("heading", "position", "is_published")
+
+
+def _clean_home_section(field: str, value: Any) -> Any:
+    if field == "heading" and isinstance(value, str):
+        value = normalize_unicode(value).strip()
+    return value
+
+
+def _home_section_category(category_id: Any, *, exclude: Any = None) -> Any:
+    category = selectors.get_category_for_home_section(category_id)
+    if category is None:
+        raise ContentError(
+            "No such category.",
+            code=ErrorCode.HOME_SECTION_CATEGORY_INVALID,
+            details={"category": ["Unknown category."]},
+        )
+    if selectors.home_section_category_taken(category.pk, exclude=exclude):
+        raise _home_section_category_taken()
+    return category
+
+
+def _home_section_category_taken() -> ContentError:
+    return ContentError(
+        "This category is already pinned to the home page.",
+        code=ErrorCode.HOME_SECTION_CATEGORY_TAKEN,
+        details={"category": ["Already pinned."]},
+        http_status=status.HTTP_409_CONFLICT,
+    )
+
+
+def _save_home_section(section: HomeCategorySection, fields: list[str] | None) -> HomeCategorySection:
+    """Save, turning a lost race on the one-section-per-category constraint
+    into the same 409 as the pre-check."""
+    try:
+        with transaction.atomic():
+            section.save(update_fields=fields)
+    except IntegrityError as exc:
+        raise _home_section_category_taken() from exc
+    return section
+
+
+@transaction.atomic
+def create_home_section(*, actor: Any, category_id: Any, **data: Any) -> HomeCategorySection:
+    """Pin a category to the home Browse section; without a ``position`` it
+    goes last. The category may be hidden: its section stays off the storefront
+    until the category shows. Refused past ``HOME_SECTIONS_MAX`` sections."""
+    values = {field: _clean_home_section(field, data[field]) for field in _HOME_SECTION_FIELDS if field in data}
+    category = _home_section_category(category_id)
+    if selectors.home_section_count() >= HOME_SECTIONS_MAX:
+        raise ContentError(
+            f"The home page holds at most {HOME_SECTIONS_MAX} Browse sections.",
+            code=ErrorCode.HOME_SECTIONS_FULL,
+            details={"category": [f"At most {HOME_SECTIONS_MAX} sections."]},
+        )
+    if values.get("position") is None:
+        values["position"] = selectors.next_home_section_position()
+    section = _save_home_section(HomeCategorySection(category=category, **values), None)
+    _audit(actor, "home_section_created", section, f"Pinned category {category.slug} to the home page.")
+    return section
+
+
+@transaction.atomic
+def update_home_section(
+    *, actor: Any, section: HomeCategorySection, category_id: Any = None, **data: Any
+) -> HomeCategorySection:
+    locked = selectors.lock_home_section(section.pk)
+    if locked is None:
+        raise _not_found("Home section")
+    section = locked
+    changed: list[str] = []
+    if category_id is not None and str(category_id) != str(section.category_id):
+        section.category = _home_section_category(category_id, exclude=section.pk)
+        changed.append("category")
+    for field in _HOME_SECTION_FIELDS:
+        if field not in data:
+            continue
+        value = _clean_home_section(field, data[field])
+        if getattr(section, field) != value:
+            setattr(section, field, value)
+            changed.append(field)
+    if not changed:
+        return section
+    _save_home_section(section, [*changed, "updated_at"])
+    _audit(actor, "home_section_updated", section, f"Updated home section {section.id}: {', '.join(sorted(changed))}.")
+    return section
+
+
+@transaction.atomic
+def delete_home_section(*, actor: Any, section: HomeCategorySection) -> None:
+    locked = selectors.lock_home_section(section.pk)
+    if locked is None:
+        return
+    _audit(actor, "home_section_deleted", locked, f"Unpinned home section {locked.id}.")
+    locked.delete()
+
+
+def public_home_sections() -> list[dict[str, Any]]:
+    """The storefront's Browse sections in display order: each published
+    section on a visible category, with the category's header and up to
+    ``HOME_SECTION_PRODUCTS`` ProductCards (featured, then popular, then
+    newest; subcategories included). A section with no listed product is left
+    out. Query cost: one for the sections, one ranking query per section
+    (``HOME_SECTIONS_MAX`` bounds them), and one card read for every product at
+    once (inventory's ``published_product_cards``; §4: never its serializers)."""
+    sections = selectors.list_published_home_sections()
+    ranked = [
+        (section, selectors.home_section_product_ids(section, limit=HOME_SECTION_PRODUCTS)) for section in sections
+    ]
+    unique_ids = list(dict.fromkeys(pk for _, ids in ranked for pk in ids))
+    cards = {card["id"]: card for card in published_product_cards(unique_ids)} if unique_ids else {}
+    payload: list[dict[str, Any]] = []
+    for section, ids in ranked:
+        products = [cards[str(pk)] for pk in ids if str(pk) in cards]
+        if not products:
+            continue
+        category = public_category_summary(section.category)
+        payload.append(
+            {
+                "id": str(section.id),
+                "heading": section.heading or category["name"],
+                "category": category,
+                "products": products,
             }
         )
     return payload
