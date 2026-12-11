@@ -35,6 +35,15 @@ tag (§41.2).
   its minimums and it adds no migration. Operators: `pip install -r
   requirements/production.txt` as usual (deploy.md §14 step 5).
 
+- **Richer demo catalogue (development only).** `seed_demo_catalogue` now
+  seeds 22 products (20 published) that fill every catalogue field —
+  videos, warranty notes, SEO fields, barcodes, weights, sale prices, an
+  inactive variant, colour swatches, category landing photos, and 30 days of
+  page views — with real product photos from Wikimedia Commons committed
+  under `backend/inventory/demo_assets/` (credits in its `CREDITS.md`).
+  `--remove` now also deletes the images' WebP copies. Nothing ships to
+  production: the command refuses unless `DEBUG` is on.
+
 ### Fixed
 
 - The policy registry now records the v0.4.0 change to
