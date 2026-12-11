@@ -1,7 +1,7 @@
 # Data Contract — Inventory
 
 **Owner app:** `inventory`
-**Version:** 1.12.0
+**Version:** 1.13.0
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** Owns the catalogue and stock: classification (`Department`, `Category`, `Brand`, `ProductType`), the typed attribute system (`Attribute`, `AttributeValue`), sellable items (`Product`, `ProductVariant`, `VariantAttributeValue`, `ProductAttributeValue`), presentation (`ProductSpecification`, `ProductImage`, `RelatedProduct`), and the append-only stock ledger (`StockMovement`). It does NOT own customers, wishlists, or reviews (`customers` app), orders or price-at-sale snapshots (`orders` app — order lines snapshot variant data into their own tables), or the store profile (`company` app).
@@ -30,6 +30,7 @@
 | 1.10.0 | 2026-12-08 | AI (Claude Opus 5.5) | §7: inbound `content.CollectionItem.product` (CASCADE) and the collection provider registry (`selectors.register_collection_provider`); no schema change in this app |
 | 1.11.0 | 2026-12-08 | AI (Claude Opus 5.5) | Migration `0007_product_published_index`: `idx_product_status_published` on `Product (status, -published_at)` (ROADMAP.md §3.12). New service hook `lock_variant_for_sale` for orders placement (§3.5) |
 | 1.12.0 | 2026-12-11 | AI (Claude Opus 5.5) | Migration `0008_tidy_fk_indexes` (index-only, reversible): drops the single-column index on 15 foreign keys that already lead a composite or unique index (§Foreign-Key Indexes). No field, payload or API change. |
+| 1.13.0 | 2026-12-11 | AI (Claude Opus 5.5) | §2: inbound `content.HomeCategorySection.category` (CASCADE) — the home Browse sections; no schema change in this app |
 
 ---
 
@@ -105,6 +106,8 @@ Deviations from the legacy schema (`LEGACY_ANALYSIS.md` §6), all deliberate:
 - Existing files keep the names they were stored under; only uploads from 2026-09-27 get UUID names and stripped metadata.
 
 **Indexes:** `slug` (unique), `(department, parent, display_order)`.
+
+**Cross-App Dependencies:** inbound `content.HomeCategorySection.category` (CASCADE — deleting a category removes its home Browse section; no reverse accessor; see `content/docs/DATA_CONTRACT.md` §7). The content app reads categories through `selectors.get_category_by_id` and `public_category_q`, ranks a section's products with `selectors.top_public_product_ids`, and renders the header through `services.public_category_summary`.
 
 **Soft Delete:** N/A — deactivation via `is_active`; PROTECT FKs prevent deleting categories in use.
 

@@ -15,6 +15,19 @@ tag (§41.2).
 
 ## [Unreleased]
 
+### Added
+
+- **Home Browse sections** (owner request 2026-12-11). Staff pin categories
+  to the storefront home's Browse section (`/api/v1/content/admin/home-sections/`:
+  a category, an optional heading, a position, publishing; one per category,
+  at most 12). The public read, `GET /api/v1/content/public/home-sections/`,
+  returns every published row in one call, each with the category's top 16
+  product cards: featured first, then product-page views over the last 30
+  days, then newest, subcategories included. Rows whose category is hidden or
+  empty are left out. Six new endpoints in the policy registry; migration
+  `content 0006` adds one table (reversible). Operators: `migrate` and
+  `sync_policy_registry` as usual (deploy.md §14).
+
 ### Changed
 
 - **Breaking — an unknown `to_status` is a validation error.**

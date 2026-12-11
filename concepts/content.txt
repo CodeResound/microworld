@@ -62,6 +62,18 @@ show is left out without being deleted. At most 20 slides. The "difference"
 tiles and megamenu columns stay unrequested.
 
 
+REVISION 2026-12-11 (home Browse sections, owner request): the home page
+has a "Browse" section built from categories. Staff pin categories to it;
+each pinned category is one row with an optional heading (blank shows the
+category's name), a position and a published flag. The storefront reads
+every row in one call, each with the category's top 16 products. "Top" is
+featured products first, then product-page views over the last 30 days,
+then newest; products in subcategories count (owner choices, 2026-12-11).
+Rows are not hand-picked: a curated list stays a collection's job. A row
+whose category is hidden or has no listed product is left out. One row per
+category; at most 12 rows.
+
+
 Purpose
 -------
 A storefront needs pages that are not product listings. Two kinds are asked

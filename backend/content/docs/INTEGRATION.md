@@ -1,7 +1,7 @@
 # Integration — Content
 
 **Owner app:** `content`
-**Version:** 1.3.0
+**Version:** 1.4.0
 **Status:** Active
 **Created:** 2026-12-08
 
@@ -11,6 +11,7 @@
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
+| 1.4.0 | 2026-12-11 | AI (Claude Opus 5.5) | Home Browse sections (owner request 2026-12-11): staff pin categories to the home page (5 endpoints) and the public Browse read with each category's top 16 ProductCards; HomeSectionAdmin and HomeSectionPublic with worked examples, checked by a §19.5 consumer review; §2 inventory row gains the category rule and ranking; two flows |
 | 1.3.0 | 2026-12-09 | AI (Claude Opus 5.5) | Home hero (ROADMAP.md §21 Phase 6): staff hero slides (5 endpoints) and the public hero with ProductCards; HeroSlideAdmin and HeroSlidePublic with worked examples; §2 inventory row gains the card service; two flows |
 | 1.2.0 | 2026-12-09 | AI (Claude Opus 5.5) | FAQ and blog (ROADMAP.md §21 Phase 5): staff FAQ items and blog posts (10 endpoints), the public FAQ, the public blog list and post, and the blog cover stream; FaqAdmin, FaqPublic, BlogAdmin, BlogAdminRow, BlogCard and BlogPostPublic; two flows. A §19.5 consumer review then pinned: an empty first page is `[]`, every order's tie-breaks, the default FAQ position, case-sensitive topics, ignored read-only fields and validation order on FAQ and blog writes, that a republished post keeps its place, re-encoding keeps the format, and new gaps (alt text, image size, concurrent edits, the preview 404); the collection examples' `?v=` now match their `updated_at` |
 | 1.1.1 | 2026-12-08 | AI (Claude Opus 5.5) | §19.5 consumer review of the collections: token handling on the image stream, multipart encoding, which fields `null` clears, colour roles, error keys and fixed strings, the grid's pointers into the inventory contract and its cache skew, the admin preview through an object URL, image cache and URL versioning, metadata stripped from uploaded images (code changed in the same commit), worked failure and CollectionPublic examples, new gaps |
@@ -21,7 +22,7 @@
 
 ## 1. Module
 
-- **Name:** Content — the storefront's editorial pages. Five kinds: standing **policy pages** (return policy, warranty, terms: a title, a Markdown body without HTML, SEO fields and a "last updated" date) and curated **collections** (the storefront's `/featured/<slug>` pages and home featured cards: texts, colours, two images, an optional schedule, and hand-picked products in the admin's order), the **FAQ** (questions with Markdown answers, grouped by an optional topic), the **blog** (articles with a Markdown body and an optional cover image) and the **home hero** (rotating slides: a product with its storefront card, a YouTube video, a quote and an optional display-only price). Staff write them; the storefront reads the published and live ones. A collection's product grid is not served here: it is the inventory module's product listing with `?collection=<slug>`, so it has the catalogue's filters, sorts and facets.
+- **Name:** Content — the storefront's editorial pages. Five kinds: standing **policy pages** (return policy, warranty, terms: a title, a Markdown body without HTML, SEO fields and a "last updated" date) and curated **collections** (the storefront's `/featured/<slug>` pages and home featured cards: texts, colours, two images, an optional schedule, and hand-picked products in the admin's order), the **FAQ** (questions with Markdown answers, grouped by an optional topic), the **blog** (articles with a Markdown body and an optional cover image) the **home hero** (rotating slides: a product with its storefront card, a YouTube video, a quote and an optional display-only price) and the **home Browse sections** (categories pinned to the home page, each shown with its top 16 products). Staff write them; the storefront reads the published and live ones. A collection's product grid is not served here: it is the inventory module's product listing with `?collection=<slug>`, so it has the catalogue's filters, sorts and facets.
 - **Base path:** `/api/v1/content/`
 - **Auth:** the `public/…` endpoints need no auth, and a Bearer token sent to them is ignored, never refused. The image streams (`collections/<id>/images/<kind>/` and `blog/<id>/cover/`) are public too; they also read a staff token: a valid staff session may fetch the image of a collection that is not live, or the cover of an unpublished post. Every other token — a shopper's, an expired or revoked one, garbage, or a staff session still held at a credential gate (`AUTH_PASSWORD_CHANGE_REQUIRED`, `AUTH_MFA_ENROLLMENT_REQUIRED`) — is treated as anonymous, never refused. The `admin/…` endpoints need a Bearer **staff** access token with administrator authority (`is_staff`), issued by the authenticate module; a shopper's token is refused there.
 - **Status:** active
@@ -32,8 +33,8 @@
 |------------|------|-----|------------------------|
 | `core` | framework | Response envelope, exception handler, pagination, the `storefront_read` throttle scope, the public cache header, Unicode normalization, BS dates | Responses lose the envelope and error codes; the last-updated date loses its BS twin |
 | `authenticate` | framework | The staff request user behind the `admin/…` access check | Every admin endpoint answers 401/403 |
-| `audit` | service call | Every staff write records one central audit event (`page_created`, `page_updated`, `page_deleted`, `collection_created`, `collection_updated`, `collection_deleted`, `collection_item_added`, `collection_item_removed`, `collection_items_reordered`, `faq_item_created`, `faq_item_updated`, `faq_item_deleted`, `blog_post_created`, `blog_post_updated`, `blog_post_deleted`, `hero_slide_created`, `hero_slide_updated`, `hero_slide_deleted`) | Staff writes fail (the record is written inside the same transaction) |
-| `inventory` | FK + service call | A collection item and a hero slide reference an inventory product; the storefront-visibility rule (published, under an active brand, category and department) decides `is_visible`, the public counts and which hero slides show; the product picker validates an id through inventory; the public hero's product cards are inventory's ProductCard, rendered by inventory | Collections and hero slides cannot hold products; counts, visibility and the hero's cards cannot be computed |
+| `audit` | service call | Every staff write records one central audit event (`page_created`, `page_updated`, `page_deleted`, `collection_created`, `collection_updated`, `collection_deleted`, `collection_item_added`, `collection_item_removed`, `collection_items_reordered`, `faq_item_created`, `faq_item_updated`, `faq_item_deleted`, `blog_post_created`, `blog_post_updated`, `blog_post_deleted`, `hero_slide_created`, `hero_slide_updated`, `hero_slide_deleted`, `home_section_created`, `home_section_updated`, `home_section_deleted`) | Staff writes fail (the record is written inside the same transaction) |
+| `inventory` | FK + service call | A Browse section references an inventory category: inventory checks the id on write, its category rule (active, under an active department) decides `is_visible` and which sections show, it ranks each section's products (featured, then 30-day page views, then newest; subcategories included) and renders the category header and the ProductCards. A collection item and a hero slide reference an inventory product; the storefront-visibility rule (published, under an active brand, category and department) decides `is_visible`, the public counts and which hero slides show; the product picker validates an id through inventory; the public hero's product cards are inventory's ProductCard, rendered by inventory | Collections and hero slides cannot hold products, and Browse sections cannot hold categories; counts, visibility, the hero's cards and the Browse rows cannot be computed |
 
 **Consumed by (inbound):** `inventory` — its public listing's `?collection=<slug>` asks this module for a live collection's products in order (a provider this module registers at start-up; inventory never imports content). Without this module that parameter answers `VALIDATION_ERROR` for every slug.
 
@@ -45,19 +46,19 @@
 { "success": true, "message": "", "data": [ { "slug": "return-policy", "title": "Return policy" }, { "slug": "warranty", "title": "Warranty" } ], "meta": {} }
 ```
 
-- **Error:** `{ success: false, error: { code, message, details }, meta }`. On this module's own codes `details` maps a field name to a **list of strings**: per-field messages on a `VALIDATION_ERROR` (e.g. `details.q`, `details.slug`), `{ "slug": ["Already in use."] }` on `CONTENT_PAGE_SLUG_TAKEN` and `CONTENT_COLLECTION_SLUG_TAKEN`, the reasons on `CONTENT_PAGE_BODY_UNSAFE`, `details.shows_until` on `CONTENT_COLLECTION_WINDOW_INVALID`, `details.product` on the item codes, `details.items` on `CONTENT_COLLECTION_ORDER_INVALID`, `details.answer` on `CONTENT_FAQ_ANSWER_UNSAFE`, `details.question` on `CONTENT_FAQ_FULL`, `{ "slug": ["Already in use."] }` on `CONTENT_BLOG_SLUG_TAKEN`, the reasons in `details.body` on `CONTENT_BLOG_BODY_UNSAFE`, `details.product` on `CONTENT_HERO_PRODUCT_INVALID` and `CONTENT_HERO_FULL`, and `details.shows_until` on `CONTENT_HERO_WINDOW_INVALID`. Auth failures follow the core contract §3 (`details.reason`).
+- **Error:** `{ success: false, error: { code, message, details }, meta }`. On this module's own codes `details` maps a field name to a **list of strings**: per-field messages on a `VALIDATION_ERROR` (e.g. `details.q`, `details.slug`), `{ "slug": ["Already in use."] }` on `CONTENT_PAGE_SLUG_TAKEN` and `CONTENT_COLLECTION_SLUG_TAKEN`, the reasons on `CONTENT_PAGE_BODY_UNSAFE`, `details.shows_until` on `CONTENT_COLLECTION_WINDOW_INVALID`, `details.product` on the item codes, `details.items` on `CONTENT_COLLECTION_ORDER_INVALID`, `details.answer` on `CONTENT_FAQ_ANSWER_UNSAFE`, `details.question` on `CONTENT_FAQ_FULL`, `{ "slug": ["Already in use."] }` on `CONTENT_BLOG_SLUG_TAKEN`, the reasons in `details.body` on `CONTENT_BLOG_BODY_UNSAFE`, `details.product` on `CONTENT_HERO_PRODUCT_INVALID` and `CONTENT_HERO_FULL`, `details.shows_until` on `CONTENT_HERO_WINDOW_INVALID`, and `details.category` on `CONTENT_HOME_SECTION_CATEGORY_INVALID`, `CONTENT_HOME_SECTION_CATEGORY_TAKEN` and `CONTENT_HOME_SECTIONS_FULL`. Auth failures follow the core contract §3 (`details.reason`).
 
 ```json
 { "success": false, "error": { "code": "CONTENT_PAGE_BODY_UNSAFE", "message": "The page body contains HTML or an unsafe link.", "details": { "body": ["HTML tags are not allowed; use Markdown."] } }, "meta": {} }
 ```
 
-- **Auth failures** (admin endpoints only): `AUTHENTICATION_REQUIRED` (401) with no token; `AUTHENTICATION_FAILED` (401) for a bad, expired or revoked token or a shopper's token (`error.details.reason` says which; the core contract §3 lists the values); `PERMISSION_DENIED` (403) for a signed-in staff account whose `is_staff` flag has been turned off (normally every staff account has it). Both staff tiers, superadmin and admin, may manage pages, collections, the FAQ, the blog and the home hero.
-- **Pagination:** the staff page, collection, FAQ, blog and hero lists and the public blog list paginate: `?page=` / `?page_size=` (default 20, max 100); a page number past the end is `NOT_FOUND` (404), but the first page of an empty list is a 200 with `data: []`. A `page_size` above 100 is capped at 100. Paginated `data` is a **bare array**, with `meta` carrying `count`, `page`, `page_size`, `next`, `previous` (absolute URLs or null). `public/pages/`, `public/collections/`, `public/faq/`, `public/hero/` and a collection's staff item list return bare, unpaginated arrays.
+- **Auth failures** (admin endpoints only): `AUTHENTICATION_REQUIRED` (401) with no token; `AUTHENTICATION_FAILED` (401) for a bad, expired or revoked token or a shopper's token (`error.details.reason` says which; the core contract §3 lists the values); `PERMISSION_DENIED` (403) for a signed-in staff account whose `is_staff` flag has been turned off (normally every staff account has it). Both staff tiers, superadmin and admin, may manage pages, collections, the FAQ, the blog, the home hero and the home Browse sections.
+- **Pagination:** the staff page, collection, FAQ, blog, hero and Browse section lists and the public blog list paginate: `?page=` / `?page_size=` (default 20, max 100); a page number past the end is `NOT_FOUND` (404), but the first page of an empty list is a 200 with `data: []`. A `page_size` above 100 is capped at 100. Paginated `data` is a **bare array**, with `meta` carrying `count`, `page`, `page_size`, `next`, `previous` (absolute URLs or null). `public/pages/`, `public/collections/`, `public/faq/`, `public/hero/`, `public/home-sections/` and a collection's staff item list return bare, unpaginated arrays.
 - **Throttling:** the public reads use the per-IP `storefront_read` scope (120/minute, one budget shared with the other storefront reads); the two image streams use the per-IP `storefront_media` scope (600/minute, shared with the catalogue's image streams). Staff endpoints use the project default (1000/hour). A trip returns `RATE_LIMIT_EXCEEDED` (429) with `Retry-After`.
 - **Caching:** a successful public read carries `Cache-Control: public, max-age=60`, so a page or collection can appear, change or disappear up to a minute late on a cached copy. Errors carry no public cache header. A collection image served publicly carries `Cache-Control: public, max-age=86400`; its URL changes whenever the collection is edited (`?v=`), so a replaced image is never stale. A staff preview of a not-live collection's image carries `private, no-store`. A blog cover behaves the same way: public and cached for a day while the post is published (its URL changes on every edit of the post), `private, no-store` as a staff preview.
-- **Write statuses:** creates (a page, a collection, an item, an FAQ item, a post, a hero slide) answer 201; updates, the reorder and deletes 200.
+- **Write statuses:** creates (a page, a collection, an item, an FAQ item, a post, a hero slide, a Browse section) answer 201; updates, the reorder and deletes 200.
 - **Uploads:** collection images and a blog post's `cover_image` (one optional file; a JSON create without it is fine) are sent as `multipart/form-data` on create or PATCH, **one file per request**: a request carrying two files is refused with `BAD_REQUEST` (400) before anything is saved, so send the second image in its own PATCH. JPEG, PNG or WEBP (checked by decoding, not by file name), at most 5 MB and 40 megapixels; anything else is a `VALIDATION_ERROR` on that field. Send the field as JSON `null` (or an empty multipart value) to clear an image. A replaced or cleared file is deleted from storage. The image is stored re-encoded without its metadata (EXIF position, camera details) under a server-generated name; it keeps its format (a PNG stays PNG) and is not resized or cropped, so upload it at the size the storefront shows it. In a multipart request the other fields travel beside the file as form values: booleans as `true`/`false` (or `1`/`0`), `position` as digits, a datetime as text, and an empty value for `shows_from` / `shows_until` clears it.
-- **IDs:** pages, collections, collection items, FAQ items, blog posts and hero slides are UUID strings on the staff surface; a malformed id is `NOT_FOUND` (404), like an unknown one. The public surface addresses a page by its `slug`: lowercase ASCII letters and digits in hyphen-separated groups (`return-policy`), at most 80 characters, unique. A slug may be sent in any case; it is stored and matched lower-case. On the public read any slug that matches no published page — including one that breaks the pattern — is `NOT_FOUND`, never a 400. A deleted page's slug can be used again. Collections and blog posts follow the same slug rules, each in its own namespace (a page, a collection and a post may share a slug); a post's slug may be up to 120 characters. FAQ items have no slug: the public FAQ carries each item's `id`, usable as an anchor.
+- **IDs:** pages, collections, collection items, FAQ items, blog posts, hero slides and Browse sections are UUID strings on the staff surface; a malformed id is `NOT_FOUND` (404), like an unknown one. The public surface addresses a page by its `slug`: lowercase ASCII letters and digits in hyphen-separated groups (`return-policy`), at most 80 characters, unique. A slug may be sent in any case; it is stored and matched lower-case. On the public read any slug that matches no published page — including one that breaks the pattern — is `NOT_FOUND`, never a 400. A deleted page's slug can be used again. Collections and blog posts follow the same slug rules, each in its own namespace (a page, a collection and a post may share a slug); a post's slug may be up to 120 characters. FAQ items have no slug: the public FAQ carries each item's `id`, usable as an anchor.
 - **Times:** ISO 8601, UTC (`…Z`). `last_updated_at_bs`, `shows_from_bs`, `shows_until_bs` and `published_at_bs` are the Bikram Sambat date in Nepal time: `{ year, month, day, month_name, display }`, or `null` with their time. A collection's or hero slide's `shows_from` / `shows_until` may be sent with an offset (`2026-12-10T09:00:00+05:45`, `…Z`) or without one, which is read as **Nepal time**.
 - **Colours:** `text_color` and `action_color` are `#RRGGBB` (either case on input, stored upper-case) or `""` for none; the storefront keeps its own default then. They are the two colours the storefront's featured collections already carry: `text_color` for the collection's text drawn over its header and card images, `action_color` for its call to action (the card's link and the page's buttons). The server only stores them.
 - **Text:** a page's `body`, an FAQ item's `answer` and a blog post's `body` are **CommonMark** Markdown under the same rules; below, "body" means any of the three (the refusal reasons land in `details.answer` for an FAQ answer) (GFM tables and strikethrough are fine to use). Render it with a CommonMark/GFM renderer with raw HTML switched off, and do not turn bare `www.` text into links beyond what GFM does. The server refuses a body that contains:
@@ -130,6 +131,15 @@
 **HeroSlidePublic** — `{ id, youtube_url, youtube_video_id, quote, display_price?, product: ProductCard }`
 - One live slide. `product` is the inventory module's **ProductCard (public)**, exactly as its listing returns it, including the card's live `deal` when there is one: `{ id, name, slug, brand_name, category_slug, short_description, is_featured, default_variant?, price?, compare_at_price?, price_min?, price_max?, availability:[enum], primary_image?:json, rating_average?:number, rating_count, swatches:json, deal?:Deal }`. The `inventory` contract §4 defines each field, `primary_image` and `Deal`.
 - No `shows_until` is exposed: the public hero cannot count down to a slide's end.
+
+**HomeSectionAdmin** — `{ id, category: { id, name, slug, is_active }, is_visible, heading, position, is_published, created_at, updated_at }`
+- One category pinned to the home Browse section. `heading` is the row title staff typed, `""` when blank (the storefront then shows the category's name), at most 80 characters, normalized and trimmed.
+- `is_visible` says whether the storefront shows the category now: the category is active and its department is active (the same rule the inventory listing applies to `?category=<slug>`; a parent category's state is not considered by either). It does not count products: a published, visible section whose category and subcategories have no listed product is still left out of the public read, and this shape does not say so; check the category's listing. A section is on `public/home-sections/` exactly when `is_published && is_visible` and the category (with its subcategories) has at least one product the storefront lists.
+- `position` a whole number 0–1,000,000; omitted on create, highest + 1 (0 for the first). Ties go by creation time. One section per category; at most 12 sections, published or not.
+
+**HomeSectionPublic** — `{ id, heading, category: { id, name, slug, image_url? }, products: list[ProductCard] }`
+- One Browse row. `heading` is never blank: staff's heading, or the category's `name` when they left it blank. `category` is the navigation's category header (`image_url` is a root-relative, versioned path, or null); link the row's "see all" to the category listing by `category.slug`.
+- `products` holds 1 to 16 inventory **ProductCard (public)** objects, exactly as the inventory listing returns them (same shape as HeroSlidePublic's `product`). Order: featured products first, then by product-page views over the last 30 Nepal-time days, then newest published, then newest created (a stable order between reads of unchanged data). Stock does not rank: an out-of-stock product stays in its place with its card's `availability`. Products in the category's subcategories count, exactly as the inventory listing's `?category=<slug>` counts them (it includes descendants), so "see all" lists every product the row draws from. A product may appear in two rows when both its category and a parent are pinned.
 
 ### Worked examples
 
@@ -361,12 +371,49 @@ The reorder (`PUT …/items/order/` with `{ "items": ["9e4b7a2c-…", "5d2a8c1e-
 { "success": false, "error": { "code": "VALIDATION_ERROR", "message": "Validation failed.", "details": { "youtube_url": ["Use an https YouTube video link: youtube.com/watch?v=…, /shorts/…, /embed/…, /live/… or youtu.be/…."] } }, "meta": {} }
 ```
 
+`GET /api/v1/content/public/home-sections/` → 200, list[**HomeSectionPublic**] (as `data`; the cards are abbreviated here — each is the full inventory ProductCard):
+
+```json
+[
+  {
+    "id": "7b1f0e2d-4c3a-4b5e-9d8f-1a2b3c4d5e6f",
+    "heading": "Laptops for every budget",
+    "category": { "id": "5d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a", "name": "Laptops", "slug": "laptops", "image_url": "/api/v1/inventory/categories/5d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a/image/?v=1796725200000000" },
+    "products": [
+      { "id": "a3c1e2f4-5b6d-4e7f-8a9b-0c1d2e3f4a5b", "name": "ROG Zephyrus G14", "slug": "rog-zephyrus-g14", "is_featured": true, "price_min": "185000.00", "price_max": "185000.00", "deal": null }
+    ]
+  }
+]
+```
+
+`POST /api/v1/content/admin/home-sections/` `{ "category": "5d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a", "heading": "Laptops for every budget", "is_published": true }` → 201, **HomeSectionAdmin** (as `data`; `message` is `""`, as on every section read and write except a delete, which answers `"Deleted."`):
+
+```json
+{
+  "id": "7b1f0e2d-4c3a-4b5e-9d8f-1a2b3c4d5e6f",
+  "category": { "id": "5d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a", "name": "Laptops", "slug": "laptops", "is_active": true },
+  "is_visible": true,
+  "heading": "Laptops for every budget",
+  "position": 0,
+  "is_published": true,
+  "created_at": "2026-12-11T05:00:00Z",
+  "updated_at": "2026-12-11T05:00:00Z"
+}
+```
+
+`POST /api/v1/content/admin/home-sections/` with a category that is already pinned → 409 (the other two codes have the same shape: `CONTENT_HOME_SECTION_CATEGORY_INVALID` 400 `"No such category."` with `details.category: ["Unknown category."]`, and `CONTENT_HOME_SECTIONS_FULL` 400 `"The home page holds at most 12 Browse sections."` with `details.category: ["At most 12 sections."]`):
+
+```json
+{ "success": false, "error": { "code": "CONTENT_HOME_SECTION_CATEGORY_TAKEN", "message": "This category is already pinned to the home page.", "details": { "category": ["Already pinned."] } }, "meta": {} }
+```
+
 ## 5. Enums
 
 - `CollectionItem.product.status`: `draft | published | archived` — the inventory module's product status, shown so staff can see why an item is hidden.
 - Collection image `kind` (path segment): `header | card`.
 - FAQ `topic` is free text, not an enum: the storefront shows whatever labels staff type.
 - `HeroSlideAdmin.product.status`: `draft | published | archived` — the inventory product status, as on CollectionItem.
+- Browse section `heading` and the category names are free text, not enums.
 
 ## 6. Dependency order
 
@@ -377,8 +424,9 @@ The reorder (`PUT …/items/order/` with `{ "items": ["9e4b7a2c-…", "5d2a8c1e-
 - An FAQ item needs nothing else; the public FAQ shows **published** items.
 - A blog post needs nothing else; the public list and read show **published** posts. A cover needs the post to exist (send it on create or in a later PATCH).
 - A hero slide needs an inventory product `(external module: inventory)`; the public hero shows it while it is **live** and the product is shown by the storefront.
+- A Browse section needs an inventory category `(external module: inventory)`; the public Browse read shows it while it is **published**, the storefront shows the category, and at least one product in it (or a subcategory) is listed.
 
-**Start here:** staff, `POST /api/v1/content/admin/pages/`, `…/admin/collections/`, `…/admin/faq/`, `…/admin/blog/` or `…/admin/hero/`; storefront, `GET /api/v1/content/public/pages/`, `…/public/collections/`, `…/public/faq/`, `…/public/blog/` and `…/public/hero/`.
+**Start here:** staff, `POST /api/v1/content/admin/pages/`, `…/admin/collections/`, `…/admin/faq/`, `…/admin/blog/`, `…/admin/hero/` or `…/admin/home-sections/`; storefront, `GET /api/v1/content/public/pages/`, `…/public/collections/`, `…/public/faq/`, `…/public/blog/`, `…/public/hero/` and `…/public/home-sections/`.
 
 ## 7. Endpoints
 
@@ -739,6 +787,53 @@ The reorder (`PUT …/items/order/` with `{ "items": ["9e4b7a2c-…", "5d2a8c1e-
 **Errors:**
 - `RATE_LIMIT_EXCEEDED` (429) — wait for `Retry-After`; keep the last slides.
 
+### Browse sections — `/api/v1/content/admin/home-sections/`
+
+**Use it when:** the admin home page screen's "Browse" panel — the pinned categories in order with their state, and the form to pin a category with an optional heading, publish it and move it.
+**Methods:**
+- `GET /api/v1/content/admin/home-sections/` — paginated list, in display order (permission: `content.home_section.list`, risk: low)
+- `POST /api/v1/content/admin/home-sections/` — pin a category (permission: `content.home_section.create`, risk: medium)
+- `GET /api/v1/content/admin/home-sections/<id>/` — one section, published or not (permission: `content.home_section.read`, risk: low)
+- `PATCH /api/v1/content/admin/home-sections/<id>/` — partial update, including the category, `heading`, `is_published` and `position` (permission: `content.home_section.update`, risk: medium)
+- `DELETE /api/v1/content/admin/home-sections/<id>/` — unpin (permission: `content.home_section.delete`, risk: medium)
+**Send (create/update):**
+- create: `category` (an inventory category id, required), `heading` (default `""`), `is_published` (default `false`), `position` (default: last)
+- update: any subset of the same fields
+**Returns:** HomeSectionAdmin (list: list[HomeSectionAdmin]; delete: `data: {}`).
+**Requires state:** an administrator token. Create needs fewer than 12 sections and an existing category (active or not) that no other section pins; read, update and delete need the section to exist. An update that changes `category` needs a category no other section pins (else `CONTENT_HOME_SECTION_CATEGORY_TAKEN`, 409).
+**Side effects:**
+- Every write records one audit event `(audit module)`.
+- A published section on a visible category with listed products appears in `public/home-sections/` at once; unpublishing or deleting removes it (cached copies may show it for up to a minute).
+- Nothing about the category or its products changes. Which products a row shows is decided by the inventory module at read time: featuring a product or a rise in its page views moves it up.
+- Deleting the category in the inventory module deletes its section `(external module: inventory)`.
+**Notes:**
+- Pick the category from the inventory staff category list; a section may be staged for an inactive category and shows once the category (and its department) is active.
+- Reordering is one PATCH per moved section (`{ position }`). Setting a position never shifts the other sections: two sections may share a position (ties go by creation time), so send each moved section its new number.
+- A PATCH that changes nothing saves nothing and records no audit event. Fields this module does not accept are ignored. Field validation runs first; the category and the 12-section cap are checked once the fields are valid.
+- Send JSON. `null` on `category`, `heading`, `is_published` or `position` is a `VALIDATION_ERROR`; send `""` to clear `heading`.
+- The list takes no `?q=` or other filter; unknown params are ignored. With at most 12 sections, `?page_size=12` returns them all.
+**Errors:**
+- `VALIDATION_ERROR` (400) — a missing or malformed `category` on create, a `heading` over 80 characters, a `position` outside 0–1,000,000.
+- `CONTENT_HOME_SECTION_CATEGORY_INVALID` (400) — no category with this id; `error.details.category`.
+- `CONTENT_HOME_SECTION_CATEGORY_TAKEN` (409) — another section already pins this category; `error.details.category`.
+- `CONTENT_HOME_SECTIONS_FULL` (400) — 12 sections already exist; unpin one first.
+- `NOT_FOUND` (404) — no section with this id, or a malformed id.
+
+### Home Browse — `/api/v1/content/public/home-sections/` — **PUBLIC**
+
+**Use it when:** the storefront home page's Browse section: one row per pinned category, each a strip of up to 16 product cards with a "see all" link to the category.
+**Methods:**
+- `GET /api/v1/content/public/home-sections/` — the published sections with their categories and top products (permission: `content.storefront.home_sections`, risk: low)
+**Send (create/update):** none.
+**Returns:** list[HomeSectionPublic] — unpaginated, at most 12, in display order; `[]` when nothing is pinned or shown (hide the section).
+**Requires state:** none.
+**Side effects:** none.
+**Notes:**
+- Sections whose category is hidden (inactive, or its department is) or has no listed product are left out silently; the row count may be lower than the pins staff see.
+- Each row holds at most 16 cards. For the full list, open the inventory listing with `?category=<category.slug>` `(external module: inventory)`.
+**Errors:**
+- `RATE_LIMIT_EXCEEDED` (429) — wait for `Retry-After`; keep the last rows.
+
 ## 8. Flows
 
 **Publish a policy page (staff)**
@@ -794,6 +889,21 @@ The reorder (`PUT …/items/order/` with `{ "items": ["9e4b7a2c-…", "5d2a8c1e-
    - `[]` → hide the hero.
 2. Click: open `product.slug`'s product page (inventory's product detail).
 
+**Pin categories to the home Browse section (staff)**
+1. Pick a category from the inventory staff category list `(external module: inventory)`; keep its `id`.
+2. `POST /api/v1/content/admin/home-sections/` `{ category: <id>, heading: "Laptops for every budget", is_published: true }` → 201 HomeSectionAdmin; keep `id`.
+   - `CONTENT_HOME_SECTION_CATEGORY_TAKEN` → the category is already pinned; edit that section instead.
+   - `CONTENT_HOME_SECTION_CATEGORY_INVALID` → the category was deleted; pick another.
+   - `CONTENT_HOME_SECTIONS_FULL` → unpin a section first.
+3. Check `is_visible`: `false` means the category or its department is inactive; the row will not show until both are active.
+4. Reorder: `PATCH /api/v1/content/admin/home-sections/<id>/` `{ position: <n> }` per moved section. Unpin: `DELETE /api/v1/content/admin/home-sections/<id>/`.
+
+**Browse from the home page (visitor)**
+1. Home: `GET /api/v1/content/public/home-sections/` → one row per section, in order: `heading`, then the `products` cards.
+   - `[]` → hide the Browse section.
+2. Card click: open `product.slug`'s product page (inventory's product detail).
+3. "See all": open the category listing, `GET /api/v1/inventory/public/products/?category=<category.slug>` `(external module: inventory)`.
+
 **Read the FAQ and the blog (visitor)**
 1. FAQ page: `GET /api/v1/content/public/faq/` → group by `topic` in first-appearance order; render each `answer` as Markdown.
 2. Blog index: `GET /api/v1/content/public/blog/?page=1` → BlogCards; follow `meta.next` for more.
@@ -827,4 +937,9 @@ The reorder (`PUT …/items/order/` with `{ "items": ["9e4b7a2c-…", "5d2a8c1e-
 - **No cover alt text or image size.** A post has no alt-text field (use `title`), and no width or height is returned; the full-size image is served (no thumbnails).
 - **No images inside a post body.** This module stores no inline images; a relative image path in the body resolves against the storefront's own origin.
 - **No public `updated_at` or post id.** A storefront cannot show "updated on"; public posts are addressed by `slug` only.
+- **No hand-picked products in a Browse row.** The row is ranked automatically (featured, then page views, then newest); to choose products by hand, use a collection. Staff steer a row by featuring products in the inventory module.
+- **No bulk reorder of Browse sections.** Positions are set one section at a time: a drag is several PATCHes, each audited, and a failure partway leaves a mixed order (re-read the list and retry).
+- **No signal for an empty row.** HomeSectionAdmin does not say whether the category has listed products; a published, visible section with none is silently absent from the public read.
+- **No per-row product count.** Every Browse row holds up to 16 cards; the storefront may show fewer.
+- **No Browse row image or colour.** A row carries the category's own image only.
 - **No concurrency control on edits.** Two editors saving the same item or post overwrite each other field by field; the last save wins.

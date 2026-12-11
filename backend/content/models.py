@@ -32,6 +32,7 @@ from content.constants import (
     HERO_DISPLAY_PRICE_MAX_DIGITS,
     HERO_QUOTE_MAX_LENGTH,
     HERO_YOUTUBE_URL_MAX_LENGTH,
+    HOME_SECTION_HEADING_MAX_LENGTH,
     PAGE_SEO_DESCRIPTION_MAX_LENGTH,
     PAGE_SEO_TITLE_MAX_LENGTH,
     PAGE_SLUG_MAX_LENGTH,
@@ -223,3 +224,30 @@ class HeroSlide(BaseModel):
 
     def __str__(self) -> str:
         return f"Hero slide #{self.position}: {self.product_id}"
+
+
+class HomeCategorySection(BaseModel):
+    """A category pinned to the storefront home's Browse section. The public
+    read shows it, in ``position`` order, with the category's top products
+    while it is published, the category is publicly visible and has at least one
+    listed product. One section per category."""
+
+    # Inventory never references content: deleting a category removes its section.
+    # Indexed as the leading column of uniq_home_section_category (category).
+    category = models.ForeignKey("inventory.Category", on_delete=models.CASCADE, related_name="+", db_index=False)
+    heading = models.CharField(max_length=HOME_SECTION_HEADING_MAX_LENGTH, blank=True)
+    position = models.PositiveIntegerField(default=0)
+    is_published = models.BooleanField(default=False)
+
+    class Meta:
+        ordering = ["position", "created_at"]
+        indexes = [
+            # The storefront's published sections in display order.
+            models.Index(fields=["is_published", "position"], name="idx_home_section_pub_pos"),
+        ]
+        constraints = [
+            models.UniqueConstraint(fields=["category"], name="uniq_home_section_category"),
+        ]
+
+    def __str__(self) -> str:
+        return self.heading or f"Home section {self.pk}"
