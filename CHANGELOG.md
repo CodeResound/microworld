@@ -42,6 +42,12 @@ leaves it, or retires it with a reason. Silent deletion is forbidden.
   pass 2026-12-11): `public_search_is_fuzzy`'s `EXISTS`, then the listing.
   Deferred: the facets reuse the fuzzy decision, so it needs care for one
   query. **(PATCH)**
+- **Production boots with `ALLOWED_HOSTS` unset** (1.0.0 readiness audit,
+  2026-12-12). It inherits the base `localhost,127.0.0.1` default, so the
+  process starts and every real request answers 400, which is what deploy.md
+  §7 documents; the §11 step 4 gate catches a blank value. Deferred: making it
+  refuse to boot is a production-settings change (`CLAUDE.md` §28 item 11)
+  that this release did not need. **(PATCH)**
 - **`django-otp` 1.8.1 is out** (1.0.0 readiness audit, 2026-12-12). A
   patch release over the pinned 1.8.0; `pip-audit` over `requirements/base.txt`
   and `requirements/production.txt` reports no known vulnerability. Deferred:
@@ -186,6 +192,12 @@ leaves it, or retires it with a reason. Silent deletion is forbidden.
 - The policy registry now records the v0.4.0 change to
   `orders.order.set_fee` (a fee change writes no timeline row) as revision
   1.4.0; the v0.4.0 registry export still shows 1.3.0.
+- **The deploy settings check failed with SMTP left blank** (found by the
+  1.0.0 smoke boot; v0.4.0 is affected). With `EMAIL_HOST` blank,
+  `check --deploy --fail-level WARNING` (deploy.md §11 step 5) failed on
+  Django's `mail.E001` for the deliberate dummy mail backend. Production and
+  staging now silence that one check, and only while email delivery is off
+  (owner approval 2026-12-12).
 
 ## [0.4.0] - 2026-12-09
 

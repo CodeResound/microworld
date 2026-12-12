@@ -1,5 +1,18 @@
 # Debug History — Core
 
+## 2026-12-12 — The deploy settings gate failed whenever SMTP was left blank
+
+**Endpoint/module:** `core.settings.production`, `core.settings.staging`
+**Problem:** With `EMAIL_HOST` blank (SMTP optional since 0.4.0, the WhatsApp-MVP setup), `manage.py check --deploy --fail-level WARNING` failed with `mail.E001` ("development-only email backend"). That command is step 5 of `deploy.md` §11 (Deploy sequence) and a step of §14 (Upgrade sequence), so a deployer following the contract stopped there. v0.4.0 shipped with this defect. Found by the 1.0.0 production smoke boot.
+**Root cause:** With delivery off, the settings install Django's dummy mail backend on purpose (a stray send can never reach a server). Django 6.1's `MAILERS` checks report that backend as an error under `--deploy`. The 0.4.0 smoke boot ran with `EMAIL_HOST` set, so it never exercised the blank case.
+**Changed files:** `settings/production.py`, `settings/staging.py`, `tests/test_deploy_settings.py`
+**Fix summary:** While delivery is off, both modules add `mail.E001` to `SILENCED_SYSTEM_CHECKS`. With `EMAIL_HOST` set, nothing is silenced and the check runs as before. Owner approval 2026-12-12 (`CLAUDE.md` §28 item 11).
+**Contract impact:** none for the API. `deploy.md` §11 step 5 now passes as documented with SMTP blank.
+**Tests added/updated:** `test_deploy_settings.py::EmptyRequiredValueTests::test_delivery_off_passes_the_deploy_check_for_mail` (production and staging, SMTP blank and set; failed before the fix with `mail.E001`).
+**Notes for future AI:** `django.core.checks.run_checks()` returns silenced messages too; only the `check` command filters them (`is_silenced()`). Smoke-boot every optional configuration the deployer contract allows, not only the fully configured one.
+
+---
+
 ## 2026-12-08 — `reset_dev_data --force` stopped partway with `ProtectedError`
 
 **Endpoint/module:** `core/management/commands/reset_dev_data.py` (development only)
