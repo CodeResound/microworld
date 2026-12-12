@@ -851,3 +851,21 @@ for _rev_entry in POLICY_ENDPOINTS:
     if _rev_entry["permission_key"] in _WA9_REVISIONS:
         _version, _summary = _WA9_REVISIONS[_rev_entry["permission_key"]]
         _rev_entry.update(version=_version, change_summary=_summary, change_reason=_WA9_REASON)
+
+# Owner decision 2026-12-12 (ROADMAP.md §3.13 item 4): no breaking change before v1.0.0. The 2.0.0
+# revision never reached a release; this one restores the v0.4.0 contract (registry records are append-only).
+_WA10_REASON = (
+    "Owner decision 2026-12-12 (ROADMAP.md §3.13 item 4): the release must carry no breaking change, so "
+    "the unreleased 2.0.0 error-code change is withdrawn before v1.0.0."
+)
+for _rev_entry in POLICY_ENDPOINTS:
+    if _rev_entry["permission_key"] == "orders.order.transition":
+        _rev_entry.update(
+            version="2.1.0",
+            change_summary=(
+                "to_status is a CharField again: an unknown status answers 400 ORDERS_ORDER_TRANSITION_INVALID "
+                "(the status machine's whitelist), as in v0.4.0; a missing or blank one is VALIDATION_ERROR. "
+                "Withdraws the unreleased 2.0.0 change, so the released contract is unchanged."
+            ),
+            change_reason=_WA10_REASON,
+        )

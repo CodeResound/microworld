@@ -1,7 +1,7 @@
 # Roadmap — Microworld V2
 
 **Owner app:** `core`
-**Version:** 1.16.2
+**Version:** 1.16.3
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -11,6 +11,7 @@
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
+| 1.16.3 | 2026-12-12 | AI (Claude Opus 5.5) | §3.13 item 4 and §21.2 Phase 9 reversed (owner decision): `to_status` stays a `CharField` so release 1.0.0 carries no breaking change |
 | 1.16.2 | 2026-12-09 | AI (Claude Opus 5.5) | §3.13 item 4 and §21.2 Phase 9 done: `to_status` is a choice list (breaking; on `dev`, unreleased) |
 | 1.16.1 | 2026-12-09 | AI (Claude Opus 5.5) | §21.2: release `0.4.0` cut; Phase 8 done (PR #67) |
 | 1.16.0 | 2026-12-09 | AI (Claude Opus 5.5) | Owner decisions of 2026-12-09: SMTP optional in staging and production; §3.13 item 3 done (fee changes off the timeline); §3.13 item 4 decided (`to_status` a ChoiceField after the v0.4.0 release, no payment cap); release v0.4.0 approved |
@@ -291,7 +292,9 @@ multi-table service functions that currently write without one in `atomic()` —
    `to_status` is a `ChoiceField`; no payment cap (the owner gave no figure). Decision text: The `to_status` change turns an
    unknown status from `ORDERS_ORDER_TRANSITION_INVALID` into `VALIDATION_ERROR`, a changed error
    code (§29, a MAJOR under `CLAUDE.md` §41.1), so it lands on `dev` after the `v0.4.0` release, in its
-   own pull request.
+   own pull request. **REVERSED 2026-12-12** (owner decision, before release `1.0.0`): no breaking
+   change ships, so `to_status` is a `CharField` again and an unknown value answers
+   `ORDERS_ORDER_TRANSITION_INVALID`, as in `v0.4.0`; the status machine's whitelist is the check.
 5. `edit_review` takes a `customer` argument it never references (`customers/services.py:416`) —
    it reads as ownership enforcement that is not there. Either assert it or drop it. **DONE
    2026-12-08** (§21 Phase 4): dropped. Ownership is the view's scoped `get_own_review` lookup.
@@ -1081,5 +1084,5 @@ WhatsApp conversation. That settles most of the open questions left by §6–§1
 | 7 — database backups | A superadmin-only backup trigger and history, a scheduled runner, retention of 14 | done (new app `backups`) |
 | 8 — owner follow-ups | SMTP optional in staging and production; §3.13 item 3 (fee changes off the timeline) | done |
 | Release `0.4.0` | Phases 1–8 on `main` | done (`v0.4.0`) |
-| 9 — `to_status` choices | §3.13 item 4: `to_status` a `ChoiceField` (a changed error code, so after `0.4.0`) | done |
+| 9 — `to_status` choices | §3.13 item 4: `to_status` a `ChoiceField` (a changed error code, so after `0.4.0`) | reversed 2026-12-12 (no breaking change before `1.0.0`) |
 

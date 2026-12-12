@@ -1,7 +1,7 @@
 # Integration — Orders
 
 **Owner app:** `orders`
-**Version:** 2.0.0
+**Version:** 2.1.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -34,6 +34,7 @@
 | 1.14.1 | 2026-12-08 | AI (Claude Opus 5.5) | §2: placement also calls inventory's `lock_variant_for_sale` (locks before the order number, ROADMAP.md §3.5). No contract change |
 | 1.15.0 | 2026-12-09 | AI (Claude Opus 5.5) | §4 timeline: a delivery-fee change no longer appears as a same-status row; every timeline row is a status change (owner decision, ROADMAP.md §3.13 item 3). No shape change |
 | 2.0.0 | 2026-12-09 | AI (Claude Opus 5.5) | **Breaking:** §7 Transition — an unknown `to_status` answers `VALIDATION_ERROR` with `details.to_status` instead of `ORDERS_ORDER_TRANSITION_INVALID` (ROADMAP.md §3.13 item 4). A real status on a disallowed edge is unchanged |
+| 2.1.0 | 2026-12-12 | AI (Claude Opus 5.5) | §7 Transition: the 2.0.0 change is withdrawn before any release (owner decision, ROADMAP.md §3.13 item 4). An unknown `to_status` answers `ORDERS_ORDER_TRANSITION_INVALID`, exactly as in v0.4.0; no released contract changes |
 
 ---
 
@@ -503,7 +504,7 @@ Entering `cancelled` or `returned` restores every line's stock (inventory module
 **Methods:**
 - `POST /api/v1/orders/admin/<id>/transition/` — drive one edge of the status machine (permission: `orders.order.transition`, risk: high)
 **Send (create/update):**
-- `to_status` (one of the §5 status values, reachable from the current one), `note` (optional, ≤ 255 — customer-visible in the timeline)
+- `to_status` (a §5 status value reachable from the current one), `note` (optional, ≤ 255 — customer-visible in the timeline)
 **Returns:** OrderAdminDetail with the new status.
 **Requires state:** an administrator token; the edge `current status → to_status` must be in the §5 whitelist. Completing a return requires the order to already be `return_requested`.
 **Side effects:** one timeline row and one audit event `(audit module)` per transition, and an email to the customer for the customer-facing steps listed in §3, carrying the `note` `(notifications module)`. `delivered` stamps `delivered_at`. `cancelled` and `returned` **restore every line's stock** in the inventory ledger (reference = the order number) `(inventory module)`, stamp `closed_at`, and re-derive `payment_status`. `cancelled` also gives back the order's coupon use (a reversal in the coupon's ledger) `(promotions module)`; a `returned` order keeps it.
@@ -511,8 +512,8 @@ Entering `cancelled` or `returned` restores every line's stock (inventory module
 - Render only the buttons the machine allows from the current status; a stale screen posting an outdated transition gets a 400, never a double apply (the order row is locked server-side).
 - Staff may also drive the customer edges (cancel a pending/confirmed order, mark a phoned-in return request on a delivered order).
 **Errors:**
-- `ORDERS_ORDER_TRANSITION_INVALID` (400) — `to_status` is a real status, but the edge is not allowed from the current status (or the status moved underneath the screen); refresh the detail.
-- `VALIDATION_ERROR` (400) — `to_status` missing or not one of the §5 values; the field error is under `error.details.to_status`. Until 2026-12-09 (v0.4.0 and earlier) an unknown value answered `ORDERS_ORDER_TRANSITION_INVALID`.
+- `ORDERS_ORDER_TRANSITION_INVALID` (400) — the edge is not allowed from the current status, `to_status` is not a §5 value, or the status moved underneath the screen; refresh the detail.
+- `VALIDATION_ERROR` (400) — `to_status` missing, blank or over 20 characters; the field error is under `error.details.to_status`.
 - `NOT_FOUND` (404) — unknown order id.
 
 ### Payment facts — `/api/v1/orders/admin/<id>/payments/`

@@ -410,10 +410,11 @@ class OrderAdminDetailSerializer(OrderDetailSerializer):
 
 
 class TransitionSerializer(serializers.Serializer):
-    # A choice field like every other status parameter (ROADMAP.md §3.13 item 4): an unknown
-    # value is a VALIDATION_ERROR; a real status that is not an edge from here stays
-    # ORDERS_ORDER_TRANSITION_INVALID (the service's status machine).
-    to_status = serializers.ChoiceField(choices=OrderStatus.choices)
+    # Deliberately a CharField, not a ChoiceField (ROADMAP.md §3.13 item 4, owner decision
+    # 2026-12-12): the service's status machine whitelists only real statuses, so an unknown
+    # value answers ORDERS_ORDER_TRANSITION_INVALID, the code clients have relied on since
+    # v0.2.0. A ChoiceField would turn it into VALIDATION_ERROR, a breaking change (§29).
+    to_status = serializers.CharField(max_length=20)
     note = serializers.CharField(max_length=255, required=False, allow_blank=True, default="")
 
     def validate_note(self, value: str) -> str:
