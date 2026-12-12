@@ -1,4 +1,4 @@
-# Microworld API — Deployment Contract (v0.4.0, 2026-12-09)
+# Microworld API — Deployment Contract (v1.0.0, 2026-12-12)
 
 This document takes a fresh Ubuntu server to a running Microworld API, and covers keeping it running: upgrades, backups, rollback and daily operations. Microworld is the backend of a single-vendor tech store. One API serves two browser apps, the public storefront and the staff admin portal. Those two frontends are built and hosted separately and are **not** covered here. You need only this file, the `deploy/` directory and the release.
 
@@ -20,7 +20,7 @@ Decide or obtain these before starting. The first column is the placeholder used
 | `<API_HOST>` | The API's public host name | `api.microworld.com.np` | Your choice; must share a registrable domain with the storefront (§4) |
 | `<STOREFRONT_ORIGIN>` | Storefront origin, scheme included | `https://microworld.com.np` | From the storefront's host |
 | `<ADMIN_ORIGIN>` | Admin portal origin | `https://admin.microworld.com.np` | From the admin portal's host |
-| `<VERSION>` | The release to deploy | `0.4.0` | A `vN.M.P` tag: the latest GitHub release, or the one the repository owner names |
+| `<VERSION>` | The release to deploy | `1.0.0` | A `vN.M.P` tag: the latest GitHub release, or the one the repository owner names |
 | `<DEPLOY_KEY_FILE>` | A read-only SSH deploy key for `github.com:CodeResound/microworld` | `/root/microworld_deploy` (private key file) | From the repository owner |
 | `<DB_PASSWORD>` | Database password | 32+ random characters | `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'` |
 | — | `SECRET_KEY` and `MFA_BACKUP_CODE_KEY` (two different values) | 64+ random characters each | `python3 -c 'import secrets; print(secrets.token_urlsafe(64))'`, run twice |
@@ -322,7 +322,7 @@ Then `nginx -t && systemctl reload nginx`. `NUM_PROXIES` stays `1`: nginx still 
 | `/srv/microworld/.venv` | root:root 755 | Python virtual environment | no (rebuilt) | no |
 | `/srv/microworld/.env.production` | root:microworld 640 | §7 file | **copy it to the encrypted off-host store after every change**; not in the nightly backup | never |
 | `/etc/microworld/worker.env` | root:root 600 | `EMAIL_HOST_PASSWORD` | as above | never |
-| `/var/lib/microworld/media` | microworld:microworld 750 | Uploaded product, brand, store and collection images | yes (§17) | never directly |
+| `/var/lib/microworld/media` | microworld:microworld 750 | Uploaded product, brand, store and collection images, blog covers, and promotion campaign banners (`promotions/campaigns/`) | yes (§17) | never directly |
 | `/var/lib/microworld/backups` | microworld:microworld 700, files 600 | On-demand database dumps `db-<STAMP>-<ID8>.dump`, the newest `BACKUP_KEEP` (§17); created by the job if missing | copy off-host with the nightly ones | never |
 | `/srv/microworld/backend/staticfiles` | root:root 755 | `collectstatic` output | no (regenerated) | `/static/` |
 | `/srv/microworld/logs` | microworld:microworld 755 | Must exist; unused in production | no | no |
@@ -533,6 +533,8 @@ fi
 Then run §16. **When every line passes, the upgrade is finished:** `rm /var/backups/microworld/upgrade_state /var/backups/microworld/upgrade_env`. If any step fails, stop and go to §18. The state file tells §18 where to return.
 
 **Upgrading from 0.3.0 to 0.4.0.** At step 4, add `BACKUP_DIR=/var/lib/microworld/backups` and `BACKUP_KEEP=14` to `.env.production` (§7); without `BACKUP_DIR` the on-demand dumps land in the code tree. `EMAIL_HOST` and `DEFAULT_FROM_EMAIL` may now be left blank: if you set `EMAIL_HOST=localhost` only to satisfy 0.3.0, blank both, so the worker stops trying a relay that does not exist (§22). Step 5 applies four new migrations (`content` 0003–0004, `backups` 0001, `inventory` 0007, `customers` 0008; the last two only add indexes). Step 6 installs the new `microworld-run-backups` timer, and step 7 enables it.
+
+**Upgrading from 0.4.0 to 1.0.0.** No environment variable is added or removed, and no unit or timer changes. Step 5 installs updated dependencies (`django-axes` 9.1.0, `django-otp` 1.8.0, `psycopg` 3.3.10) and applies eight migrations: `content` 0006 and `promotions` 0004 add a table and two columns; `authenticate` 0008, `content` 0005, `customers` 0009, `inventory` 0008, `orders` 0007 and `promotions` 0003 only drop and create indexes. Each index drop briefly locks its table, so on a large database run the upgrade outside peak hours. Every migration is reversible, and §18 applies unchanged. Campaign banner uploads are written under `MEDIA_ROOT/promotions/campaigns/`, which the existing media permissions and backups (§9, §17) already cover.
 
 ## 15. Health endpoints
 
