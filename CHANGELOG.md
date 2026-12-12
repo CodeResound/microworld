@@ -41,16 +41,6 @@ tag (§41.2).
 
 ### Changed
 
-- **Breaking — an unknown `to_status` is a validation error.**
-  `POST /api/v1/orders/admin/<id>/transition/` takes `to_status` as a choice
-  of the eight order statuses (ROADMAP.md §3.13 item 4, owner decision
-  2026-12-09). A value that is not a status now answers 400
-  `VALIDATION_ERROR` with `error.details.to_status`; until v0.4.0 it answered
-  `ORDERS_ORDER_TRANSITION_INVALID`. A real status on an edge the order
-  cannot take still answers `ORDERS_ORDER_TRANSITION_INVALID`. A changed
-  error code is a MAJOR change under `CLAUDE.md` §41.1, so the next release
-  carrying it is the owner's call to version.
-
 - **Dependencies updated** (owner request 2026-12-09): `django-axes` 8.3.1 →
   9.1.0, `django-otp` 1.7.0 → 1.8.0, `psycopg[binary]` 3.3.4 → 3.3.10; dev
   tooling `ruff` 0.16.3 → 0.17.6 and `pytest` 9.1.1 → 9.2.0. No known
