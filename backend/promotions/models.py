@@ -15,7 +15,7 @@ from core.models import BaseModel
 from django.db import models
 from django.db.models import F, Q
 
-from promotions.constants import CouponKind, RedemptionKind
+from promotions.constants import CAMPAIGN_DESCRIPTION_MAX_LENGTH, CouponKind, RedemptionKind
 
 
 class Campaign(BaseModel):
@@ -26,6 +26,10 @@ class Campaign(BaseModel):
     # snapshotted on order lines; frozen once the campaign is first published.
     code = models.CharField(max_length=40, unique=True)
     headline = models.CharField(max_length=200, blank=True)
+    description = models.TextField(max_length=CAMPAIGN_DESCRIPTION_MAX_LENGTH, blank=True)
+    # The campaign's banner. Served only through the image stream (never a raw
+    # MEDIA path): public while the campaign is live, staff preview otherwise.
+    image = models.ImageField(upload_to="promotions/campaigns/", null=True, blank=True)
     starts_at = models.DateTimeField()
     ends_at = models.DateTimeField()
     is_published = models.BooleanField(default=False)
@@ -51,7 +55,8 @@ class Campaign(BaseModel):
 class CampaignItem(BaseModel):
     """One variant in a campaign, at its hand-picked deal price."""
 
-    campaign = models.ForeignKey(Campaign, on_delete=models.CASCADE, related_name="items")
+    # Indexed as the leading column of uniq_campaign_item_variant (campaign, variant).
+    campaign = models.ForeignKey(Campaign, on_delete=models.CASCADE, related_name="items", db_index=False)
     variant = models.ForeignKey("inventory.ProductVariant", on_delete=models.CASCADE, related_name="+")
     deal_price = models.DecimalField(max_digits=12, decimal_places=2)
 
@@ -121,7 +126,8 @@ class CouponRedemption(BaseModel):
     """One use of a coupon on one order, or its reversal. Append-only: rows are
     never edited or deleted. Net uses = redemptions minus reversals."""
 
-    coupon = models.ForeignKey(Coupon, on_delete=models.PROTECT, related_name="redemptions")
+    # Indexed as the leading column of idx_redemption_coupon (coupon, kind).
+    coupon = models.ForeignKey(Coupon, on_delete=models.PROTECT, related_name="redemptions", db_index=False)
     customer = models.ForeignKey("customers.Customer", on_delete=models.PROTECT, related_name="+")
     # The order is referenced by id and number, not by foreign key: the orders
     # app calls this one, and a key back would make the two depend on each other.

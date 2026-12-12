@@ -129,7 +129,7 @@
       "display_name": "Public Storefront"
     }
   ],
-  "endpoint_count": 254,
+  "endpoint_count": 261,
   "endpoints": [
     {
       "permission_key": "audit.event.facets",
@@ -1628,6 +1628,123 @@
       ]
     },
     {
+      "permission_key": "content.home_section.create",
+      "app_key": "content",
+      "model_key": "home_section",
+      "endpoint_key": "admin-home-section-create",
+      "display_name": "Pin Category to Home",
+      "description": "Pin a category to the home Browse section: the category, an optional heading, a position, publishing. One section per category; at most 12 sections (staff).",
+      "http_method": "POST",
+      "route_pattern": "/api/v1/content/admin/home-sections/",
+      "operation_type": "create",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "content",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "content.home_section.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use content.home_section.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "content.home_section.delete",
+      "app_key": "content",
+      "model_key": "home_section",
+      "endpoint_key": "admin-home-section-delete",
+      "display_name": "Unpin Home Browse Section",
+      "description": "Delete a section; the category leaves the home Browse section at once (staff).",
+      "http_method": "DELETE",
+      "route_pattern": "/api/v1/content/admin/home-sections/<pk>/",
+      "operation_type": "delete",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "content",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "content.home_section.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use content.home_section.read."
+        }
+      ]
+    },
+    {
+      "permission_key": "content.home_section.list",
+      "app_key": "content",
+      "model_key": "home_section",
+      "endpoint_key": "admin-home-section-list",
+      "display_name": "List Home Browse Sections",
+      "description": "Every pinned category section, published or not, in display order, with is_visible (staff).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/content/admin/home-sections/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "content",
+      "is_dependency_root": true,
+      "requires_superadmin": false,
+      "dependencies": []
+    },
+    {
+      "permission_key": "content.home_section.read",
+      "app_key": "content",
+      "model_key": "home_section",
+      "endpoint_key": "admin-home-section-read",
+      "display_name": "Read Home Browse Section",
+      "description": "One section, published or not, with its category and is_visible (staff).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/content/admin/home-sections/<pk>/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "content",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "content.home_section.list",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use content.home_section.list."
+        }
+      ]
+    },
+    {
+      "permission_key": "content.home_section.update",
+      "app_key": "content",
+      "model_key": "home_section",
+      "endpoint_key": "admin-home-section-update",
+      "display_name": "Update Home Browse Section",
+      "description": "Partial update: the category, the heading, the position, publishing (staff).",
+      "http_method": "PATCH",
+      "route_pattern": "/api/v1/content/admin/home-sections/<pk>/",
+      "operation_type": "update",
+      "risk_level": "medium",
+      "version": "1.0.0",
+      "category_key": "content",
+      "is_dependency_root": false,
+      "requires_superadmin": false,
+      "dependencies": [
+        {
+          "target_permission_key": "content.home_section.read",
+          "direction": "forward",
+          "dependency_type": "requires",
+          "enforcement_mode": "strict",
+          "reason": "Meaningful only for a caller who can already use content.home_section.read."
+        }
+      ]
+    },
+    {
       "permission_key": "content.page.create",
       "app_key": "content",
       "model_key": "page",
@@ -1872,6 +1989,23 @@
       "description": "PUBLIC. The live home hero slides whose product the storefront shows, in display order, unpaginated, each with the product's ProductCard.",
       "http_method": "GET",
       "route_pattern": "/api/v1/content/public/hero/",
+      "operation_type": "list",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "storefront",
+      "is_dependency_root": true,
+      "requires_superadmin": false,
+      "dependencies": []
+    },
+    {
+      "permission_key": "content.storefront.home_sections",
+      "app_key": "content",
+      "model_key": "storefront",
+      "endpoint_key": "public-home-sections",
+      "display_name": "Home Browse Sections",
+      "description": "PUBLIC. The published Browse sections on categories the storefront shows, in display order, unpaginated, each with its heading, category header and up to 16 ProductCards (featured, then popular, then newest; subcategories included). Sections with no listed product are left out.",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/content/public/home-sections/",
       "operation_type": "list",
       "risk_level": "low",
       "version": "1.0.0",
@@ -5177,7 +5311,7 @@
       "route_pattern": "/api/v1/orders/admin/<pk>/",
       "operation_type": "update",
       "risk_level": "medium",
-      "version": "1.3.0",
+      "version": "1.4.0",
       "category_key": "order_fulfilment",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -5227,7 +5361,7 @@
       "route_pattern": "/api/v1/orders/admin/<pk>/transition/",
       "operation_type": "custom",
       "risk_level": "high",
-      "version": "1.4.0",
+      "version": "2.1.0",
       "category_key": "order_fulfilment",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -5619,7 +5753,7 @@
       "route_pattern": "/api/v1/promotions/admin/campaigns/",
       "operation_type": "create",
       "risk_level": "medium",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "promotions",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -5669,7 +5803,7 @@
       "route_pattern": "/api/v1/promotions/admin/campaigns/",
       "operation_type": "list",
       "risk_level": "low",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "promotions",
       "is_dependency_root": true,
       "requires_superadmin": false,
@@ -5686,7 +5820,7 @@
       "route_pattern": "/api/v1/promotions/admin/campaigns/<pk>/",
       "operation_type": "read",
       "risk_level": "low",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "promotions",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -5711,7 +5845,7 @@
       "route_pattern": "/api/v1/promotions/admin/campaigns/<pk>/",
       "operation_type": "update",
       "risk_level": "high",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "promotions",
       "is_dependency_root": false,
       "requires_superadmin": false,
@@ -5968,6 +6102,23 @@
       ]
     },
     {
+      "permission_key": "promotions.storefront.campaign_image",
+      "app_key": "promotions",
+      "model_key": "storefront",
+      "endpoint_key": "campaign-image",
+      "display_name": "Campaign Image",
+      "description": "PUBLIC while the campaign is live; a staff token may preview it otherwise. Streams the campaign's image (versioned URL in image_url, cacheable for a day).",
+      "http_method": "GET",
+      "route_pattern": "/api/v1/promotions/campaigns/<pk>/image/",
+      "operation_type": "read",
+      "risk_level": "low",
+      "version": "1.0.0",
+      "category_key": "storefront",
+      "is_dependency_root": true,
+      "requires_superadmin": false,
+      "dependencies": []
+    },
+    {
       "permission_key": "promotions.storefront.campaign_products",
       "app_key": "promotions",
       "model_key": "storefront",
@@ -5995,7 +6146,7 @@
       "route_pattern": "/api/v1/promotions/public/campaigns/",
       "operation_type": "list",
       "risk_level": "low",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category_key": "storefront",
       "is_dependency_root": true,
       "requires_superadmin": false,

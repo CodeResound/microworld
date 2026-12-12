@@ -1,7 +1,7 @@
 # Data Contract — Customers
 
 **Owner app:** `customers`
-**Version:** 2.6.0
+**Version:** 2.7.0
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** Owns the shopper: the public-portal identity (`Customer`, `CustomerSession` — deliberately separate from the staff `authenticate.User`), the address book (`Address`), wishlist (`WishlistItem`), product reviews with moderation (`Review`), and the append-only behaviour/preference log (`ActivityEvent`). It does NOT own products (`inventory`), orders (`orders`, future — orders will reference `Customer` and snapshot `Address` rows into its own tables), or staff identity (`authenticate`).
@@ -24,6 +24,7 @@
 | 2.5.2 | 2026-12-08 | AI (Claude Opus 5.5) | §1 Customer Cross-App Dependencies: inbound `promotions.CouponRedemption.customer` (PROTECT), the coupon-use ledger (ROADMAP.md §20 Phase 2). No schema change here |
 | 2.5.1 | 2026-09-27 | AI (Claude Opus 5.5) | §1 Customer Cross-App Dependencies: the newsletter audience provider this app registers with notifications (replaces notifications importing the customers selectors and consent service). No schema change |
 | 2.6.0 | 2026-12-08 | AI (Claude Opus 5.5) | Migration `0008_customer_contact_search_indexes`: trigram GIN indexes on `Customer.email` and `Customer.phone` (ROADMAP.md §3.12) |
+| 2.7.0 | 2026-12-11 | AI (Claude Opus 5.5) | Migration `0009_tidy_fk_indexes` (index-only, reversible): drops the single-column index on 7 foreign keys that already lead a composite or unique index (§Foreign-Key Indexes). Adds `idx_challenge_expires` (`expires_at`). No field, payload or API change. |
 
 ---
 
@@ -322,7 +323,7 @@ Deviations from the legacy `customers` models (`LEGACY_ANALYSIS.md` §6), all de
 
 **Validation Rules:** at most 5 codes sent per customer per rolling hour, challenges created here plus resends (§11) (`CUSTOMERS_OTP_RATE_LIMITED`); a challenge is resent at most 3 times (§11, same code); the code is compared in constant time under a row lock; a wrong code increments `attempts` (F-expression) and the customer's `otp_failures`.
 
-**Indexes:** `idx_challenge_customer_time` (`customer`, `created_at`) — the per-hour cap count.
+**Indexes:** `idx_challenge_customer_time` (`customer`, `created_at`) — the per-hour cap count; `idx_challenge_expires` (`expires_at`) — `services.purge_expired_security_records`' `expires_at < now` delete across every customer (migration `0009`).
 
 **Soft Delete:** N/A — unconsumed challenges are deleted by credential events; expired ones by `purge_expired_tokens` a day after expiry.
 
@@ -410,3 +411,19 @@ Deviations from the legacy `customers` models (`LEGACY_ANALYSIS.md` §6), all de
 ```json
 { "customers:unknown_login:3f1c…9a:lock": "2026-09-27T05:30:00.123456+00:00", "customers:challenge_resends:5d0c9e7a-2b41-4f5e-9a3c-8e1f6d2b7c40:0": 1 }
 ```
+
+## Foreign-Key Indexes
+
+These foreign keys have no single-column index of their own (`db_index=False`). Each is the leading column of a full B-tree index on the same table, and that index serves every lookup, join and `ON DELETE` check on the column. Migration `0009_tidy_fk_indexes` dropped the redundant single-column indexes. `core/tests/test_schema_indexes.py` fails if any of these foreign keys stops leading an index.
+
+| Foreign key | Covering index | Main query served |
+|---|---|---|
+| `CustomerSession.customer` | `idx_csession_customer_active` (`customer`, `is_active`) | the customer's active sessions |
+| `CustomerToken.customer` | `idx_ctoken_customer_purpose` (`customer`, `purpose`) | replace-on-mint and wipe deletes |
+| `EmailChallenge.customer` | `idx_challenge_customer_time` (`customer`, `created_at`) | the per-hour cap count |
+| `TrustedDevice.customer` | `uniq_trusted_device_per_customer` (`customer`, `device_id`) | the device lookup |
+| `Review.customer` | `uniq_review_per_customer_product` (`customer`, `product`) | a customer's reviews |
+| `Review.product` | `idx_review_product_status` (`product`, `status`) | the public review list |
+| `ActivityEvent.customer` | `idx_activity_customer_time` (`customer`, `created_at`) | the activity feed |
+
+**Migration & rollback (0009):** index-only. Each `AlterField` changes Django's state only; the database drops exactly one index per row (`DROP INDEX IF EXISTS`), so no foreign-key constraint is re-validated and no other index is touched. No data change. Reversing recreates each single-column index.

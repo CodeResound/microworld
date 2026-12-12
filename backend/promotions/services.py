@@ -28,7 +28,7 @@ from promotions.constants import CAMPAIGN_MAX_DAYS, COUPON_PERCENT_MAX, CouponKi
 from promotions.exceptions import PromotionsError
 from promotions.models import Campaign, CampaignItem, Coupon, CouponRedemption
 
-_TEXT_FIELDS = ("name", "headline")
+_TEXT_FIELDS = ("name", "headline", "description")
 
 
 def _audit(actor: Any, action: str, entity_type: str, entity_id: Any, summary: str, **extra: Any) -> None:
@@ -101,6 +101,14 @@ def _save_code(campaign: Campaign, fields: list[str] | None) -> Campaign:
 # ---------------------------------------------------------------------------
 
 
+def _purge_after_commit(stored: Any) -> None:
+    """Delete a replaced, cleared or orphaned image file once the transaction
+    commits, so a rolled-back write never points at a deleted file."""
+    if stored:
+        name, storage = stored.name, stored.storage
+        transaction.on_commit(lambda: storage.delete(name))
+
+
 @transaction.atomic
 def create_campaign(
     *,
@@ -110,6 +118,8 @@ def create_campaign(
     starts_at: datetime,
     ends_at: datetime,
     headline: str = "",
+    description: str = "",
+    image: Any = None,
     is_published: bool = False,
 ) -> Campaign:
     """Create a campaign. It has no items yet, so publishing it at once cannot overlap anything."""
@@ -118,6 +128,8 @@ def create_campaign(
         name=normalize_unicode(name),
         code=code.strip().upper(),
         headline=normalize_unicode(headline) if headline else "",
+        description=normalize_unicode(description) if description else "",
+        image=image,
         starts_at=starts_at,
         ends_at=ends_at,
         is_published=is_published,
@@ -150,7 +162,18 @@ def update_campaign(*, actor: Any, campaign: Campaign, **data: Any) -> Campaign:
         )
     campaign = locked
     changed: list[str] = []
+    purge: list[tuple[str, Any]] = []
     for field, value in data.items():
+        if field == "image":
+            # A new file replaces the old one; None clears it. The old file is
+            # deleted once the transaction commits.
+            if value is None and not campaign.image:
+                continue
+            if campaign.image:
+                purge.append((campaign.image.name, campaign.image.storage))
+            campaign.image = value
+            changed.append(field)
+            continue
         if field in _TEXT_FIELDS and value:
             value = normalize_unicode(value)
         if field == "code":
@@ -181,6 +204,8 @@ def update_campaign(*, actor: Any, campaign: Campaign, **data: Any) -> Campaign:
         campaign.first_published_at = timezone.now()
         changed.append("first_published_at")
     _save_code(campaign, [*changed, "updated_at"])
+    for name, storage in purge:
+        transaction.on_commit(lambda name=name, storage=storage: storage.delete(name))
     _audit(
         actor,
         "campaign_updated",
@@ -205,6 +230,7 @@ def delete_campaign(*, actor: Any, campaign: Campaign) -> None:
             http_status=status.HTTP_409_CONFLICT,
         )
     code = locked.code
+    _purge_after_commit(locked.image)
     locked.delete()
     _audit(actor, "campaign_deleted", "campaign", campaign.pk, f"Deleted draft campaign {code}.")
 

@@ -1,7 +1,7 @@
 # API Documentation — Notifications
 
 **Owner app:** `notifications`
-**Version:** 1.2.3
+**Version:** 1.2.4
 **Status:** Active
 **Created:** 2026-09-26
 **Base prefix:** `/api/v1/notifications/`
@@ -15,6 +15,7 @@
 
 | Version | Date | Author | Summary |
 |---------|------|--------|---------|
+| 1.2.4 | 2026-12-11 | AI (Claude Opus 5.5) | No HTTP contract change. §1.1: the delivery log drops an unused attempt count and defers the message bodies; §3.3 fan-out: one existing-key read and one insert per chunk instead of a savepoint, a check and an insert per recipient |
 | 1.2.3 | 2026-09-27 | AI (Claude Opus 5.5) | Internal refactor, no behaviour change: §2 retry, §3 create, fan-out and §4 unsubscribe name the newsletter-audience provider customers registers (`handlers.register_newsletter_audience`) and `inventory.services.published_product_cards` instead of importing customers' selectors/services and inventory's serializer. With no provider registered those paths fail with a 500 rather than reaching nobody |
 | 1.2.2 | 2026-09-27 | AI (Claude Opus 5.5) | §3 announcement list/detail and cancel: query access pattern names the new `idx_email_entity` index. No endpoint change |
 | 1.2.1 | 2026-09-27 | AI (Claude Opus 5.5) | §3.3 fan-out: pauses while two chunks of marketing mail are queued, skips a recipient whose stored address is undeliverable; the worker claims security, then transactional, then marketing mail. No endpoint change |
@@ -63,7 +64,7 @@ The delivery-log list is paginated with the standard `meta` (`count`, `page`, `p
 **Response:** `data` = a list of rows, newest first, each: `id`, `category`, `template_key`, `to_email`, `subject`, `status`, `attempts`, `entity_type`, `entity_id`, `last_error`, `next_attempt_at`, `sent_at`, `created_at`.
 **Validation rules:** an unknown `status` or `category`, a malformed date or fiscal year, or `date_from` after `date_to` → `VALIDATION_ERROR` with one key per bad parameter in `error.details`.
 **Error codes:** `VALIDATION_ERROR` (400); auth codes.
-**Query access pattern:** `selectors.list_emails` — one query, `Count("delivery_attempts")` annotated; filters on `status`/`next_attempt_at` use `idx_email_due`, date windows use `idx_email_created`. `recipient` is an `icontains` scan, acceptable at a 12-month retention.
+**Query access pattern:** `selectors.list_emails` — one query with no aggregate (`attempts` is the stored counter) and the rendered bodies and `context` deferred, since a row never shows them; filters on `status`/`next_attempt_at` use `idx_email_due`, date windows use `idx_email_created`. `recipient` is an `icontains` scan, acceptable at a 12-month retention.
 
 ### 1.2 Detail — `GET /api/v1/notifications/admin/emails/<id>/`
 
@@ -122,7 +123,7 @@ The delivery-log list is paginated with the standard `meta` (`count`, `page`, `p
 **Error codes:** `NOTIFICATIONS_ANNOUNCEMENT_NOT_CANCELLABLE` (409 — already cancelled, or completed with no queued email left); `NOT_FOUND` (404).
 **Business rules:** under a row lock: status `cancelled`, `cancelled_at`, and every `queued` outbox row of the announcement set `cancelled` (rows already `sending` finish). The worker's fan-out skips cancelled announcements. Audit event `announcement_cancelled`.
 
-**Fan-out (worker):** `services.expand_announcements` runs each worker cycle before claiming mail. For each `queued`/`sending` announcement (row-locked, `skip_locked`), it reads the next 200 recipients after `cursor` (the registered newsletter audience's `recipients()`, customer primary-key order) and queues one marketing email each (`template_key` `announcement`, idempotency `announce:<announcement id>:<customer id>`, `entity_type` `announcement`, `account_type` `customer`), storing the one-click URL in the row's `context.list_unsubscribe`. Fewer than 200 → `completed`. The cursor and idempotency keys make a crashed or repeated cycle harmless. The fan-out does nothing in a cycle while `ANNOUNCEMENT_BACKLOG_CHUNKS` (2) × 200 marketing rows are already `queued` (due or waiting for a retry), so a large audience goes out at the worker's send rate instead of flooding the outbox. The worker claims security mail first, then transactional, then marketing, so an announcement never delays a login code or reset. A recipient whose stored address fails `validate_email` is skipped in its own savepoint and logged by customer id, never by address. The cursor moves past them, and they are not counted in `queued_count`.
+**Fan-out (worker):** `services.expand_announcements` runs each worker cycle before claiming mail. For each `queued`/`sending` announcement (row-locked, `skip_locked`), it reads the next 200 recipients after `cursor` (the registered newsletter audience's `recipients()`, customer primary-key order) and queues one marketing email each (`template_key` `announcement`, idempotency `announce:<announcement id>:<customer id>`, `entity_type` `announcement`, `account_type` `customer`), storing the one-click URL in the row's `context.list_unsubscribe`. Fewer than 200 → `completed`. The cursor and idempotency keys make a crashed or repeated cycle harmless. The fan-out does nothing in a cycle while `ANNOUNCEMENT_BACKLOG_CHUNKS` (2) × 200 marketing rows are already `queued` (due or waiting for a retry), so a large audience goes out at the worker's send rate instead of flooding the outbox. The worker claims security mail first, then transactional, then marketing, so an announcement never delays a login code or reset. Each chunk is set-based: one query reads which of its recipients' idempotency keys are already queued (a repeated chunk), the rest are rendered in Python and written in one insert. A recipient whose stored address fails `validate_email` is skipped before anything is written and logged by customer id, never by address. The cursor moves past them, and they are not counted in `queued_count`.
 
 ## 4. Unsubscribe (public)
 

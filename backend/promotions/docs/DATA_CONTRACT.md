@@ -1,7 +1,7 @@
 # Data Contract — Promotions
 
 **Owner app:** `promotions`
-**Version:** 1.1.1
+**Version:** 1.3.0
 **Status:** Active
 **Created:** 2026-12-08
 **Purpose:** Owns time-boxed sales: a `Campaign` and its `CampaignItem`s, each a hand-picked inventory variant at a deal price (owner decision 2026-12-08, `concepts/promotions.txt`). It does NOT own the price — inventory's `ProductVariant.price` stays the regular price and this app never writes to it — nor order lines, which snapshot the deal themselves (orders `DATA_CONTRACT.md`). It also owns coupons — `Coupon` and its append-only `CouponRedemption` ledger (§4, §5) — which the orders app applies through this app's services.
@@ -15,6 +15,8 @@
 | 1.0.0 | 2026-12-08 | AI (Claude Opus 5.5) | Initial contract (ROADMAP.md §20 Phase 1): `Campaign`, `CampaignItem`; the live-deal provider registered with inventory |
 | 1.1.0 | 2026-12-08 | AI (Claude Opus 5.5) | Migration `0002_coupons` (ROADMAP.md §20 Phase 2): `Coupon`, `CouponRedemption` (append-only); the computed `CouponQuote` the orders app reads |
 | 1.1.1 | 2026-12-08 | AI (Claude Opus 5.5) | Purpose names the coupon models (it still called coupons a later phase). Docs only |
+| 1.2.0 | 2026-12-11 | AI (Claude Opus 5.5) | Migration `0003_tidy_fk_indexes` (index-only, reversible): drops the single-column index on 2 foreign keys that already lead a composite or unique index (§Foreign-Key Indexes). No field, payload or API change. |
+| 1.3.0 | 2026-12-12 | AI (Claude Opus 5.5) | Migration `0004_campaign_image_description` (additive): §1 `Campaign.description` and `Campaign.image` (owner request 2026-12-12) |
 
 ---
 
@@ -37,6 +39,8 @@ The 2026-08-18 concept draft is narrowed by the owner's 2026-12-08 decisions:
 | name | CharField(150) | Yes | No | No | Shown to shoppers as `deal.campaign`; normalized (§39.2) |
 | code | CharField(40), unique | Yes | No | No | ASCII (§39.7), stored upper-case: `^[A-Z0-9]+(-[A-Z0-9]+)*$`, 3–40 characters. Shown as the offer code; snapshotted on order lines; frozen once `first_published_at` is set |
 | headline | CharField(200), blank | No | No | No | The deals strip's subtitle; normalized |
+| description | TextField(2000), blank | No | No | No | Shopper-facing text about the sale; plain text (line breaks kept, no Markdown or HTML rendering promised); normalized (§39.2) and trimmed |
+| image | ImageField, blank | No | Yes | No | The campaign banner under `MEDIA_ROOT/promotions/campaigns/<uuid4 hex>.<ext>`: JPEG/PNG/WEBP ≤ 5 MB and ≤ 40 megapixels, content-validated and re-encoded without metadata (`core.media`); the client's filename is never used. Exposed only as `image_url`, the versioned stream path; public while the campaign is live |
 | starts_at | DateTimeField | Yes | No | No | UTC; writes without an offset are read as Nepal time (§39.5) |
 | ends_at | DateTimeField | Yes | No | No | UTC; after `starts_at`, at most 90 days later |
 | is_published | BooleanField, default False | No | No | No | Only a published campaign prices anything |
@@ -47,6 +51,10 @@ The 2026-08-18 concept draft is narrowed by the owner's 2026-12-08 decisions:
 
 **Validation Rules:** `ends_at > starts_at` (also `chk_campaign_window`) and at most `CAMPAIGN_MAX_DAYS` (90) apart. Code pattern by `validators.validate_promo_code`; uniqueness is checked by the service (409 `PROMOTIONS_CAMPAIGN_CODE_TAKEN`), with the unique index as the backstop for a race. The code cannot change once `first_published_at` is set (409 `PROMOTIONS_CAMPAIGN_CODE_LOCKED`). Publishing, or moving the window of a published campaign, refuses when any of its variants is in another published campaign whose window overlaps (`services._check_no_overlap`, 409 `PROMOTIONS_CAMPAIGN_OVERLAP`). Writes to a campaign or its items lock the campaign row first (`selectors.lock_campaign`).
 
+**Files:** `image` follows the project upload rules (§14): type by decoding, never by extension; a replaced or cleared file, and a deleted campaign's file, are deleted from storage after the transaction commits. The stream (`GET /api/v1/promotions/campaigns/<id>/image/`) serves it publicly only while the campaign is live; staff may preview it in any state.
+
+**Migration & rollback (0004):** additive, two optional columns (blank and null by default). Reversing drops both; uploaded files stay on disk.
+
 **Constraints:** `chk_campaign_window` (`ends_at > starts_at`); unique `code`.
 
 **Indexes:** `idx_campaign_live` on (`is_published`, `ends_at`, `starts_at`) — the live-deal lookup every card, cart and checkout makes (`live_q`: published, `starts_at <= now < ends_at`).
@@ -55,7 +63,7 @@ The 2026-08-18 concept draft is narrowed by the owner's 2026-12-08 decisions:
 
 **Example:**
 ```json
-{ "id": "7c1e2a9f-5b3d-4e61-a0c2-9d8f7e6b5a41", "name": "Weekend deals", "code": "WEEKEND-DEALS", "headline": "Five deals, live until Sunday", "starts_at": "2026-12-10T18:15:00Z", "ends_at": "2026-12-13T18:14:00Z", "is_published": true, "first_published_at": "2026-12-09T05:00:00Z" }
+{ "id": "7c1e2a9f-5b3d-4e61-a0c2-9d8f7e6b5a41", "name": "Weekend deals", "code": "WEEKEND-DEALS", "headline": "Five deals, live until Sunday", "description": "Five laptops and two phones at their lowest price this year.", "image": "promotions/campaigns/3f9c0e6b2a7d4c1e8b5a9f0d2c4e6a8b.jpg", "starts_at": "2026-12-10T18:15:00Z", "ends_at": "2026-12-13T18:14:00Z", "is_published": true, "first_published_at": "2026-12-09T05:00:00Z" }
 ```
 
 ---
@@ -184,3 +192,13 @@ The 2026-08-18 concept draft is narrowed by the owner's 2026-12-08 decisions:
 
 **Soft Delete:** N/A — not stored.
 
+## Foreign-Key Indexes
+
+These foreign keys have no single-column index of their own (`db_index=False`). Each is the leading column of a full B-tree index on the same table, and that index serves every lookup, join and `ON DELETE` check on the column. Migration `0003_tidy_fk_indexes` dropped the redundant single-column indexes. `core/tests/test_schema_indexes.py` fails if any of these foreign keys stops leading an index.
+
+| Foreign key | Covering index | Main query served |
+|---|---|---|
+| `CampaignItem.campaign` | `uniq_campaign_item_variant` (`campaign`, `variant`) | a campaign's items |
+| `CouponRedemption.coupon` | `idx_redemption_coupon` (`coupon`, `kind`) | the net-use counts |
+
+**Migration & rollback (0003):** index-only. Each `AlterField` changes Django's state only; the database drops exactly one index per row (`DROP INDEX IF EXISTS`), so no foreign-key constraint is re-validated and no other index is touched. No data change. Reversing recreates each single-column index.

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
+from unittest import mock
 
 from authenticate.constants import AuthorityType
+from core.nepal.constants import NEPAL_TZ
 from django.db import IntegrityError, connection, transaction
 from django.db.migrations.executor import MigrationExecutor
 from django.test import TransactionTestCase
@@ -90,6 +92,23 @@ class CompanyTests(APITestCase):
         public = self.client.get(reverse("v1:company:public-profile"))
         self.assertEqual(len(public.data["data"]["hours"]), 7)
         self.assertIsNotNone(public.data["data"]["is_open_now"])
+
+    def test_public_open_now_reads_the_loaded_week(self) -> None:
+        """The public profile serializes the week's hours and derives "open now"
+        from those same rows: the hours table is read once (2026-12-11)."""
+        self.client_s.put(reverse("v1:company:admin-hours"), _week(closed_sunday=True), format="json")
+        cases = (
+            (datetime(2026, 12, 14, 12, 0, tzinfo=NEPAL_TZ), True),  # Monday, inside 10:00–19:00
+            (datetime(2026, 12, 14, 20, 0, tzinfo=NEPAL_TZ), False),  # Monday, after closing
+            (datetime(2026, 12, 13, 12, 0, tzinfo=NEPAL_TZ), False),  # Sunday, closed all day
+        )
+        for moment, expected in cases:
+            with self.subTest(moment=moment), mock.patch("company.selectors.timezone.now", return_value=moment):
+                with CaptureQueriesContext(connection) as captured:
+                    public = self.client.get(reverse("v1:company:public-profile"))
+                self.assertEqual(public.data["data"]["is_open_now"], expected)
+                hour_reads = [query for query in captured if 'FROM "company_businesshour"' in query["sql"]]
+                self.assertEqual(len(hour_reads), 1)
 
     def test_hours_can_be_reset(self) -> None:
         """Regression: the second PUT must replace, not collide with, the first."""

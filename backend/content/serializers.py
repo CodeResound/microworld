@@ -31,7 +31,7 @@ from content.constants import (
     PAGE_BODY_MAX_LENGTH,
     PAGE_SEARCH_MAX_LENGTH,
 )
-from content.models import BlogPost, Collection, CollectionItem, FaqItem, HeroSlide, Page
+from content.models import BlogPost, Collection, CollectionItem, FaqItem, HeroSlide, HomeCategorySection, Page
 from content.validators import validate_blog_slug, validate_collection_slug, validate_page_slug, youtube_video_id
 
 # Schedules are entered in Nepal time (§39.5): a datetime sent without an
@@ -653,3 +653,37 @@ class HeroSlideAdminSerializer(serializers.ModelSerializer):
             and (obj.shows_from is None or obj.shows_from <= now)
             and (obj.shows_until is None or obj.shows_until > now)
         )
+
+
+# ---------------------------------------------------------------------------
+# Home Browse sections
+# ---------------------------------------------------------------------------
+
+
+class HomeSectionWriteSerializer(serializers.ModelSerializer):
+    category = serializers.UUIDField()
+    position = serializers.IntegerField(min_value=0, max_value=1_000_000, required=False)
+
+    class Meta:
+        model = HomeCategorySection
+        fields = ["category", "heading", "position", "is_published"]
+
+    def validate_heading(self, value: str) -> str:
+        return _text(value)
+
+
+class HomeSectionAdminSerializer(serializers.ModelSerializer):
+    category = serializers.SerializerMethodField()
+    is_visible = serializers.SerializerMethodField()
+
+    class Meta:
+        model = HomeCategorySection
+        fields = ["id", "category", "is_visible", "heading", "position", "is_published", "created_at", "updated_at"]
+        read_only_fields = fields
+
+    def get_category(self, obj: HomeCategorySection) -> dict[str, Any]:
+        category = obj.category
+        return {"id": str(category.id), "name": category.name, "slug": category.slug, "is_active": category.is_active}
+
+    def get_is_visible(self, obj: HomeCategorySection) -> bool:
+        return bool(getattr(obj, "is_visible", False))

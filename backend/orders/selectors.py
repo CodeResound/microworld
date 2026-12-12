@@ -16,6 +16,7 @@ from django.db.models import (
     Exists,
     ExpressionWrapper,
     F,
+    IntegerField,
     Max,
     OuterRef,
     Prefetch,
@@ -100,6 +101,13 @@ def get_order_lines_for_reorder(order: Order) -> list[OrderItem]:
     )
 
 
+def get_cart_items_for_update(cart: Cart, variant_ids: list[Any]) -> list[CartItem]:
+    """The cart's lines for these variants, row-locked, in the variant lock order."""
+    return list(
+        CartItem.objects.select_for_update().filter(cart=cart, variant_id__in=variant_ids).order_by("variant_id")
+    )
+
+
 def get_order_lines(order: Order) -> list[OrderItem]:
     """The order's lines with their variant (uses a prefetch when the order has one)."""
     if "items" in getattr(order, "_prefetched_objects_cache", {}):
@@ -133,6 +141,15 @@ def _order_base() -> QuerySet[Order]:
             "items__variant__product__images", "status_logs", "payments__recorded_by"
         )
     )
+
+
+def _with_item_count(queryset: QuerySet[Order]) -> QuerySet[Order]:
+    """Annotate ``item_count`` (the order's lines) as a correlated subquery, so
+    a list row neither loads its lines nor groups the outer query."""
+    lines = (
+        OrderItem.objects.filter(order=OuterRef("pk")).order_by().values("order").annotate(n=Count("id")).values("n")
+    )
+    return queryset.annotate(item_count=Coalesce(Subquery(lines, output_field=IntegerField()), 0))
 
 
 def _with_amount_paid(queryset: QuerySet[Order]) -> QuerySet[Order]:
@@ -184,7 +201,7 @@ def get_own_orders(
     """ "My orders", newest first (idx_order_customer_time), optionally narrowed by
     placement date — Nepal-time days, ``date_to`` inclusive — or Nepali fiscal
     year, and by status."""
-    queryset = Order.objects.filter(customer=customer).prefetch_related("items")
+    queryset = _with_item_count(Order.objects.filter(customer=customer))
     if status:
         queryset = queryset.filter(status=status)
     queryset = narrow_to_window(
@@ -205,6 +222,18 @@ def get_own_order_by_number(customer: Customer, order_number: str) -> Order | No
     indistinguishable from one that does not exist.
     """
     return _order_base().filter(customer=customer, order_number=order_number.strip().upper()).first()
+
+
+def get_own_order_ref(customer: Customer, order_id: Any) -> Order | None:
+    """``get_own_order`` without the detail graph: the order's id only, for a
+    write view's 404/ownership check. Every order service re-reads the row
+    under its own lock, so nothing it does needs the preloaded relations."""
+    return Order.objects.filter(customer=customer, pk=order_id).only("id").first()
+
+
+def get_order_ref_admin(order_id: Any) -> Order | None:
+    """``get_order_admin`` without the detail graph (see ``get_own_order_ref``)."""
+    return Order.objects.filter(pk=order_id).only("id").first()
 
 
 def get_order_admin(order_id: Any) -> Order | None:
@@ -243,7 +272,7 @@ def list_orders_admin(
 
     Rows carry ``amount_paid`` and ``balance_due`` (``_with_amount_paid``).
     """
-    queryset = _with_amount_paid(Order.objects.select_related("customer").prefetch_related("items"))
+    queryset = _with_item_count(_with_amount_paid(Order.objects.select_related("customer")))
     if status:
         queryset = queryset.filter(status=status)
     if payment_status:
@@ -303,8 +332,11 @@ def _totals(lines: QuerySet[OrderItem]) -> dict[str, Any]:
     }
 
 
-def _day_figures(day: date, *, stock_at_risk: int | None) -> dict[str, Any]:
-    figures = _totals(_sales_lines(day, day))
+def _day_figures(day: date, *, stock_at_risk: int | None, totals: dict[str, Any] | None = None) -> dict[str, Any]:
+    """One day's figures; ``totals`` is that day's row of the report series when
+    the day is inside the window (same lines, same NPT day), so it is not
+    aggregated a second time."""
+    figures = dict(totals) if totals is not None else _totals(_sales_lines(day, day))
     figures["average_order"] = (figures["revenue"] / figures["orders"]).quantize(_CENT) if figures["orders"] else None
     figures["stock_at_risk"] = stock_at_risk
     figures["product_views"] = count_product_views(date_from=day, date_to=day)
@@ -346,6 +378,7 @@ def trading_report(*, days: int) -> dict[str, Any]:
                 "units": row.get("units") or 0,
             }
         )
+    in_window = {row["date"]: {key: row[key] for key in ("revenue", "discount", "units", "orders")} for row in series}
     channel_rows = {
         row["order__channel"]: row
         for row in lines.values("order__channel").annotate(orders=Count("order", distinct=True), revenue=_REVENUE)
@@ -363,8 +396,10 @@ def trading_report(*, days: int) -> dict[str, Any]:
         "date_to": date_to,
         "days": days,
         "series": series,
-        "today": _day_figures(date_to, stock_at_risk=count_stock_at_risk()),
-        "yesterday": _day_figures(yesterday, stock_at_risk=get_stock_risk_snapshot(yesterday)),
+        "today": _day_figures(date_to, stock_at_risk=count_stock_at_risk(), totals=in_window.get(date_to)),
+        "yesterday": _day_figures(
+            yesterday, stock_at_risk=get_stock_risk_snapshot(yesterday), totals=in_window.get(yesterday)
+        ),
         "by_channel": by_channel,
     }
 

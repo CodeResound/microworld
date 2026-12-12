@@ -11,12 +11,14 @@ from decimal import Decimal
 
 from authenticate.constants import AuthorityType
 from django.urls import reverse
+from inventory.constants import ProductStatus
 from inventory.models import Product
 from inventory.tests.factories import make_product, make_taxonomy
 from inventory.tests.factories import make_user as make_staff_user
 from rest_framework.test import APITestCase
 
 from customers import services
+from customers.selectors import get_rating_meta, get_rating_summary
 from customers.tests.factories import customer_client, make_customer
 
 
@@ -89,3 +91,18 @@ class RatingCopyTests(APITestCase):
         )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(self._copy(), (None, 0))
+
+    def test_the_review_list_summary_matches_the_stored_copy(self) -> None:
+        """``meta.rating`` is computed from the star breakdown in one query
+        (2026-12-11); it must equal the database average the copy stores."""
+        self.assertEqual(get_rating_meta(self.product.id)[:2], (None, 0))
+        for index, rating in enumerate((5, 4, 4, 2, 5, 3, 1)):
+            self._published(make_customer(f"meta{index}@example.com", f"Meta {index}"), rating)
+            average, count, breakdown = get_rating_meta(self.product.id)
+            self.assertEqual((average, count), get_rating_summary(self.product.id))
+            self.assertEqual(sum(breakdown.values()), count)
+
+    def test_an_archived_products_review_summary_is_empty(self) -> None:
+        self._published(self.alice, 5)
+        Product.objects.filter(pk=self.product.pk).update(status=ProductStatus.ARCHIVED)
+        self.assertEqual(get_rating_meta(self.product.id), (None, 0, {"5": 0, "4": 0, "3": 0, "2": 0, "1": 0}))

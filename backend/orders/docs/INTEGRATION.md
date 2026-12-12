@@ -1,7 +1,7 @@
 # Integration — Orders
 
 **Owner app:** `orders`
-**Version:** 1.15.0
+**Version:** 2.1.0
 **Status:** Active
 **Created:** 2026-08-18
 
@@ -33,6 +33,8 @@
 | 1.14.0 | 2026-12-08 | AI (Claude Opus 5.5) | A shopper's return request is accepted within 3 days of `delivered_at`, not 7 (owner decision, ROADMAP.md §21). No shape change |
 | 1.14.1 | 2026-12-08 | AI (Claude Opus 5.5) | §2: placement also calls inventory's `lock_variant_for_sale` (locks before the order number, ROADMAP.md §3.5). No contract change |
 | 1.15.0 | 2026-12-09 | AI (Claude Opus 5.5) | §4 timeline: a delivery-fee change no longer appears as a same-status row; every timeline row is a status change (owner decision, ROADMAP.md §3.13 item 3). No shape change |
+| 2.0.0 | 2026-12-09 | AI (Claude Opus 5.5) | **Breaking:** §7 Transition — an unknown `to_status` answers `VALIDATION_ERROR` with `details.to_status` instead of `ORDERS_ORDER_TRANSITION_INVALID` (ROADMAP.md §3.13 item 4). A real status on a disallowed edge is unchanged |
+| 2.1.0 | 2026-12-12 | AI (Claude Opus 5.5) | §7 Transition: the 2.0.0 change is withdrawn before any release (owner decision, ROADMAP.md §3.13 item 4). An unknown `to_status` answers `ORDERS_ORDER_TRANSITION_INVALID`, exactly as in v0.4.0; no released contract changes |
 
 ---
 
@@ -510,8 +512,8 @@ Entering `cancelled` or `returned` restores every line's stock (inventory module
 - Render only the buttons the machine allows from the current status; a stale screen posting an outdated transition gets a 400, never a double apply (the order row is locked server-side).
 - Staff may also drive the customer edges (cancel a pending/confirmed order, mark a phoned-in return request on a delivered order).
 **Errors:**
-- `ORDERS_ORDER_TRANSITION_INVALID` (400) — the edge is not allowed from the current status (or the status moved underneath the screen); refresh the detail.
-- `VALIDATION_ERROR` (400) — missing `to_status`.
+- `ORDERS_ORDER_TRANSITION_INVALID` (400) — the edge is not allowed from the current status, `to_status` is not a §5 value, or the status moved underneath the screen; refresh the detail.
+- `VALIDATION_ERROR` (400) — `to_status` missing, blank or over 20 characters; the field error is under `error.details.to_status`.
 - `NOT_FOUND` (404) — unknown order id.
 
 ### Payment facts — `/api/v1/orders/admin/<id>/payments/`

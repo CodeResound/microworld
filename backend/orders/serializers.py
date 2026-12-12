@@ -299,7 +299,9 @@ class OrderRowSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
     def get_item_count(self, obj: Order) -> int:
-        return len(obj.items.all())
+        # List selectors annotate the count; the detail view prefetches its lines.
+        count = getattr(obj, "item_count", None)
+        return count if count is not None else len(obj.items.all())
 
     def get_placed_at_bs(self, obj: Order) -> dict[str, Any] | None:
         return _bs(obj.created_at)
@@ -408,6 +410,10 @@ class OrderAdminDetailSerializer(OrderDetailSerializer):
 
 
 class TransitionSerializer(serializers.Serializer):
+    # Deliberately a CharField, not a ChoiceField (ROADMAP.md §3.13 item 4, owner decision
+    # 2026-12-12): the service's status machine whitelists only real statuses, so an unknown
+    # value answers ORDERS_ORDER_TRANSITION_INVALID, the code clients have relied on since
+    # v0.2.0. A ChoiceField would turn it into VALIDATION_ERROR, a breaking change (§29).
     to_status = serializers.CharField(max_length=20)
     note = serializers.CharField(max_length=255, required=False, allow_blank=True, default="")
 

@@ -206,6 +206,23 @@ class StatusMachineTests(OrdersBase):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(response.data["error"]["code"], ErrorCode.ORDER_TRANSITION_INVALID)
 
+    def test_unknown_status_is_transition_invalid(self) -> None:
+        """ROADMAP.md §3.13 item 4 (2026-12-12): an unknown `to_status` keeps the v0.4.0 error code."""
+        for value in ("banana", "Confirmed"):
+            with self.subTest(value=value):
+                response = self._transition(value)
+                self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+                self.assertFalse(response.data["success"])
+                self.assertEqual(response.data["error"]["code"], ErrorCode.ORDER_TRANSITION_INVALID)
+        self.assertEqual(Order.objects.get(pk=self.order_id).status, OrderStatus.PENDING)
+
+    def test_blank_status_is_a_validation_error(self) -> None:
+        """A missing or blank `to_status` is a field error, as it was in v0.4.0."""
+        response = self._transition("")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.data["error"]["code"], "VALIDATION_ERROR")
+        self.assertIn("to_status", response.data["error"]["details"])
+
     def test_customer_cancel_restores_stock(self) -> None:
         response = self.client_c.post(
             reverse("v1:orders:my-order-cancel", args=[self.order_id]),

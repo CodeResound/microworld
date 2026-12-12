@@ -1,7 +1,7 @@
 # FLOWS — Promotions
 
 **Owner app:** `promotions`
-**Updated:** 2026-12-08
+**Updated:** 2026-12-12
 **Purpose:** The user-flow binding layer for the promotions app — connects the product intent in
 `concepts/promotions.txt` to the callable endpoints in `backend/promotions/docs/INTEGRATION.md`.
 Authored and updated by the backend author in the same commit as any endpoint change (CLAUDE.md §36).
@@ -27,13 +27,14 @@ Authored and updated by the backend author in the same commit as any endpoint ch
    - **Requires state:** an administrator token.
    - **Side effects:** none.
    - *Failure — `VALIDATION_ERROR`:* an unknown `state` — build the tabs from the enum.
-2. **Admin / Campaigns (form)** — create the campaign: name, code, headline, and the window typed in Nepal time →
+2. **Admin / Campaigns (form)** — create the campaign: name, code, headline, description, an optional banner image (send the form as multipart), and the window typed in Nepal time →
    `POST /api/v1/promotions/admin/campaigns/` (`promotions.campaign.create`)
    - **Requires state:** an administrator token.
    - **Side effects:** a draft campaign with no variants; one audit event **(cross-app: audit)**.
    - *Failure — `PROMOTIONS_CAMPAIGN_WINDOW_INVALID`:* the end is not after the start, or the window is over 90 days — inline on the dates.
    - *Failure — `PROMOTIONS_CAMPAIGN_CODE_TAKEN` (409):* inline on the code.
-   - *Failure — `VALIDATION_ERROR`:* per-field errors from `error.details` (a code not matching the pattern, a blank name).
+   - *Failure — `VALIDATION_ERROR`:* per-field errors from `error.details` (a code not matching the pattern, a blank name, a description over 2000 characters, an image that is not a JPEG, PNG or WEBP within 5 MB).
+   - The form previews the banner through `image_url` with the staff token attached: `GET /api/v1/promotions/campaigns/<id>/image/` (`promotions.storefront.campaign_image`); a draft's image is a 404 without it. Replacing or clearing it (`image: null`) is a `promotions.campaign.update`; the old file is deleted.
 3. **Admin / Campaigns (variants tab)** — find a variant with the picker →
    `GET /api/v1/inventory/variants/?q=<term>` (`inventory.variant.list`) **(cross-app: inventory)**
    - **Requires state:** an administrator token.
@@ -70,10 +71,10 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 
 **Steps:**
 
-1. **Store / Home deals strip** — render one strip per live campaign: headline, end time, countdown →
+1. **Store / Home deals strip** — render one strip per live campaign: headline, description, banner image, end time, countdown →
    `GET /api/v1/promotions/public/campaigns/` (`promotions.storefront.campaigns`)
    - **Requires state:** none (public; a sent token is ignored).
-   - **Side effects:** none. `[]` → hide the strip.
+   - **Side effects:** none. `[]` → hide the strip. A non-null `image_url` loads the banner from `GET /api/v1/promotions/campaigns/<id>/image/` (`promotions.storefront.campaign_image`), cacheable for a day; a 404 there → render the strip without it.
    - *Failure — `RATE_LIMIT_EXCEEDED` (429):* hide the strip; retry after `Retry-After`.
 2. **Store / Home deals strip** — load a campaign's products →
    `GET /api/v1/promotions/public/campaigns/<code>/products/` (`promotions.storefront.campaign_products`)
@@ -182,6 +183,7 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 | `promotions.campaign_item.delete` | `DELETE /api/v1/promotions/admin/campaigns/<id>/items/<item_id>/` | Run a weekend sale | Immediate on a live campaign |
 | `promotions.storefront.campaigns` | `GET /api/v1/promotions/public/campaigns/` | Shop a deal | PUBLIC; soonest-ending first |
 | `promotions.storefront.campaign_products` | `GET /api/v1/promotions/public/campaigns/<code>/products/` | Shop a deal | PUBLIC; ProductCards with `deal`; 404 unless live |
+| `promotions.storefront.campaign_image` | `GET /api/v1/promotions/campaigns/<id>/image/` | Run a weekend sale, Shop a deal | PUBLIC while live; staff token previews any state; load via `image_url` |
 | `promotions.coupon.list` | `GET /api/v1/promotions/admin/coupons/` | Run a coupon | Staff; `?state=`, `?q=`; paginated; net uses and discount given |
 | `promotions.coupon.create` | `POST /api/v1/promotions/admin/coupons/` | Run a coupon | Percent (optional cap) or fixed; limits; window in Nepal time |
 | `promotions.coupon.read` | `GET /api/v1/promotions/admin/coupons/<id>/` | Run a coupon | The edit form |

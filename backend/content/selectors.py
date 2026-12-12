@@ -8,9 +8,15 @@ from typing import Any
 
 from django.db.models import BooleanField, Count, ExpressionWrapper, F, Q, QuerySet
 from django.utils import timezone
-from inventory.selectors import get_product_by_id, publicly_visible_q
+from inventory.selectors import (
+    get_category_by_id,
+    get_product_by_id,
+    public_category_q,
+    publicly_visible_q,
+    top_public_product_ids,
+)
 
-from content.models import BlogPost, Collection, CollectionItem, FaqItem, HeroSlide, Page
+from content.models import BlogPost, Collection, CollectionItem, FaqItem, HeroSlide, HomeCategorySection, Page
 
 
 def list_pages_admin(*, query: str = "") -> QuerySet[Page]:
@@ -181,11 +187,13 @@ def get_live_collection(slug: str) -> Collection | None:
 
 
 def get_collection_for_media(pk: uuid.UUID) -> Collection | None:
-    return Collection.objects.filter(pk=pk).first()
-
-
-def is_collection_live(collection: Collection) -> bool:
-    return Collection.objects.filter(live_collection_q(), pk=collection.pk).exists()
+    """The collection annotated ``is_live`` (``live_collection_q`` now), so its
+    image stream reads the row and its gate in one query instead of two."""
+    return (
+        Collection.objects.annotate(is_live=ExpressionWrapper(live_collection_q(), output_field=BooleanField()))
+        .filter(pk=pk)
+        .first()
+    )
 
 
 def live_collection_product_ids(slug: str) -> list[Any] | None:
@@ -320,3 +328,64 @@ def list_live_hero_slides() -> list[HeroSlide]:
             "position", "created_at"
         )
     )
+
+
+# ---------------------------------------------------------------------------
+# Home Browse sections
+# ---------------------------------------------------------------------------
+
+
+def list_home_sections_admin() -> QuerySet[HomeCategorySection]:
+    """Every section in display order, with its category and whether the
+    storefront shows that category (``is_visible``: active, under an active
+    department)."""
+    return (
+        HomeCategorySection.objects.select_related("category")
+        .annotate(is_visible=ExpressionWrapper(public_category_q("category__"), output_field=BooleanField()))
+        .order_by("position", "created_at")
+    )
+
+
+def get_home_section_admin(pk: uuid.UUID) -> HomeCategorySection | None:
+    return list_home_sections_admin().filter(pk=pk).first()
+
+
+def lock_home_section(pk: uuid.UUID) -> HomeCategorySection | None:
+    return HomeCategorySection.objects.select_for_update().filter(pk=pk).first()
+
+
+def home_section_count() -> int:
+    return HomeCategorySection.objects.count()
+
+
+def next_home_section_position() -> int:
+    last = HomeCategorySection.objects.order_by("-position").values_list("position", flat=True).first()
+    return 0 if last is None else last + 1
+
+
+def home_section_category_taken(category_id: Any, *, exclude: uuid.UUID | None = None) -> bool:
+    sections = HomeCategorySection.objects.filter(category_id=category_id)
+    if exclude is not None:
+        sections = sections.exclude(pk=exclude)
+    return sections.exists()
+
+
+def get_category_for_home_section(category_id: Any) -> Any:
+    """Any category, active or not (inventory's ``get_category_by_id``): staff
+    may pin a hidden category; the public read leaves it out until it shows."""
+    return get_category_by_id(category_id)
+
+
+def list_published_home_sections() -> list[HomeCategorySection]:
+    """The storefront's Browse sections: published, on a category the
+    storefront shows, in display order (one query)."""
+    return list(
+        HomeCategorySection.objects.filter(public_category_q("category__"), is_published=True)
+        .select_related("category")
+        .order_by("position", "created_at")
+    )
+
+
+def home_section_product_ids(section: HomeCategorySection, *, limit: int) -> list[uuid.UUID]:
+    """A section's product ids, ranked by inventory (featured, popular, newest)."""
+    return top_public_product_ids(section.category, limit=limit)

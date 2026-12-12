@@ -139,6 +139,11 @@ else:
     # Never used while delivery is off (claim_due returns nothing); a dummy
     # backend means a stray send can never reach a real server either.
     MAILERS = {"default": {"BACKEND": "django.core.mail.backends.dummy.EmailBackend", "OPTIONS": {}}}
+    # Django flags a dummy mailer as mail.E001, which would fail the deploy gate
+    # `check --deploy --fail-level WARNING` (deploy.md §11 (Deploy sequence)) for a
+    # deliberate, documented state. Silenced only while delivery is off; with
+    # EMAIL_HOST set the check runs as usual (owner approval 2026-12-12).
+    SILENCED_SYSTEM_CHECKS = [*globals().get("SILENCED_SYSTEM_CHECKS", []), "mail.E001"]
 STOREFRONT_BASE_URL = config("STOREFRONT_BASE_URL").rstrip("/")
 ADMIN_PORTAL_BASE_URL = config("ADMIN_PORTAL_BASE_URL").rstrip("/")
 PUBLIC_API_BASE_URL = config("PUBLIC_API_BASE_URL").rstrip("/")

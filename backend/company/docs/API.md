@@ -1,7 +1,7 @@
 # API Documentation — Company
 
 **Owner app:** `company`
-**Version:** 1.4.3
+**Version:** 1.4.4
 **Status:** Active
 **Created:** 2026-08-18
 **Base prefix:** `/api/v1/company/`
@@ -23,6 +23,7 @@
 | 1.4.0 | 2026-09-27 | AI (Claude Opus 5.5) | ROADMAP.md §18 Phase 7 (storefront 7.1, 7.3, 7.4): the profile gains `whatsapp_number`, `map_url`, `vat_registered`; `pan_number` and `vat_registered` are public |
 | 1.4.2 | 2026-12-08 | AI (Claude Opus 5.5) | §1.2 uploads are stored without metadata under a generated name (`DEBUG_HISTORY.md` 2026-12-08); the staff gate is the `IsStaff` permission class. No contract change |
 | 1.4.3 | 2026-12-08 | AI (Claude Opus 5.5) | Image validation is `core.media.validate_image_upload` (moved from inventory, ROADMAP.md §11.1). No contract change |
+| 1.4.4 | 2026-12-11 | AI (Claude Opus 5.5) | No HTTP contract change. Public profile: "open now" is derived from the hours already loaded (one hours query, not two) |
 
 ---
 
@@ -63,7 +64,7 @@ Nothing here paginates — every JSON response is a single object or a small fix
 **Before the first save:** the view never creates the row (a public GET must not write), so until staff first save the profile it serializes an unsaved default instance: the full shape above with `name: "Microworld"` (`DEFAULT_COMPANY_NAME`, the name the row is created with), every other text field `""`, `latitude`/`longitude` null, every `media` path null, `hours: []`, `is_open_now: null`. Before 2026-09-26 it returned only `hours` and `is_open_now` (`DEBUG_HISTORY.md`).
 **Error codes:** none beyond `RATE_LIMIT_EXCEEDED` (429).
 **Business rules:** `is_open_now` is computed in **NPT** (`Asia/Kathmandu`, §39.5): stored-UTC now → localize → Python `weekday()` (0=Monday, matching the model) → today's row; `false` when the row is `is_closed` or has null times, else `opens_at <= now.time() < closes_at` (open-inclusive, close-exclusive). It is never stored.
-**Query access pattern:** `selectors.get_business_hours` (all 7 rows, `Meta.ordering` by weekday) + `selectors.is_open_now` (single-row filter on today's weekday). No N+1 possible — the tables are 1 and 7 rows.
+**Query access pattern:** `selectors.get_business_hours` (all 7 rows, `Meta.ordering` by weekday), and `selectors.is_open_now` picks today's row from those same rows (no second query). No N+1 possible — the tables are 1 and 7 rows.
 
 ### 1.2 Admin read — `GET /api/v1/company/admin/profile/`
 

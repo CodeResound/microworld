@@ -1,7 +1,7 @@
 # Data Contract — Inventory
 
 **Owner app:** `inventory`
-**Version:** 1.11.0
+**Version:** 1.13.0
 **Status:** Active
 **Created:** 2026-08-18
 **Purpose:** Owns the catalogue and stock: classification (`Department`, `Category`, `Brand`, `ProductType`), the typed attribute system (`Attribute`, `AttributeValue`), sellable items (`Product`, `ProductVariant`, `VariantAttributeValue`, `ProductAttributeValue`), presentation (`ProductSpecification`, `ProductImage`, `RelatedProduct`), and the append-only stock ledger (`StockMovement`). It does NOT own customers, wishlists, or reviews (`customers` app), orders or price-at-sale snapshots (`orders` app — order lines snapshot variant data into their own tables), or the store profile (`company` app).
@@ -29,6 +29,8 @@
 | 1.9.0 | 2026-12-08 | AI (Claude Opus 5.5) | §8: inbound `promotions.CampaignItem.variant` (CASCADE) and the live-deal provider registry (`selectors.register_deal_provider`); no schema change in this app |
 | 1.10.0 | 2026-12-08 | AI (Claude Opus 5.5) | §7: inbound `content.CollectionItem.product` (CASCADE) and the collection provider registry (`selectors.register_collection_provider`); no schema change in this app |
 | 1.11.0 | 2026-12-08 | AI (Claude Opus 5.5) | Migration `0007_product_published_index`: `idx_product_status_published` on `Product (status, -published_at)` (ROADMAP.md §3.12). New service hook `lock_variant_for_sale` for orders placement (§3.5) |
+| 1.12.0 | 2026-12-11 | AI (Claude Opus 5.5) | Migration `0008_tidy_fk_indexes` (index-only, reversible): drops the single-column index on 15 foreign keys that already lead a composite or unique index (§Foreign-Key Indexes). No field, payload or API change. |
+| 1.13.0 | 2026-12-11 | AI (Claude Opus 5.5) | §2: inbound `content.HomeCategorySection.category` (CASCADE) — the home Browse sections; no schema change in this app |
 
 ---
 
@@ -104,6 +106,8 @@ Deviations from the legacy schema (`LEGACY_ANALYSIS.md` §6), all deliberate:
 - Existing files keep the names they were stored under; only uploads from 2026-09-27 get UUID names and stripped metadata.
 
 **Indexes:** `slug` (unique), `(department, parent, display_order)`.
+
+**Cross-App Dependencies:** inbound `content.HomeCategorySection.category` (CASCADE — deleting a category removes its home Browse section; no reverse accessor; see `content/docs/DATA_CONTRACT.md` §7). The content app reads categories through `selectors.get_category_by_id` and `public_category_q`, ranks a section's products with `selectors.top_public_product_ids`, and renders the header through `services.public_category_summary`.
 
 **Soft Delete:** N/A — deactivation via `is_active`; PROTECT FKs prevent deleting categories in use.
 
@@ -580,3 +584,27 @@ Deviations from the legacy schema (`LEGACY_ANALYSIS.md` §6), all deliberate:
 | Product image WebP copies (`<name>_w320/640/1024.webp`) | media files beside the original | the `ProductImage` file | `python manage.py build_image_derivatives` (`--force` rewrites); an original over 40 megapixels is skipped and reported, never decoded |
 | Public card `default_variant` / `price_min` / `price_max` | serialized only (storefront) | the product's active variants (`is_default` else the first; min/max `price`) | computed from prefetched rows at read; never stored |
 | Admin product row `price_min` / `price_max` / `stock_total` / `primary_image_url` | serialized only (admin) | active variants' `price`; all variants' `stock_cached`; primary-else-first `ProductImage` | computed from prefetched rows at read; never stored |
+
+## Foreign-Key Indexes
+
+These foreign keys have no single-column index of their own (`db_index=False`). Each is the leading column of a full B-tree index on the same table, and that index serves every lookup, join and `ON DELETE` check on the column. Migration `0008_tidy_fk_indexes` dropped the redundant single-column indexes. `core/tests/test_schema_indexes.py` fails if any of these foreign keys stops leading an index.
+
+| Foreign key | Covering index | Main query served |
+|---|---|---|
+| `Category.department` | `idx_category_tree` (`department`, `parent`, `display_order`) | the tree build |
+| `Category.parent` | `uniq_category_name_per_parent` (`parent`, `name`) | children of a category and the subtree filter |
+| `Attribute.product_type` | `uniq_attribute_code_per_type` (`product_type`, `code`) | a type's attributes |
+| `AttributeValue.attribute` | `uniq_value_per_attribute` (`attribute`, `value_text`) | an attribute's values |
+| `Product.brand` | `idx_product_brand_status` (`brand`, `status`) | the brand filter |
+| `Product.category` | `idx_product_category_status` (`category`, `status`) | the category filter |
+| `ProductVariant.product` | `uniq_variant_coordinates_per_product` (`product`, `coordinates_key`) | a product's variants |
+| `VariantAttributeValue.variant` | `uniq_axis_per_variant` (`variant`, `attribute`) | a variant's axis values |
+| `ProductAttributeValue.product` | `uniq_product_attribute_value` (`product`, `attribute_value`) | a product's attribute values |
+| `ProductAttributeValue.attribute_value` | `idx_pav_value_product` (`attribute_value`, `product`) | the facet-filter join |
+| `ProductSpecification.product` | `uniq_spec_row_per_product` (`product`, `group`, `label`) | a product's specification rows |
+| `ProductImage.product` | `idx_image_order` (`product`, `display_order`) | a product's gallery |
+| `StockMovement.variant` | `idx_movement_variant_time` (`variant`, `created_at`) | a variant's ledger |
+| `RelatedProduct.from_product` | `uniq_related_pair` (`from_product`, `to_product`) | a product's related list |
+| `ProductViewDaily.product` | `uniq_product_view_day` (`product`, `day`) | the view-count increment |
+
+**Migration & rollback (0008):** index-only. Each `AlterField` changes Django's state only; the database drops exactly one index per row (`DROP INDEX IF EXISTS`), so no foreign-key constraint is re-validated and no other index is touched. No data change. Reversing recreates each single-column index.

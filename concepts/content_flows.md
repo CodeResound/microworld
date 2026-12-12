@@ -1,7 +1,7 @@
 # FLOWS — Content
 
 **Owner app:** `content`
-**Updated:** 2026-12-09
+**Updated:** 2026-12-11
 **Purpose:** The user-flow binding layer for the content app — connects the product intent in
 `concepts/content.txt` to the callable endpoints in `backend/content/docs/INTEGRATION.md`.
 Authored and updated by the backend author in the same commit as any endpoint change (CLAUDE.md §36).
@@ -15,6 +15,9 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 >
 > **Home hero (ROADMAP.md §21 Phase 6).** Rotating hero slides (`concepts/content.txt`, revision
 > 2026-12-09, home hero) are live: one staff flow and one visitor flow below.
+>
+> **Home Browse sections (owner request 2026-12-11).** Categories pinned to the home page
+> (`concepts/content.txt`, revision 2026-12-11) are live: one staff flow and one visitor flow below.
 
 ---
 
@@ -271,6 +274,54 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 2. **Store / Product page** — open the slide's product by `product.slug` →
    the inventory product detail `(cross-app: inventory)`.
 
+## Flow: Pin categories to the home Browse section
+
+- **Actor:** Admin
+- **Goal:** Choose which categories appear as rows in the home page's Browse section, in what order and under what heading.
+- **Entry point:** Admin / Home page / Browse
+
+**Steps:**
+
+1. **Admin / Home page / Browse** — load the pinned categories in order →
+   `GET /api/v1/content/admin/home-sections/` (`content.home_section.list`)
+   - **Requires state:** an administrator token.
+   - **Side effects:** none. Each row shows `is_published` and `is_visible`.
+2. **Admin / Home page / Browse (form)** — pick a category **(cross-app: inventory — the staff category list)**, optionally type a heading, publish →
+   `POST /api/v1/content/admin/home-sections/` (`content.home_section.create`)
+   - **Requires state:** fewer than 12 sections; the category exists (active or not) and is not pinned yet.
+   - **Side effects:** the section exists, last in order unless a `position` was sent; on the home page at once if published, the category shows and it has a listed product. One audit event **(cross-app: audit)**. The category and its products are untouched; the row's products are ranked by inventory at read time.
+   - *Failure — `CONTENT_HOME_SECTION_CATEGORY_TAKEN`:* already pinned; edit that section.
+   - *Failure — `CONTENT_HOME_SECTION_CATEGORY_INVALID`:* the category was deleted; pick again.
+   - *Failure — `CONTENT_HOME_SECTIONS_FULL`:* unpin one first.
+3. **Admin / Home page / Browse** — publish, rename, move or switch a section's category →
+   `GET /api/v1/content/admin/home-sections/<id>/` (`content.home_section.read`), then
+   `PATCH /api/v1/content/admin/home-sections/<id>/` (`content.home_section.update`)
+   - **Requires state:** the section exists.
+   - **Side effects:** the public Browse rows follow at once (cached copies within a minute). `is_visible: false` means the category or its department is inactive, so the row waits for it. One audit event per write **(cross-app: audit)**.
+   - *Failure — `NOT_FOUND`:* deleted meanwhile, or its category was deleted (sections go with their category).
+4. **Admin / Home page / Browse** — unpin →
+   `DELETE /api/v1/content/admin/home-sections/<id>/` (`content.home_section.delete`)
+   - **Requires state:** the section exists.
+   - **Side effects:** the row leaves the home page at once. One audit event **(cross-app: audit)**.
+
+## Flow: Browse categories from the home page
+
+- **Actor:** Anonymous visitor / Customer
+- **Goal:** See the store's main categories with their top products, and open a product or the whole category.
+- **Entry point:** Store / Home
+
+**Steps:**
+
+1. **Store / Home Browse** — render one row per section, in order →
+   `GET /api/v1/content/public/home-sections/` (`content.storefront.home_sections`)
+   - **Requires state:** none (public; a sent token is ignored).
+   - **Side effects:** none. Each row: `heading`, then up to 16 ProductCards (featured, then popular, then newest; subcategories included). `[]` → hide the section.
+   - *Failure — `RATE_LIMIT_EXCEEDED` (429):* keep the last rows.
+2. **Store / Product page** — open a card by `product.slug` →
+   the inventory product detail `(cross-app: inventory)`.
+3. **Store / Category listing** — "see all" by `category.slug` →
+   `GET /api/v1/inventory/public/products/?category=<slug>` (`inventory.storefront.browse`) `(cross-app: inventory)`.
+
 ---
 
 ## Endpoint coverage
@@ -315,6 +366,12 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 | `content.hero_slide.update` | `PATCH /api/v1/content/admin/hero/<id>/` | Set up the home hero | Product, window, position, publishing |
 | `content.hero_slide.delete` | `DELETE /api/v1/content/admin/hero/<id>/` | Set up the home hero | Immediate |
 | `content.storefront.hero` | `GET /api/v1/content/public/hero/` | See the home hero | PUBLIC; live slides with ProductCards |
+| `content.home_section.list` | `GET /api/v1/content/admin/home-sections/` | Pin categories to the home Browse section | Staff; paginated; `is_visible` |
+| `content.home_section.create` | `POST /api/v1/content/admin/home-sections/` | Pin categories to the home Browse section | At most 12; one per category |
+| `content.home_section.read` | `GET /api/v1/content/admin/home-sections/<id>/` | Pin categories to the home Browse section | Published or not |
+| `content.home_section.update` | `PATCH /api/v1/content/admin/home-sections/<id>/` | Pin categories to the home Browse section | Category, heading, position, publishing |
+| `content.home_section.delete` | `DELETE /api/v1/content/admin/home-sections/<id>/` | Pin categories to the home Browse section | Immediate |
+| `content.storefront.home_sections` | `GET /api/v1/content/public/home-sections/` | Browse categories from the home page | PUBLIC; rows with up to 16 ProductCards |
 | `content.storefront.blog_cover` | `GET /api/v1/content/blog/<id>/cover/` | Write and publish a blog post; Read the FAQ and the blog | PUBLIC while published; staff preview |
 
 ## Cross-app dependencies
@@ -322,7 +379,9 @@ Authored and updated by the backend author in the same commit as any endpoint ch
 - **This app references (outbound):** every staff write emits a central audit event **(cross-app: audit)**.
   "Browse a collection" calls the inventory listing (`inventory.storefront.browse`) with `?collection=`;
   "Build a collection" and "Set up the home hero" use the inventory staff product list for their pickers, and
-  "See the home hero" links to the inventory product page **(cross-app: inventory)**.
+  "See the home hero" links to the inventory product page **(cross-app: inventory)**. "Pin categories to the
+  home Browse section" uses the inventory staff category list for its picker, and "Browse categories from the
+  home page" links to the inventory product page and the category listing (`inventory.storefront.browse`).
 - **Referenced by other apps (inbound):** `concepts/inventory_flows.md` names the collection grid under its
   listing flow; no other flow file calls a content endpoint.
 

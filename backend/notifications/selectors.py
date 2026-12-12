@@ -23,7 +23,10 @@ def list_emails(
     fiscal_year: str | None = None,
 ) -> QuerySet[OutboundEmail]:
     """The delivery log, newest first. ``recipient`` matches part of the address."""
-    queryset = OutboundEmail.objects.annotate(attempt_count=Count("delivery_attempts"))
+    # The rendered bodies and the template context are the heavy columns, and a
+    # log row never shows them (OutboundEmailRowSerializer); the detail view
+    # loads the row whole. ``attempts`` is a stored counter, so no aggregate.
+    queryset = OutboundEmail.objects.defer("body_text", "body_html", "context")
     if status:
         queryset = queryset.filter(status=status)
     if category:

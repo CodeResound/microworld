@@ -281,7 +281,18 @@ class PublicCampaignTests(PromotionsBase):
         self.assertEqual([row["code"] for row in rows], ["LIVE-ONE"])
         self.assertEqual(rows[0]["product_count"], 2)
         self.assertEqual(
-            set(rows[0]), {"name", "code", "headline", "starts_at", "ends_at", "ends_at_bs", "product_count"}
+            set(rows[0]),
+            {
+                "name",
+                "code",
+                "headline",
+                "description",
+                "image_url",
+                "starts_at",
+                "ends_at",
+                "ends_at_bs",
+                "product_count",
+            },
         )
 
     def test_campaign_products_are_cards_with_the_deal(self) -> None:

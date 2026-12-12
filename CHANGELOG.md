@@ -24,16 +24,47 @@ deferred, and the suggested bump type. A later release either ships the item,
 leaves it, or retires it with a reason. Silent deletion is forbidden.
 -->
 
+- **Staff authentication loads the user twice per request** (performance
+  pass 2026-12-11). SimpleJWT's `get_user` reads the user, then the session
+  check reads it again through its join: one avoidable query on every staff
+  request. Deferred: taking the user from the session changes which error
+  code a few failed authentications answer (an auth behaviour change,
+  `CLAUDE.md` §28 item 4). **(PATCH; MAJOR under `CLAUDE.md` §41.1 if an error code changes)**
+- **The audit log counts the whole table on every page** (performance pass
+  2026-12-11). Offset pagination's `COUNT(*)` grows with the append-only log;
+  the facets' three `DISTINCT` reads do too. Deferred: cursor pagination
+  changes the `meta` shape (§29); cache the facets first if the log grows
+  slow. **(MAJOR for cursor pagination; PATCH for facet caching)**
+- **Product cards load every image when they show one** (performance pass
+  2026-12-11). A sliced prefetch (`[:1]`) would cut rows, but
+  `primary_image_ref` is shared with the orders app. **(PATCH)**
+- **A substring search runs its filter twice on PostgreSQL** (performance
+  pass 2026-12-11): `public_search_is_fuzzy`'s `EXISTS`, then the listing.
+  Deferred: the facets reuse the fuzzy decision, so it needs care for one
+  query. **(PATCH)**
+- **Production boots with `ALLOWED_HOSTS` unset** (1.0.0 readiness audit,
+  2026-12-12). It inherits the base `localhost,127.0.0.1` default, so the
+  process starts and every real request answers 400, which is what deploy.md
+  §7 documents; the §11 step 4 gate catches a blank value. Deferred: making it
+  refuse to boot is a production-settings change (`CLAUDE.md` §28 item 11)
+  that this release did not need. **(PATCH)**
+- **`django-otp` 1.8.1 is out** (1.0.0 readiness audit, 2026-12-12). A
+  patch release over the pinned 1.8.0; `pip-audit` over `requirements/base.txt`
+  and `requirements/production.txt` reports no known vulnerability. Deferred:
+  nothing in it is needed here, and an upgrade gets its own test pass. **(PATCH)**
 - ~~Unknown-host requests log an ERROR traceback~~ — **retired 2026-12-08:**
   fixed in the nginx sample (ROADMAP.md §21 Phase 3; see `### Fixed`).
-- **Three runtime dependencies are behind upstream, with no known
-  vulnerability** (found by the 0.4.0 audit; `pip-audit` over
+- ~~**Three runtime dependencies are behind upstream, with no known
+  vulnerability**~~ — **retired 2026-12-09:** updated at the owner's request;
+  see `### Changed` above. Original text (found by the 0.4.0 audit; `pip-audit` over
   `requirements/base.txt` and `requirements/production.txt` reports none):
   `psycopg` 3.3.4 → 3.3.10, `django-otp` 1.7.0 → 1.8.0 and `django-axes`
   8.3.1 → 9.1.0 (a major release, whose lockout settings need checking
   against `AXES_LOCKOUT_PARAMETERS`). Deferred: nothing is fixed by them that
   this project relies on, and each upgrade needs its own test pass. **(PATCH)**
-- **`to_status` as a choice list** (ROADMAP.md §3.13 item 4, approved by the
+- ~~**`to_status` as a choice list**~~ — **retired 2026-12-09:** built on
+  `dev` after the v0.4.0 release; see `### Changed` above. Original text
+  (ROADMAP.md §3.13 item 4, approved by the
   owner 2026-12-09, with no payment amount cap). An unknown status in
   `POST /api/v1/orders/admin/<id>/transition/` would answer `VALIDATION_ERROR`
   instead of `ORDERS_ORDER_TRANSITION_INVALID`: a changed error code, so it
@@ -84,6 +115,89 @@ leaves it, or retires it with a reason. Silent deletion is forbidden.
   token flows stay per app: their rules differ (deleted accounts, revert
   lifetime, verified-email requirement). No behaviour change.
 - ~~2026-09-27 code audit, other open items and owner decisions~~ — **retired 2026-09-27:** shipped with the owner's decisions (7-day return window, revert link lapses after verification and a password change, `expected_total` required, refunds capped); see `### Changed` and `### Fixed`. The concurrent-refresh reuse rule was kept as designed.
+
+## [1.0.0] - 2026-12-12
+
+### Highlights
+
+- **First stable release.** From 1.0.0 the deployed application follows
+  semantic versioning strictly (`CLAUDE.md` §41.1): a breaking API change
+  means a 2.0.0. This release itself changes no released contract; everything
+  below is additive or internal. Owner decision 2026-12-12: the unreleased
+  `to_status` choice-list change was withdrawn so that 1.0.0 carries no
+  breaking change (an unknown `to_status` still answers
+  `ORDERS_ORDER_TRANSITION_INVALID`, as in 0.4.0).
+
+### Added
+
+- **Campaign description and image** (owner request 2026-12-12). A promotions
+  campaign gains a plain-text `description` (at most 2000 characters) and an
+  optional banner `image` (JPEG, PNG or WEBP, at most 5 MB, sent as multipart
+  on create or PATCH; `null` clears it, and a replaced or cleared file is
+  deleted). Both appear on the admin and public campaign shapes, the image as
+  `image_url`. New public stream `GET /api/v1/promotions/campaigns/<id>/image/`
+  (`storefront_media` throttle): public while the campaign is live, staff
+  preview otherwise. Five campaign endpoints move to version 1.1.0 and one is
+  new in the policy registry; migration `promotions 0004` adds two columns
+  (reversible). Operators: `migrate` and `sync_policy_registry`; campaign
+  images are written under `MEDIA_ROOT/promotions/campaigns/`.
+- **Home Browse sections** (owner request 2026-12-11). Staff pin categories
+  to the storefront home's Browse section (`/api/v1/content/admin/home-sections/`:
+  a category, an optional heading, a position, publishing; one per category,
+  at most 12). The public read, `GET /api/v1/content/public/home-sections/`,
+  returns every published row in one call, each with the category's top 16
+  product cards: featured first, then product-page views over the last 30
+  days, then newest, subcategories included. Rows whose category is hidden or
+  empty are left out. Six new endpoints in the policy registry; migration
+  `content 0006` adds one table (reversible). Operators: `migrate` and
+  `sync_policy_registry` as usual (deploy.md §14).
+
+### Changed
+
+- **Dependencies updated** (owner request 2026-12-09): `django-axes` 8.3.1 →
+  9.1.0, `django-otp` 1.7.0 → 1.8.0, `psycopg[binary]` 3.3.4 → 3.3.10; dev
+  tooling `ruff` 0.16.3 → 0.17.6 and `pytest` 9.1.1 → 9.2.0. No known
+  vulnerability prompted them (`pip-audit` was clean before and after). The
+  axes 9 breaking changes do not apply here: Python 3.12 and Django 6.1 meet
+  its minimums and it adds no migration. Operators: `pip install -r
+  requirements/production.txt` as usual (deploy.md §14 step 5).
+
+- **Faster queries on busy paths, no API change** (owner request
+  2026-12-11). The storefront listing, its count and every product-card lookup
+  no longer aggregate variant prices over a join or de-duplicate with
+  `DISTINCT` (only the price orderings compute the lowest price, as a
+  subquery), and a faceted category listing no longer re-reads the category's
+  subtree per facet group. The email log drops an unused count and the message
+  bodies; an announcement chunk is one read and one insert instead of about
+  six queries per recipient; the policy app detail and changelog no longer
+  query per row; order write actions skip a full detail load before the write;
+  reorder, list item counts, the review rating summary, the trading report and
+  the store's "open now" each cost fewer queries; image streams cost one
+  query. Every response is unchanged; new tests pin the query counts.
+
+- **Fewer, better-aimed database indexes; no API change.** 32 single-column
+  indexes are dropped: 31 on foreign keys that already lead a composite or
+  unique index, and `AuthEvent.subject`, which a new (`subject`,
+  `created_at`) index replaces. Two indexes are added for the expiry purges:
+  `UserToken.expires_at` and `EmailChallenge.expires_at`. Migrations
+  `authenticate 0008`, `content 0005`, `customers 0009`, `inventory 0008`,
+  `orders 0007` and `promotions 0003` only drop and create indexes, by name.
+  They change no constraint and no data, and every one is reversible.
+  Operators: run `migrate` as usual (deploy.md §14). Each drop takes a brief
+  lock on its table, so run the migrations outside peak hours on a large
+  database.
+
+### Fixed
+
+- The policy registry now records the v0.4.0 change to
+  `orders.order.set_fee` (a fee change writes no timeline row) as revision
+  1.4.0; the v0.4.0 registry export still shows 1.3.0.
+- **The deploy settings check failed with SMTP left blank** (found by the
+  1.0.0 smoke boot; v0.4.0 is affected). With `EMAIL_HOST` blank,
+  `check --deploy --fail-level WARNING` (deploy.md §11 step 5) failed on
+  Django's `mail.E001` for the deliberate dummy mail backend. Production and
+  staging now silence that one check, and only while email delivery is off
+  (owner approval 2026-12-12).
 
 ## [0.4.0] - 2026-12-09
 
@@ -788,7 +902,8 @@ The first release. Everything built since the remake (2026-08-18).
   - A login code can be resent at most 3 times, and resends count against the
     5 codes an hour.
 
-[Unreleased]: https://github.com/CodeResound/microworld/compare/v0.4.0...dev
+[Unreleased]: https://github.com/CodeResound/microworld/compare/v1.0.0...dev
+[1.0.0]: https://github.com/CodeResound/microworld/compare/v0.4.0...v1.0.0
 [0.4.0]: https://github.com/CodeResound/microworld/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/CodeResound/microworld/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/CodeResound/microworld/releases/tag/v0.2.0

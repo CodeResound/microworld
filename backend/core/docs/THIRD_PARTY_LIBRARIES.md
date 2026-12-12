@@ -58,7 +58,7 @@
 |-------|-------|
 | **Name** | psycopg |
 | **Purpose** | PostgreSQL database adapter for Python |
-| **Package** | `psycopg[binary]==3.3.4` |
+| **Package** | `psycopg[binary]==3.3.10` (3.3.4 → 3.3.10 on 2026-12-09: patch releases, no known vulnerability; deferred by the 0.4.0 audit, owner asked to stay current) |
 | **Docs** | https://www.psycopg.org/psycopg3/docs/ |
 | **Files used** | Used by Django's database backend |
 | **Alternatives considered** | `psycopg2-binary` (rejected: no pre-built wheel for Python 3.14 on ARM Mac) |
@@ -92,7 +92,7 @@
 |-------|-------|
 | **Name** | ruff |
 | **Purpose** | Fast Python linter and formatter (dev-only) |
-| **Package** | `ruff==0.16.3` (dev dependency) |
+| **Package** | `ruff==0.17.6` (dev dependency; 0.16.3 → 0.17.6 on 2026-12-09) |
 | **Docs** | https://docs.astral.sh/ruff/ |
 | **Files used** | All Python files via CI and pre-commit |
 | **Alternatives considered** | `black` + `flake8` + `isort` (replaced by ruff which does all three) |
@@ -109,7 +109,7 @@
 |-------|-------|
 | **Name** | pytest / pytest-django |
 | **Purpose** | Test runner (dev-only) |
-| **Package** | `pytest==9.1.1`, `pytest-django==4.14.0` (dev dependency) |
+| **Package** | `pytest==9.2.0`, `pytest-django==4.14.0` (dev dependency; pytest 9.1.1 → 9.2.0 on 2026-12-09) |
 | **Docs** | https://docs.pytest.org / https://pytest-django.readthedocs.io/ |
 | **Files used** | All test files |
 | **Alternatives considered** | Django's built-in test runner (pytest-django extends it, no conflict) |
@@ -177,12 +177,12 @@
 |-------|-------|
 | **Name** | django-axes |
 | **Purpose** | Failed-login attempt tracking and automatic brute-force lockout at the Django authentication-backend layer — the sole engine for this in the project, covering every `django.contrib.auth.authenticate()` entry point including `/admin/login/`, which the `authenticate` app's own service-layer login flow does not pass through |
-| **Package** | `django-axes==8.3.1` |
+| **Package** | `django-axes==9.1.0` (8.3.1 → 9.1.0 on 2026-12-09. 9.0's breaking changes do not touch this project: it needs Python ≥ 3.11 and Django ≥ 5.2, adds no migration (0010 has been applied since 8.1), and truncates over-long usernames before lockout lookups, which cannot happen here: the login API and the admin login form both cap a username at 150 characters, under axes' 255. 8.3.2 fixed a race in the cache backend) |
 | **Docs** | https://django-axes.readthedocs.io/ |
 | **Files used** | `core/settings/base.py` (`INSTALLED_APPS`, `AUTHENTICATION_BACKENDS`, `MIDDLEWARE`, `AXES_*` settings); `authenticate/services.py` (calls `django.contrib.auth.authenticate()` so axes can observe the attempt) |
 | **Alternatives considered** | A custom counter on `authenticate.UserSecurityState` (rejected — does not cover `/admin/login/`, and would duplicate counting logic axes already does correctly) |
 | **Redundancy check** | Deliberately the *only* failed-attempt counter in the system. `authenticate.UserSecurityState` does not store a parallel `failed_login_count`/auto-lockout state — see `authenticate/docs/SECURITY.md` |
-| **Security concerns** | `AxesMiddleware` must be the last entry in `MIDDLEWARE`; `AXES_LOCKOUT_PARAMETERS` set to `["username", "ip_address"]` (balances DoS-lockout risk against distributed credential stuffing) |
+| **Security concerns** | `AxesMiddleware` must be the last entry in `MIDDLEWARE`; `AXES_LOCKOUT_PARAMETERS` set to `[["username", "ip_address"], "ip_address"]` — per (username, IP) pair and per IP, never per username alone (balances DoS-lockout risk against distributed credential stuffing) |
 | **Maintenance status** | Active |
 | **Final decision** | Approved — human-approved for the `authenticate` app build (2026-06-22) |
 
@@ -211,7 +211,7 @@
 |-------|-------|
 | **Name** | django-otp |
 | **Purpose** | TOTP-based multi-factor authentication (`otp_totp.TOTPDevice`) for the `authenticate` app's MFA endpoints. `otp_static` is **not** installed. Backup codes (revision 2026-09-26) live in the app's own `MfaBackupCode` model as HMAC-SHA256 under a dedicated `MFA_BACKUP_CODE_KEY`, because `otp_static` stores codes in plain text and its device would satisfy the OTP-gated Django admin (`authenticate/docs/SECURITY.md` §9). No new package |
-| **Package** | `django-otp==1.7.0` |
+| **Package** | `django-otp==1.8.0` (1.7.0 → 1.8.0 on 2026-12-09: the TOTP and HOTP admin no longer filter by `key`; unconfirmed devices revoke the session; `match_token` is deprecated, and this project uses `verify_token` only) |
 | **Docs** | https://django-otp-official.readthedocs.io/ |
 | **Files used** | `core/settings/base.py` (`INSTALLED_APPS`); `authenticate/services.py` and `authenticate/selectors.py` (`TOTPDevice` calls) |
 | **Alternatives considered** | A custom TOTP/OTP implementation — rejected; the project rulebook explicitly forbids inventing custom OTP generation |

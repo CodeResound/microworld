@@ -789,8 +789,8 @@ class ProductImageFileView(_PublicMediaView):
         if raw_width is not None and raw_width not in {str(width) for width in IMAGE_DERIVATIVE_WIDTHS}:
             allowed = ", ".join(str(width) for width in IMAGE_DERIVATIVE_WIDTHS)
             return error_response("VALIDATION_ERROR", "Invalid input.", details={"w": [f"Must be one of: {allowed}."]})
-        image = _get_or_404(ProductImage, pk)
-        is_public = selectors.is_product_publicly_visible(image.product_id)
+        image = _get_from_or_404(selectors.product_images_with_visibility(), pk)
+        is_public = image.product_is_public
         if not is_public and not _is_staff(request):
             # The storefront's own rule (publicly_visible_q): a draft, an archived
             # product, or one under an inactive brand/category/department. Staff

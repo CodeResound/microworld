@@ -1,7 +1,7 @@
 # API Documentation — Orders
 
 **Owner app:** `orders`
-**Version:** 1.14.0
+**Version:** 2.1.0
 **Status:** Active
 **Created:** 2026-08-18
 **Base prefix:** `/api/v1/orders/`
@@ -40,6 +40,9 @@
 | 1.13.0 | 2026-12-08 | AI (Claude Opus 5.5) | Return window is 3 days, not 7 (owner decision 2026-12-08, ROADMAP.md §21): §2 machine table, §4.4 errors and business rules, the error-code table. No shape change |
 | 1.13.1 | 2026-12-08 | AI (Claude Opus 5.5) | §2.1 placement locks the variants before allocating the order number (ROADMAP.md §3.5, `DEBUG_HISTORY.md` 2026-12-08). No contract change |
 | 1.14.0 | 2026-12-09 | AI (Claude Opus 5.5) | §4.4 a delivery-fee change writes no timeline row; its audit event carries the old and new fee and the note; the fee email is keyed on the order's `updated_at` (owner decision, ROADMAP.md §3.13 item 3). No shape change |
+| 2.0.0 | 2026-12-09 | AI (Claude Opus 5.5) | **Breaking** (§29, a changed error code): §4.5 `to_status` is a choice list; an unknown value answers `VALIDATION_ERROR` (`details.to_status`), not `ORDERS_ORDER_TRANSITION_INVALID` (ROADMAP.md §3.13 item 4). Registry: `orders.order.transition` 2.0.0, `orders.order.set_fee` 1.4.0 (records the 1.14.0 timeline change) |
+| 2.0.1 | 2026-12-11 | AI (Claude Opus 5.5) | No HTTP contract change. Query access patterns: list rows count their lines with a subquery (§3.1, §4.1); write endpoints check the order with an id-only lookup; §3.5 reorder is set-based; §5.1 today/yesterday reuse the series rows inside the window |
+| 2.1.0 | 2026-12-12 | AI (Claude Opus 5.5) | §4.5 withdraws the unreleased 2.0.0 change (owner decision, ROADMAP.md §3.13 item 4): an unknown `to_status` answers `ORDERS_ORDER_TRANSITION_INVALID` again, as in v0.4.0, so no released contract changes. Registry: `orders.order.transition` 2.1.0 |
 
 ---
 
@@ -69,6 +72,7 @@
 - Customer self-service placements log an `order_placed` activity event through `customers.services.log_activity` (staff placements do too — the event belongs to the customer). Staff actions (place, transition, fee, payment) additionally emit one central audit event via the audit app's `record_event`.
 - Customer-surface auth failures behave exactly as documented in `customers/docs/API.md`: `AUTHENTICATION_REQUIRED` (401 — no token), `AUTHENTICATION_FAILED` (401 — bad/expired token, revoked session, wrong token kind, blocked account), and staff-surface failures add `PERMISSION_DENIED` (403 — authenticated but not `is_staff`).
 - **Orderability** is one rule, `services.unorderable_reason`, used by cart add (§1.2), the cart line's `unavailable_reason` (§1.1), reorder (§3.5), checkout (§2.1) and staff placement (§4.2): the variant is active **and** its product is on the storefront by inventory's own rule (`inventory.selectors.publicly_visible_q` — published, under an active brand, category and department). Cart and order-line selectors annotate `product_on_sale` with that rule, so it costs no query per line; add and staff placement ask `inventory.selectors.is_product_publicly_visible`.
+- **Write endpoints** (§3.3 cancel, §3.4 return, §3.5 reorder, §4.4 delivery fee, §4.5 transition, §4.6 payment, §4.8 staff note) find the order with an id-only lookup (`selectors.get_own_order_ref`, ownership-scoped, or `selectors.get_order_ref_admin`) for the 404. The service re-reads the row under its own lock; only the response reads the detail graph.
 - **Query strings** are validated by serializers (`MyOrdersQuerySerializer`, `AdminOrderQuerySerializer`, `ReportDaysQuerySerializer`, `TopSellersQuerySerializer`, `ProductSalesQuerySerializer`), which report every bad parameter at once under its own key in `details`, date-window keys included (`core.querying.parse_date_window`).
 - User-entered text (`customer_note`, transition/fee `note`, payment `reference`, staff-entered address fields) is Unicode-normalized on write (§39.2) in the serializers' `validate_<field>()` hooks. The `reason` body field on §3.3/§3.4 goes through `ReasonSerializer` on the same terms.
 
@@ -214,7 +218,7 @@ Placement and delivery times are user-facing, so they carry Bikram Sambat twins:
 **Response:** paginated `data` = OrderRow rows, newest first: `id`, `order_number`, `status`, `payment_status`, `grand_total`, `item_count`, `placed_at`, `placed_at_bs`.
 **Request:** optional `?date_from=`, `?date_to=` (`YYYY-MM-DD`, Nepal-time days of placement, `date_to` inclusive) and `?fiscal_year=` (`2082/83`), parsed by `core.querying.parse_date_window`, and `?status=` (one order status, e.g. `delivered`).
 **Error codes:** `VALIDATION_ERROR` (400 — a malformed date or fiscal year, `date_to` before `date_from`, or an unknown `status`); global auth failures.
-**Query access pattern:** `selectors.get_own_orders` — the caller's rows off `idx_order_customer_time`, narrowed on `created_at` by `core.querying.narrow_to_window` and on `status`, items prefetched for `item_count`.
+**Query access pattern:** `selectors.get_own_orders` — the caller's rows off `idx_order_customer_time`, narrowed on `created_at` by `core.querying.narrow_to_window` and on `status`; `item_count` is a correlated `COUNT` subquery over `OrderItem`, so no lines are loaded.
 
 ### 3.2 Detail — `GET /api/v1/orders/mine/<pk>/`
 
@@ -240,6 +244,8 @@ Placement and delivery times are user-facing, so they carry Bikram Sambat twins:
 **Response:** 200, message `"Added to your cart."`, `data` = the cart (§1.1 shape) plus `"skipped": [ { "variant", "product_name", "reason" } ]` — the order's lines that were not added.
 **Error codes:** `NOT_FOUND` (404 — unknown id or another customer's order); global auth failures.
 **Business rules:** any of the caller's orders, whatever its status. Each line that is still orderable (§ orderability above) is added to the cart with the ordered quantity **on top of** any quantity already carted, capped at 20 (`CART_ITEM_MAX_QUANTITY`); lines are locked like §1.2's increment. A withdrawn line, or one whose product left the storefront, is reported in `skipped` with `reason` `inactive` / `unpublished`. The cart row is locked first, like §1.2. Stock is not checked or reserved: an out-of-stock line is carted and shows `insufficient_stock`, exactly as checkout would judge it. Prices are the live ones, not the old order's. One transaction (`services.reorder`).
+
+**Query access pattern:** the cart lock, the order's lines (one query, in variant order), the already-carted lines for those variants (one locking read), then one insert and one update — a fixed number of queries whatever the number of lines.
 
 ### 3.3 Cancel — `POST /api/v1/orders/mine/<pk>/cancel/`
 
@@ -287,6 +293,7 @@ All §4 endpoints require a **staff** Bearer token (`is_staff` — interim §9 g
 - The line filters are `Exists` subqueries over `OrderItem`, so an order is never duplicated.
 - The window uses `narrow_to_window` on `created_at`, served by `idx_order_created`.
 - `amount_paid` is a correlated `SUM` subquery over `PaymentRecord` (served by `idx_payment_order_time`).
+- `item_count` is a correlated `COUNT` subquery over `OrderItem`; no lines are loaded.
 - The query count is constant in the number of rows (asserted in `tests/test_admin_console.py`).
 
 ### 4.2 Place order for customer — `POST /api/v1/orders/admin/`
@@ -326,9 +333,9 @@ All §4 endpoints require a **staff** Bearer token (`is_staff` — interim §9 g
 ### 4.5 Transition — `POST /api/v1/orders/admin/<pk>/transition/`
 
 **Policy key(s):** `orders.order.transition` (risk: high)
-**Request:** `{ "to_status": "confirmed", "note": "" }` — `to_status` required (validated against the machine, not the serializer); `note` (≤ 255, normalized) optional, lands in the customer-visible timeline.
+**Request:** `{ "to_status": "confirmed", "note": "" }` — `to_status` required (a string, validated against the machine, not the serializer: the machine's whitelist holds only real statuses); `note` (≤ 255, normalized) optional, lands in the customer-visible timeline.
 **Response:** the updated OrderAdminDetail (§4.3).
-**Error codes:** `ORDERS_ORDER_TRANSITION_INVALID` (400 — the edge is not in the whitelist from the order's current status, including unknown `to_status` values); `VALIDATION_ERROR` (400 — missing `to_status`); `NOT_FOUND` (404); auth codes.
+**Error codes:** `ORDERS_ORDER_TRANSITION_INVALID` (400 — the edge is not in the whitelist from the order's current status, including unknown `to_status` values); `VALIDATION_ERROR` (400 — `to_status` missing, blank or over 20 characters, under `details.to_status`); `NOT_FOUND` (404); auth codes.
 **Business rules:** drives every staff edge of the status machine (§ "Status machine") — confirm, process, ship, deliver, cancel, and completing a return (`return_requested → returned`). Staff may also drive the customer edges (cancel while cancellable, `delivered → return_requested` on a phone request). Side effects per the machine table: `delivered` stamps `delivered_at`; `cancelled`/`returned` restore stock line-by-line (ledger reference = order number), stamp `closed_at`, and re-derive `payment_status`. Every transition writes one timeline row and one `order_transitioned` audit event (the note as reason), and queues the customer email for that edge, if any (§ "Order email"). `ORDERS_ORDER_TRANSITION_FORBIDDEN` cannot occur on this endpoint (the actor is always staff); it belongs to §3.3/§3.4.
 **Coupons:** moving to `cancelled` writes the reversing redemption (the coupon use is given back); `returned` keeps the redemption — the coupon was used.
 **AI debugging notes:** the order row is `select_for_update`-locked and its status re-read inside the transaction — a stale queue screen posting an already-applied transition gets `ORDERS_ORDER_TRANSITION_INVALID`, not a double apply.

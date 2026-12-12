@@ -173,6 +173,32 @@ class EmptyRequiredValueTests(SimpleTestCase):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(result.stdout.strip().splitlines()[-1], "False")
 
+    def test_delivery_off_passes_the_deploy_check_for_mail(self) -> None:
+        """deploy.md §11 (Deploy sequence) step 5: a dummy mailer is not mail.E001 while SMTP is off (2026-12-12)."""
+        probe = (
+            "import json, django; django.setup(); from django.conf import settings; "
+            "from django.core.checks import run_checks; "
+            "ids = sorted({m.id for m in run_checks(include_deployment_checks=True) if m.id.startswith('mail.') and not m.is_silenced()}); "
+            "print(json.dumps({'mail_ids': ids, 'silenced': 'mail.E001' in settings.SILENCED_SYSTEM_CHECKS}))"
+        )
+        expected = {"": {"mail_ids": [], "silenced": True}, "smtp.example.com": {"mail_ids": [], "silenced": False}}
+        for environment in ("production", "staging"):
+            for host, want in expected.items():
+                with self.subTest(environment=environment, email_host=host or "blank"):
+                    env = {k: v for k, v in os.environ.items() if k not in ("ENVIRONMENT", "DJANGO_SETTINGS_MODULE")}
+                    env.update(_BASE_ENV, ENVIRONMENT=environment, DJANGO_SETTINGS_MODULE="core.settings")
+                    env.update(CACHE_BACKEND="django.core.cache.backends.db.DatabaseCache", EMAIL_HOST=host)
+                    result = subprocess.run(
+                        [sys.executable, "-c", probe],
+                        cwd=str(BACKEND_DIR),
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        timeout=60,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(json.loads(result.stdout.strip().splitlines()[-1]), want)
+
     def test_complete_values_boot(self) -> None:
         for environment in ("production", "staging"):
             with self.subTest(environment=environment):

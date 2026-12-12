@@ -1,6 +1,8 @@
 from authenticate.models import UserSecurityState
 from authenticate.services import build_access_token, issue_session
 from django.contrib.auth import get_user_model
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from rest_framework import status
 from rest_framework.test import APITestCase
 
@@ -11,6 +13,7 @@ from core.policy_engine.services import (
     register_application,
     register_category,
     register_endpoint,
+    register_model,
 )
 
 User = get_user_model()
@@ -197,3 +200,51 @@ class EndpointDependencyViewTest(APITestCase):
         self.assertIn("forward", data)
         forward_keys = [d["target_endpoint__permission_key"] for d in data["forward"]]
         self.assertIn("auth.user.read", forward_keys)
+
+
+class PolicyDetailQueryCostTest(APITestCase):
+    """The app detail and the changelog read their nested rows in a fixed number
+    of queries; each used to query once per endpoint or per changelog row
+    (2026-12-11 performance pass)."""
+
+    def setUp(self):
+        self.staff = User.objects.create_user(username="staff", password="pass", is_staff=True)
+        token = session_token(self.staff)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+        register_application(key="auth", display_name="Authentication")
+        register_model(app_key="auth", key="user", display_name="User")
+        self._endpoint(0)
+
+    def _endpoint(self, index: int, version: str = "1.0.0") -> None:
+        register_endpoint(
+            app_key="auth",
+            endpoint_key=f"user-action-{index}",
+            permission_key=f"auth.user.action_{index}",
+            operation_type=OperationType.CUSTOM,
+            display_name=f"Action {index}",
+            model_key="user",
+            version=version,
+        )
+
+    def _queries(self, url: str) -> int:
+        with CaptureQueriesContext(connection) as captured:
+            response = self.client.get(url)
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        return len(captured)
+
+    def test_app_detail_costs_the_same_for_any_number_of_endpoints(self):
+        one = self._queries("/api/v1/policy/apps/auth/")
+        for index in range(1, 6):
+            self._endpoint(index)
+        self.assertEqual(self._queries("/api/v1/policy/apps/auth/"), one)
+        endpoints = self.client.get("/api/v1/policy/apps/auth/").data["data"]["endpoints"]
+        self.assertEqual({row["model_key"] for row in endpoints}, {"user"})
+        self.assertEqual({row["application_key"] for row in endpoints}, {"auth"})
+
+    def test_changelog_costs_the_same_for_any_number_of_entries(self):
+        url = "/api/v1/policy/endpoints/auth.user.action_0/changelog/"
+        before = self._queries(url)
+        for minor in range(1, 4):
+            self._endpoint(0, version=f"1.{minor}.0")
+        self.assertGreater(len(self.client.get(url).data["data"]), 1)
+        self.assertEqual(self._queries(url), before)
