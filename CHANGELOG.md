@@ -15,6 +15,119 @@ tag (§41.2).
 
 ## [Unreleased]
 
+### Deferred
+
+<!--
+The §41.8 deferral registry. Every `/release` readiness-audit finding triaged as
+non-blocking is recorded here — one bullet per finding: what, why it was
+deferred, and the suggested bump type. A later release either ships the item,
+leaves it, or retires it with a reason. Silent deletion is forbidden.
+-->
+
+- **Staff authentication loads the user twice per request** (performance
+  pass 2026-12-11). SimpleJWT's `get_user` reads the user, then the session
+  check reads it again through its join: one avoidable query on every staff
+  request. Deferred: taking the user from the session changes which error
+  code a few failed authentications answer (an auth behaviour change,
+  `CLAUDE.md` §28 item 4). **(PATCH; MAJOR under `CLAUDE.md` §41.1 if an error code changes)**
+- **The audit log counts the whole table on every page** (performance pass
+  2026-12-11). Offset pagination's `COUNT(*)` grows with the append-only log;
+  the facets' three `DISTINCT` reads do too. Deferred: cursor pagination
+  changes the `meta` shape (§29); cache the facets first if the log grows
+  slow. **(MAJOR for cursor pagination; PATCH for facet caching)**
+- **Product cards load every image when they show one** (performance pass
+  2026-12-11). A sliced prefetch (`[:1]`) would cut rows, but
+  `primary_image_ref` is shared with the orders app. **(PATCH)**
+- **A substring search runs its filter twice on PostgreSQL** (performance
+  pass 2026-12-11): `public_search_is_fuzzy`'s `EXISTS`, then the listing.
+  Deferred: the facets reuse the fuzzy decision, so it needs care for one
+  query. **(PATCH)**
+- **Production boots with `ALLOWED_HOSTS` unset** (1.0.0 readiness audit,
+  2026-12-12). It inherits the base `localhost,127.0.0.1` default, so the
+  process starts and every real request answers 400, which is what deploy.md
+  §7 documents; the §11 step 4 gate catches a blank value. Deferred: making it
+  refuse to boot is a production-settings change (`CLAUDE.md` §28 item 11)
+  that this release did not need. **(PATCH)**
+- **`django-otp` 1.8.1 is out** (1.0.0 readiness audit, 2026-12-12). A
+  patch release over the pinned 1.8.0; `pip-audit` over `requirements/base.txt`
+  and `requirements/production.txt` reports no known vulnerability. Deferred:
+  nothing in it is needed here, and an upgrade gets its own test pass. **(PATCH)**
+- ~~Unknown-host requests log an ERROR traceback~~ — **retired 2026-12-08:**
+  fixed in the nginx sample (ROADMAP.md §21 Phase 3; see `### Fixed`).
+- ~~**Three runtime dependencies are behind upstream, with no known
+  vulnerability**~~ — **retired 2026-12-09:** updated at the owner's request;
+  see `### Changed` above. Original text (found by the 0.4.0 audit; `pip-audit` over
+  `requirements/base.txt` and `requirements/production.txt` reports none):
+  `psycopg` 3.3.4 → 3.3.10, `django-otp` 1.7.0 → 1.8.0 and `django-axes`
+  8.3.1 → 9.1.0 (a major release, whose lockout settings need checking
+  against `AXES_LOCKOUT_PARAMETERS`). Deferred: nothing is fixed by them that
+  this project relies on, and each upgrade needs its own test pass. **(PATCH)**
+- ~~**`to_status` as a choice list**~~ — **retired 2026-12-09:** built on
+  `dev` after the v0.4.0 release; see `### Changed` above. Original text
+  (ROADMAP.md §3.13 item 4, approved by the
+  owner 2026-12-09, with no payment amount cap). An unknown status in
+  `POST /api/v1/orders/admin/<id>/transition/` would answer `VALIDATION_ERROR`
+  instead of `ORDERS_ORDER_TRANSITION_INVALID`: a changed error code, so it
+  was kept out of 0.4.0 and lands on `dev` afterwards (ROADMAP.md §21.2
+  Phase 9). **(MAJOR under `CLAUDE.md` §41.1)**
+- ~~**Production and staging still require SMTP settings, though the MVP sends
+  no email**~~ — **retired 2026-12-09:** SMTP is optional (owner approval
+  2026-12-09; see `[0.4.0]` → `### Changed`). Original text (found by the 0.3.0 audit): The owner decided on 2026-12-08 that
+  the MVP sells over WhatsApp and sends no email (ROADMAP.md §21.1), but
+  `EMAIL_HOST` and `DEFAULT_FROM_EMAIL` are still mandatory, and `deploy.md`
+  §11 step 11 and §12 steps 2–4 assume a working relay. Nothing breaks: the
+  outbox only queues, and the worker that sends is off until step 11. Until it
+  is fixed, a deployer sets both variables (e.g. `EMAIL_HOST=localhost`), skips
+  §11 step 11 and §12 steps 3–4, and a superadmin resets staff passwords from
+  the admin portal (`deploy.md` §22). Deferred: no deployment is scheduled and
+  the fix is a settings change that needs its own approval (§28 items 9, 11).
+  **(MINOR)**
+- ~~Repo-root `deploy.md` and the `deploy/` configs do not exist yet~~ —
+  **retired 2026-09-26:** authored ahead of the first release (ROADMAP §17,
+  Phase 8), with `backend/core/docs/templates/DEPLOYMENT_TEMPLATE.md`. The first
+  `/release` refreshes them (title version and date, §7, §16) rather than
+  creating them.
+- ~~`dev` does not contain `main`~~ — **retired 2026-09-26:** the merge-back
+  landed in pull request #5 on 2026-09-14 (merge commit `c148d44`), and
+  `git rev-list --count dev..main` is now `0`.
+- ~~Admin-portal request 1.1, self-service password reset~~ — **retired
+  2026-09-26:** shipped for staff (ROADMAP §17, Phase 2). The customer reset
+  follows in Phase 3.
+- ~~Admin-portal request 1.5, MFA backup codes~~ — **retired 2026-09-26:**
+  shipped (ROADMAP §17, Phase 2), in the app's own model rather than
+  `otp_static`, which stores codes in plain text and would open the Django
+  admin.
+- ~~The trading report's day-over-day "stock at risk" comparison~~ —
+  **retired 2026-09-26:** shipped as a daily snapshot (ROADMAP §17, Phase 6).
+  Product views from anonymous visitors, the related §16.3 item, shipped with
+  it.
+
+- ~~2026-09-27 code audit, **Batch B** (auth hardening)~~ — **retired
+  2026-09-27:** shipped with owner approval (§28 items 4–5); see `### Security`
+  above.
+- ~~2026-09-27 code audit, **Batch C** (migrations)~~ — **retired 2026-09-27:** shipped; see `### Fixed`.
+- ~~2026-09-27 code audit, **Batch D** (refactor)~~ — **retired 2026-09-27:**
+  shipped. The shared token and session primitives live once in
+  `core.security` (and the request-body guard in `core.network`);
+  `notifications` reads product cards through an inventory service and the
+  newsletter audience through a provider `customers` registers at start-up, so
+  it no longer imports `customers` or another app's serializer. The emailed-link
+  token flows stay per app: their rules differ (deleted accounts, revert
+  lifetime, verified-email requirement). No behaviour change.
+- ~~2026-09-27 code audit, other open items and owner decisions~~ — **retired 2026-09-27:** shipped with the owner's decisions (7-day return window, revert link lapses after verification and a password change, `expected_total` required, refunds capped); see `### Changed` and `### Fixed`. The concurrent-refresh reuse rule was kept as designed.
+
+## [1.0.0] - 2026-12-12
+
+### Highlights
+
+- **First stable release.** From 1.0.0 the deployed application follows
+  semantic versioning strictly (`CLAUDE.md` §41.1): a breaking API change
+  means a 2.0.0. This release itself changes no released contract; everything
+  below is additive or internal. Owner decision 2026-12-12: the unreleased
+  `to_status` choice-list change was withdrawn so that 1.0.0 carries no
+  breaking change (an unknown `to_status` still answers
+  `ORDERS_ORDER_TRANSITION_INVALID`, as in 0.4.0).
+
 ### Added
 
 - **Campaign description and image** (owner request 2026-12-12). A promotions
@@ -79,97 +192,12 @@ tag (§41.2).
 - The policy registry now records the v0.4.0 change to
   `orders.order.set_fee` (a fee change writes no timeline row) as revision
   1.4.0; the v0.4.0 registry export still shows 1.3.0.
-
-### Deferred
-
-<!--
-The §41.8 deferral registry. Every `/release` readiness-audit finding triaged as
-non-blocking is recorded here — one bullet per finding: what, why it was
-deferred, and the suggested bump type. A later release either ships the item,
-leaves it, or retires it with a reason. Silent deletion is forbidden.
--->
-
-- **Staff authentication loads the user twice per request** (performance
-  pass 2026-12-11). SimpleJWT's `get_user` reads the user, then the session
-  check reads it again through its join: one avoidable query on every staff
-  request. Deferred: taking the user from the session changes which error
-  code a few failed authentications answer (an auth behaviour change,
-  `CLAUDE.md` §28 item 4). **(PATCH; MAJOR under `CLAUDE.md` §41.1 if an error code changes)**
-- **The audit log counts the whole table on every page** (performance pass
-  2026-12-11). Offset pagination's `COUNT(*)` grows with the append-only log;
-  the facets' three `DISTINCT` reads do too. Deferred: cursor pagination
-  changes the `meta` shape (§29); cache the facets first if the log grows
-  slow. **(MAJOR for cursor pagination; PATCH for facet caching)**
-- **Product cards load every image when they show one** (performance pass
-  2026-12-11). A sliced prefetch (`[:1]`) would cut rows, but
-  `primary_image_ref` is shared with the orders app. **(PATCH)**
-- **A substring search runs its filter twice on PostgreSQL** (performance
-  pass 2026-12-11): `public_search_is_fuzzy`'s `EXISTS`, then the listing.
-  Deferred: the facets reuse the fuzzy decision, so it needs care for one
-  query. **(PATCH)**
-- ~~Unknown-host requests log an ERROR traceback~~ — **retired 2026-12-08:**
-  fixed in the nginx sample (ROADMAP.md §21 Phase 3; see `### Fixed`).
-- ~~**Three runtime dependencies are behind upstream, with no known
-  vulnerability**~~ — **retired 2026-12-09:** updated at the owner's request;
-  see `### Changed` above. Original text (found by the 0.4.0 audit; `pip-audit` over
-  `requirements/base.txt` and `requirements/production.txt` reports none):
-  `psycopg` 3.3.4 → 3.3.10, `django-otp` 1.7.0 → 1.8.0 and `django-axes`
-  8.3.1 → 9.1.0 (a major release, whose lockout settings need checking
-  against `AXES_LOCKOUT_PARAMETERS`). Deferred: nothing is fixed by them that
-  this project relies on, and each upgrade needs its own test pass. **(PATCH)**
-- ~~**`to_status` as a choice list**~~ — **retired 2026-12-09:** built on
-  `dev` after the v0.4.0 release; see `### Changed` above. Original text
-  (ROADMAP.md §3.13 item 4, approved by the
-  owner 2026-12-09, with no payment amount cap). An unknown status in
-  `POST /api/v1/orders/admin/<id>/transition/` would answer `VALIDATION_ERROR`
-  instead of `ORDERS_ORDER_TRANSITION_INVALID`: a changed error code, so it
-  was kept out of 0.4.0 and lands on `dev` afterwards (ROADMAP.md §21.2
-  Phase 9). **(MAJOR under `CLAUDE.md` §41.1)**
-- ~~**Production and staging still require SMTP settings, though the MVP sends
-  no email**~~ — **retired 2026-12-09:** SMTP is optional (owner approval
-  2026-12-09; see `[0.4.0]` → `### Changed`). Original text (found by the 0.3.0 audit): The owner decided on 2026-12-08 that
-  the MVP sells over WhatsApp and sends no email (ROADMAP.md §21.1), but
-  `EMAIL_HOST` and `DEFAULT_FROM_EMAIL` are still mandatory, and `deploy.md`
-  §11 step 11 and §12 steps 2–4 assume a working relay. Nothing breaks: the
-  outbox only queues, and the worker that sends is off until step 11. Until it
-  is fixed, a deployer sets both variables (e.g. `EMAIL_HOST=localhost`), skips
-  §11 step 11 and §12 steps 3–4, and a superadmin resets staff passwords from
-  the admin portal (`deploy.md` §22). Deferred: no deployment is scheduled and
-  the fix is a settings change that needs its own approval (§28 items 9, 11).
-  **(MINOR)**
-- ~~Repo-root `deploy.md` and the `deploy/` configs do not exist yet~~ —
-  **retired 2026-09-26:** authored ahead of the first release (ROADMAP §17,
-  Phase 8), with `backend/core/docs/templates/DEPLOYMENT_TEMPLATE.md`. The first
-  `/release` refreshes them (title version and date, §7, §16) rather than
-  creating them.
-- ~~`dev` does not contain `main`~~ — **retired 2026-09-26:** the merge-back
-  landed in pull request #5 on 2026-09-14 (merge commit `c148d44`), and
-  `git rev-list --count dev..main` is now `0`.
-- ~~Admin-portal request 1.1, self-service password reset~~ — **retired
-  2026-09-26:** shipped for staff (ROADMAP §17, Phase 2). The customer reset
-  follows in Phase 3.
-- ~~Admin-portal request 1.5, MFA backup codes~~ — **retired 2026-09-26:**
-  shipped (ROADMAP §17, Phase 2), in the app's own model rather than
-  `otp_static`, which stores codes in plain text and would open the Django
-  admin.
-- ~~The trading report's day-over-day "stock at risk" comparison~~ —
-  **retired 2026-09-26:** shipped as a daily snapshot (ROADMAP §17, Phase 6).
-  Product views from anonymous visitors, the related §16.3 item, shipped with
-  it.
-
-- ~~2026-09-27 code audit, **Batch B** (auth hardening)~~ — **retired
-  2026-09-27:** shipped with owner approval (§28 items 4–5); see `### Security`
-  above.
-- ~~2026-09-27 code audit, **Batch C** (migrations)~~ — **retired 2026-09-27:** shipped; see `### Fixed`.
-- ~~2026-09-27 code audit, **Batch D** (refactor)~~ — **retired 2026-09-27:**
-  shipped. The shared token and session primitives live once in
-  `core.security` (and the request-body guard in `core.network`);
-  `notifications` reads product cards through an inventory service and the
-  newsletter audience through a provider `customers` registers at start-up, so
-  it no longer imports `customers` or another app's serializer. The emailed-link
-  token flows stay per app: their rules differ (deleted accounts, revert
-  lifetime, verified-email requirement). No behaviour change.
-- ~~2026-09-27 code audit, other open items and owner decisions~~ — **retired 2026-09-27:** shipped with the owner's decisions (7-day return window, revert link lapses after verification and a password change, `expected_total` required, refunds capped); see `### Changed` and `### Fixed`. The concurrent-refresh reuse rule was kept as designed.
+- **The deploy settings check failed with SMTP left blank** (found by the
+  1.0.0 smoke boot; v0.4.0 is affected). With `EMAIL_HOST` blank,
+  `check --deploy --fail-level WARNING` (deploy.md §11 step 5) failed on
+  Django's `mail.E001` for the deliberate dummy mail backend. Production and
+  staging now silence that one check, and only while email delivery is off
+  (owner approval 2026-12-12).
 
 ## [0.4.0] - 2026-12-09
 
@@ -874,7 +902,8 @@ The first release. Everything built since the remake (2026-08-18).
   - A login code can be resent at most 3 times, and resends count against the
     5 codes an hour.
 
-[Unreleased]: https://github.com/CodeResound/microworld/compare/v0.4.0...dev
+[Unreleased]: https://github.com/CodeResound/microworld/compare/v1.0.0...dev
+[1.0.0]: https://github.com/CodeResound/microworld/compare/v0.4.0...v1.0.0
 [0.4.0]: https://github.com/CodeResound/microworld/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/CodeResound/microworld/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/CodeResound/microworld/releases/tag/v0.2.0

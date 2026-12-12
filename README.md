@@ -19,7 +19,7 @@ Two portals consume this API:
 
 > The pre-remake codebase (MySQL, hand-rolled JWT, no permission layer) is preserved in git history
 > on `main` prior to the platform port. `LEGACY_ANALYSIS.md` records the full review that motivated
-> the rebuild. As of v0.4.0 the rebuild ships ten apps, 254 registered endpoints, and 1,400+ tests;
+> the rebuild. As of v1.0.0 the rebuild ships ten apps, 261 registered endpoints, and 1,500+ tests;
 > every endpoint is policy-registered, contract-documented, and CI-gated.
 
 ## Layout
